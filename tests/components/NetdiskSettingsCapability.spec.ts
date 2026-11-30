@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * OPT-05 / EXT-02：网盘设置页能力声明
  *
- * 验收点：4 个非夸克平台卡片都出现「Cookie 直填、账号能力未验证」的明确提示，
+ * 验收点：7 个非夸克平台卡片都出现「Cookie 直填、账号能力未验证」的明确提示，
  * 夸克卡片不出现限能提示（它具备账号/会员 API）。
  */
 
@@ -49,20 +49,22 @@ describe('NetdiskSettingsView 能力声明（OPT-05 / EXT-02）', () => {
     routerBack.mockClear();
   });
 
-  it('5 个平台卡片全部渲染', async () => {
+  it('8 个平台卡片全部渲染', async () => {
     const wrapper = mount(NetdiskSettingsView);
     await flush();
 
     const names = wrapper.findAll('.platform-name').map(node => node.text());
-    expect(names).toEqual(['夸克网盘', 'UC网盘', '123云盘', '天翼云盘', '阿里云盘']);
+    expect(names).toEqual([
+      '夸克网盘', 'UC网盘', '123云盘', '天翼云盘', '阿里云盘', '百度网盘', '迅雷云盘', '光鸭云盘',
+    ]);
   });
 
-  it('仅 4 个 cookie-only 平台出现「Cookie 直填、账号能力未验证」提示', async () => {
+  it('仅 7 个 cookie-only 平台出现「Cookie 直填、账号能力未验证」提示', async () => {
     const wrapper = mount(NetdiskSettingsView);
     await flush();
 
     const limited = wrapper.findAll('.platform-note--limited');
-    expect(limited).toHaveLength(4);
+    expect(limited).toHaveLength(7);
     for (const node of limited) {
       expect(node.text()).toContain(COOKIE_ONLY_CAPABILITY_NOTE);
       expect(node.text()).toContain('不提供会员/容量信息');
@@ -78,7 +80,7 @@ describe('NetdiskSettingsView 能力声明（OPT-05 / EXT-02）', () => {
     await flush();
 
     const statuses = wrapper.findAll('.platform-status').map(node => node.text());
-    expect(statuses).toEqual(['未登录', '未登录', '未登录', '未登录', '未登录']);
+    expect(statuses).toEqual(Array(8).fill('未登录'));
     expect(wrapper.findAll('.platform-status.logged')).toHaveLength(0);
   });
 });

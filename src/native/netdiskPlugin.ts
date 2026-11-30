@@ -33,8 +33,8 @@ export interface BackupCookieFileResult {
 /**
  * 登录页返回结果（R-DEV04-05 / AND-06 / AND-07）
  *
- * - `success=false`：用户取消或夸克账号校验失败，此时不会写入 cookie 文件；
- * - `success=true && verified=false`：cookie 已保存，但该平台不支持账号校验
+ * - `success=false`：用户取消或登录态校验/保存失败，此时不会写入新的登录态文件；
+ * - `success=true && verified=false`：登录态已保存，但该平台不支持账号校验
  *   （夸克以外平台），调用方必须展示「已保存，账号未验证」而不是「登录成功」。
  */
 export interface LoginWebViewResult {

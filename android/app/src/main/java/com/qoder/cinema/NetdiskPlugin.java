@@ -77,7 +77,7 @@ public class NetdiskPlugin extends Plugin {
     }
 
     /**
-     * P0 临时方法：写入 cookie 文件到 /sdcard/TVBox/<platform>_cookie.txt
+     * P0 临时方法：写入 cookie 文件到 /sdcard/TVBox/ 的平台约定文件名
      *
      * @param platform 平台名（quark/uc/123/tianyi/ali）
      * @param content  JSON 内容（无尾部换行）
@@ -91,16 +91,19 @@ public class NetdiskPlugin extends Plugin {
             return;
         }
 
+        String fileName = resolveFileName(call, platform);
+        if (fileName == null) return;
+
         File dir = getTvBoxDir();
         if (dir == null) {
             call.reject("无法访问外部存储");
             return;
         }
 
-        File file = new File(dir, platform + "_cookie.txt");
+        File file = new File(dir, fileName);
         try {
             // 原子写入：先写 tmp 再 rename
-            File tmp = new File(dir, platform + "_cookie.txt.tmp");
+            File tmp = new File(dir, fileName + ".tmp");
             FileOutputStream fos = new FileOutputStream(tmp);
             try {
                 fos.write(content.getBytes("UTF-8"));
@@ -135,13 +138,16 @@ public class NetdiskPlugin extends Plugin {
             return;
         }
 
+        String fileName = resolveFileName(call, platform);
+        if (fileName == null) return;
+
         File dir = getTvBoxDir();
         if (dir == null) {
             call.reject("无法访问外部存储");
             return;
         }
 
-        File file = new File(dir, platform + "_cookie.txt");
+        File file = new File(dir, fileName);
         if (!file.exists()) {
             JSObject ret = new JSObject();
             ret.put("success", false);
@@ -240,13 +246,16 @@ public class NetdiskPlugin extends Plugin {
             return;
         }
 
+        String fileName = resolveFileName(call, platform);
+        if (fileName == null) return;
+
         File tvBoxDir = getTvBoxDir();
         if (tvBoxDir == null) {
             call.reject("无法访问外部存储");
             return;
         }
 
-        File source = new File(tvBoxDir, platform + "_cookie.txt");
+        File source = new File(tvBoxDir, fileName);
         if (!source.exists()) {
             JSObject ret = new JSObject();
             ret.put("success", false);
@@ -260,7 +269,7 @@ public class NetdiskPlugin extends Plugin {
             if (!backupDir.exists()) {
                 backupDir.mkdirs();
             }
-            File backup = new File(backupDir, platform + "_cookie.txt");
+            File backup = new File(backupDir, fileName);
 
             FileInputStream fis = new FileInputStream(source);
             FileOutputStream fos = new FileOutputStream(backup);
@@ -298,8 +307,11 @@ public class NetdiskPlugin extends Plugin {
             return;
         }
 
+        String fileName = resolveFileName(call, platform);
+        if (fileName == null) return;
+
         File backupDir = new File(getContext().getFilesDir(), "netdisk_backup");
-        File backup = new File(backupDir, platform + "_cookie.txt");
+        File backup = new File(backupDir, fileName);
         if (!backup.exists()) {
             JSObject ret = new JSObject();
             ret.put("success", false);
@@ -315,8 +327,8 @@ public class NetdiskPlugin extends Plugin {
         }
 
         try {
-            File target = new File(tvBoxDir, platform + "_cookie.txt");
-            File tmp = new File(tvBoxDir, platform + "_cookie.txt.tmp");
+            File target = new File(tvBoxDir, fileName);
+            File tmp = new File(tvBoxDir, fileName + ".tmp");
 
             FileInputStream fis = new FileInputStream(backup);
             FileOutputStream fos = new FileOutputStream(tmp);
@@ -345,6 +357,15 @@ public class NetdiskPlugin extends Plugin {
         } catch (IOException e) {
             Log.e(TAG, "Failed to restore cookie file", e);
             call.reject("恢复失败: " + e.getMessage());
+        }
+    }
+
+    private String resolveFileName(PluginCall call, String platform) {
+        try {
+            return NetdiskPlatform.fileNameFor(platform);
+        } catch (IllegalArgumentException e) {
+            call.reject(e.getMessage());
+            return null;
         }
     }
 

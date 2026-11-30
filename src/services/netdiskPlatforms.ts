@@ -24,6 +24,8 @@ export interface NetdiskPlatform {
   loginUrl: string;
   cookieFile: string;
   cookieDomains: string[];
+  /** 手动兜底接受的格式说明；未配置时按 Cookie 字符串处理 */
+  manualInputHint?: string;
   /** 能力等级：决定 UI 展示哪些能力信息 */
   capabilityLevel: NetdiskCapabilityLevel;
   /** 能力说明：`cookie-only` 平台必填，`full-api` 平台留空 */
@@ -61,8 +63,9 @@ export const NETDISK_PLATFORMS: Record<string, NetdiskPlatform> = {
     name: '123云盘',
     icon: '🟡',
     loginUrl: 'https://yun.123pan.cn',
-    cookieFile: '123_cookie.txt',
-    cookieDomains: ['https://yun.123pan.cn', 'https://123pan.cn', 'https://www.123pan.com'],
+    cookieFile: 'cloud123.txt',
+    cookieDomains: ['https://yun.123pan.cn', 'https://www.123pan.cn', 'https://123pan.cn', 'https://www.123pan.com'],
+    manualInputHint: '粘贴登录态 JSON（至少包含 AccessToken），不是原始 Cookie 字符串',
     capabilityLevel: 'cookie-only',
     capabilityNote: COOKIE_ONLY_CAPABILITY_NOTE,
   },
@@ -71,8 +74,9 @@ export const NETDISK_PLATFORMS: Record<string, NetdiskPlatform> = {
     name: '天翼云盘',
     icon: '🔴',
     loginUrl: 'https://cloud.189.cn',
-    cookieFile: 'tianyi_cookie.txt',
-    cookieDomains: ['https://cloud.189.cn'],
+    cookieFile: 'cloud189.txt',
+    cookieDomains: ['https://cloud.189.cn', 'https://m.cloud.189.cn', 'https://open.e.189.cn'],
+    manualInputHint: '粘贴 cloud189.txt 的登录态 JSON（Cookie、sessionKey、accessToken 等）',
     capabilityLevel: 'cookie-only',
     capabilityNote: COOKIE_ONLY_CAPABILITY_NOTE,
   },
@@ -81,7 +85,7 @@ export const NETDISK_PLATFORMS: Record<string, NetdiskPlatform> = {
     name: '阿里云盘',
     icon: '⚪',
     loginUrl: 'https://www.alipan.com',
-    cookieFile: 'ali_cookie.txt',
+    cookieFile: 'aliyun.txt',
     cookieDomains: [
       'https://www.alipan.com',
       'https://alipan.com',
@@ -89,6 +93,40 @@ export const NETDISK_PLATFORMS: Record<string, NetdiskPlatform> = {
       'https://www.aliyundrive.com',
       'https://aliyundrive.com',
     ],
+    manualInputHint: '粘贴 aliyun.txt 的登录态 JSON（user、oauth、drive）',
+    capabilityLevel: 'cookie-only',
+    capabilityNote: COOKIE_ONLY_CAPABILITY_NOTE,
+  },
+  baidu: {
+    key: 'baidu',
+    name: '百度网盘',
+    icon: '🟦',
+    loginUrl: 'https://pan.baidu.com',
+    cookieFile: 'baidu.txt',
+    cookieDomains: ['https://pan.baidu.com', 'https://passport.baidu.com'],
+    manualInputHint: '粘贴 baidu.txt 的登录态 JSON（cookie、userId、username）',
+    capabilityLevel: 'cookie-only',
+    capabilityNote: COOKIE_ONLY_CAPABILITY_NOTE,
+  },
+  xunlei: {
+    key: 'xunlei',
+    name: '迅雷云盘',
+    icon: '🟧',
+    loginUrl: 'https://pan.xunlei.com',
+    cookieFile: 'xunlei.txt',
+    cookieDomains: ['https://pan.xunlei.com', 'https://xluser-ssl.xunlei.com'],
+    manualInputHint: '粘贴 xunlei.txt 的登录态 JSON（token_resp、deviceid）',
+    capabilityLevel: 'cookie-only',
+    capabilityNote: COOKIE_ONLY_CAPABILITY_NOTE,
+  },
+  guangya: {
+    key: 'guangya',
+    name: '光鸭云盘',
+    icon: '🟪',
+    loginUrl: 'https://www.guangyapan.com',
+    cookieFile: 'guangya.txt',
+    cookieDomains: ['https://www.guangyapan.com', 'https://account.guangyapan.com'],
+    manualInputHint: '粘贴 guangya.txt 的登录态 JSON（token_resp、deviceid）',
     capabilityLevel: 'cookie-only',
     capabilityNote: COOKIE_ONLY_CAPABILITY_NOTE,
   },
@@ -100,7 +138,7 @@ export const NETDISK_PLATFORMS: Record<string, NetdiskPlatform> = {
  * 必须显式声明：`NETDISK_PLATFORMS` 的 key `'123'` 是类整数键，
  * `Object.values()` 会把它排到最前面，导致「完整支持」的夸克被挤到第二位。
  */
-export const NETDISK_PLATFORM_ORDER = ['quark', 'uc', '123', 'tianyi', 'ali'] as const;
+export const NETDISK_PLATFORM_ORDER = ['quark', 'uc', '123', 'tianyi', 'ali', 'baidu', 'xunlei', 'guangya'] as const;
 
 /**
  * 获取平台配置
@@ -132,10 +170,12 @@ export function supportsAccountApi(platform: NetdiskPlatform): boolean {
 /* ---------- 网盘源识别（P4-3 口径 + F8 启动引导口径） ---------- */
 
 /** 宽口径关键词：只要 initExt / baseUrl 命中就按网盘源下发画质与线程配置 */
-const NETDISK_CONFIG_KEYWORDS = ['netdisk', 'pan', 'quark', 'uc', '123', 'tianyi', 'ali', '网盘'];
+const NETDISK_CONFIG_KEYWORDS = [
+  'netdisk', 'pan', 'quark', 'uc', '123', 'tianyi', 'ali', 'baidu', 'xunlei', 'guangya', '网盘',
+];
 
 /** 网盘平台的无歧义标识（专名与域名；不含 `uc` / `pan` / `ali` 这类会误伤的短词） */
-const NETDISK_SIGNATURE = /网盘|云盘|netdisk|quark|123pan|pan123|alipan|aliyundrive|tianyi|drive\.uc\.cn/i;
+const NETDISK_SIGNATURE = /网盘|云盘|netdisk|quark|123pan|pan123|alipan|aliyundrive|tianyi|drive\.uc\.cn|pan\.baidu\.com|panbaidu|pan\.xunlei\.com|panxunlei|guangya/i;
 
 function initExtOf(source: Source): string {
   const ext = (source.ext ?? {}) as { initExt?: unknown };

@@ -44,6 +44,7 @@ vi.mock('@/native/netdiskPlugin', () => ({
 
 import NetdiskSettingsView from '@/views/NetdiskSettingsView.vue';
 import { Netdisk, writeCookieFile } from '@/native/netdiskPlugin';
+import { getAllPlatforms } from '@/services/netdiskPlatforms';
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -61,6 +62,29 @@ async function mountView(): Promise<VueWrapper> {
   return wrapper;
 }
 
+async function mountPasteView(): Promise<VueWrapper> {
+  const wrapper = mount(NetdiskSettingsView, {
+    global: {
+      stubs: {
+        BottomSheet: {
+          props: ['modelValue', 'title'],
+          template: '<div v-if="modelValue"><slot /></div>',
+        },
+      },
+    },
+  });
+  await settle();
+  return wrapper;
+}
+
+async function pasteCredential(wrapper: VueWrapper, key: string, value: string): Promise<void> {
+  const index = getAllPlatforms().findIndex(platform => platform.key === key);
+  await wrapper.findAll('.paste-cookie-link')[index].trigger('click');
+  await wrapper.find('textarea').setValue(value);
+  await wrapper.find('.paste-btn--confirm').trigger('click');
+  await settle();
+}
+
 beforeEach(() => {
   setActivePinia(createPinia());
   routerBack.mockClear();
@@ -68,7 +92,8 @@ beforeEach(() => {
   toastMocks.info.mockClear();
   toastMocks.error.mockClear();
   vi.mocked(Netdisk.hasAllFilesAccess).mockResolvedValue({ granted: true });
-  vi.mocked(writeCookieFile).mockClear();
+  vi.mocked(Netdisk.readCookieFile).mockReset();
+  vi.mocked(writeCookieFile).mockReset().mockResolvedValue('/sdcard/TVBox/test.txt');
 });
 
 describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
@@ -77,11 +102,11 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
 
     const wrapper = await mountView();
     const texts = statusTexts(wrapper);
-    expect(texts).toHaveLength(5);
+    expect(texts).toHaveLength(8);
     for (const text of texts) {
       expect(text).toBe('状态读取失败');
     }
-    expect(wrapper.findAll('.platform-status.error')).toHaveLength(5);
+    expect(wrapper.findAll('.platform-status.error')).toHaveLength(8);
     // 未登录字样一次都不该出现
     expect(wrapper.text()).not.toContain('未登录');
   });
@@ -91,6 +116,9 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
 
     const wrapper = await mountView();
     expect(statusTexts(wrapper)).toEqual([
+      '未登录',
+      '未登录',
+      '未登录',
       '未登录',
       '未登录',
       '未登录',
@@ -111,11 +139,14 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
       '检测中…',
       '检测中…',
       '检测中…',
+      '检测中…',
+      '检测中…',
+      '检测中…',
     ]);
     wrapper.unmount();
   });
 
-  it('夸克读到昵称 → 「已登录（昵称）」，其余 cookie-only 平台只说已保存', async () => {
+  it('夸克读到昵称 → 「已登录（昵称）」，其余平台只说已保存', async () => {
     vi.mocked(Netdisk.readCookieFile).mockImplementation(async ({ platform }) =>
       platform === 'quark'
         ? {
@@ -129,6 +160,9 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
     const wrapper = await mountView();
     expect(statusTexts(wrapper)).toEqual([
       '已登录（小明）',
+      'Cookie 已保存',
+      'Cookie 已保存',
+      'Cookie 已保存',
       'Cookie 已保存',
       'Cookie 已保存',
       'Cookie 已保存',
@@ -206,7 +240,56 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
       '未登录',
       '未登录',
       '未登录',
+      '未登录',
+      '未登录',
+      '未登录',
     ]);
     expect(wrapper.findAll('.platform-status.error')).toHaveLength(1);
+  });
+});
+
+describe('NetdiskSettingsView 手动登录态兜底', () => {
+  const jsonPlatforms = ['123', 'tianyi', 'ali', 'baidu', 'xunlei', 'guangya'] as const;
+
+  beforeEach(() => {
+    vi.mocked(Netdisk.readCookieFile).mockResolvedValue({ success: true, exists: false });
+  });
+
+  it.each(jsonPlatforms)('%s 拒绝把原始 Cookie 当成登录态 JSON', async key => {
+    const wrapper = await mountPasteView();
+    await pasteCredential(wrapper, key, 'cookie=abc; token=redacted');
+
+    expect(writeCookieFile).not.toHaveBeenCalled();
+    expect(toastMocks.error).toHaveBeenCalledWith(expect.stringContaining('JSON'));
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['123', { AccessToken: 'token-123' }],
+    ['tianyi', { accessToken: 'token-189' }],
+    ['ali', { user: { access_token: 'token-ali' }, drive: { default_drive_id: 'drive-ali' } }],
+    ['baidu', { cookie: 'cookie=baidu' }],
+    ['xunlei', { token_resp: { access_token: 'token-xunlei' } }],
+    ['guangya', { token_resp: { access_token: 'token-guangya' } }],
+  ] as const)('%s 接受符合契约的登录态 JSON', async (key, payload) => {
+    const wrapper = await mountPasteView();
+    await pasteCredential(wrapper, key, JSON.stringify(payload));
+
+    expect(writeCookieFile).toHaveBeenCalledWith(key, JSON.stringify(payload));
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['ali', { user: { access_token: 'token-ali' } }],
+    ['xunlei', { token_resp: {} }],
+    ['guangya', { token_resp: { refresh_token: 'refresh-only' } }],
+  ] as const)('%s 缺少必需字段时拒绝保存', async (key, payload) => {
+    const wrapper = await mountPasteView();
+    await pasteCredential(wrapper, key, JSON.stringify(payload));
+
+    expect(writeCookieFile).not.toHaveBeenCalled();
+    expect(toastMocks.error).toHaveBeenCalledWith('登录态 JSON 缺少该平台必需字段，请检查后重试');
+    wrapper.unmount();
   });
 });

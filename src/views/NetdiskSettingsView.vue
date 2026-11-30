@@ -60,7 +60,7 @@
                 type="button"
                 @click.stop="openPasteSheet(platform)"
               >
-                网页打不开？手动粘贴 Cookie
+                网页打不开？手动粘贴登录态
               </button>
             </div>
             <div class="platform-action">
@@ -143,24 +143,24 @@
           <li>使用扫码或账密登录</li>
           <li>登录成功后自动保存配置</li>
           <li>夸克支持账号校验，可显示昵称与会员信息</li>
-          <li>UC / 123 / 天翼 / 阿里：Cookie 直填、账号能力未验证，不提供会员/容量信息</li>
+          <li>UC / 百度保存 Cookie；123 / 天翼 / 阿里 / 迅雷 / 光鸭保存登录态 JSON</li>
+          <li>除夸克外均不提供会员/容量信息，保存成功不代表账号已验证</li>
           <li>所有 TVBox 系爬虫源共享登录态</li>
-          <li>网页打不开时，可在 PC 浏览器登录后用 EditThisCookie 等扩展导出 cookie 字符串粘贴进来</li>
+          <li>网页打不开时，可在 PC 浏览器登录后导出 Cookie 或登录态 JSON 粘贴进来</li>
         </ul>
       </div>
     </div>
 
-    <!-- 手动粘贴 Cookie 兜底弹层 -->
-    <BottomSheet v-model="pasteSheetOpen" :title="`${pastePlatform?.name ?? ''} - 手动粘贴 Cookie`">
+    <!-- 手动粘贴 Cookie / 登录态 JSON 兜底弹层 -->
+    <BottomSheet v-model="pasteSheetOpen" :title="`${pastePlatform?.name ?? ''} - 手动粘贴登录态`">
       <div class="paste-sheet">
         <p class="paste-hint">
-          在 PC 浏览器登录对应网盘后，用 EditThisCookie 等扩展导出 cookie 字符串，粘贴到下方输入框。
-          格式示例：<code>name1=value1; name2=value2; ...</code>
+          {{ pasteHint }}
         </p>
         <textarea
           v-model="pasteCookieText"
           class="paste-textarea"
-          placeholder="粘贴 cookie 字符串..."
+          :placeholder="pastePlaceholder"
           rows="6"
           spellcheck="false"
           autocomplete="off"
@@ -170,7 +170,7 @@
             取消
           </button>
           <button class="paste-btn paste-btn--confirm" type="button" @click="confirmPaste">
-            保存 Cookie
+            保存登录态
           </button>
         </div>
       </div>
@@ -471,6 +471,24 @@ const pasteSheetOpen = ref(false);
 const pastePlatform = ref<PlatformStatus | null>(null);
 const pasteCookieText = ref('');
 
+const JSON_CREDENTIAL_KEYS = new Set(['123', 'tianyi', 'ali', 'baidu', 'xunlei', 'guangya']);
+
+const pasteHint = computed(() => {
+  const platform = pastePlatform.value;
+  if (!platform) return '';
+  if (JSON_CREDENTIAL_KEYS.has(platform.key)) {
+    return platform.manualInputHint
+      ?? '该平台需要登录态 JSON，请从 PC 浏览器的 localStorage 或已有配置文件中导出。';
+  }
+  return '在 PC 浏览器登录对应网盘后，用 EditThisCookie 等扩展导出 Cookie 字符串；夸克也可以直接粘贴登录态 JSON。';
+});
+
+const pastePlaceholder = computed(() =>
+  JSON_CREDENTIAL_KEYS.has(pastePlatform.value?.key ?? '')
+    ? '粘贴登录态 JSON...'
+    : '粘贴 Cookie 字符串或 JSON...',
+);
+
 function openPasteSheet(platform: PlatformStatus) {
   if (!hasAllFilesAccess.value) {
     toast.error('请先授权所有文件访问权限');
@@ -485,26 +503,66 @@ async function confirmPaste() {
   const platform = pastePlatform.value;
   const raw = pasteCookieText.value.trim();
   if (!platform || !raw) {
-    toast.error('请先粘贴 Cookie 内容');
+    toast.error('请先粘贴 Cookie 或登录态 JSON');
     return;
   }
+
   try {
-    const content = JSON.stringify({
-      nickname: UNKNOWN_ACCOUNT_PLACEHOLDER,
-      member_type: '0',
-      cookie: raw,
-      a: UNKNOWN_ACCOUNT_PLACEHOLDER,
-      b: '0',
-      c: raw,
-    });
+    let content = raw;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('登录态 JSON 必须是对象');
+      }
+      validateJsonCredential(platform.key, parsed);
+      content = JSON.stringify(parsed);
+    } else if (JSON_CREDENTIAL_KEYS.has(platform.key)) {
+      toast.error(platform.manualInputHint ?? '该平台需要登录态 JSON，不能只粘贴 Cookie 字符串');
+      return;
+    } else if (platform.key === 'quark') {
+      content = JSON.stringify({
+        nickname: UNKNOWN_ACCOUNT_PLACEHOLDER,
+        member_type: '0',
+        cookie: raw,
+        a: UNKNOWN_ACCOUNT_PLACEHOLDER,
+        b: '0',
+        c: raw,
+      });
+    }
+
     await writeCookieFile(platform.key, content);
     pasteSheetOpen.value = false;
     await checkLoginStatus();
-    toast.success(`${platform.name} Cookie 已保存（账号未验证）`);
+    toast.success(`${platform.name}登录态已保存（账号未验证）`);
   } catch (e) {
-    console.error('Paste cookie failed', e);
-    toast.error('保存失败');
+    console.error('Paste credential failed', e);
+    toast.error(e instanceof Error ? e.message : '保存失败');
   }
+}
+
+function validateJsonCredential(key: string, value: Record<string, unknown>): void {
+  const text = (input: unknown): string => typeof input === 'string' ? input.trim() : '';
+  const object = (input: unknown): Record<string, unknown> | null =>
+    input && typeof input === 'object' && !Array.isArray(input)
+      ? input as Record<string, unknown>
+      : null;
+  const user = object(value.user);
+  const drive = object(value.drive);
+  const token = object(value.token_resp);
+  const valid = (() => {
+    switch (key) {
+      case '123': return Boolean(text(value.AccessToken));
+      case 'tianyi': return Boolean(text(value.accessToken));
+      case 'ali': return Boolean(text(user?.access_token))
+        && Boolean(drive)
+        && Boolean(text(drive?.default_drive_id) || text(drive?.resource_drive_id));
+      case 'baidu': return Boolean(text(value.cookie));
+      case 'xunlei':
+      case 'guangya': return Boolean(text(token?.access_token));
+      default: return true;
+    }
+  })();
+  if (!valid) throw new Error('登录态 JSON 缺少该平台必需字段，请检查后重试');
 }
 
 async function backup(platform: PlatformStatus) {

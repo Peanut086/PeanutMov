@@ -647,7 +647,7 @@ async function exportLogs(): Promise<void> {
             @click="go('/report')"
           />
           <SettingsRow label="我的收藏" :value="`${favorites.items.length} 个`" chevron @click="go('/favorites')" />
-          <SettingsRow label="网盘账号" description="夸克支持账号校验，其余平台 Cookie 直填" chevron @click="go('/settings/netdisk')" />
+          <SettingsRow label="网盘账号" description="支持 8 家网盘登录，夸克可校验账号，其余保存登录态" chevron @click="go('/settings/netdisk')" />
           <SettingsRow
             label="搜索超时预算"
             :value="searchBudgetLabel"
