@@ -3,6 +3,8 @@ package com.qoder.cinema;
 import android.util.Log;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -51,6 +53,7 @@ public final class SpiderProxyServer {
     private static final String TAG = "SpiderProxyServer";
     public static final int PORT = 9978;
     private static final int MAX_HEADER_BYTES = 16 * 1024;
+    private static final int MAX_PAN_RANGE_BUFFER_BYTES = 2 * 1024 * 1024;
     private static final int SOCKET_TIMEOUT_MS = 10_000;
     /** 探测结果缓存：健康判定后短时间内不重复探测 */
     private static final int PROBE_CACHE_MS = 3_000;
@@ -289,13 +292,24 @@ public final class SpiderProxyServer {
             Log.i(TAG, "req " + requestLine);
             int headerBytes = requestLine.length() + 2;
             String line;
+            String rangeHeader = null;
+            Map<String, String> requestHeaders = new LinkedHashMap<>();
             long contentLength = 0;
             while ((line = reader.readLine()) != null && !line.isEmpty()) {
                 headerBytes += line.length() + 2;
                 if (headerBytes > MAX_HEADER_BYTES) return;
-                String lower = line.toLowerCase();
-                if (lower.startsWith("content-length:")) {
-                    contentLength = parseLongOr(line.substring(15).trim(), 0);
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String name = line.substring(0, colon).trim();
+                    String value = line.substring(colon + 1).trim();
+                    String lower = name.toLowerCase();
+                    if (lower.equals("content-length")) {
+                        contentLength = parseLongOr(value, 0);
+                    } else if (lower.equals("range")) {
+                        rangeHeader = value;
+                    } else {
+                        requestHeaders.put(name, value);
+                    }
                 }
             }
             // 请求体（若有）读完即弃：代理只看查询参数
@@ -316,12 +330,50 @@ public final class SpiderProxyServer {
                 respond(s, 200, "text/plain; charset=utf-8", "ok".getBytes(StandardCharsets.UTF_8), null);
                 return;
             }
+            applyPanRangeHeader(params, rangeHeader);
+            applyPanRequestHeaders(params, requestHeaders);
             Object[] result = handler != null ? handler.proxy(params) : null;
 
             // 方向2：支持 CatVod 的 [Integer status, String contentType, byte[] body] 契约
             if (result != null && result.length >= 3 && result[0] instanceof Integer) {
                 int statusCode = (Integer) result[0];
                 String ct = result[1] instanceof String ? (String) result[1] : "text/plain; charset=utf-8";
+                if ("pan".equals(doParam) && result[2] instanceof InputStream) {
+                    InputStream stream = (InputStream) result[2];
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> extraHeaders = result.length > 3 && result[3] instanceof Map
+                            ? (Map<String, String>) result[3]
+                            : null;
+                    String contentRange = headerValue(extraHeaders, "Content-Range");
+                    long streamLength = parseLongOr(headerValue(extraHeaders, "Content-Length"), -1);
+                    int boundedRangeLength = panClosedRangeLength(rangeHeader);
+                    if (statusCode == 206 && contentRange == null && streamLength < 0
+                            && boundedRangeLength >= 0
+                            && boundedRangeLength <= MAX_PAN_RANGE_BUFFER_BYTES) {
+                        // CatVod 流可能裁掉首块前缀，实际字节数小于请求区间；先按有界长度读满再声明响应头。
+                        byte[] payload = readUpTo(stream, boundedRangeLength);
+                        streamLength = payload.length;
+                        contentRange = panContentRange(rangeHeader, statusCode, streamLength);
+                        Log.i(TAG, "res " + statusCode + " ct=" + ct + " stream len=" + streamLength
+                                + " (CatVod contract)");
+                        try {
+                            respondStreaming(s, statusCode, ct, new ByteArrayInputStream(payload),
+                                    streamLength, contentRange, true);
+                        } finally {
+                            stream.close();
+                        }
+                        return;
+                    }
+                    if (contentRange == null) contentRange = panContentRange(rangeHeader, statusCode, streamLength);
+                    Log.i(TAG, "res " + statusCode + " ct=" + ct + " stream len=" + streamLength
+                            + " (CatVod contract)");
+                    try {
+                        respondStreaming(s, statusCode, ct, stream, streamLength, contentRange, true);
+                    } finally {
+                        stream.close();
+                    }
+                    return;
+                }
                 byte[] body = result[2] instanceof byte[] ? (byte[]) result[2] : new byte[0];
                 // P0-2b：do=m3u8 且 body 为空时，不返回空 200，交给 passThrough 直取上游清单
                 if ("m3u8".equals(doParam) && body.length == 0) {
@@ -573,6 +625,96 @@ public final class SpiderProxyServer {
         }
     }
 
+    static void applyPanRangeHeader(Map<String, String> params, String rangeHeader) {
+        if ("pan".equals(params.get("do")) && rangeHeader != null && !rangeHeader.trim().isEmpty()) {
+            // Pan.proxy 把 Range 作为上游分块请求头；第四项混有请求头，响应只取白名单字段。
+            params.put("Range", rangeHeader.trim());
+        }
+    }
+
+    static void applyPanRequestHeaders(Map<String, String> params, Map<String, String> headers) {
+        if (!"pan".equals(params.get("do"))) return;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String name = entry.getKey();
+            String lower = name.toLowerCase();
+            if (lower.equals("host") || lower.equals("connection") || lower.equals("content-length")
+                    || lower.equals("transfer-encoding") || lower.equals("accept-encoding")
+                    || lower.equals("upgrade") || lower.equals("proxy-connection")
+                    || lower.equals("remote-addr") || lower.equals("http-client-ip")) {
+                continue;
+            }
+            params.put(name, entry.getValue());
+        }
+    }
+
+    static String panContentRange(String rangeHeader, int statusCode, long streamLength) {
+        if (statusCode != 206 || rangeHeader == null || streamLength == 0) return null;
+        String value = rangeHeader.trim();
+        if (!value.regionMatches(true, 0, "bytes=", 0, 6)) return null;
+        String spec = value.substring(6).split(",", 2)[0].trim();
+        int dash = spec.indexOf('-');
+        if (dash <= 0) return null;
+        try {
+            long start = Long.parseLong(spec.substring(0, dash).trim());
+            String endText = spec.substring(dash + 1).trim();
+            long end;
+            if (streamLength >= 0) {
+                if (streamLength > Long.MAX_VALUE - start) return null;
+                end = start + streamLength - 1;
+            } else {
+                if (endText.isEmpty()) return null;
+                end = Long.parseLong(endText);
+            }
+            if (start < 0 || end < start) return null;
+            return "bytes " + start + "-" + end + "/*";
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    static int panClosedRangeLength(String rangeHeader) {
+        if (rangeHeader == null) return -1;
+        String value = rangeHeader.trim();
+        if (!value.regionMatches(true, 0, "bytes=", 0, 6)) return -1;
+        String spec = value.substring(6).split(",", 2)[0].trim();
+        int dash = spec.indexOf('-');
+        if (dash <= 0) return -1;
+        try {
+            long start = Long.parseLong(spec.substring(0, dash).trim());
+            String endText = spec.substring(dash + 1).trim();
+            if (endText.isEmpty()) return -1;
+            long end = Long.parseLong(endText);
+            if (start < 0 || end < start || end - start + 1 > Integer.MAX_VALUE) return -1;
+            return (int) (end - start + 1);
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    static byte[] readUpTo(InputStream input, int maxBytes) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
+        byte[] buffer = new byte[8192];
+        int remaining = maxBytes;
+        while (remaining > 0) {
+            int count = input.read(buffer, 0, Math.min(buffer.length, remaining));
+            if (count < 0) break;
+            if (count == 0) continue;
+            output.write(buffer, 0, count);
+            remaining -= count;
+        }
+        return output.toByteArray();
+    }
+
+    private static String headerValue(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (name.equalsIgnoreCase(entry.getKey()) && entry.getValue() instanceof String) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
     /** 请求行 `GET /proxy?do=x&url=y HTTP/1.1` → 查询参数（保持顺序，重复键取后者） */
     private static Map<String, String> parseQuery(String requestLine) {
         Map<String, String> out = new LinkedHashMap<>();
@@ -628,23 +770,33 @@ public final class SpiderProxyServer {
     private static void respondStreaming(Socket socket, int status, String contentType,
                                          InputStream inputStream, long contentLength)
             throws IOException {
+        respondStreaming(socket, status, contentType, inputStream, contentLength, null, false);
+    }
+
+    static void respondStreaming(Socket socket, int status, String contentType,
+                                 InputStream inputStream, long contentLength,
+                                 String contentRange, boolean acceptRanges)
+            throws IOException {
         StringBuilder head = new StringBuilder();
         head.append("HTTP/1.1 ").append(status).append(' ')
-                .append(status == 200 ? "OK" : "Not Found").append("\r\n");
+                .append(status == 200 ? "OK" : status == 206 ? "Partial Content" : "Error").append("\r\n");
         if (contentType != null) head.append("Content-Type: ").append(contentType).append("\r\n");
+        if (contentRange != null && !contentRange.isEmpty()) {
+            head.append("Content-Range: ").append(contentRange).append("\r\n");
+        }
+        if (acceptRanges) head.append("Accept-Ranges: bytes\r\n");
         if (contentLength >= 0) {
             head.append("Content-Length: ").append(contentLength).append("\r\n");
         }
         head.append("Connection: close\r\n\r\n");
 
         OutputStream out = socket.getOutputStream();
-        out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
-        out.flush();
-
-        // 流式转发
-        byte[] buffer = new byte[8192];
-        int bytesRead;
         try {
+            out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+
+            byte[] buffer = new byte[8192];
+            int bytesRead;
             while ((bytesRead = inputStream.read(buffer)) != -1) {
                 out.write(buffer, 0, bytesRead);
             }

@@ -39,10 +39,11 @@ vi.mock('@/native/netdiskPlugin', () => ({
   loginWebView: vi.fn(),
   backupCookieFile: vi.fn().mockResolvedValue(true),
   restoreCookieFile: vi.fn().mockResolvedValue(true),
+  writeCookieFile: vi.fn().mockResolvedValue('/sdcard/TVBox/quark_cookie.txt'),
 }));
 
 import NetdiskSettingsView from '@/views/NetdiskSettingsView.vue';
-import { Netdisk } from '@/native/netdiskPlugin';
+import { Netdisk, writeCookieFile } from '@/native/netdiskPlugin';
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -67,6 +68,7 @@ beforeEach(() => {
   toastMocks.info.mockClear();
   toastMocks.error.mockClear();
   vi.mocked(Netdisk.hasAllFilesAccess).mockResolvedValue({ granted: true });
+  vi.mocked(writeCookieFile).mockClear();
 });
 
 describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
@@ -116,7 +118,11 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
   it('夸克读到昵称 → 「已登录（昵称）」，其余 cookie-only 平台只说已保存', async () => {
     vi.mocked(Netdisk.readCookieFile).mockImplementation(async ({ platform }) =>
       platform === 'quark'
-        ? { success: true, exists: true, content: JSON.stringify({ a: '小明', b: 'VIP' }) }
+        ? {
+            success: true,
+            exists: true,
+            content: JSON.stringify({ nickname: '小明', member_type: 'VIP', cookie: 'cookie=1' }),
+          }
         : { success: true, exists: true, content: 'cookie=1' },
     );
 
@@ -129,6 +135,62 @@ describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
       'Cookie 已保存',
     ]);
     expect(wrapper.findAll('.platform-status.logged')).toHaveLength(1);
+  });
+
+  it('旧版 a/b cookie 文件仍可识别账号', async () => {
+    vi.mocked(Netdisk.readCookieFile).mockImplementation(async ({ platform }) =>
+      platform === 'quark'
+        ? { success: true, exists: true, content: JSON.stringify({ a: '小明', b: 'VIP' }) }
+        : { success: true, exists: false },
+    );
+
+    const wrapper = await mountView();
+    expect(statusTexts(wrapper)[0]).toBe('已登录（小明）');
+    expect(wrapper.findAll('.platform-status.logged')).toHaveLength(1);
+  });
+
+  it('手动粘贴夸克 Cookie 写入未知账号占位，仍保持账号未验证', async () => {
+    let savedContent: string | undefined;
+    vi.mocked(Netdisk.readCookieFile).mockImplementation(async ({ platform }) =>
+      platform === 'quark' && savedContent
+        ? { success: true, exists: true, content: savedContent }
+        : { success: true, exists: false },
+    );
+    vi.mocked(writeCookieFile).mockImplementation(async (_platform, content) => {
+      savedContent = content;
+      return '/sdcard/TVBox/quark_cookie.txt';
+    });
+    const wrapper = mount(NetdiskSettingsView, {
+      global: {
+        stubs: {
+          BottomSheet: {
+            props: ['modelValue', 'title'],
+            template: '<div v-if="modelValue"><slot /></div>',
+          },
+        },
+      },
+    });
+    await settle();
+
+    await wrapper.find('.paste-cookie-link').trigger('click');
+    await wrapper.find('textarea').setValue('cookie=abc; token=redacted');
+    await wrapper.find('.paste-btn--confirm').trigger('click');
+    await settle();
+
+    expect(writeCookieFile).toHaveBeenCalledWith(
+      'quark',
+      JSON.stringify({
+        nickname: '未知账号',
+        member_type: '0',
+        cookie: 'cookie=abc; token=redacted',
+        a: '未知账号',
+        b: '0',
+        c: 'cookie=abc; token=redacted',
+      }),
+    );
+    expect(statusTexts(wrapper)[0]).toBe('已保存，账号未验证');
+    expect(wrapper.findAll('.platform-status.logged')).toHaveLength(0);
+    wrapper.unmount();
   });
 
   it('单个平台读失败只影响该卡片，其它平台状态照常', async () => {

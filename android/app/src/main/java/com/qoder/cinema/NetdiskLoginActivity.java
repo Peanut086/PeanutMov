@@ -415,8 +415,13 @@ public class NetdiskLoginActivity extends Activity {
         FileOutputStream fos = null;
         try {
             JSONObject json = new JSONObject();
-            json.put("a", nickname == null ? "" : nickname);
-            json.put("b", memberType == null ? "0" : memberType);
+            String safeNickname = nickname == null ? "" : nickname;
+            String safeMemberType = memberType == null ? "0" : memberType;
+            json.put("nickname", safeNickname);
+            json.put("member_type", safeMemberType);
+            json.put("cookie", cookie);
+            json.put("a", safeNickname);
+            json.put("b", safeMemberType);
             json.put("c", cookie);
 
             fos = new FileOutputStream(tmp);
@@ -448,7 +453,7 @@ public class NetdiskLoginActivity extends Activity {
 
     /**
      * jar 登录闸门自检（FIX-5）：读回刚落盘的 cookie 文件，确认是合法 JSON 且
-     * a/b/c 三字段均非空——这正是夸克 jar `o().d()` 的判据。
+     * nickname/member_type/cookie 三字段均非空——这正是夸克 jar `o().d()` 的判据。
      *
      * 旧实现反射 `Class.forName("com.github.catvod.spider.merge.b.w")`，但爬虫类在
      * DexClassLoader 里、登录页又未加载该 jar，默认 ClassLoader 必然抛
@@ -470,10 +475,10 @@ public class NetdiskLoginActivity extends Activity {
                 read += n;
             }
             JSONObject json = new JSONObject(new String(buf, 0, read, StandardCharsets.UTF_8));
-            boolean passed = !json.optString("a", "").isEmpty()
-                    && !json.optString("b", "").isEmpty()
-                    && !json.optString("c", "").isEmpty();
-            if (!passed) Log.w(TAG, "Jar gate self-check: a/b/c not all present");
+            boolean passed = !json.optString("nickname", "").isEmpty()
+                    && !json.optString("member_type", "").isEmpty()
+                    && !json.optString("cookie", "").isEmpty();
+            if (!passed) Log.w(TAG, "Jar gate self-check: nickname/member_type/cookie not all present");
             return passed;
         } catch (Exception e) {
             Log.w(TAG, "Jar gate self-check failed", e);

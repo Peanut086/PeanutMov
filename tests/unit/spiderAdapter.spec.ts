@@ -19,6 +19,10 @@ const HOME_JSON = JSON.stringify({
   ],
 });
 
+const LOGIN_HOME_JSON = JSON.stringify({
+  class: [{ type_id: '0', type_name: '还未登录夸克账号,请前往【配置中心】登录' }],
+});
+
 const CATEGORY_JSON = JSON.stringify({
   page: 1,
   pagecount: 3,
@@ -184,6 +188,31 @@ describe('SpiderAdapter', () => {
     expect(result.itemCount).toBe(1);
   });
 
+  it('探活：网盘登录提示分类 → E_NETDISK_LOGIN_REQUIRED，不继续拉列表', async () => {
+    const { invoke } = mockPlugin({ ...ALL, homeContent: LOGIN_HOME_JSON });
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+
+    const result = await adapter.testConnection(makeSource({ name: '夸克 • 网盘' }));
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe('E_NETDISK_LOGIN_REQUIRED');
+    expect(result.health).toBe('unknown');
+    expect(invoke.mock.calls.map((call) => call[0].method)).toEqual(['homeContent']);
+  });
+
+  it('探活：普通爬虫的登录分类不误判为网盘登录', async () => {
+    mockPlugin({
+      ...ALL,
+      homeContent: JSON.stringify({ class: [{ type_id: 1, type_name: '登录' }] }),
+    });
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+
+    const result = await adapter.testConnection(makeSource());
+    expect(result.ok).toBe(true);
+    expect(result.health).toBe('ok');
+  });
+
   it('探活 A 段：HEAD jar 403 → 直接判 auth_failed，不做原生加载', async () => {
     const { request } = mockHttpHead({ code: 'E_HTTP_403', httpStatus: 403 });
     const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
@@ -253,6 +282,23 @@ describe('SpiderAdapter', () => {
     expect(page.items[0]?.title).toBe('第二部');
     expect(page.total).toBe(60);
     expect(page.hasMore).toBe(true);
+  });
+
+  it('browse：空分类回退读到登录提示分类时保留网盘登录错误', async () => {
+    mockPlugin({ ...ALL, homeContent: LOGIN_HOME_JSON });
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+
+    await expect(
+      adapter.browse({
+        source: makeSource({ name: '夸克 • 网盘' }),
+        categoryId: null,
+        page: 1,
+        pageSize: 20,
+        filters: { type: null, yearFrom: null, yearTo: null, area: null },
+        signal: undefined,
+      }),
+    ).rejects.toMatchObject({ code: 'E_NETDISK_LOGIN_REQUIRED' });
   });
 
   it('search：keyword 透传，返回归一化条目', async () => {

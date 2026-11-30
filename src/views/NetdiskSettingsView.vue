@@ -369,23 +369,36 @@ async function requestAllFilesAccess() {
 /** 原生在取不到真实昵称时写入的兜底占位，不能当成「已验证的真实账号」展示 */
 const UNKNOWN_ACCOUNT_PLACEHOLDER = '未知账号';
 
-/** 解析 cookie 文件内容：`a`=昵称（仅账号校验通过时非空）、`b`=会员类型、`c`=cookie */
+/** 解析 cookie 文件内容：优先使用语义字段，并兼容旧版 `a`/`b` 别名 */
 function parseCookieAccount(content: string | undefined): {
   nickname: string | null;
   memberType: string | null;
 } {
   if (!content) return { nickname: null, memberType: null };
   try {
-    const parsed = JSON.parse(content) as { a?: unknown; b?: unknown };
+    const parsed = JSON.parse(content) as {
+      nickname?: unknown;
+      member_type?: unknown;
+      a?: unknown;
+      b?: unknown;
+    };
+    const nicknameValue =
+      typeof parsed.nickname === 'string' ? parsed.nickname : parsed.a;
+    const memberTypeValue =
+      typeof parsed.member_type === 'string' ? parsed.member_type : parsed.b;
     const rawNickname =
-      typeof parsed.a === 'string' && parsed.a.trim().length > 0 ? parsed.a.trim() : null;
+      typeof nicknameValue === 'string' && nicknameValue.trim().length > 0
+        ? nicknameValue.trim()
+        : null;
     // 兜底占位与真实昵称区分：历史文件里的「未知账号」只代表「有 cookie 但没拿到身份」，
     // 若照原样显示会变成误导性的「已登录（未知账号）」，掩盖真实问题。
     const nickname =
       rawNickname && rawNickname !== UNKNOWN_ACCOUNT_PLACEHOLDER ? rawNickname : null;
     const memberType =
-      typeof parsed.b === 'string' && parsed.b.trim().length > 0 && parsed.b.trim() !== '0'
-        ? parsed.b.trim()
+      typeof memberTypeValue === 'string'
+      && memberTypeValue.trim().length > 0
+      && memberTypeValue.trim() !== '0'
+        ? memberTypeValue.trim()
         : null;
     return { nickname, memberType };
   } catch {
@@ -395,7 +408,7 @@ function parseCookieAccount(content: string | undefined): {
 }
 
 async function checkLoginStatus() {
-  // 读取文件内容而非仅看存在性：存在只代表「已保存」，`a`（昵称）非空才代表账号已校验
+  // 读取文件内容而非仅看存在性：存在只代表「已保存」，昵称非空才代表账号已校验
   for (const platform of platforms.value) {
     try {
       const result = await Netdisk.readCookieFile({ platform: platform.key });
@@ -476,7 +489,14 @@ async function confirmPaste() {
     return;
   }
   try {
-    const content = JSON.stringify({ a: '', b: '0', c: raw });
+    const content = JSON.stringify({
+      nickname: UNKNOWN_ACCOUNT_PLACEHOLDER,
+      member_type: '0',
+      cookie: raw,
+      a: UNKNOWN_ACCOUNT_PLACEHOLDER,
+      b: '0',
+      c: raw,
+    });
     await writeCookieFile(platform.key, content);
     pasteSheetOpen.value = false;
     await checkLoginStatus();

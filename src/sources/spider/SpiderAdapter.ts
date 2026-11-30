@@ -66,7 +66,7 @@ import { selectEpisodeInDetail } from '@/sources/mapping/EpisodeMappingService';
 import { titleMatches, titleMatchScore } from '@/sources/mapping/TitleNormalizer';
 import { isPlayPageUrl, resolvePlayPage } from '@/sources/site/playPageResolver';
 import { getNetdiskConfig, formatConfigForSpider } from '@/services/netdiskConfig';
-import { isNetdiskSource } from '@/services/netdiskPlatforms';
+import { isNetdiskSource, requiresNetdiskCookie } from '@/services/netdiskPlatforms';
 import type { EpisodeLookupMatch } from '@/services/UnifiedEpisodeService';
 import type {
   BrowseParams,
@@ -181,6 +181,24 @@ function parseSpiderJson(
     throw new AppError('E_PARSE', '爬虫返回结构不是对象');
   }
   return parsed as TvboxListResponse;
+}
+
+function throwIfNetdiskLoginRequired(
+  response: TvboxListResponse,
+  sourceName: string,
+  inspectClasses = false,
+): void {
+  const messages = [response.msg ?? ''];
+  // PanQuark 会把登录提示放进 homeContent 的 class[].type_name，不能当真实分类继续探测。
+  if (inspectClasses) {
+    for (const category of response.class ?? []) {
+      messages.push(category.type_name ?? category.name ?? '');
+    }
+  }
+  if (!messages.some((message) => detectNetdiskError(message))) return;
+  throw new AppError('E_NETDISK_LOGIN_REQUIRED', '网盘未登录，请先在设置中登录', {
+    detail: sourceName,
+  });
 }
 
 /** playerContent 返回的播放信息（字段全部可选，实现差异大） */
@@ -964,7 +982,14 @@ export class SpiderAdapter extends BaseAdapter {
             effectiveTimeout,
           );
       this.clearProtection(source);
-      return parseSpiderJson(result.json, method, source.name);
+      const response = parseSpiderJson(result.json, method, source.name);
+      if (
+        requiresNetdiskCookie(source) &&
+        (method === 'homeContent' || method === 'categoryContent')
+      ) {
+        throwIfNetdiskLoginRequired(response, source.name, method === 'homeContent');
+      }
+      return response;
     } catch (e) {
       if (e instanceof AppError) throw e;
       logger.warn('爬虫调用失败', source.name, method, e);
@@ -1890,7 +1915,7 @@ export class SpiderAdapter extends BaseAdapter {
    * 取该源的第一个分类值（空 tid 的回退目标）。
    *
    * 优先用 `listCategories` 缓存的分类表；没有缓存时拉一次 homeContent。
-   * 全部失败时返回空串——保持旧行为，让爬虫自己决定怎么处理（有些源确实接受空 tid）。
+   * 除网盘登录错误外，失败时返回空串——保持旧行为，让爬虫自己决定怎么处理（有些源确实接受空 tid）。
    */
   private async firstCategoryValue(source: Source): Promise<string> {
     const cached = this.categoryCache.get(source.id);
@@ -1899,6 +1924,7 @@ export class SpiderAdapter extends BaseAdapter {
       const categories = await this.listCategories(source);
       return categories[0]?.value ?? '';
     } catch (e) {
+      if (e instanceof AppError && e.code === 'E_NETDISK_LOGIN_REQUIRED') throw e;
       logger.warn('取首个分类失败，回退空 tid', source.name, e);
       return '';
     }
