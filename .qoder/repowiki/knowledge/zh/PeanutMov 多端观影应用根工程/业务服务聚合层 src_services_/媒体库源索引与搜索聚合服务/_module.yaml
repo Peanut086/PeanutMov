@@ -1,0 +1,30 @@
+schema_version: 1
+module_path: business_services/library_source_index
+title: 媒体库源索引与搜索聚合服务
+scope:
+    - src/services/libraryService.ts
+    - src/services/sourceService.ts
+    - src/services/searchAggregate.ts
+    - src/services/suggestService.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/health_monitoring
+      reason: LibrarySourceIndexService 调用 MediaRepo、SourceRepo 并触发 healthProbeService 扫描来源健康，把库搜索与健康探测串联起来。
+    - path: ui_components/source_picker
+      reason: SourcePicker UI 内联调用 SourceService CRUD、健康检测与排序逻辑，是媒体源管理的表现层接入点。
+kk_module_id: 13922542-454b-4c72-a2db-865fd9f63e14
+kk_ordinal: 4
+kk_cards:
+    architecture_design:
+        id: fbd35215-6626-4fd5-a11f-5cc2fa751cea
+        title: 媒体库源索引与搜索聚合服务
+    coding_conventions:
+        id: 3479c72a-aa3f-4277-941a-047c5719ae32
+        title: 媒体库源索引与搜索聚合服务
+    overview:
+        id: dfadb795-0792-4161-91ef-4a590f6878bf
+        title: 媒体库源索引与搜索聚合服务
+    tech_stack:
+        id: 5bbc81fc-cc2a-4e42-9f6a-94925ebdc693
+        title: 媒体库源索引与搜索聚合服务

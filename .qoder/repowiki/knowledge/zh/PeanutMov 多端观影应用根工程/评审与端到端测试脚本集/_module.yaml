@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: scripts
+title: 评审与端到端测试脚本集
+scope:
+    - scripts/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: c3fbe1c4-a224-4eda-9a1a-b84e002efd8c
+kk_ordinal: 11
+kk_cards:
+    architecture_design:
+        id: 8958a7bc-3407-49f2-b771-2f538c86288b
+        title: 评审与端到端测试脚本集
+    coding_conventions:
+        id: b2760249-9d36-45bf-8a2f-31897d738e57
+        title: 评审与端到端测试脚本集
+    overview:
+        id: a190db3a-82f3-4a17-a1f2-6055ec28f8e3
+        title: 评审与端到端测试脚本集
+    tech_stack:
+        id: 3229c3c6-865c-44c0-9c36-5241da22e3d5
+        title: 评审与端到端测试脚本集
+    unique_setup_and_commands:
+        id: 97cfb910-87f8-4c9e-948a-570fd9c26156
+        title: 评审与端到端测试脚本集

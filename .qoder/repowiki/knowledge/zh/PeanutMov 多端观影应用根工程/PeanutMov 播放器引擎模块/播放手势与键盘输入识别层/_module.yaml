@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: player_engine/gesture_input
+title: 播放手势与键盘输入识别层
+scope:
+    - src/player/GestureRecognizer.ts
+    - src/player/PinchResizeRecognizer.ts
+    - src/player/keyboardActions.ts
+source_files: []
+depends_on: []
+related_to: []
+similar_to:
+    - path: player_engine/ui_controllers
+      reason: gesture_input(GestureRecognizer/PinchResizeRecognizer) 与 ui_controllers(Fullscreen/OrientationController) 都封装输入能力并向 PlayerController 派发行为，但前者负责触控/键盘、后者负责全屏/方向。
+kk_module_id: 028640da-4b64-4ffc-ba37-b2389e5472a3
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: c1b0861a-936f-45d6-9e66-27b2ca0a9ec6
+        title: 播放手势与键盘输入识别层
+    coding_conventions:
+        id: 0742b8ec-c882-42d7-a725-28ca25202947
+        title: 播放手势与键盘输入识别层
+    overview:
+        id: 9d4d3518-5406-4674-bba4-5a06d37d307e
+        title: 播放手势与键盘输入识别层
+    tech_stack:
+        id: 0cf73082-be70-441b-91d8-d98ee97a66e9
+        title: 播放手势与键盘输入识别层

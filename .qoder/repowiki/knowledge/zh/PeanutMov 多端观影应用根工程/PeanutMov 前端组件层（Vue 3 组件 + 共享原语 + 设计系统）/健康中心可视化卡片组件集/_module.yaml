@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/health_monitor
+title: 健康中心可视化卡片组件集
+scope:
+    - src/components/health/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: f69d9871-e17f-4b2d-90e4-a735e171660b
+kk_ordinal: 4
+kk_cards:
+    architecture_design:
+        id: 3b46dd6b-efeb-4684-812b-7861c9102037
+        title: 健康中心可视化卡片组件集
+    coding_conventions:
+        id: 7d5856e7-15e4-43b5-ae3c-de309989c819
+        title: 健康中心可视化卡片组件集
+    overview:
+        id: 9a7d83cf-02c1-4700-81fe-41ad86062ed1
+        title: 健康中心可视化卡片组件集
+    tech_stack:
+        id: cc33a4fd-c19a-401b-9c9b-4c1260d6b6b4
+        title: 健康中心可视化卡片组件集

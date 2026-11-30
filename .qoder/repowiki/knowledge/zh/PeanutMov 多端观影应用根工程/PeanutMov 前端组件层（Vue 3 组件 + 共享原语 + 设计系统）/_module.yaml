@@ -1,0 +1,19 @@
+schema_version: 1
+module_path: ui_components
+title: PeanutMov 前端组件层（Vue 3 组件 + 共享原语 + 设计系统）
+scope:
+    - src/components/
+    - src/styles/
+    - src/shared/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 639cf979-3970-4a3a-a523-ada5da6705e6
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: 4585e07f-b950-40e9-9e6c-5c23cbc58379
+        title: PeanutMov 前端组件层（Vue 3 组件 + 共享原语 + 设计系统）
+    overview:
+        id: 273dbbc7-a38c-4d8d-b809-fe8da8804585
+        title: PeanutMov 前端组件层（Vue 3 组件 + 共享原语 + 设计系统）

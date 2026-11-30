@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: business_services/external_integrations
+title: 外部集成与内容生成服务
+scope:
+    - src/services/doubanService.ts
+    - src/services/postcardService.ts
+    - src/services/ticketCardService.ts
+    - src/services/shareCodeService.ts
+    - src/services/seedService.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: bf5c8f59-0a39-448a-acaa-be414bdaba46
+kk_ordinal: 10
+kk_cards:
+    architecture_design:
+        id: 12e7ef88-0b40-415a-8b50-4954168b47db
+        title: 外部集成与内容生成服务
+    coding_conventions:
+        id: 019325ec-5778-402c-be6e-623db7b59ea4
+        title: 外部集成与内容生成服务
+    overview:
+        id: 97211aba-be96-4fca-a03c-f1df70ba1a26
+        title: 外部集成与内容生成服务
+    tech_stack:
+        id: 6a4e0bc6-3cc7-4b14-ac16-e0096e4a5297
+        title: 外部集成与内容生成服务

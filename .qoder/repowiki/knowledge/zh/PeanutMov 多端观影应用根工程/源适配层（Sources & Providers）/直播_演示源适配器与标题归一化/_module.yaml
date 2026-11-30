@@ -1,0 +1,30 @@
+schema_version: 1
+module_path: sources_providers/live_and_demo
+title: 直播/演示源适配器与标题归一化
+scope:
+    - src/sources/live/
+    - src/sources/demo/
+    - src/sources/mapping/
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/external_integrations
+      reason: DoubanService 通过 mappingService 进行豆瓣集数→片名归一化匹配，并与 demo/live 适配器的标题对齐逻辑协作。
+kk_module_id: 2c58697a-abed-4002-a252-34f2f8d7b706
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: ad59009a-3612-4694-841d-6384f886419c
+        title: 直播/演示源适配器与标题归一化
+    coding_conventions:
+        id: adbbedfc-e345-48bf-82bd-65956d9786aa
+        title: 直播/演示源适配器与标题归一化
+    overview:
+        id: 10ead221-f30b-4c14-9ed5-36281158b97a
+        title: 直播/演示源适配器与标题归一化
+    tech_stack:
+        id: bbbb403d-63db-4ae6-9148-fb03d4732c42
+        title: 直播/演示源适配器与标题归一化
+    unique_setup_and_commands:
+        id: 38a728a4-ee9f-4db6-982d-4a7ddff29eda
+        title: 直播/演示源适配器与标题归一化

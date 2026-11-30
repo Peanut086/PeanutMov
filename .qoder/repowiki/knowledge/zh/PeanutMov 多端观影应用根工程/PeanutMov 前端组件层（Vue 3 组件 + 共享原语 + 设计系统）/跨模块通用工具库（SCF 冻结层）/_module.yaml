@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/shared_utils
+title: 跨模块通用工具库（SCF 冻结层）
+scope:
+    - src/shared/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: e90f32bb-db2a-45ef-9e0e-8211cea2df0f
+kk_ordinal: 9
+kk_cards:
+    architecture_design:
+        id: 710cf726-1518-4abb-a3f1-7284b8015379
+        title: 跨模块通用工具库（SCF 冻结层）
+    coding_conventions:
+        id: 7585e64d-1b66-44f9-86bb-d3b02b270155
+        title: 跨模块通用工具库（SCF 冻结层）
+    overview:
+        id: 1a6fd368-b6ce-45a8-9818-7b5ec312b074
+        title: 跨模块通用工具库（SCF 冻结层）
+    tech_stack:
+        id: d05fda1c-2239-44cd-9768-0bacf988ebc1
+        title: 跨模块通用工具库（SCF 冻结层）

@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: business_services/netdisk_webdav
+title: 网盘平台配置与 WebDAV 备份客户端
+scope:
+    - src/services/webdavService.ts
+    - src/services/netdiskPlatforms.ts
+    - src/services/netdiskConfig.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 261c78fd-8033-4f74-99b9-bf18ebbab1f9
+kk_ordinal: 8
+kk_cards:
+    architecture_design:
+        id: 41d4cebd-7dd8-4dd6-adc9-b253a803230d
+        title: 网盘平台配置与 WebDAV 备份客户端
+    coding_conventions:
+        id: 07561183-a16e-485d-9b65-9e7beca30e21
+        title: 网盘平台配置与 WebDAV 备份客户端
+    overview:
+        id: 7af7fa41-ce19-487d-804a-1bac36fa0362
+        title: 网盘平台配置与 WebDAV 备份客户端
+    tech_stack:
+        id: 27cbe52b-609a-4882-a0c4-5bf28ba50244
+        title: 网盘平台配置与 WebDAV 备份客户端

@@ -1,0 +1,32 @@
+schema_version: 1
+module_path: business_services/health_monitoring
+title: 源健康与线路可靠性服务
+scope:
+    - src/services/healthService.ts
+    - src/services/healthCenterService.ts
+    - src/services/lineHealthService.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/connectivity_probe
+      reason: LineHealthService 通过 lineProbeService 和 jarProbeService 后台探测线路可达性与 JAR 连接性，形成可靠性检测→状态聚合的数据流。
+    - path: ui_components/health_monitor
+      reason: HealthMonitorCards 展示健康中心数据卡片，直接消费 healthService/lineHealthService 暴露的健康统计与故障分类。
+kk_module_id: 22f364d7-6bfa-4fbd-b90d-0912e15ff19b
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 02f2e4b1-24d3-4827-9194-99ec7b78282d
+        title: 源健康与线路可靠性服务
+    coding_conventions:
+        id: 830400c1-fbac-49c9-ab12-ebe1d298b8aa
+        title: 源健康与线路可靠性服务
+    overview:
+        id: 60aeadb1-a18a-46a7-8e27-28d7b39176dc
+        title: 源健康与线路可靠性服务
+    tech_stack:
+        id: 7996dc61-36b6-44c1-a18b-75b153238b8b
+        title: 源健康与线路可靠性服务
+    unique_setup_and_commands:
+        id: e9116b89-8bad-4012-bee3-d526887410f0
+        title: 源健康与线路可靠性服务

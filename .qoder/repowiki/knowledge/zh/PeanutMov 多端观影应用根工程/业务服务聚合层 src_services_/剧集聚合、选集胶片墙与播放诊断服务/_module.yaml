@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: business_services/playlist_episode
+title: 剧集聚合、选集胶片墙与播放诊断服务
+scope:
+    - src/services/UnifiedEpisodeService.ts
+    - src/services/episodeFilmService.ts
+    - src/services/aliasService.ts
+    - src/services/playTraceService.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 1f98c823-5469-4021-89df-a247886170b5
+kk_ordinal: 5
+kk_cards:
+    architecture_design:
+        id: 1d5c5f88-78da-4b4d-8964-d861d247299b
+        title: 剧集聚合、选集胶片墙与播放诊断服务
+    coding_conventions:
+        id: 9aa2be4b-a53e-4a27-bc22-02eb27c88c55
+        title: 剧集聚合、选集胶片墙与播放诊断服务
+    overview:
+        id: 78cb8d66-8176-4854-a8dc-4e43d33b8fb5
+        title: 剧集聚合、选集胶片墙与播放诊断服务
+    tech_stack:
+        id: b29e0ce0-2201-440a-94a9-a2a3267f8030
+        title: 剧集聚合、选集胶片墙与播放诊断服务

@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: player_engine/player_shared_support
+title: 播放器画面采样与亮度工具集
+scope:
+    - src/player/AmbilightSampler.ts
+    - src/player/brightness.ts
+    - src/player/frameLuma.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: player_engine/video_engines
+      reason: AmbilightSampler/frameLuma/brightness 共同构成播放器氛围光亮度处理链路：frameLuma 采样像素亮度→brightness 换算用户语义亮度→AmbilightSampler 驱动氛围光渲染。
+kk_module_id: 038d3370-0fd4-417f-b359-fcc0e6233a7e
+kk_ordinal: 7
+kk_cards:
+    architecture_design:
+        id: 4240ac6d-18f6-416a-8a07-7724342c0c1b
+        title: 播放器画面采样与亮度工具集
+    coding_conventions:
+        id: 9d335bdd-bb9e-4196-957a-d85221f934b0
+        title: 播放器画面采样与亮度工具集
+    overview:
+        id: 23e8cebb-0d1d-4f7f-ad14-262f42f11e15
+        title: 播放器画面采样与亮度工具集
+    tech_stack:
+        id: 931242b0-6ada-404d-a957-671708c9ae97
+        title: 播放器画面采样与亮度工具集

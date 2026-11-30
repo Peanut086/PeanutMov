@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: app_entry
+title: 应用入口与内置数据装配层
+scope:
+    - src/App.vue
+    - src/main.ts
+    - src/env.d.ts
+    - src/data/
+source_files: []
+depends_on: []
+related_to:
+    - path: scripts
+      reason: Scripts 通过 Chrome DevTools Protocol 启动 Puppeteer 连接 WebView 完成端到端走查，是测试自动化层驱动应用运行的外部脚本。
+kk_module_id: 8056d69b-ac90-459d-a9b7-f855fe976b53
+kk_ordinal: 9
+kk_cards:
+    architecture_design:
+        id: 156eb3e0-cd73-466b-9a54-a438efbb892e
+        title: 应用入口与内置数据装配层
+    coding_conventions:
+        id: 2ba9fdfe-9d32-4457-8a00-4d13958e8255
+        title: 应用入口与内置数据装配层
+    overview:
+        id: 4e6cad2b-2bbc-4c54-8962-f82d404f56e9
+        title: 应用入口与内置数据装配层
+    tech_stack:
+        id: 2dfc9150-f1fb-4ab4-ab93-8e29a8ba2f8f
+        title: 应用入口与内置数据装配层

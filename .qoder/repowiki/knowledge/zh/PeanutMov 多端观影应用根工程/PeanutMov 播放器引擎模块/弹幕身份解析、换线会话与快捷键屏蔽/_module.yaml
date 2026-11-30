@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: player_engine/danmaku_identity
+title: 弹幕身份解析、换线会话与快捷键屏蔽
+scope:
+    - src/player/danmakuIdentity.ts
+    - src/player/failoverSession.ts
+    - src/player/shortcutGuard.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 7539117b-59cf-4aee-9c60-813fe01de936
+kk_ordinal: 5
+kk_cards:
+    architecture_design:
+        id: a0e02890-8ab4-4c6c-ad4c-a6cde0b47cf6
+        title: 弹幕身份解析、换线会话与快捷键屏蔽
+    coding_conventions:
+        id: 79f621a4-96c8-46ce-af13-ea8e488d0132
+        title: 弹幕身份解析、换线会话与快捷键屏蔽
+    overview:
+        id: 28f76686-19d9-4a6f-b53a-6cb642a2024e
+        title: 弹幕身份解析、换线会话与快捷键屏蔽
+    tech_stack:
+        id: 16a84512-808a-46d7-9b9f-79eb7a399427
+        title: 弹幕身份解析、换线会话与快捷键屏蔽

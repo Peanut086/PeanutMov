@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: native_plugins
+title: Native Capabilities & Capacitor Plugins
+scope:
+    - src/native/
+    - patches/
+    - android/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 4fa62bb3-015f-40b6-b849-2a8f922b1062
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: bd923ffb-ee53-4452-aac8-151153d97a00
+        title: Native Capabilities & Capacitor Plugins
+    coding_conventions:
+        id: 90509607-08f5-44b5-9dad-e57756065d63
+        title: Native Capabilities & Capacitor Plugins
+    overview:
+        id: e27157d9-07d5-4b5c-9aec-bba9178b7595
+        title: Native Capabilities & Capacitor Plugins
+    tech_stack:
+        id: 76ad0437-522f-4089-a8cd-e7800de469d1
+        title: Native Capabilities & Capacitor Plugins
+    unique_setup_and_commands:
+        id: 617b9a4f-906a-4376-bdcd-b14bc43947f2
+        title: Native Capabilities & Capacitor Plugins

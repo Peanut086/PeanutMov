@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: view_pages
+title: 视图路由与页面集合
+scope:
+    - src/views/
+    - src/router/
+source_files: []
+depends_on: []
+related_to:
+    - path: state_stores
+      reason: LibraryView/DetailView 等视图页通过 @/stores/libraryStore 获取跨源聚合媒体，构成路由层到库服务的装配链路。
+kk_module_id: 1408cb1d-5c7c-4fad-87e8-eff80ce806b0
+kk_ordinal: 5
+kk_cards:
+    architecture_design:
+        id: 7d691450-2537-41c2-84c1-81bf6bddb054
+        title: 视图路由与页面集合
+    coding_conventions:
+        id: 84a02b51-4855-4e52-bc40-b50f49f19474
+        title: 视图路由与页面集合
+    overview:
+        id: 8d54d517-3436-4b71-99d0-b3a38708793f
+        title: 视图路由与页面集合
+    tech_stack:
+        id: 90b021ab-fab4-4515-8cf8-b47ecb408a08
+        title: 视图路由与页面集合

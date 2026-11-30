@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: player_engine/ui_controllers
+title: 播放器全屏与屏幕方向 UI 控制器
+scope:
+    - src/player/FullscreenController.ts
+    - src/player/OrientationController.ts
+    - src/native/playerUi.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: native_plugins
+      reason: Fullscreen/OrientationController 调用 Capacitor 的原生 API（orientation、statusbar、volume）经 native_plugins 暴露给前端。
+kk_module_id: 470ef1df-86eb-4dbb-8aae-61b6d4b616df
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 8521890b-a633-4334-a7d0-2509bf11f9ca
+        title: 播放器全屏与屏幕方向 UI 控制器
+    coding_conventions:
+        id: 4fdc6a96-c82a-4bd5-9f8c-133c8821e8d9
+        title: 播放器全屏与屏幕方向 UI 控制器
+    overview:
+        id: ecafac11-15a5-4bc6-9855-6257efaa7e10
+        title: 播放器全屏与屏幕方向 UI 控制器
+    tech_stack:
+        id: 86248c48-9b6f-42e4-be39-cf62b064fd6c
+        title: 播放器全屏与屏幕方向 UI 控制器

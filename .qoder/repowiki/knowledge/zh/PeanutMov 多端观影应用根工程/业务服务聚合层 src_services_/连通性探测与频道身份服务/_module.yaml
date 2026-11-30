@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: business_services/connectivity_probe
+title: 连通性探测与频道身份服务
+scope:
+    - src/services/connectivityError.ts
+    - src/services/lineProbeService.ts
+    - src/services/jarProbe.ts
+    - src/services/channelIdentity.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/subscriptions
+      reason: SubscriptionLifecycleService 使用 jarProbeService 预检爬虫 JAR 可达性并在健康检查中纳入 Spider，串联订阅与连通探测服务。
+kk_module_id: 389746f2-9d1d-4563-ad1a-615e7bc88c24
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: 89db03bf-b990-4c4a-945c-6c9e29012fd8
+        title: 连通性探测与频道身份服务
+    coding_conventions:
+        id: 54a6f14c-98fb-4626-a3b8-4563c89bf2ba
+        title: 连通性探测与频道身份服务
+    overview:
+        id: 070faf71-4808-4ffb-a15f-8e627f62e97e
+        title: 连通性探测与频道身份服务
+    tech_stack:
+        id: 7dd97257-6681-4a45-a324-84c210453f56
+        title: 连通性探测与频道身份服务

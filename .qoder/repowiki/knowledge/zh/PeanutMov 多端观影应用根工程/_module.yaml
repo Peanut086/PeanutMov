@@ -1,0 +1,56 @@
+schema_version: 1
+module_path: root
+title: PeanutMov 多端观影应用根工程
+scope:
+    - package.json
+    - package-lock.json
+    - index.html
+    - vite.config.ts
+    - vitest.config.ts
+    - tsconfig.json
+    - tsconfig.node.json
+    - capacitor.config.ts
+    - .gitignore
+    - .gitattributes
+    - test-tvbox.js
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 23dc0f00-4f30-40a2-bf13-962db053093e
+kk_cards:
+    architecture_design:
+        id: 63792f37-6c7b-4a9e-a27a-3a729bd934ff
+        title: PeanutMov 多端观影应用根工程
+    coding_conventions:
+        id: a222e96e-17f9-4aba-af24-47ba2d2ec415
+        title: PeanutMov 多端观影应用根工程
+    overview:
+        id: 70ee5eab-38c0-408e-9ca0-e07c0315fc39
+        title: PeanutMov 多端观影应用根工程
+    tech_stack:
+        id: e806850b-859b-4d40-88cd-5599dd5ec200
+        title: PeanutMov 多端观影应用根工程
+    unique_setup_and_commands:
+        id: 2ec0e283-303b-450d-b347-d64095ff6bdc
+        title: PeanutMov 多端观影应用根工程
+    build_system:
+        id: 332df3fa-660b-4dfb-90d9-079137a6f7b8
+        title: Vite+Capacitor 构建与 GitHub Actions APK 发布管线
+    configuration_system:
+        id: a6082d0b-9b47-44ca-815f-ba44e61625fc
+        title: PeanutMov 配置系统（构建环境变量 + 运行时设置持久层）
+    dependency_management:
+        id: 24afec6e-3698-476e-a4a3-b78bdf2c6bab
+        title: PeanutMov 多端依赖管理：npm + Gradle 双栈与补丁策略
+    error_handling:
+        id: 6a561138-f267-4fb8-8419-de8f967a8fdf
+        title: PeanutMov 应用层统一错误模型（AppError + ErrorCode + 源失败分类）
+    frontend_style:
+        id: 856e4eee-327e-4cc0-afcc-689bcaa6f3f8
+        title: PeanutMov CSS Token + 语义分层前端样式系统
+kk_repo_cards:
+    - build_system
+    - configuration_system
+    - dependency_management
+    - error_handling
+    - frontend_style

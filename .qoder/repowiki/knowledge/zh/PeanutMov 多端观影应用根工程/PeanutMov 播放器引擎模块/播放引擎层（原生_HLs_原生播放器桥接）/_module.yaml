@@ -1,0 +1,24 @@
+schema_version: 1
+module_path: player_engine/video_engines
+title: 播放引擎层（原生/HLs/原生播放器桥接）
+scope:
+    - src/player/HlsEngine.ts
+    - src/player/NativeEngine.ts
+    - src/player/VideoEngine.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 76e42d1b-6a82-417d-a5a0-46301d001256
+kk_cards:
+    architecture_design:
+        id: b4149d73-48e0-4d67-aa73-399b659dcba4
+        title: 播放引擎层（原生/HLs/原生播放器桥接）
+    coding_conventions:
+        id: 389d1c92-d6ad-42ba-92f2-f028147e9d6d
+        title: 播放引擎层（原生/HLs/原生播放器桥接）
+    overview:
+        id: 05307e4e-7816-4512-9eb0-46339caa5eda
+        title: 播放引擎层（原生/HLs/原生播放器桥接）
+    tech_stack:
+        id: 836a68d1-ab31-49b8-a828-8a3365f325ea
+        title: 播放引擎层（原生/HLs/原生播放器桥接）

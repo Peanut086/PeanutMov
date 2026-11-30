@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: database_layer
+title: IndexedDB 数据持久层
+scope:
+    - src/db/
+    - src/types/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: b80adfcf-5ccf-4b56-bacb-c6568efd2530
+kk_ordinal: 8
+kk_cards:
+    architecture_design:
+        id: e0dfe8e9-19cc-4a5c-b2bf-a0a3c5eb2d0e
+        title: IndexedDB 数据持久层
+    coding_conventions:
+        id: d96a1b62-5ee0-443e-a569-0293f5f939a0
+        title: IndexedDB 数据持久层
+    overview:
+        id: eca9c82b-385c-49ac-84f9-f2aefbeb55ba
+        title: IndexedDB 数据持久层
+    tech_stack:
+        id: 9f498a3e-50ef-481b-b879-ba6884ca3613
+        title: IndexedDB 数据持久层
+    unique_setup_and_commands:
+        id: 652d793b-dacc-460b-8bab-9773fa591c17
+        title: IndexedDB 数据持久层

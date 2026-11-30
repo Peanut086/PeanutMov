@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: business_services/session_restore
+title: 会话恢复、预热降权与全局事件总线
+scope:
+    - src/services/sessionRestoreService.ts
+    - src/services/prewarmState.ts
+    - src/services/events.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: state_stores
+      reason: Session Restore Service 在冷启动阶段通过 progressReporter 回调恢复续播快照，把播放器核心与全局会话状态解耦衔接。
+    - path: player_engine/player_core
+      reason: Session Restore Service 订阅 ProgressReporter 事件并在冷启动写入 session snapshot，连接播放器核心与状态持久化层。
+kk_module_id: 1c11c20a-d0d3-4a97-85d6-3f8839ec3465
+kk_ordinal: 12
+kk_cards:
+    architecture_design:
+        id: 5f1d38d8-9b77-4582-9187-e06d4d51cdb9
+        title: 会话恢复、预热降权与全局事件总线
+    coding_conventions:
+        id: 50b090a2-2c4e-4e82-a1aa-058c149db28d
+        title: 会话恢复、预热降权与全局事件总线
+    overview:
+        id: aad4f751-5841-44a7-8b91-9d3f64b438f6
+        title: 会话恢复、预热降权与全局事件总线
+    tech_stack:
+        id: 2a0d8843-eb30-40e9-a194-a9030163ee0b
+        title: 会话恢复、预热降权与全局事件总线

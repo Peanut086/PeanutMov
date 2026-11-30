@@ -1,0 +1,24 @@
+schema_version: 1
+module_path: player_engine
+title: PeanutMov 播放器引擎模块
+scope:
+    - src/player/
+    - src/native/exoPlayerPlugin.ts
+    - src/native/playerUi.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 2e5974a8-6d70-41a9-8bf4-2302d18f7d81
+kk_cards:
+    architecture_design:
+        id: 85af6f45-1174-46a7-bf5d-535a2ff73996
+        title: PeanutMov 播放器引擎模块
+    coding_conventions:
+        id: 9792d9ae-6308-43ce-bc67-e83298f942d5
+        title: PeanutMov 播放器引擎模块
+    overview:
+        id: 4cefc108-494e-40b2-84ae-e45975437751
+        title: PeanutMov 播放器引擎模块
+    tech_stack:
+        id: 94e885a2-589a-4b4a-ab6f-461327eff262
+        title: PeanutMov 播放器引擎模块

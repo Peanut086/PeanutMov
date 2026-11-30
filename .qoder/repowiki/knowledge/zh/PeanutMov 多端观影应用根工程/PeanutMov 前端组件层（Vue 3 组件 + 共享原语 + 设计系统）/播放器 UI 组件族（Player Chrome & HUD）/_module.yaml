@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: ui_components/media_player
+title: 播放器 UI 组件族（Player Chrome & HUD）
+scope:
+    - src/components/player/
+source_files: []
+depends_on: []
+related_to:
+    - path: state_stores
+      reason: PlayerView.vue 通过 @/stores/playerStore 驱动 PlayerController，构成前端播放 UI 与引擎的跨边界装配点。
+    - path: business_services/ui_notifications_alerts
+      reason: ShareCodeSheet/PostcardSheet 等播放器组件消费 paletteService 从海报提取主色、shareCodeService 编码分享口令，属于 UI→外部集成的轻量集成。
+    - path: business_services/danmaku
+      reason: Danmaku Provider 依赖 events bus 发布弹幕数据变化，被 PlayerView/GestureLayer 消费，构成弹幕推送→UI 更新的事件流。
+kk_module_id: 4730f20f-2e90-4f55-866f-e0ad07222d70
+kk_cards:
+    architecture_design:
+        id: f31d1414-6dea-4925-86d3-abdbb9fcda91
+        title: 播放器 UI 组件族（Player Chrome & HUD）
+    coding_conventions:
+        id: 7ee70372-12e2-45b7-a91e-288dd0765613
+        title: 播放器 UI 组件族（Player Chrome & HUD）
+    overview:
+        id: 97491ccd-d2e0-4b10-96d5-b339c223b7cf
+        title: 播放器 UI 组件族（Player Chrome & HUD）
+    tech_stack:
+        id: 873cff8c-bbc2-41e9-a9da-c915206e2c43
+        title: 播放器 UI 组件族（Player Chrome & HUD）

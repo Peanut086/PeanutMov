@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: business_services/ui_notifications_alerts
+title: UI 辅助与用户触达服务（提醒 / 主题取色 / 音效 / 预览 / 投屏 / 更新）
+scope:
+    - src/services/reminderService.ts
+    - src/services/paletteService.ts
+    - src/services/sfxService.ts
+    - src/services/peekPreviewService.ts
+    - src/services/skipMarkService.ts
+    - src/services/castService.ts
+    - src/services/updateService.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 7d5c2ded-3235-4ef0-a165-c2f310d1cf4a
+kk_ordinal: 11
+kk_cards:
+    architecture_design:
+        id: 11ff4fb1-ca02-4e09-b664-82da3a288844
+        title: UI 辅助与用户触达服务（提醒 / 主题取色 / 音效 / 预览 / 投屏 / 更新）
+    coding_conventions:
+        id: e1c6d6fe-8ac0-4491-8287-81b6ac045c62
+        title: UI 辅助与用户触达服务（提醒 / 主题取色 / 音效 / 预览 / 投屏 / 更新）
+    overview:
+        id: f8f4d864-068e-4b2d-8e8d-ce72a10be358
+        title: UI 辅助与用户触达服务（提醒 / 主题取色 / 音效 / 预览 / 投屏 / 更新）
+    tech_stack:
+        id: 3b546a1c-f93b-44ba-afd5-1306a612d83c
+        title: UI 辅助与用户触达服务（提醒 / 主题取色 / 音效 / 预览 / 投屏 / 更新）

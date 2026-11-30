@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/global_styles
+title: 全局样式与设计系统
+scope:
+    - src/styles/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 1d263dba-3990-4222-905b-728a8cd38670
+kk_ordinal: 8
+kk_cards:
+    architecture_design:
+        id: c1da1053-f540-49ef-83f1-08b2a1debae6
+        title: 全局样式与设计系统
+    coding_conventions:
+        id: 7e27442b-ee15-4bc0-b857-000bb4252601
+        title: 全局样式与设计系统
+    overview:
+        id: 24194e37-a3ec-405b-8c00-152f999c3c83
+        title: 全局样式与设计系统
+    tech_stack:
+        id: 1164c674-44c8-4986-9eaf-f51bc3c22f0e
+        title: 全局样式与设计系统

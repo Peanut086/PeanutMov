@@ -1,0 +1,22 @@
+schema_version: 1
+module_path: business_services
+title: 业务服务聚合层 src/services/
+scope:
+    - src/services/
+source_files: []
+depends_on: []
+related_to:
+    - path: tests
+      reason: Tests Vitest 套件针对 services/*、player/*、components/* 等模块进行单元测试，覆盖业务服务、播放器引擎与 UI 组件的可执行验证入口。
+kk_module_id: 1addfc36-4d76-4bac-8678-0846a93be2f5
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: 91482461-357a-4533-98a9-d49e84432b10
+        title: 业务服务聚合层 src/services/
+    coding_conventions:
+        id: 0a4ec40f-443a-47c3-a8ab-10aa8261c818
+        title: 业务服务聚合层 src/services/
+    overview:
+        id: 5cebcccd-7384-49c0-b621-75eb5b5eb6b7
+        title: 业务服务聚合层 src/services/

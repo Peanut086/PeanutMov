@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: ui_components/shared_primitives
+title: UI 共享原语组件（common / icons / layout）
+scope:
+    - src/components/common/
+    - src/components/icons/
+    - src/components/layout/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: a582d481-533b-40c1-9f5d-90d1a0309796
+kk_ordinal: 6
+kk_cards:
+    architecture_design:
+        id: 4c102ddb-a939-4627-a3a3-154fb95c9ed1
+        title: UI 共享原语组件（common / icons / layout）
+    coding_conventions:
+        id: dab28b77-92d2-40d7-b04f-4cbd79385ad7
+        title: UI 共享原语组件（common / icons / layout）
+    overview:
+        id: d25b9526-7ec5-4d84-aaf2-82ed6896a24f
+        title: UI 共享原语组件（common / icons / layout）
+    tech_stack:
+        id: 2f7f19d5-7588-4c4c-b503-f4bade172576
+        title: UI 共享原语组件（common / icons / layout）

@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/source_picker
+title: 媒体源管理 UI
+scope:
+    - src/components/source/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: b531cfde-cd9f-4ea4-b2ce-8f5e4aaf84e6
+kk_ordinal: 5
+kk_cards:
+    architecture_design:
+        id: d9ede3d3-757f-4b52-b31d-15222fb76e38
+        title: 媒体源管理 UI
+    coding_conventions:
+        id: 1e6db4ad-6e02-4d0d-a4a7-ae85fb8481fd
+        title: 媒体源管理 UI
+    overview:
+        id: c574a03b-1984-45ca-9419-0a7f9af9c858
+        title: 媒体源管理 UI
+    tech_stack:
+        id: 5d5ee294-7def-45d1-8782-cf73a317a099
+        title: 媒体源管理 UI

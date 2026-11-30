@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: business_services/backup_remux_offline
+title: 离线转封装与定时备份调度
+scope:
+    - src/services/backupScheduler.ts
+    - src/services/remuxDelivery.ts
+    - src/services/offlineRemuxMigration.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/netdisk_webdav
+      reason: BackupScheduler 调度 remuxDelivery 把下载视频 TS→MP4 转封装后写入网盘，并调用 webdavService 上传，构成离线转封→备份的一体化流程。
+    - path: native_plugins
+      reason: remuxDelivery 通过 mediaToolPlugin 调用原生转封装工具，构成 Web 业务层与 Native Capabilities 之间跨进程的原生调用点。
+kk_module_id: 04ff0ec0-a79b-4726-aa36-1dec38ebab74
+kk_ordinal: 9
+kk_cards:
+    architecture_design:
+        id: b858c15f-6c71-4e41-9d61-f718c7ae1f9e
+        title: 离线转封装与定时备份调度
+    coding_conventions:
+        id: dec4bfed-962a-44e7-b16f-d85010751b25
+        title: 离线转封装与定时备份调度
+    overview:
+        id: 000048ee-fdcc-4257-93de-e37f50332474
+        title: 离线转封装与定时备份调度
+    tech_stack:
+        id: 924d4bc7-ac72-4c26-98eb-0891a914de7a
+        title: 离线转封装与定时备份调度

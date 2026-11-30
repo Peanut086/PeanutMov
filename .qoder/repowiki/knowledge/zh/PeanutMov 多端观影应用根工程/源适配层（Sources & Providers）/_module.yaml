@@ -1,0 +1,20 @@
+schema_version: 1
+module_path: sources_providers
+title: 源适配层（Sources & Providers）
+scope:
+    - src/sources/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 41b4feaf-7690-4df7-abe5-ee28442920f7
+kk_ordinal: 4
+kk_cards:
+    architecture_design:
+        id: 85c9f0e0-f5c2-45c0-a021-b5973b228be7
+        title: 源适配层（Sources & Providers）
+    coding_conventions:
+        id: cc83db9a-0085-481b-94ea-0cfcc9901100
+        title: 源适配层（Sources & Providers）
+    overview:
+        id: ad1b1d4a-6a7c-427d-9e51-d929f668f9f5
+        title: 源适配层（Sources & Providers）

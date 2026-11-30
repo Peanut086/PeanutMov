@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: sources_providers/pipeline
+title: 源适配爬虫管道
+scope:
+    - src/sources/pipeline/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 0da9a627-cba5-4ad9-a9b6-59c5f2ea4861
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: e7775521-233d-4b68-9a25-626d4b3002df
+        title: 源适配爬虫管道
+    coding_conventions:
+        id: 9f8443e0-c351-48f3-8706-9e77d79c95c6
+        title: 源适配爬虫管道
+    overview:
+        id: 1ec2f8f5-ec19-4569-96a7-9c79079d53f9
+        title: 源适配爬虫管道
+    tech_stack:
+        id: 457a0021-ea15-49fc-af40-63c5672a4017
+        title: 源适配爬虫管道

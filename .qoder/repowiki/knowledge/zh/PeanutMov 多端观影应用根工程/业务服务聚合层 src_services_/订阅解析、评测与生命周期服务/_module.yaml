@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: business_services/subscriptions
+title: 订阅解析、评测与生命周期服务
+scope:
+    - src/services/subscriptionLifecycleService.ts
+    - src/services/subscriptionEvalService.ts
+    - src/services/subscriptionParser.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 7f0a6c89-b49d-40f2-9514-c7b942166ca4
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: 3fd86989-788e-4eac-bf9a-4150c71080c0
+        title: 订阅解析、评测与生命周期服务
+    coding_conventions:
+        id: d3b95526-fd8d-4155-9422-206d859f1b82
+        title: 订阅解析、评测与生命周期服务
+    overview:
+        id: a509b10b-dc40-4b3d-8fc1-38b7468cfb2e
+        title: 订阅解析、评测与生命周期服务
+    tech_stack:
+        id: 2a13b7d0-af9f-4281-aa29-ee9f844083e9
+        title: 订阅解析、评测与生命周期服务

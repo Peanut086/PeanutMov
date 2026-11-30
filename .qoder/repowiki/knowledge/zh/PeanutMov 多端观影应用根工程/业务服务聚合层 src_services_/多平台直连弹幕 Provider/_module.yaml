@@ -1,0 +1,22 @@
+schema_version: 1
+module_path: business_services/danmaku
+title: 多平台直连弹幕 Provider
+scope:
+    - src/services/danmaku/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: a6d33ba1-ceb9-4214-8250-40eb9afc1ba2
+kk_cards:
+    architecture_design:
+        id: 12c65154-09af-4129-9f84-3013be2743c7
+        title: 多平台直连弹幕 Provider
+    coding_conventions:
+        id: 54b87ef6-8a45-4033-9ceb-4e375b61457f
+        title: 多平台直连弹幕 Provider
+    overview:
+        id: 3faee37c-96b4-4ae7-bd84-f8e55cde83b1
+        title: 多平台直连弹幕 Provider
+    tech_stack:
+        id: 7c0bf452-c9ee-4aa4-aef4-4200351fce46
+        title: 多平台直连弹幕 Provider

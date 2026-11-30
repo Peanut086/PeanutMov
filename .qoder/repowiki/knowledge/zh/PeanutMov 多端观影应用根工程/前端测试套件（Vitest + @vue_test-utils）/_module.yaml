@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: tests
+title: 前端测试套件（Vitest + @vue/test-utils）
+scope:
+    - tests/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 44397bcb-faa0-422f-8591-86f132d31b78
+kk_ordinal: 10
+kk_cards:
+    architecture_design:
+        id: 44b6971d-6456-408e-8845-fe1525e661b8
+        title: 前端测试套件（Vitest + @vue/test-utils）
+    coding_conventions:
+        id: 22a8030a-8de5-4c8e-b7f6-b72603fd3c26
+        title: 前端测试套件（Vitest + @vue/test-utils）
+    overview:
+        id: 45e4ba3b-6800-4904-ae35-80b7121b2976
+        title: 前端测试套件（Vitest + @vue/test-utils）
+    tech_stack:
+        id: 647146c4-bcf9-4852-a938-ab156aa6274f
+        title: 前端测试套件（Vitest + @vue/test-utils）
+    unique_setup_and_commands:
+        id: b079b2d6-ec35-4f04-b07d-a33242a96330
+        title: 前端测试套件（Vitest + @vue/test-utils）

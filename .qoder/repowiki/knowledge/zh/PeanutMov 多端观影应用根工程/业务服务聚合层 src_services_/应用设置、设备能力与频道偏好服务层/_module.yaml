@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: business_services/settings_device_prefs
+title: 应用设置、设备能力与频道偏好服务层
+scope:
+    - src/services/settingsService.ts
+    - src/services/deviceService.ts
+    - src/services/channelPrefsService.ts
+    - src/services/sparkField.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: state_stores
+      reason: SettingsStore 通过 SettingsService 在应用启动时加载 AppSettings 到 Pinia，并持久化用户配置变更，是前端状态与服务层的配置装配点。
+kk_module_id: 4b3fdc8a-d51f-458a-a3bb-d7890de13977
+kk_ordinal: 7
+kk_cards:
+    architecture_design:
+        id: 4f390d7f-459f-48b9-8343-cf53b4acb3fe
+        title: 应用设置、设备能力与频道偏好服务层
+    coding_conventions:
+        id: 04108451-36fb-4d93-b5d5-76abb4b7156c
+        title: 应用设置、设备能力与频道偏好服务层
+    overview:
+        id: 35752e73-9677-4144-9d9e-c77125cda4c1
+        title: 应用设置、设备能力与频道偏好服务层
+    tech_stack:
+        id: b93b9eb0-24c4-4ff9-a6a8-12b5edc0a316
+        title: 应用设置、设备能力与频道偏好服务层

@@ -1,0 +1,24 @@
+schema_version: 1
+module_path: composables_helpers
+title: Vue Composables 与全局指令集合
+scope:
+    - src/composables/
+    - src/directives/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: d56762af-3c6f-419b-970d-fd3f8f6f3cc8
+kk_ordinal: 7
+kk_cards:
+    architecture_design:
+        id: 35ee41eb-1532-43a5-808c-5c26f48f986b
+        title: Vue Composables 与全局指令集合
+    coding_conventions:
+        id: 2862df2b-106a-498e-b705-f357a297c05c
+        title: Vue Composables 与全局指令集合
+    overview:
+        id: 749dae6f-3303-4417-aa87-dbdbcbb36a9d
+        title: Vue Composables 与全局指令集合
+    tech_stack:
+        id: a742ab72-f9e0-4828-a076-83b852b14868
+        title: Vue Composables 与全局指令集合

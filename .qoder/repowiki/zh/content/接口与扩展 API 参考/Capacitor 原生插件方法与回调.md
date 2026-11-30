@@ -1,0 +1,964 @@
+# Capacitor 原生插件方法与回调
+
+<cite>
+**本文引用的文件**   
+- [src/native/downloadPlugin.ts](file://src/native/downloadPlugin.ts)
+- [src/services/downloadEngine.ts](file://src/services/downloadEngine.ts)
+- [src/native/drpyPlugin.ts](file://src/native/drpyPlugin.ts)
+- [src/sources/spider/SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
+- [src/native/snifferPlugin.ts](file://src/native/snifferPlugin.ts)
+- [src/native/mediaToolPlugin.ts](file://src/native/mediaToolPlugin.ts)
+- [src/native/netdiskPlugin.ts](file://src/native/netdiskPlugin.ts)
+- [src/native/netdiskPlugin.web.ts](file://src/native/netdiskPlugin.web.ts)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java](file://android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java](file://android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java)
+- [src/native/exoPlayerPlugin.ts](file://src/native/exoPlayerPlugin.ts)
+- [src/player/NativeEngine.ts](file://src/player/NativeEngine.ts)
+</cite>
+
+## 目录
+1. [简介](#简介)
+2. [项目结构](#项目结构)
+3. [核心插件概览](#核心插件概览)
+4. [架构总览](#架构总览)
+5. [下载插件 API 参考](#下载插件-api-参考)
+6. [DRPY JS 规则插件 API 参考](#drpy-js-规则插件-api-参考)
+7. [媒体嗅探插件 API 参考](#媒体嗅探插件-api-参考)
+8. [MediaTool 媒体工具插件 API 参考](#mediatool-媒体工具插件-api-参考)
+9. [网盘账号插件 API 参考](#网盘账号插件-api-参考)
+10. [ExoPlayer 播放器插件 API 参考](#exoplayer-播放器插件-api-参考)
+11. [依赖关系分析](#依赖关系分析)
+12. [性能考虑](#性能考虑)
+13. [故障排查](#故障排查)
+14. [结论](#结论)
+
+## 简介
+本文面向前端开发者与 Android 插件实现者，以“前端 JS 封装 → Capacitor 插件调用 → Android 原生实现”的契约为统一视角，文档化以下六个原生插件方法：`downloadPlugin`、`drpyPlugin`、`snifferPlugin`、`mediaToolPlugin`、`netdiskPlugin`、`exoPlayerPlugin`。
+
+由于项目没有服务端 HTTP API，消息边界不再是传统前后端接口，而是：
+- 前端服务层负责参数校验、降级策略、重试和用户体验；
+- `native/*` 封装通过 `@capacitor/core.registerPlugin` 向 Android 注册插件名称；
+- Android 原生实现承担 IO、网络、媒体编解码、WebView 登录态和 QuickJS 执行环境；
+- WebView console 和 Android logcat 是主要调试通道，而 unit tests / test suites 应验证前端代理的行为而非真实原生结果。
+
+## 项目结构
+本项目的原生插件相关代码主要集中在 `src/native/`，调用方位于 `services/`、`sources/`、`player/` 与视图组件中；新增的网盘平台注册表、认证入口与凭据写入则位于 `android/app/src/main/java/com/qoder/cinema/`。
+
+```mermaid
+graph TB
+  subgraph "前端服务"
+    DownSvc["DownloadEngine<br/>下载引擎"]
+    Spider["SpiderAdapter<br/>爬虫适配器"]
+    PlayerEng["NativeEngine<br/>ExoPlayer 前端桥"]
+    NetCfg["netdiskConfig<br/>网盘配置"]
+  end
+
+  subgraph "Capacitor JS 插件封装"
+    Dlp["downloadPlugin"]
+    Drp["drpyPlugin"]
+    Sni["snifferPlugin"]
+    Med["mediaToolPlugin"]
+    Ndk["netdiskPlugin"]
+    Exo["exoPlayerPlugin"]
+  end
+
+  subgraph "Android 原生"
+    AndDlp["Download"]
+    AndDrp["Drpy + QuickJS"]
+    AndSni["Sniffer WebView"]
+    AndMed["MediaTool"]
+    AndNdk["NetdiskPlatform<br/>NetdiskAuthService<br/>NetdiskCredentials"]
+    AndExo["ExoPlayer"]
+  end
+
+  DownSvc --> Dlp
+  Spider --> Drp
+  Spider --> Sni
+  DownSvc --> Med
+  NetCfg --> Ndk
+  PlayerEng --> Exo
+
+  Dlp --> AndDlp
+  Drp --> AndDrp
+  Sni --> AndSni
+  Med --> AndMed
+  Ndk --> AndNdk
+  Exo --> AndExo
+```
+
+**图表来源**   
+- [src/services/downloadEngine.ts:23-42](file://src/services/downloadEngine.ts#L23-L42)
+- [src/native/downloadPlugin.ts:1-30](file://src/native/downloadPlugin.ts#L1-L30)
+- [src/native/drpyPlugin.ts:1-20](file://src/native/drpyPlugin.ts#L1-L20)
+- [src/native/snifferPlugin.ts:1-15](file://src/native/snifferPlugin.ts#L1-L15)
+- [src/native/mediaToolPlugin.ts:1-25](file://src/native/mediaToolPlugin.ts#L1-L25)
+- [src/native/netdiskPlugin.ts:1-18](file://src/native/netdiskPlugin.ts#L1-L18)
+- [src/native/exoPlayerPlugin.ts:1-25](file://src/native/exoPlayerPlugin.ts#L1-L25)
+- [src/player/NativeEngine.ts:1-17](file://src/player/NativeEngine.ts#L1-L17)
+
+**章节来源**   
+- [src/native/downloadPlugin.ts:1-30](file://src/native/downloadPlugin.ts#L1-L30)
+- [src/native/drpyPlugin.ts:1-12](file://src/native/drpyPlugin.ts#L1-L12)
+- [src/native/snifferPlugin.ts:1-16](file://src/native/snifferPlugin.ts#L1-L16)
+- [src/native/mediaToolPlugin.ts:1-30](file://src/native/mediaToolPlugin.ts#L1-L30)
+- [src/native/netdiskPlugin.ts:1-20](file://src/native/netdiskPlugin.ts#L1-L20)
+- [src/native/exoPlayerPlugin.ts:1-25](file://src/native/exoPlayerPlugin.ts#L1-L25)
+- [src/player/NativeEngine.ts:1-17](file://src/player/NativeEngine.ts#L1-L17)
+
+## 核心插件概览
+
+| 插件 | JS 模块 | 原生插件名 | Android 主要能力 | 平台兼容性 | 主要调用方 |
+|---|---|---|---|---|---|
+| 下载插件 | `src/native/downloadPlugin.ts` | `Download` | 后台 OkHttp 下载、暂停/恢复/取消、进度事件、断点续传 | Android（Web 不可用，调用方回退） | `src/services/downloadEngine.ts` |
+| DRPY 插件 | `src/native/drpyPlugin.ts` | `Drpy` | QuickJS 规则加载、编排式 `home/category/detail/search/play` | Android（Web 应拒绝或降级） | `src/sources/spider/SpiderAdapter.ts` |
+| 嗅探插件 | `src/native/snifferPlugin.ts` | `Sniffer` | 离屏 WebView 捕获 `jx` 解析页的真实媒体直链 | Android（Web 返回 null 保留原语义） | `src/sources/spider/SpiderAdapter.ts` |
+| MediaTool 插件 | `src/native/mediaToolPlugin.ts` | `MediaTool` | 转封装、限速、探针检测、TS 扫描、预览帧抽取 | Android/Web 降级 | `src/services/downloadSink.ts`、播放与诊断链路 |
+| 网盘插件 | `src/native/netdiskPlugin.ts` | `Netdisk` | 全屏登录、Cookie 读写、备份恢复、所有文件权限、八平台登录态处理 | Android/Web Web 替代实现 | `src/stores/**` 与网盘功能视图 |
+| ExoPlayer 插件 | `src/native/exoPlayerPlugin.ts` | `ExoPlayer` | Surface 模式播放、清晰度/字幕/音轨切换、画中画、状态事件 | Android（默认需开启实验开关） | `src/player/NativeEngine.ts` |
+
+**章节来源**   
+- [src/native/downloadPlugin.ts:1-30](file://src/native/downloadPlugin.ts#L1-L30)
+- [src/native/drpyPlugin.ts:1-12](file://src/native/drpyPlugin.ts#L1-L12)
+- [src/native/snifferPlugin.ts:1-16](file://src/native/snifferPlugin.ts#L1-L16)
+- [src/native/mediaToolPlugin.ts:1-30](file://src/native/mediaToolPlugin.ts#L1-L30)
+- [src/native/netdiskPlugin.ts:1-20](file://src/native/netdiskPlugin.ts#L1-L20)
+- [src/native/exoPlayerPlugin.ts:1-30](file://src/native/exoPlayerPlugin.ts#L1-L30)
+
+## 架构总览
+下图说明三类关键消息流：任务提交、规则调用与播放器控制。
+
+```mermaid
+sequenceDiagram
+    participant FE as "前端服务/页面"
+    participant DL as "DownloadEngine"
+    participant NP as "native.downloadPlugin"
+    participant AND as "Android Download"
+    participant DR as "SpiderAdapter"
+    participant ND as "native.drpyPlugin"
+    participant QJ as "Android QuickJS"
+    participant NE as "NativeEngine"
+    participant EX as "native.exoPlayerPlugin"
+
+    FE->>DL: run(任务)
+    DL->>NP: start(taskId,url,filePath,startBytes,totalBytes)
+    NP-->>DL: 进度事件 completed/error
+    DL->>FE: 更新 UI / 落库
+
+    DR->>ND: load(ruleUrl/ruleText)
+    DR->>ND: invoke(method,arg)
+    ND-->>DR: json(JSON 字符串)+logs
+    DR->>NE: 拿到播放地址后发起播放流程
+
+    NE->>EX: prepare(url,mime,headers,rect,sessionId)
+    NE->>EX: play()/pause()/seek()
+    EX-->>NE: exostate ready/buffering/ended/error
+```
+
+**图表来源**   
+- [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
+- [src/native/downloadPlugin.ts:130-162](file://src/native/downloadPlugin.ts#L130-L162)
+- [src/sources/spider/SpiderAdapter.ts:900-979](file://src/sources/spider/SpiderAdapter.ts#L900-L979)
+- [src/native/drpyPlugin.ts:41-48](file://src/native/drpyPlugin.ts#L41-L48)
+- [src/player/NativeEngine.ts:329-380](file://src/player/NativeEngine.ts#L329-L380)
+- [src/native/exoPlayerPlugin.ts:1-30](file://src/native/exoPlayerPlugin.ts#L1-L30)
+
+## 下载插件 API 参考
+
+### 设计目标
+- 优先使用 Android 原生下载器以获得速度和后台能力；
+- 不可用时回退到 JS 下载路径（`filesystem` 以外的 sink，或原生不可用）；
+- 将原生进度、完成、错误异步事件映射到前端下载引擎的持久化和通知逻辑；
+- 在暂停时保留 `.part` 续传文件，取消时清理未完成的中间文件。
+
+### 公开方法表
+
+| 方法 | 目的 | 入参 | 成功返回值 | 异常/错误行为 | 平台 | 调用方 |
+|---|---|---|---|---|---|---|
+| `isNativeDownloadAvailable()` | 检查原生下载插件是否可用并缓存状态 | 无 | `Promise<boolean>` | 检查失败记录警告并返回 false | Android | `DownloadEngine.tryNativeDownload` |
+| `nativeDownloadStart(task)` | 提交下载任务 | `NativeDownloadTask` | `Promise<void>` | 原生插件不存在时抛错误；启动失败由调用方判断并回退 | Android | `DownloadEngine.tryNativeDownload` |
+| `nativeDownloadTruncatePart(filePath,length)` | 截断部分分片文件以便续传 | `{ filePath,string; length,number }` | `Promise<void>` | 原生不可用或底层 IO 失败 | Android | 下载阶段修复逻辑 |
+| `nativeDownloadPause(taskId)` | 请求暂停原生下载 | `string taskId` | `Promise<void>` | 忽略不可用情况，便于调用方静默回退 | Android | `DownloadEngine.tryNativeDownload` abort pause |
+| `nativeDownloadCancel(taskId)` | 请求取消并清理分片 | `string taskId` | `Promise<void>` | 同 pause，仅用于取消路径 | Android | `DownloadEngine.tryNativeDownload` abort cancel |
+
+#### 入参对象：`NativeDownloadTask`
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `taskId` | `string` | 与前端任务主键一致的 ID |
+| `url` | `string` | 远端源地址；HLS 任务一般走 JS/HlsDownloader 分支，不走原生直下 |
+| `filePath` | `string` | Android 上以应用私有目录为前缀的实际落盘路径 |
+| `headers` | `Record<string,string>` 可选 | HTTP 请求头 |
+| `startBytes` | `number` 可选 | 续传起点，缺省为 0 |
+| `totalBytes` | `number` 可选 | 预期总大小，缺省 -1 |
+
+#### 入参对象：分片截断
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `filePath` | `string` | 对应 `.part` 或其他分片文件的完整路径 |
+| `length` | `number` | 截断后的期望长度 |
+
+#### 事件订阅
+
+| 事件 | 参数关键字段 | 用途 |
+|---|---|---|
+| `progress` | `taskId`、`downloadedBytes`、`totalBytes`、`speedBps` | 每约 1 秒持久化一次速度/位置 |
+| `stateChanged` | `taskId`、`state`、可选 `errorCode`、`errorMessage` | 原生侧状态变更，例如 paused/canceled |
+| `completed` | `taskId`、`filePath`、`totalBytes` | 下载成功，写入最终 `filePath` |
+| `error` | `taskId`、`errorCode`、`errorMessage` | 原生下载失败；调用方通常回退到 JS 下载 |
+
+### 典型调用流程
+
+```mermaid
+flowchart TD
+    Start(["DownloadEngine.run"]) --> CheckFormat{"格式是否为 HLS？"}
+    CheckFormat -->|是| RunHls["走 HlsDownloader<br/>JS 分片下载"]
+    CheckFormat -->|否| CheckNative{"sink 是否为 filesystem 且原生可用？"}
+    CheckNative -->|否| JsFallback["JS fetch 流式下载"]
+    CheckNative -->|是| InitSpeed["下发原生令牌桶限速"]
+    InitSpeed --> NativeStart["nativeDownloadStart"]
+    NativeStart --> Events["监听 progress/completed/error"]
+    Events --> Success{"收到 completed？"}
+    Success -->|是| PersistDone["落库 completedAt/filePath"]
+    Success -->|否| ErrorF{"收到 error 或 abort？"}
+    ErrorF -->|pause| PauseNative["nativeDownloadPause"]
+    ErrorF -->|cancel| CancelNative["nativeDownloadCancel"]
+    PauseNative --> FallbackOrContinue["根据业务继续或回退"]
+    CancelNative --> FallbackOrContinue
+```
+
+**图表来源**   
+- [src/services/downloadEngine.ts:86-143](file://src/services/downloadEngine.ts#L86-L143)
+- [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
+- [src/native/downloadPlugin.ts:130-200](file://src/native/downloadPlugin.ts#L130-L200)
+
+### 断点续传语义
+- Android 原生下载路径：`startBytes` 来自任务已下载字节数，`totalBytes` 可能小于 0；完成后 `completed.filePath` 作为最终输出文件路径。
+- JS 直链路径：不支持 Range 时会把 `resumable` 改为 false，从 0 重新下载。
+- 416 响应：被识别为续传越界，重置 `downloadedBytes=0` 并提示“不支持断点续传”。
+- 本地资源 URL：在进入下载器前快速拒绝，避免重复空字节任务。
+
+### 错误分支处理
+| 场景 | 建议处理 |
+|---|---|
+| 原生插件不可用 | 直接回退 JS 下载，不中断用户任务 |
+| 原生启动失败 | 记录日志，触发 JS 回退，并抛出可分类的下载错误 |
+| 原生 error 事件 | 上报 `errorCode`，标记不再原生重试，回到 JS 或提示更换线路 |
+| 网络断开/认证失败 | 使用连接分类工具转换为 `E_NETWORK`、`E_AUTH`、`E_HTTP_*` 等错误码 |
+| 存储不足 | 使用存储配额错误，阻止进一步写入 |
+
+### 安全注意事项
+- 输入 URL 和 headers 应由上游服务和 `sourceGuard` 做基础过滤；不要信任第三方下载的 `filePath` 字段。
+- 不要在日志中记录完整 Cookie、Authorization 或鉴权 query string；已有日志强调“路径以外敏感信息不得记录”。
+- 对恶意 jar/dex/rules 的风险不在下载插件本身，而在 spider/jar 加载侧；下载环节应配合速率限制和超时。
+
+**章节来源**   
+- [src/native/downloadPlugin.ts:130-200](file://src/native/downloadPlugin.ts#L130-L200)
+- [src/services/downloadEngine.ts:86-143](file://src/services/downloadEngine.ts#L86-L143)
+- [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
+
+## DRPY JS 规则插件 API 参考
+
+### 设计目标
+- DRPY 规则必须在 Android 原生 QuickJS 环境中执行；
+- JS 侧只提供参数转换、句柄管理、URL 候选和结果解析；
+- Web 环境下 `isSupported()` 应为 false，`SpiderAdapter` 应拒绝或使用其他爬虫协议（jar/CatVod）。
+
+### 公开 API
+
+| 方法 | 目的 | 入参 | 成功返回值 | 异常/错误 | 平台 |
+|---|---|---|---|---|---|
+| `Drpy.load(options)` | 加载一个 drpy 规则实例 | `DrpyLoadOptions` | `{ handle:string }` | 规则加载失败 | Android |
+| `Drpy.invoke(options)` | 执行 `home/category/detail/search/play` 等编排方法 | `DrpyInvokeOptions` | `{ json:string|null, logs?:string[] }` | 原生执行失败 | Android |
+| `Drpy.unload(options)` | 释放规则实例句柄 | `{ handle:string }` | `{ released:boolean }` | 释放失败 | Android |
+| `isDrpyAvailable()` | 探测原生 drpy 运行环境 | 无 | `Promise<boolean>` | 出错视为不可用 | Android/Web |
+
+#### `DrpyLoadOptions`
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `ruleUrl` | `string` 可选 | 规则脚本下载地址；多个镜像变体在前端依次尝试 |
+| `ruleText` | `string` 可选 | 直接传入规则源码；与 `ruleUrl` 二选一 |
+| `initExt` | `string|null` 可选 | 传给规则的扩展参数，通常为订阅配置的原文 |
+
+#### `DrpyInvokeOptions`
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `handle` | `string` | `load` 返回的实例句柄 |
+| `method` | `'home'|'category'|'detail'|'search'|'play'` | TVBox 驱动的编排方法 |
+| `arg` | `string` 可选 | 单参 JSON 字符串，字段由 `SpiderAdapter` 构造 |
+
+#### `DrpyInvokeResult`
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `json` | `string|null` | TVBox JSON 结果，`play` 时对应播放内容 |
+| `logs` | `string[]` 可选 | 规则运行期日志，用于排查请求、DOM 或模板失败 |
+
+### 调用方职责
+- `SpiderAdapter` 负责：
+  - 选择 drpy 地址候选；
+  - 将上层 `SpiderMethod` 映射为 `DrpyMethod`；
+  - 将位置参数序列化为单个 JSON 字符串；
+  - 将 `json` 字符串反序列化为前端数据模型；
+  - 对缺失规则和远程失败给出友好错误。
+
+```mermaid
+sequenceDiagram
+    participant Adapter as "SpiderAdapter"
+    participant Plugin as "native.drpyPlugin"
+    participant Runtime as "Android QuickJS"
+    participant Rule as "规则脚本"
+
+    Adapter->>Plugin: load({ ruleUrl/ruleText, initExt })
+    Plugin->>Runtime: 初始化实例并加载脚本
+    Runtime-->>Plugin: { handle }
+    Plugin-->>Adapter: handle
+
+    Adapter->>Plugin: invoke({ handle, method, arg=JSON.stringify(params) })
+    Plugin->>Runtime: __drpyCall(method,arg)
+    Runtime->>Rule: 执行 home/category/detail/search/play
+    Rule-->>Runtime: TVBox JSON
+    Runtime-->>Plugin: { json, logs }
+    Plugin-->>Adapter: JSON 字符串 + 可选 logs
+```
+
+**图表来源**   
+- [src/native/drpyPlugin.ts:15-48](file://src/native/drpyPlugin.ts#L15-L48)
+- [src/sources/spider/SpiderAdapter.ts:900-979](file://src/sources/spider/SpiderAdapter.ts#L900-L979)
+
+### 典型调用示例（描述性）
+1. **搜索**：
+   - 先将搜索结果关键词按适配器约定编码；
+   - 调用 `invoke({ handle, method:'search', arg:JSON.stringify(...) })`；
+   - 若返回 `json=null` 且 `logs` 不为空，优先展示规则日志而非“未知错误”。
+
+2. **播放**：
+   - `play` 结果通常是可直接交给播放器或二次解析的地址；
+   - 如果返回播放 URL，后续交由 `NativeEngine` 或 WebView 播放器。
+
+### Web 环境处理
+- `drpyPlugin.ts` 直接通过 `registerPlugin('Drpy')` 注册；
+- Web 上不应把任意规则代码交给浏览器执行；
+- 建议在上层先检查 `isDrpyAvailable()`，失败时使用 jar 爬虫、内置源或提示“该规则仅支持 App 环境”。
+
+### 安全注意事项
+- 规则来源于远端，存在任意 JS 执行风险；本项目将其限定在 Android QuickJS，但也不能因此放松对规则地址、体积、来源和版本校验。
+- `logs` 可能包含请求 URL、域名或部分响应片段，应谨慎显示给用户，避免泄露 Cookie、Token 或密钥。
+- 规则执行是同步耗时操作，`SpiderAdapter` 已体现线程队列与冷却逻辑，避免并发重入。
+
+**章节来源**   
+- [src/native/drpyPlugin.ts:15-58](file://src/native/drpyPlugin.ts#L15-L58)
+- [src/sources/spider/SpiderAdapter.ts:900-979](file://src/sources/spider/SpiderAdapter.ts#L900-L979)
+
+## 媒体嗅探插件 API 参考
+
+### 设计目标
+- 当播放地址是 `parse=1` 或 jx 解析器地址时，不能静态猜测最终 `m3u8/mp4`；
+- 原生创建一个离屏 WebView，拦截实际媒体请求，返回首个命中直链；
+- Web 或插件不可用时，`sniffPlayUrl` 返回 `null`，保留调用方原有错误语义。
+
+### 公开 API
+
+| 方法 | 目的 | 入参 | 返回值 | 平台 |
+|---|---|---|---|---|
+| `Sniffer.sniff(options)` | 直接调用原生嗅探 | `{ url, headers?, timeoutMs? }` | `Promise<{ url:string|null }>` | Android |
+| `Sniffer.isSupported()` | 探测能力 | 无 | `Promise<{ supported:boolean }>` | Android |
+| `sniffPlayUrl(url, headers?, timeoutMs?)` | 对外友好方法 | 见下 | `Promise<string|null>` | Android/Web |
+
+#### `sniffPlayUrl` 参数
+| 字段 | 类型 | 默认值 | 含义 |
+|---|---|---|---|
+| `url` | `string` | 必选 | 解析页或 jx 地址 |
+| `headers` | `Record<string,string>` | 可选 | 解析页所需头部 |
+| `timeoutMs` | `number` | 15000 | 嗅探窗口，允许解析页 JS 执行和跳转 |
+
+### 时序图
+
+```mermaid
+sequenceDiagram
+    participant Caller as "调用方（如 SpiderAdapter）"
+    participant Bridge as "snifferPlugin"
+    participant Cap as "Sniffer(Capacitor)"
+    participant And as "Android 离屏 WebView"
+
+    Caller->>Bridge: sniffPlayUrl(url, headers, timeout)
+    Bridge->>Bridge: isNative()
+    alt Web 或非原生
+      Bridge-->>Caller: null
+    else Android 且支持
+      Bridge->>Cap: sniff({ url, headers, timeoutMs })
+      Cap->>And: 加载 URL 并拦截媒体请求
+      And-->>Cap: 第一个媒体 URL 或 null
+      Cap-->>Bridge: { url }
+      Bridge-->>Caller: url 或 null
+    end
+```
+
+**图表来源**   
+- [src/native/snifferPlugin.ts:16-51](file://src/native/snifferPlugin.ts#L16-L51)
+
+### 错误分支处理
+| 场景 | 处理策略 |
+|---|---|
+| 非原生环境 | 直接返回 null，让上层按普通解析失败处理 |
+| `isSupported` 抛错 | 视作不可用，返回 null |
+| 超时无命中 | 返回 `url=null`，上层保留原始地址或回退 |
+| WebView 崩溃或插件缺失 | 同样按“嗅探失败”返回 null，不阻断整体错误链 |
+
+### 安全注意
+- 嗅探插件会访问外部 URL；应在入口限制允许协议，禁止 `javascript:`、`data:` 等危险 scheme。
+- 返回的直链可能含签名 token，应在后续请求中复用最小必要头部，避免额外暴露。
+
+**章节来源**   
+- [src/native/snifferPlugin.ts:1-51](file://src/native/snifferPlugin.ts#L1-L51)
+
+## MediaTool 媒体工具插件 API 参考
+
+### 设计目标
+- 后端 `MediaToolPlugin` 封装 FFmpeg 类转封装、本地存储查询、原生限速、探针检验等；
+- 前端只做能力检测、参数转换、失败降级与日志；
+- 任何异常都不应向上抛出 UI 错误，而是按“能力不可用”或“降级成功”处理。
+
+### 主要方法族
+
+| 分组 | 方法 | 目的 | 关键入参 | 主要出参 |
+|---|---|---|---|---|
+| 存储 | `getStorageInfo(path?)` | 查询剩余空间和估算容量 | `path='downloads'` | `{ freeBytes,totalBytes,appBytes } \| null` |
+| 限速 | `applyNativeSpeedLimit(bytesPerSec)` | 设置原生限速额度 | 非负数值 | `boolean` |
+| 转封装 | `remuxMp4(options)` | TS/fMP4 → MP4 无损转封装 | `inputPath,outputPath,container,...` | 转封装报告 |
+| 取消 | `cancelRemux(options)` | 取消转封装并清理临时文件 | `taskId\|inputPath` | `{ canceled }` |
+| 校验 | `verifyMedia(options)` | 复检盘上产物 | `path,expectedDurationUs?` | 校验详情 |
+| 新方案 | `probeTsRemux(options)` | Media3 Transformer PoC | `inputPath,outputPath` | 探测报告 |
+| 预览 | `extractFrames(options)` | 抽进度条缩略帧 | `path,timesMs,...` | 帧数组 |
+| TS 自检 | `scanTs(options)` | 离线 TS 对齐自检 | `path` | TS 扫描结果 |
+| TS 时间轴 | `scanTsTimeline(options)` | 提取 PTS/DTS/PCR 时间轴 | `path` | 时间轴扫描结果 |
+
+#### 转封装入参与出参摘要
+- 输入路径是相对 `Directory.Data` 的路径，不接受绝对路径；
+- `container` 接受 `'ts'|'fmp4'|'mp4'|'other'`，用于告知原生如何判定输入容器；
+- 出参包括 `ok`、`skipped`、`outputPath`、`probeVerdict`、`inputRetained`、`tracks`、`reason` 等；
+- 只有 `probeVerdict === 'pass'` 时才安全删除输入文件。
+
+#### 进度与可用性
+- 插件可用性通过 `isMediaToolAvailable()` 判断；
+- 可订阅 `remuxProgress`，去抖至每秒不超过两次，按 `inputPath` 归属推送；
+- Web 或旧 APK 上使用 `navigator.storage.estimate()` 进行空间估算兜底。
+
+### 流程图：转封装决策
+
+```mermaid
+flowchart TD
+    Entry["调用 remuxMp4(inputPath, outputPath, container,...)"] --> Avail{"MediaTool 可用？"}
+    Avail -->|否| ReturnNull["返回跳过或降级结果"]
+    Avail -->|是| CallNative["调用原生转封装"]
+    CallNative --> Success{"转封装完成？"}
+    Success -->|是| Verify["可选 verifyMedia 复检"]
+    Success -->|否| Err{"错误码/原因？”}
+    Verify --> Pass{"probeVerdict 为 pass？"}
+    Pass -->|是| DeleteInput["可按策略删除输入"]
+    Pass -->|否| RetainInput["保留输入和输出"]
+    Err --> Report["记录 reason/code/inputRetained"]
+```
+
+**图表来源**   
+- [src/native/mediaToolPlugin.ts:1-120](file://src/native/mediaToolPlugin.ts#L1-L120)
+
+### 典型调用示例（描述性）
+1. **下载结束后转封装**：
+   - 生成 `inputPath='downloads/ts.xxx'`；
+   - 调用 `MediaTool.remuxMp4`；
+   - 成功后检查 `probeVerdict`；
+   - 只有通过后再删除 TS 临时文件。
+
+2. **限速**：
+   - 用户切换“省电模式”或“低带宽”时调用 `applyNativeSpeedLimit`；
+   - 失败只表示“原生限速未生效”，JS 令牌桶仍应继续节流。
+
+### 错误与降级
+| 情况 | 处理方式 |
+|---|---|
+| `isMediaToolAvailable()` 为假 | 使用 JS/Web 降级或直接跳过对应功能 |
+| `getStorageInfo` 抛错 | 回退到 `navigator.storage.estimate()`；再失败返回 `null` |
+| 转封装失败 | 保留 `code/reason`，不清理未验证产物 |
+| 帧抽取失败 | 返回 null 或空数组，UI 退回纯时间气泡 |
+
+### 安全注意事项
+- 文件路径预算应与文件系统、内部存储配额和下载路径预算保持一致；
+- 不要把 `filePath`、`outputPath` 当作可信网络地址转发给外部服务；
+- 不要直接执行第三方提供的二进制文件或 jar；MediaTool 处理的是已知 app 私有目录中的媒体产物。
+
+**章节来源**   
+- [src/native/mediaToolPlugin.ts:1-120](file://src/native/mediaToolPlugin.ts#L1-L120)
+
+## 网盘账号插件 API 参考
+
+### 设计目标
+- P1：通过 WebView 登录网盘，持久化 cookie；
+- P2：多平台抽象，目前覆盖夸克、UC、123、天翼、阿里、百度、迅雷、光鸭八家网盘；
+- P3：自动校验、过期提示、备份恢复；
+- 所有 Cookie/Token 均保存在应用私有目录，不直接暴露给用户可见的外部共享存储。
+
+### 公共方法
+
+| 方法 | 目的 | 入参 | 返回值 | 异常处理 |
+|---|---|---|---|---|
+| `hasAllFilesAccess()` | 检查所有文件访问权限 | 无 | `Promise<boolean>` | 失败记录日志并返回 false |
+| `requestAllFilesAccess()` | 请求系统文件权限 | 无 | `Promise<void>` | 失败记录日志并抛出原始异常 |
+| `writeCookieFile(platform,content)` | 写入平台 cookie 或 Token 文件 | `platform,content` | `Promise<string>` 返回文件路径 | 写入失败抛出错误 |
+| `readCookieFile(platform)` | 读取平台 cookie 文件 | `platform` | `{ exists: boolean, content?: string }` | 读取失败返回 `exists:false` |
+| `loginWebView(platform,loginUrl)` | 打开登录 WebView 并等待结果 | `platform,loginUrl` | `LoginWebViewResult` | 失败抛出异常 |
+| `backupCookieFile(platform)` | 备份 cookie/TOKEN 到应用私有目录 | `platform` | `Promise<boolean>` | 失败返回 false |
+| `restoreCookieFile(platform)` | 从备份恢复 cookie/TOKEN 文件 | `platform` | `Promise<boolean>` | 失败返回 false |
+
+#### 登录返回结构：`LoginWebViewResult`
+
+| 字段 | 含义 |
+|---|---|
+| `success` | 是否成功保存登录态，false 表示用户取消或登录态保存失败 |
+| `verified` | 是否已完成账号校验；部分平台不支持在线校验时为 false |
+| `nickname` | 用户名或昵称；为空时用 null |
+| `memberType` | 会员类型；为空时用 null |
+| `note` | 附加说明，用于告诉用户“未验证”的原因 |
+
+#### Web 替代实现
+- `netdiskPlugin.ts` 显式提供 web loader：
+  ```typescript
+  registerPlugin<NetdiskPluginInterface>('Netdisk', {
+    web: () => import('./netdiskPlugin.web').then(m => new m.NetdiskWeb())
+  })
+  ```
+- Web 端可使用 Cookie API、IndexedDB 或 mock 实现；但不应把真实的网盘 cookie 或 Token 暴露给网页上下文。
+
+### 安卓端八平台认证契约
+
+网盘原生实现由三个协作类组成：平台元数据、认证流程与凭据写入。
+
+```mermaid
+flowchart TD
+    UI["网盘设置/登录页面"] --> JSP["netdiskPlugin.loginWebView<br/>{ platform, loginUrl }"]
+    JSP --> Plat["NetdiskPlatform.of(platform)<br/>注册表查找"]
+    Plat --> Auth["NetdiskAuthService.build(platform, cookie, storage)"]
+    Auth --> Extract["NetdiskCredentials.extract(storage)"]
+    Extract --> WriteFile["buildTokenFile(...)<br/>写入 aliyun.txt/cloud123.txt/xunlei.txt/guangya.txt 等"]
+    Auth --> Result["AuthResult<br/>{ content/rawContent/verified/nickname/memberType/note }"]
+    Result --> UI
+```
+
+#### NetdiskPlatform：八平台注册表
+
+`NetdiskPlatform` 是八家网盘的统一配置源，保存每个平台的：
+- `key`：规范化平台标识；
+- `fileName`：对应的 Cookie 或 Token 文件名；
+- `loginUrl`：默认登录入口；
+- `cookieOrigins`：允许跨域写 Cookie 的来源；
+- `ownedHosts`：属于该平台的所有主机名；
+- `requiresAccountCheck`：是否需要在线账号校验；
+- `requiresWebToken`：是否需要把提取到的 Token 改写为兼容 TVBox Spider 的 Web Token 文件；
+- 对夸克还保存 `quarkSuccessPaths` 以识别成功回调页面。
+
+当前支持的八个平台如下：
+
+| 平台 key | 文件名 | 默认登录入口 | 需要账号校验 | 需要 Web Token |
+|---|---|---|---:|---:|
+| `quark` | `quark_cookie.txt` | `https://pan.quark.cn` | 是 | 否 |
+| `uc` | `uc_cookie.txt` | `https://drive.uc.cn` | 否 | 否 |
+| `123` | `cloud123.txt` | `https://yun.123pan.cn` | 否 | 是 |
+| `tianyi` | `cloud189.txt` | `https://cloud.189.cn` | 否 | 否 |
+| `ali` | `aliyun.txt` | `https://www.alipan.com` | 否 | 是 |
+| `baidu` | `baidu.txt` | `https://pan.baidu.com` | 否 | 否 |
+| `xunlei` | `xunlei.txt` | `https://pan.xunlei.com` | 否 | 是 |
+| `guangya` | `guangya.txt` | `https://www.guangyapan.com` | 否 | 是 |
+
+公共方法语义如下：
+
+| 方法 | 行为 |
+|---|---|
+| `of(platform)` | 按 `platform` 查找注册表；支持 `cloud123→123`、`cloud189/189→tianyi`、`alipan/aliyun→ali` 等别名转换；不存在则抛出非法参数异常 |
+| `fileNameFor(platform)` | 返回对应 cookie 文件名；传入常量 key 时返回配置文件名 |
+| `matchesAutoSuccess(url)` | 判断某个回调 URL 是否应该被视作“自动登录成功”；夸克需要匹配 `/list`、`/main` 等路径，其它平台只要落在所属 host 且不是登录页即认为成功 |
+| `originOf(value)` | 把 URL 解析为 origin，失败时返回原值 |
+
+登录页 URL 会被拒绝的场景包括路径或查询包含 `login`、`passport`、`oauth`、`signin`、`sign_in`、`/auth` 等，以防止误判非登录回调。
+
+#### NetdiskAuthService：按平台分发的认证入口
+
+`NetdiskAuthService.build(platform, cookie, storage)` 根据平台分发差异化认证：
+
+| 平台 | 认证行为 | `verified` |
+|---|---|---|
+| `quark` | 先用 Cookie 调用会员 API，失败时再查账户 API；从中取昵称和会员类型并返回成功校验 | true |
+| `uc` | 只保存 Cookie，不做在线账号校验 | false |
+| `baidu` | 尝试读取用户信息，但返回 `verified=false`；content 中包含 userId、username 等 | false |
+| `tianyi` | 尝试获取 sessionKey 和 accessToken，但仍标记为未验证；返回 nickName、userAccount 等字段 | false |
+| `123` | 从 storage 中提取 Token，写入 `cloud123.txt`，并用 open-api 校验后增强结果，但仍标记为未验证 | false |
+| `ali` | 刷新 refresh_token，补充 drive 信息，写入 `aliyun.txt` 的 user/oauth/drive 结构；因未完成在线强校验，也标记为未验证 | false |
+| `xunlei`、`guangya` | 从 storage 提取 Token，写入 `token_resp+deviceid` 结构的文件，然后标记未验证 | false |
+
+认证结果通过 `AuthResult` 返回：
+| 字段 | 类型/含义 |
+|---|---|
+| `content` | 平台特定的 JSON 配置内容，通常供下游 Spider/Tvbox 适配层消费 |
+| `rawContent` | 原始响应文本，方便调试或诊断 |
+| `verified` | 是否完成平台要求的在线账号校验 |
+| `nickname` | 识别到的用户名/昵称 |
+| `memberType` | 会员类型，常见于夸克等付费平台 |
+| `note` | 面向用户的说明，例如“未登录”“登录态已保存（账号信息未验证）” |
+
+异常类型 `AuthException` 包装 Java 侧的错误，包括参数非法、JSON 解析失败、HTTP 请求失败和登录态无效等情况。调用方应把这些异常视为登录失败，而不是把原始异常栈原样交给 UI。
+
+#### NetdiskCredentials：泛化凭据提取与 TVBox 兼容文件写入
+
+`NetdiskCredentials.extract(storage)` 从任意深度不超过 6 层的 `storage` JSON 中提取常用凭据字段：
+- `access_token`、`accessToken`、`AccessToken`、`authorToken`；
+- `refresh_token`、`refreshToken`、`RefreshToken`；
+- `token_type`、`tokenType`；
+- `expires_in`、`expiresIn`、`expire`、`expires_end`、`expiresEnd`；
+- `sub`、`user_id`、`userId`；
+- `device_id`、`deviceId`、`deviceid`；
+- `default_drive_id`、`defaultDriveId`；
+- `resource_drive_id`、`resourceDriveId`；
+- `nick_name`、`nickName`、`nickname`；
+- `user_name`、`userName`、`username`；
+- `refresh_token_expire_time`、`refreshTokenExpireTime`；
+- `signature`；
+以及通用短 token：`token` 如果是合法 JSON 则递归展开，否则当成 Bearer token 存入 `access_token`。
+
+`buildTokenFile(platform, extracted, deviceIdFallback)` 会根据平台写出兼容 TVBox Spider 的文件结构：
+
+| 平台 | 文件结构 |
+|---|---|
+| `ali` | `aliyun.txt` 含 `user`（token_type/access_token/refresh_token/user_id/device_id/nick_name/user_name）、`oauth`（token_type/access_token/refresh_token）、`drive`（default_drive_id/resource_drive_id）、可选 `signature` |
+| `123` | `cloud123.txt` 含 `AccessToken`、`userName`、`passWord`、`expire`、`refresh_token_expire_time` |
+| `xunlei`、`guangya` | `xunlei.txt` / `guangya.txt` 含 `token_resp`（token_type/access_token/refresh_token/expires_in/sub/expired_end）与 `deviceid`、`username` |
+
+| 情况 | 行为 |
+|---|---|
+| 未检测到有效 access_token | 抛出“未检测到登录 Token” |
+| 平台不使用 Web Token | 抛出“该平台不使用 Web Token” |
+| deviceIdFallback 为空 | `xunlei`/`guangya` 使用空 deviceid |
+
+```mermaid
+flowchart TD
+    Storage["storage JSON<br/>任意嵌套 depth≤6"] --> Extract["NetdiskCredentials.extract()"]
+    Extract --> Fields["标准化字段：<br/>access_token/refresh_token/<br/>default_drive_id/nickname/<br/>device_id/username/signature..."]
+    Fields --> Decision{"平台决定写入哪种文件？"}
+    Decision -->|ali| Ali["aliyun.txt:<br/>user/oauth/drive 结构"]
+    Decision -->|123| C123["cloud123.txt:<br/>AccessToken+expire+refresh_token_expire_time"]
+    Decision -->|xunlei| Xl["xunlei.txt:<br/>token_resp+deviceid"]
+    Decision -->|guangya| Gy["guangya.txt:<br/>token_resp+deviceid"]
+    Decision -->|其他| NoWT["抛出：该平台不使用 Web Token"]
+```
+
+**图表来源**   
+- [android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java:1-165](file://android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java#L1-L165)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java:1-145](file://android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java#L1-L145)
+
+### 典型调用流程（描述性）
+
+1. **用户点击某平台登录**：
+   - UI 调用 `loginWebView(platform, loginUrl)`；
+   - JS 封装把 `platform`、`loginUrl` 发送给原生；
+   - 原生打开 WebView，等待用户关闭登录页；
+   - `NetdiskPlatform.matchesAutoSuccess(url)` 判断是否自动登录成功；
+   - `NetdiskAuthService.build(platform, cookie, storage)` 按平台校验和写文件；
+   - JS 返回归一化的 `LoginWebViewResult`。
+
+2. **平台需要 Web Token**：
+   - `NetdiskCredentials.extract(storage)` 从登录过程产生的 `storage` JSON 里找出 token；
+   - 调用 `buildTokenFile(platform, ...)` 写出兼容 TVBox Spider 的文件；
+   - 某些平台还会调用 open-api 回填用户名和设备信息。
+
+3. **未支持账号校验的平台**：
+   - 文件已写入，但 `verified=false`；
+   - 调用方必须向用户展示“已保存，账号未验证”，不能显示成“登录成功”。
+
+### 时序图：登录
+
+```mermaid
+sequenceDiagram
+    participant UI as "网盘设置页面"
+    participant NS as "netdiskPlugin"
+    participant NDK as "Netdisk(原生)"
+    participant WV as "原生 WebView"
+    participant Plat as "NetdiskPlatform"
+    participant Auth as "NetdiskAuthService"
+    participant Cred as "NetdiskCredentials"
+
+    UI->>NS: loginWebView(platform, loginUrl)
+    NS->>NDK: loginWebView({ platform, loginUrl })
+    NDK->>WV: 打开登录页并等待关闭
+    WV-->>NDK: success, verified, nickname, memberType, note
+    Note over NDK: matchesAutoSuccess(origin/url)
+    NDK->>Plat: of(platform)
+    NDK->>Auth: build(platform, cookie, storage)
+    Auth->>Cred: extract(storage)
+    Cred-->>Auth: 标准化凭证 JSON
+    Auth-->>NDK: AuthResult(content/rawContent/verified/nickname/memberType/note)
+    NDK-->>NS: LoginWebViewResult
+    NS-->>UI: 归一化 result
+```
+
+**图表来源**   
+- [src/native/netdiskPlugin.ts:40-96](file://src/native/netdiskPlugin.ts#L40-L96)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java:79-145](file://android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java#L79-L145)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java:59-108](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java#L59-L108)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java:11-165](file://android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java#L11-L165)
+
+### 安全与隐私要点
+- cookie 与 Token 属于强敏感凭据，必须保存在应用私有目录；
+- `backupCookieFile`/`restoreCookieFile` 只读写应用私有数据域，不复制 cookie 到用户可见路径；
+- 登录 WebView 应避免传递无关 URL fragment 中的 token；
+- `NetdishAuthService` 的网络请求应被理解为服务端 API 调用的一部分，不能因为它是“本地计算”就省略网络暴露面审核；
+- 权限请求应只在需要时出现，并在用户取消时给予明确反馈；
+- 不要把完整 Cookie、Token、refresh_token、accessToken、signature、deviceid 写入通用日志；
+- `storage` JSON 可能被包含敏感 token，解析时应遵循深度 ≤ 6 的限制，防止深层嵌套 JSON 造成性能问题。
+
+**章节来源**   
+- [src/native/netdiskPlugin.ts:1-168](file://src/native/netdiskPlugin.ts#L1-L168)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java:1-145](file://android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java#L1-L145)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java:1-394](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java#L1-L394)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java:1-165](file://android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java#L1-L165)
+
+## ExoPlayer 播放器插件 API 参考
+
+### 设计目标
+- ExoPlayer 以 Media3 surface 模式在 WebView 上方叠加 `PlayerView`；
+- JS 侧使用 `setRect` 对齐占位元素；
+- 默认不启用：需通过设置项 `experimentalNativePlayer` 才路由到该引擎；
+- 所有播放控制方法都有容错包装，避免因旧安装包缺少某个方法导致整个播放崩溃。
+
+### 能力探测
+
+| 方法 | 目的 | 返回值 |
+|---|---|---|
+| `isSupported()` | 探测是否支持且是否在安全模式 | `{ supported, safeMode? }` |
+| `getExoPlayerStatus()` | 标准化可用状态 | `{ available,supported,safeMode,reason }` |
+| `isExoPlayerAvailable()` | 布尔快捷方法 | `Promise<boolean>` |
+
+### 播放生命周期方法
+
+| 方法 | 目的 | 入参 | 返回值 | 备注 |
+|---|---|---|---|---|
+| `prepare(options)` | 准备媒体会话 | `ExoPrepareOptions` | `Promise<void>` | 携带 mime、headers、rect、startTime、sessionId |
+| `play()` | 开始播放 | 无 | `Promise<void>` | |
+| `pause()` | 暂停 | 无 | `Promise<void>` | JS 层 catch 错误防止传播 |
+| `seek(options)` | 拖动定位 | `{ positionMs }` | `Promise<void>` | |
+| `setRate(options)` | 设置倍速 | `{ rate }` | `Promise<void}` | |
+| `setVolume(options)` | 设置音量 | `{ volume }` | `Promise<void>` | 音量 0~100 |
+| `release(options?)` | 释放播放器 | 可选 sessionId/requestGeneration | `Promise<void>` | 带会话参数防止旧 session 迟到事件干扰 |
+| `enterPip()/exitPip()` | 画中画控制 | 无 | `Promise<void>` | EXT-07 能力 |
+| `setResizeMode(options)` | 设置画面比例 | `{ mode }` | `Promise<void>` | contain/cover/fill |
+| `setBackgroundPlayback(options)` | 后台继续播放 | `{ enabled }` | `Promise<void>` | B2 |
+| `setAudioOnly(options)` | 纯音频模式 | `{ enabled }` | `Promise<void>` | B2 |
+
+#### `ExoPrepareOptions`
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `url` | `string` | 播放地址，可能是 http/m3u8/file |
+| `headers` | `Array<{key,value}>` | Java 侧还原为 header 数组 |
+| `mime` | `string` 可选 | 对于中转/代理 `.m3u8` 必须显式传入 |
+| `rect` | `ExoRect` | 与 WebView 占位元素对齐的矩形 |
+| `autoPlay` | `boolean` 可选 | 是否准备后立即播放 |
+| `startPositionMs` | `number` 可选 | 续播起点 |
+| `sessionId` | `string` 可选 | 丢弃旧 player 事件的会话标识 |
+| `requestGeneration` | `number` 可选 | 同一前端 Engine 内递增的加载代次 |
+| `title/subtitle/artworkUrl` | `string` 可选 | 锁屏、通知栏媒体元数据 |
+
+#### 轨道与统计
+| 方法 | 返回摘要 |
+|---|---|
+| `getQualities()` | 视频清晰度列表 |
+| `setQuality({ id })` | 切换清晰度 |
+| `getTextTracks()` / `setTextTrack({ id })` | 字幕轨 |
+| `getAudioTracks()` / `setAudioTrack({ id })` | 音轨 |
+| `getPlaybackStats()` | 缓冲事件、丢帧、比特率、当前播放速度等 |
+| `progress()` | 当前位置、时长与累计丢帧 |
+| `sampleFrameLuma(...)` | 用于弹幕智能配色的像素亮度网格 |
+
+### 状态事件
+
+ExoPlayer 通过 `addListener('exostate', cb)` 发布大量播放事件，包括：
+- `ready/buffering/ended/error`：播放生命期；
+- `qualities/textTracks/audioTracks`：轨道能力变化；
+- `playing/paused`：播放意图；
+- `surface`：Surface 构建/失效代次；
+- `remote`：通知栏/锁屏命令，如 `previous/next/stop`；
+- `firstframe/seeksettled`：首帧渲染与 seek 收敛；
+- `session`/`requestGeneration`：用于隔离跨 release 的迟来事件。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Prepared : "prepare"
+    Prepared --> Playing : "play"
+    Prepared --> Paused : "pause"
+    Playing --> Buffering : "缓冲/卡顿"
+    Buffering --> Playing : "缓冲完成"
+    Playing --> Ended : "自然结束"
+    Played --> Error : "致命错误"
+    Buffering --> Error : "不可恢复错误"
+    Error --> Released : "release"
+    Ended --> Released : "release"
+    Paused --> Released : "release"
+```
+
+**图表来源**   
+- [src/native/exoPlayerPlugin.ts:150-215](file://src/native/exoPlayerPlugin.ts#L150-L215)
+
+### 前端播放桥接流程
+
+```mermaid
+sequenceDiagram
+    participant View as "PlayerView / usePlayerController"
+    participant Ctrl as "PlayerController"
+    participant Eng as "NativeEngine"
+    participant Plg as "exoPlayerPlugin"
+    participant JNI as "Android ExoPlayer"
+
+    View->>Ctrl: 开始播放(item)
+    Ctrl->>Eng: create(engine='native')
+    Eng->>Plg: getExoPlayerStatus()
+    alt 支持且非安全模式
+      Eng->>Plg: prepare({ url,mime,rect,sessionId,... })
+      Eng->>Plg: play()
+      Plg-->>Eng: exostate buffer/ready/playing
+      Eng-->>Ctrl: ready
+      Ctrl-->>View: 渲染播放器界面
+      Note over Eng,JNI: rect 随尺寸变化调用 setRect
+    else 不可用
+      Eng->>View: 回退 WebView 播放链路
+    end
+```
+
+**图表来源**   
+- [src/player/NativeEngine.ts:329-380](file://src/player/NativeEngine.ts#L329-L380)
+- [src/native/exoPlayerPlugin.ts:180-215](file://src/native/exoPlayerPlugin.ts#L180-L215)
+
+### 错误分支处理
+| 分支 | 行为 |
+|---|---|
+| 插件缺失/不可用 | 返回不可用状态，回退 WebView 引擎 |
+| 安全模式 | 认为不支持 native surface，避免 crash |
+| `play/pause/seek/setRate` 抛错 | `NativeEngine` 统一 catch，仅打 debug 日志 |
+| 旧安装包缺少扩展方法 | 通过 try-catch 或方法是否存在判断跳过，不终止播放 |
+| 释放时旧 session 事件到达 | 使用 `sessionId` + `requestGeneration` 过滤掉过期事件 |
+
+### 安全与体验注意事项
+- 必须随 `prepare` 传入标题、副标题、封面，因为当前 Media3 版本无法事后修改媒体会话元数据；
+- 透传的 headers 不应包含过长或超大字段；
+- `rect` 计算要与 WebView 占位区域一致，避免黑边或错位；
+- 画中画、后台播放、纯音频模式应与设备能力和用户设置对齐；
+- 不要让 `sampleFrameLuma` 无限轮询，要基于 `surface` 事件和 `generation` 启停采样。
+
+**章节来源**   
+- [src/native/exoPlayerPlugin.ts:1-235](file://src/native/exoPlayerPlugin.ts#L1-L235)
+- [src/player/NativeEngine.ts:329-563](file://src/player/NativeEngine.ts#L329-L563)
+
+## 依赖关系分析
+
+```mermaid
+graph LR
+  A["DownloadService/Queue/Engine"] --> DP["native.downloadPlugin"]
+  B["SpiderAdapter"] --> DR["native.drpyPlugin"]
+  B --> SN["native.snifferPlugin"]
+  C["downloadSink / 诊断"] --> MT["native.mediaToolPlugin"]
+  D["网盘相关 store/view"] --> ND["native.netdiskPlugin"]
+  E["NativeEngine/PlayerController"] --> EX["native.exoPlayerPlugin"]
+
+  DP -.->|"task.progress/completed/error"| A
+  DR -.->|"json + logs"| B
+  SN -.->|"直链 URL 或 null"| B
+  ND -.->|"cookie、Token 与登录结果"| D
+  EX -.->|"exostate events"| E
+```
+
+**图表来源**   
+- [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
+- [src/sources/spider/SpiderAdapter.ts:900-979](file://src/sources/spider/SpiderAdapter.ts#L900-L979)
+- [src/native/snifferPlugin.ts:33-51](file://src/native/snifferPlugin.ts#L33-L51)
+- [src/native/mediaToolPlugin.ts:100-120](file://src/native/mediaToolPlugin.ts#L100-L120)
+- [src/native/netdiskPlugin.ts:21-96](file://src/native/netdiskPlugin.ts#L21-L96)
+- [src/player/NativeEngine.ts:329-380](file://src/player/NativeEngine.ts#L329-L380)
+
+**章节来源**   
+- [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
+- [src/sources/spider/SpiderAdapter.ts:252-279](file://src/sources/spider/SpiderAdapter.ts#L252-L279)
+- [src/player/NativeEngine.ts:1-30](file://src/player/NativeEngine.ts#L1-L30)
+
+## 性能考虑
+- 下载引擎为原生与 JS 两条路径分别节流持久化：原生路径约每秒一次；JS 路径使用 `DOWNLOAD_PROGRESS_PERSIST_MS`；
+- 原生路径在下载开始前应用一次令牌桶限速，避免 JS 和原生限速叠加；
+- 嗅探插件默认 15 秒超时，应避免同时嗅探大量 `jx` 链接；
+- MediaTool 转封装进度去抖至最多每秒两次；
+- ExoPlayer 状态回调密集，应合并 UI 刷新，避免每帧更新造成重绘压力；
+- `sampleFrameLuma` 只取局部亮度矩阵，不传 base64 图片，但仍需限制行列数和采集频率；
+- 网盘 `storage` JSON 的凭据提取使用最大深度 6 层遍历，防止深嵌套 JSON 造成解析开销。
+
+[本节为通用指导，不涉及具体代码片段引用]
+
+## 故障排查
+
+### WebView console 调试技巧
+1. **观察插件初始化**：
+   - 在开发构建的 WebView 控制台查看 logger 输出；
+   - 对 `isNativeDownloadAvailable()`、`isDrpyAvailable()`、`isMediaToolAvailable()`、`getExoPlayerStatus()` 的结果进行检查；
+   - 对网盘登录，关注 `loginWebView` 返回的 `success`、`verified`、`nickname`、`memberType`、`note`。
+2. **下载任务**：
+   - 在 Console 中关注 `downloads:changed` 事件；
+   - 确认 `tryNativeDownload` 最终 resolve true/false 的原因；
+3. **DRPY 规则**：
+   - 查看 `DrpyInvokeResult.logs`；
+   - 如果 json 为空且 logs 有 DOM/req 报错，优先检查规则源和镜像地址；
+4. **ExoPlayer**：
+   - 关注 `exostate` 事件中的 `surfaceValid`、`audioOnly`、`visible`、`reason`；
+   - 若一直 buffering，比较 `positionMs`、`durationMs` 与丢帧数。
+
+### Android logcat 调试
+- 过滤器建议包含应用包名及标签，重点关注：
+  - `Failed to start native download`；
+  - `Native download failed, falling back to JS`；
+  - `Drpy 插件不可用`；
+  - `MediaTool.* 不可用`；
+  - `ExoPlayer .* 不可用/失败`；
+  - 网盘相关的“未登录或登录已失效”“未检测到登录 Token”“不支持的网盘平台”等提示；
+- 如果使用 gradle 测试，可在真机连接后用 `adb shell ps` 查找 app 进程，再用 `logcat -s <tag>` 过滤。
+
+### Unit Tests 与 Mock
+- 下载方面可重点覆盖：
+  - native fallback 分支；
+  - `416` 和 Range 不支持；
+  - Web 端 1GB 配额拒绝；
+  - 取消 vs 暂停语义差异；
+  - 参考测试：`tests/unit/nativeDownloadPluginProxy.spec.ts`、`tests/unit/nativeDownloadPlugin.spec.ts`、`tests/unit/downloadEngine.spec.ts`。
+- 播放器方面：
+  - `tests/unit/exoPlayerPlugin.spec.ts` 可用于验证状态和桥接；
+  - `tests/unit/nativeEngine*.spec.ts` 可验证 NativeEngine 在原生与非原生环境的分流。
+- 网盘方面：
+  - 应验证 `platform` alias（`cloud123`、`cloud189`、`aliyun`、`alipan`）；
+  - 应验证 `verified=false` 的平台不会显示成“登录成功”；
+  - 应验证 `xunlei`/`guangya` 的 deviceid 回退行为与 `aliyun.txt`/`cloud123.txt` 的 TVBox 兼容字段。
+
+### 代理与网络暴露面
+- DRPY 规则可能发起任意请求，应结合超时、并发与来源白名单；
+- 嗅探插件加载解析页前应限制协议；
+- 网盘 cookie 与 Token 仅在原生 WebView 中使用，不建议反射到 Web 页面；
+- `NetdiskAuthService` 直接调用各网盘开放 API，应视为后端服务暴露面的延伸，严格监控错误码和网络异常；
+- 本地代理和服务端口必须最小化暴露面，避免把用户数据暴露给其他应用。
+
+**章节来源**   
+- [src/services/downloadEngine.ts:86-143](file://src/services/downloadEngine.ts#L86-L143)
+- [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
+- [src/native/drpyPlugin.ts:50-58](file://src/native/drpyPlugin.ts#L50-L58)
+- [src/native/snifferPlugin.ts:33-51](file://src/native/snifferPlugin.ts#L33-L51)
+- [src/native/exoPlayerPlugin.ts:206-235](file://src/native/exoPlayerPlugin.ts#L206-L235)
+- [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java:59-108](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java#L59-L108)
+
+## 结论
+这六个 Capacitor 原生插件共同构成该项目的“前端可控、原生可靠”的执行底座：
+- 下载插件负责高性能 IO 与断点续传；
+- DRPY 插件把规则执行下沉到 Android QuickJS；
+- 嗅探插件桥接复杂解析页到真实媒体地址；
+- MediaTool 插件提供转封装、检测与诊断；
+- 网盘插件统一管理夸克、UC、123、天翼、阿里、百度、迅雷、光雅八家网盘的登录态，并通过 `NetdiskPlatform`、`NetdiskAuthService`、`NetdiskCredentials` 形成清晰的注册、认证、凭据写入三层；
+- ExoPlayer 插件桥接 Media3 surface 播放状态。
+
+维护这些插件时最重要的原则是：**前端负责可观测性与降级，原生负责能力与资源**。任何新增参数都应先定义 TypeScript 接口，再通过 unit test 验证错误分支和兼容行为，最后通过 logcat 与真机回放端到端确认；新增网盘平台时还应特别验证别名归一化、`matchesAutoSuccess`、`verified` 语义与 TVBox 兼容 Token 文件结构。

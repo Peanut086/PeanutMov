@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/live_channels
+title: 直播频道播放与 EPG 配置组件集
+scope:
+    - src/components/live/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: f5f27167-4fa2-46e8-836d-10d0b9c6fe6c
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: b7282ecd-16ad-43fa-929b-7f501d56b2ff
+        title: 直播频道播放与 EPG 配置组件集
+    coding_conventions:
+        id: 6a4a69a2-4d0d-4e3c-9aff-60490df338a6
+        title: 直播频道播放与 EPG 配置组件集
+    overview:
+        id: a06b263b-d68a-4b72-8be8-ba8f08efdb04
+        title: 直播频道播放与 EPG 配置组件集
+    tech_stack:
+        id: 16f7e991-d261-46f5-a653-7803a1702dbf
+        title: 直播频道播放与 EPG 配置组件集

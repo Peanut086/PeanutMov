@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/media_browser
+title: 媒体库 UI 组件库
+scope:
+    - src/components/media/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 8ed09abe-7c25-4b20-b504-3dc4d8f6a858
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: 06cf9878-0de7-4e5b-992f-bd05fbe30034
+        title: 媒体库 UI 组件库
+    coding_conventions:
+        id: 3ba3b74b-8e14-410a-9d8e-5326d1a4d869
+        title: 媒体库 UI 组件库
+    overview:
+        id: ac905eca-ac04-4b2b-8576-e857b756e8ca
+        title: 媒体库 UI 组件库
+    tech_stack:
+        id: c7cb1171-cab6-4210-8904-2040d5277663
+        title: 媒体库 UI 组件库

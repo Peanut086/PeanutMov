@@ -1,0 +1,31 @@
+schema_version: 1
+module_path: business_services/history_favorite_resume
+title: 观看历史与收藏业务服务层
+scope:
+    - src/services/historyService.ts
+    - src/services/favoriteService.ts
+    - src/services/resumeFrameService.ts
+    - src/services/playbackProgressService.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: database_layer
+      reason: historyService/favoriteService/resumeFrameService 使用 SourceRepo/MediaRepo/EpisodeRepo 读写 IndexedDB 源/媒体/剧集表，是业务层与持久化层的直接绑定。
+kk_module_id: 9a51a477-890f-412d-a762-e34f95d8256a
+kk_ordinal: 6
+kk_cards:
+    architecture_design:
+        id: 039ca9fb-5b4f-49f4-8e20-affcdca5216e
+        title: 观看历史与收藏业务服务层
+    coding_conventions:
+        id: 49aa3d42-8869-4e50-a2f8-4d74d07c5430
+        title: 观看历史与收藏业务服务层
+    overview:
+        id: f3bb5d64-9bcc-40a5-82e5-3c7aa9d4e289
+        title: 观看历史与收藏业务服务层
+    tech_stack:
+        id: d7032088-1f2b-42be-9fe6-8ff15c41f700
+        title: 观看历史与收藏业务服务层
+    unique_setup_and_commands:
+        id: 245184b4-b4ec-4234-850f-7b94d6abcef7
+        title: 观看历史与收藏业务服务层

@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: state_stores
+title: 应用状态与启动装配层（Pinia Stores + Bootstrap）
+scope:
+    - src/stores/
+source_files: []
+depends_on: []
+related_to:
+    - path: app_entry
+      reason: app_entry.main.ts 在应用冷启动阶段注入 sessionRestoreService.preload、subscriptionLifecycleService.bootstrap 及 store bootstrapper，完成全部子系统的装配。
+    - path: business_services/history_favorite_resume
+      reason: PlaybackStore 调用 historyService/favoriteService 在播放结束时更新历史记录与收藏进度，形成播放→观后数据的业务流。
+    - path: ui_components/download_manager
+      reason: DownloadManager 组件呈现 DownloadStore 中的任务列表与批次状态，并把用户操作回写 Store，承载下载流程的全部 UI 交互。
+kk_module_id: 6ce8fd8e-9f12-438b-8bf7-7ea66000582d
+kk_ordinal: 6
+kk_cards:
+    architecture_design:
+        id: e4e53f58-3384-499b-8cfc-6715733ccb18
+        title: 应用状态与启动装配层（Pinia Stores + Bootstrap）
+    coding_conventions:
+        id: ced5076c-a4d8-480a-980c-c6a5ddc7ae83
+        title: 应用状态与启动装配层（Pinia Stores + Bootstrap）
+    overview:
+        id: 3698b747-9f48-4289-aa04-dc8827cd3ba8
+        title: 应用状态与启动装配层（Pinia Stores + Bootstrap）
+    tech_stack:
+        id: 1e1a560c-d69a-4155-8f7b-9dec1011bc3c
+        title: 应用状态与启动装配层（Pinia Stores + Bootstrap）

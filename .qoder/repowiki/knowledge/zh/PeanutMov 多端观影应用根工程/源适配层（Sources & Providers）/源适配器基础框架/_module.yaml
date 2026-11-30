@@ -1,0 +1,22 @@
+schema_version: 1
+module_path: sources_providers/base_framework
+title: 源适配器基础框架
+scope:
+    - src/sources/base/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 921ebbcc-ae0e-49ac-9d9b-bb2412b33699
+kk_cards:
+    architecture_design:
+        id: 70ec1f35-5b2f-4c46-9184-18160f84b955
+        title: 源适配器基础框架
+    coding_conventions:
+        id: 337ae63a-d3cf-462e-8996-ae89de15e29d
+        title: 源适配器基础框架
+    overview:
+        id: a349c9fb-df73-4f76-9488-13382025c6ab
+        title: 源适配器基础框架
+    tech_stack:
+        id: b01e71c0-5820-436a-ac2a-3ad7d7f50c99
+        title: 源适配器基础框架

@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: documentation
+title: PeanutMov 项目文档与质量证据库
+scope:
+    - docs/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: dfb9883c-ff84-4ee9-b26a-52f8eff6ce91
+kk_ordinal: 12
+kk_cards:
+    architecture_design:
+        id: 2034db4a-de30-4a27-9d69-d31d84c5fb6f
+        title: PeanutMov 项目文档与质量证据库
+    coding_conventions:
+        id: acee1fc9-6f95-49b7-9f88-f470a9be644d
+        title: PeanutMov 项目文档与质量证据库
+    overview:
+        id: 7f9fdeb9-5657-46ff-b817-7ab3c5427398
+        title: PeanutMov 项目文档与质量证据库
+    tech_stack:
+        id: 953a372a-ab75-493d-b90f-968ceb17004b
+        title: PeanutMov 项目文档与质量证据库

@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: player_engine/local_episode_catalog
+title: 本地剧集目录与播放入口
+scope:
+    - src/player/localEpisodeCatalog.ts
+    - src/player/episodeFallback.ts
+    - src/player/localPlayback.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: ui_components/download_manager
+      reason: LocalEpisodeCatalog 从 DownloadTask 聚合下载集数作为本地播放源，与 download_manager UI 组件呈现同一份已下载任务数据。
+kk_module_id: 6eb874a5-31cd-4642-9793-db57e9042e84
+kk_ordinal: 6
+kk_cards:
+    architecture_design:
+        id: 2da571f1-c603-4708-b12e-4c366f9a8ada
+        title: 本地剧集目录与播放入口
+    coding_conventions:
+        id: adc247ca-695c-4cfb-8ad6-989b24b0da5e
+        title: 本地剧集目录与播放入口
+    overview:
+        id: 7ee64375-d8f6-4314-8771-4651c3ca4716
+        title: 本地剧集目录与播放入口
+    tech_stack:
+        id: 5be525d8-f4b5-4a13-b00c-bf7db58f6693
+        title: 本地剧集目录与播放入口

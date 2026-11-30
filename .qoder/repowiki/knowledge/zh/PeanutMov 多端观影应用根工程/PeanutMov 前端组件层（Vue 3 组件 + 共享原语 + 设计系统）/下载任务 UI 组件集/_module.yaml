@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: ui_components/download_manager
+title: 下载任务 UI 组件集
+scope:
+    - src/components/download/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: e5eba44a-bda5-413e-9622-96caf8b49c81
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: cde4e14c-0d2e-475a-a54f-b949e748ba1c
+        title: 下载任务 UI 组件集
+    coding_conventions:
+        id: c6a179ee-f580-4c24-92e1-c968015ed58c
+        title: 下载任务 UI 组件集
+    overview:
+        id: e0124e9f-67dd-4805-95a3-43f9364b31f3
+        title: 下载任务 UI 组件集
+    tech_stack:
+        id: d5b05fad-e4be-4b47-b45a-cce15cb372f6
+        title: 下载任务 UI 组件集

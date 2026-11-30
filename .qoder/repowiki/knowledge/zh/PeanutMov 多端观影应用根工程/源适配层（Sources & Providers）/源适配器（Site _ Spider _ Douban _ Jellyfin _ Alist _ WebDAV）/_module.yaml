@@ -1,0 +1,33 @@
+schema_version: 1
+module_path: sources_providers/site_adapters
+title: 源适配器（Site / Spider / Douban / Jellyfin / Alist / WebDAV）
+scope:
+    - src/sources/site/
+    - src/sources/spider/
+    - src/sources/douban/
+    - src/sources/jellyfin/
+    - src/sources/alist/
+    - src/sources/webdav/
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/library_source_index
+      reason: SourceService 调用 registerSources() 把 douban/live/demo/site 等适配器集中注册到统一 SourceRegistry，是源发现层的入口。
+similar_to:
+    - path: sources_providers/live_and_demo
+      reason: site_adapters 与 live_and_demo 都扩展 base 抽象框架并实现统一 Source/Spider 接口，但前者对接 CMS 站点而后者处理 IPTV/Demo，业务用途不同。
+kk_module_id: 12694f62-4834-40da-97e5-6c32fce6a58f
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: fca337bf-884d-4771-97ec-9d23066b2a76
+        title: 源适配器（Site / Spider / Douban / Jellyfin / Alist / WebDAV）
+    coding_conventions:
+        id: 6c786efa-47c1-4216-bd8a-d11e27bc0f16
+        title: 源适配器（Site / Spider / Douban / Jellyfin / Alist / WebDAV）
+    overview:
+        id: 7183c2f4-c868-4e7f-8c90-b6c2869e3a18
+        title: 源适配器（Site / Spider / Douban / Jellyfin / Alist / WebDAV）
+    tech_stack:
+        id: 18fed0a4-fe12-4160-9581-40535802bd27
+        title: 源适配器（Site / Spider / Douban / Jellyfin / Alist / WebDAV）

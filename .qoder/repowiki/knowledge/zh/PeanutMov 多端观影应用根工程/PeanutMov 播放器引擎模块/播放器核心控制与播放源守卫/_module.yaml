@@ -1,0 +1,30 @@
+schema_version: 1
+module_path: player_engine/player_core
+title: 播放器核心控制与播放源守卫
+scope:
+    - src/player/PlayerController.ts
+    - src/player/ProgressReporter.ts
+    - src/player/sourceGuard.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: business_services/history_favorite_resume
+      reason: PlayerController 读取 settingsService（画质、字幕等配置）、historyService/favoriteService 写入播放历史与收藏，并调用 resumeFrameService 恢复续播帧。
+version_of:
+    - path: player_engine/video_engines
+      reason: NativeEngine(ExoPlayer) 与 HlsEngine(video.js/HLS) 是同一 PlayableEngine 接口的两种播放后端实现，分别针对 Android 原生与 Web HLS。
+kk_module_id: 6e112818-67aa-4bf9-bcbe-92b9c58b69da
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: 02851a35-43dc-47e6-ad0e-36ddca35e155
+        title: 播放器核心控制与播放源守卫
+    coding_conventions:
+        id: 31d3d402-8474-4179-8be5-c812c8d8dab6
+        title: 播放器核心控制与播放源守卫
+    overview:
+        id: 120c9820-8563-459d-b6ff-2b9d43222160
+        title: 播放器核心控制与播放源守卫
+    tech_stack:
+        id: 918529f1-0f3c-4646-a504-d4191051cfb1
+        title: 播放器核心控制与播放源守卫

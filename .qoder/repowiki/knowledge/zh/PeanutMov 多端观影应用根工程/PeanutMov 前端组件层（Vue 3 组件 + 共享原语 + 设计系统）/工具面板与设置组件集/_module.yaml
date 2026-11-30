@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: ui_components/tools_panels
+title: 工具面板与设置组件集
+scope:
+    - src/components/backup/
+    - src/components/import/
+    - src/components/log/
+    - src/components/settings/
+    - src/components/search/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 404a2b99-5097-422c-ad5b-d5c5572bcbc9
+kk_ordinal: 7
+kk_cards:
+    architecture_design:
+        id: fe2841fb-3c79-4a9b-bd24-66fe577089f4
+        title: 工具面板与设置组件集
+    coding_conventions:
+        id: eb7f2da6-9d55-401c-8889-31eef68532cc
+        title: 工具面板与设置组件集
+    overview:
+        id: 163561be-9026-475f-8843-2f6b69bad075
+        title: 工具面板与设置组件集
+    tech_stack:
+        id: a777b2f0-0762-4a0e-bcf6-8bd7d954fa5d
+        title: 工具面板与设置组件集
