@@ -118,6 +118,45 @@ export interface CompletedMediaGroup {
   tasks: DownloadTask[];
 }
 
+export type DownloadRecordFilter = 'all' | 'active' | 'completed' | 'failed';
+export type DownloadRecordSort = 'recent' | 'title';
+
+export interface DownloadRecordBatch {
+  key: string;
+  batchId: string;
+  label: string;
+  range: string;
+  quality: string;
+  createdAt: number;
+  tasks: DownloadTask[];
+}
+
+export interface DownloadRecordGroup {
+  key: string;
+  mediaId: string;
+  title: string;
+  posterUrl: string | null;
+  quality: string;
+  totalCount: number;
+  visibleCount: number;
+  completedCount: number;
+  activeCount: number;
+  attentionCount: number;
+  progress: number;
+  sizeBytes: number;
+  lastActivity: number;
+  activeBatches: DownloadRecordBatch[];
+  attentionBatches: DownloadRecordBatch[];
+  completedTasks: DownloadTask[];
+}
+
+export interface DownloadRecordOptions {
+  filter?: DownloadRecordFilter;
+  query?: string;
+  sort?: DownloadRecordSort;
+  now?: number;
+}
+
 function compareDownloadText(a: string, b: string): number {
   return a.localeCompare(b, 'zh-CN', { numeric: true });
 }
@@ -130,6 +169,170 @@ function compareCompletedTasks(a: DownloadTask, b: DownloadTask): number {
   const rightCompleted = b.completedAt ?? b.createdAt;
   if (leftCompleted !== rightCompleted) return leftCompleted - rightCompleted;
   return compareDownloadText(a.id, b.id);
+}
+
+export function downloadTaskQuality(task: DownloadTask): string {
+  if (task.hlsQuality === 'max') return '最高画质';
+  if (task.hlsQuality) return task.hlsQuality.toUpperCase();
+  if (task.selectedHeight && task.selectedHeight > 0) return `${task.selectedHeight}P`;
+  return task.quality?.trim().toUpperCase() || '—';
+}
+
+function batchTimestamp(task: DownloadTask): number {
+  const match = task.batchId?.match(/^batch_(\d+)_/);
+  const parsed = match ? Number(match[1]) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : task.createdAt;
+}
+
+export function downloadBatchLabel(task: DownloadTask, now: number = Date.now()): string {
+  if (!task.batchId) return '单独下载';
+  const date = new Date(batchTimestamp(task));
+  const current = new Date(now);
+  const sameDay = date.getFullYear() === current.getFullYear()
+    && date.getMonth() === current.getMonth()
+    && date.getDate() === current.getDate();
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  if (sameDay) return `今天 ${time}`;
+  if (date.getFullYear() === current.getFullYear()) return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}
+
+function dominantQuality(tasks: DownloadTask[]): string {
+  const counts = new Map<string, number>();
+  for (const task of tasks) {
+    const quality = downloadTaskQuality(task);
+    if (quality !== '—') counts.set(quality, (counts.get(quality) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || compareDownloadText(a[0], b[0]))[0]?.[0] ?? '—';
+}
+
+function episodeRange(tasks: DownloadTask[]): string {
+  const episodes = [...new Set(tasks
+    .map((task) => task.episodeNumber)
+    .filter((episode): episode is number => typeof episode === 'number' && Number.isFinite(episode)))]
+    .sort((a, b) => a - b);
+  if (episodes.length === 0) return tasks.length === 1 ? '正片' : `${tasks.length} 项`;
+  if (episodes.length === 1) return `第 ${episodes[0]} 集`;
+  const contiguous = episodes.every((episode, index) => index === 0 || episode === episodes[index - 1] + 1);
+  return contiguous
+    ? `第 ${episodes[0]}–${episodes[episodes.length - 1]} 集`
+    : `第 ${episodes.join('、')} 集`;
+}
+
+function groupBatches(tasks: DownloadTask[], now: number, order: 'priority' | 'createdAt' = 'createdAt'): DownloadRecordBatch[] {
+  const batches = new Map<string, DownloadTask[]>();
+  for (const task of tasks) {
+    const key = task.batchId || `solo:${task.id}`;
+    const bucket = batches.get(key);
+    if (bucket) bucket.push(task);
+    else batches.set(key, [task]);
+  }
+  return [...batches].map(([key, rows]) => {
+    rows.sort((a, b) => a.priority - b.priority || a.createdAt - b.createdAt || compareDownloadText(a.id, b.id));
+    const first = rows[0];
+    return {
+      key,
+      batchId: first.batchId ?? '',
+      label: downloadBatchLabel(first, now),
+      range: episodeRange(rows),
+      quality: dominantQuality(rows),
+      createdAt: batchTimestamp(first),
+      tasks: rows,
+    };
+  }).sort((a, b) => {
+    const left = order === 'priority' ? a.tasks[0]?.priority ?? Number.MAX_SAFE_INTEGER : a.createdAt;
+    const right = order === 'priority' ? b.tasks[0]?.priority ?? Number.MAX_SAFE_INTEGER : b.createdAt;
+    return left - right || compareDownloadText(a.key, b.key);
+  });
+}
+
+function normalizeRecordQuery(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+function matchesRecordStatus(task: DownloadTask, filter: DownloadRecordFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'active') return task.status === 'downloading' || task.status === 'queued' || task.status === 'paused';
+  return task.status === filter;
+}
+
+export function downloadRecordGroupKey(task: DownloadTask): string {
+  const title = task.title.trim();
+  if (!title) return `media:${task.mediaId}`;
+  const identity = showIdentityOf(title);
+  if (!identity.root) return `media:${task.mediaId}`;
+  return `show:${encodeURIComponent(identity.root)}:${identity.season ?? '-'}:${identity.crossSeason ? 'all' : 'single'}`;
+}
+
+export function buildDownloadRecordGroups(
+  rows: DownloadTask[],
+  options: DownloadRecordOptions = {},
+): DownloadRecordGroup[] {
+  const filter = options.filter ?? 'all';
+  const sort = options.sort ?? 'recent';
+  const query = normalizeRecordQuery(options.query ?? '');
+  const now = options.now ?? Date.now();
+  const media = new Map<string, DownloadTask[]>();
+  for (const task of rows) {
+    const key = downloadRecordGroupKey(task);
+    const bucket = media.get(key);
+    if (bucket) bucket.push(task);
+    else media.set(key, [task]);
+  }
+
+  const groups: DownloadRecordGroup[] = [];
+  for (const [key, tasks] of media) {
+    const mediaId = tasks[0].mediaId;
+    const title = tasks.map((task) => task.title.trim()).filter(Boolean).sort(compareDownloadText)[0] || '未命名内容';
+    const completedTasks = tasks.filter((task) => task.status === 'completed').sort(compareCompletedTasks);
+    const visibleTasks = tasks.filter((task) => {
+      if (!matchesRecordStatus(task, filter)) return false;
+      if (!query) return true;
+      const episode = task.episodeNumber === null ? '' : `第${task.episodeNumber}集`;
+      const batchDate = new Date(batchTimestamp(task));
+      const month = String(batchDate.getMonth() + 1).padStart(2, '0');
+      const day = String(batchDate.getDate()).padStart(2, '0');
+      const dateText = task.batchId
+        ? `${batchDate.getFullYear()}年${month}月${day}日 ${month}月${day}日 ${batchDate.getFullYear()}-${month}-${day}`
+        : '';
+      return normalizeRecordQuery([
+        title,
+        episode,
+        task.episodeTitle,
+        downloadBatchLabel(task, now),
+        dateText,
+        task.batchId,
+        downloadTaskQuality(task),
+      ].join(' ')).includes(query);
+    });
+    if (visibleTasks.length === 0) continue;
+
+    const active = visibleTasks.filter((task) => task.status === 'downloading' || task.status === 'queued' || task.status === 'paused');
+    const attention = visibleTasks.filter((task) => task.status === 'failed' || task.status === 'canceled');
+    const visibleCompleted = visibleTasks.filter((task) => task.status === 'completed').sort(compareCompletedTasks);
+    groups.push({
+      key,
+      mediaId,
+      title,
+      posterUrl: tasks.find((task) => task.posterUrl)?.posterUrl ?? null,
+      quality: dominantQuality(tasks),
+      totalCount: tasks.length,
+      visibleCount: visibleTasks.length,
+      completedCount: completedTasks.length,
+      activeCount: active.length,
+      attentionCount: attention.length,
+      progress: tasks.length > 0 ? completedTasks.length / tasks.length : 0,
+      sizeBytes: completedTasks.reduce((sum, task) => sum + (task.totalBytes ?? task.downloadedBytes), 0),
+      lastActivity: Math.max(...tasks.map((task) => task.updatedAt ?? task.completedAt ?? task.createdAt)),
+      activeBatches: groupBatches(active, now, 'priority'),
+      attentionBatches: groupBatches(attention, now),
+      completedTasks: visibleCompleted,
+    });
+  }
+
+  return groups.sort((a, b) => sort === 'title'
+    ? compareDownloadText(a.title, b.title) || compareDownloadText(a.key, b.key)
+    : b.lastActivity - a.lastActivity || compareDownloadText(a.title, b.title) || compareDownloadText(a.key, b.key));
 }
 
 export function groupCompletedByMedia(rows: DownloadTask[]): CompletedMediaGroup[] {

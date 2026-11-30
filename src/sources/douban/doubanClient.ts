@@ -15,9 +15,11 @@
  * 是优酷/B站/爱奇艺的 App 深链（`youku://play?...`），需要对应 App 与会员，
  * 因此本模块只产出「片单」，播放由上层跨源借 CMS 完成。
  */
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+
 import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
-import { httpClient } from '@/sources/base/httpClient';
+import { httpClient, mapStatusError } from '@/sources/base/httpClient';
 
 const API_HOST = 'https://frodo.douban.com/api/v2';
 /** 豆瓣微信小程序的公开 apikey（规则文件里写死的同一个） */
@@ -165,13 +167,41 @@ export function areaOf(item: DoubanItem): string | null {
 }
 
 async function requestJson(url: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await httpClient.request<unknown>(withKey(url), {
-    headers: headers(),
-    timeoutMs: 12000,
-    retries: 1,
-    signal,
-    responseType: 'json',
-  });
+  const requestHeaders = headers();
+  let response: unknown;
+
+  if (Capacitor.isNativePlatform()) {
+    // WebView 会丢弃 User-Agent/Referer，原生端必须走 CapacitorHttp。
+    if (signal?.aborted) throw new AppError('E_ABORTED');
+    const timeoutMs = 12000;
+    const request = CapacitorHttp.request({
+      url: withKey(url),
+      method: 'GET',
+      headers: requestHeaders,
+      responseType: 'json',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+    });
+    const result = signal
+      ? await new Promise<Awaited<typeof request>>((resolve, reject) => {
+          const onAbort = (): void => reject(new AppError('E_ABORTED'));
+          signal.addEventListener('abort', onAbort, { once: true });
+          if (signal.aborted) onAbort();
+          request.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+        })
+      : await request;
+    if (result.status < 200 || result.status >= 300) throw mapStatusError(result.status, '');
+    response = result.data;
+  } else {
+    response = await httpClient.request<unknown>(withKey(url), {
+      headers: requestHeaders,
+      timeoutMs: 12000,
+      retries: 1,
+      signal,
+      responseType: 'json',
+    });
+  }
+
   if (!isRecord(response)) {
     throw new AppError('E_PARSE', '豆瓣接口返回结构异常');
   }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { groupCompletedByMedia } from '@/services/downloadBatch';
+import {
+  buildDownloadRecordGroups,
+  downloadBatchLabel,
+  downloadRecordGroupKey,
+  downloadTaskQuality,
+  groupCompletedByMedia,
+} from '@/services/downloadBatch';
 import type { DownloadTask } from '@/types';
 
 const NOW = 1_700_000_000_000;
@@ -78,5 +84,236 @@ describe('groupCompletedByMedia', () => {
     ]);
 
     expect(groups[0].tasks.map((row) => row.id)).toEqual(['done']);
+  });
+});
+
+describe('buildDownloadRecordGroups', () => {
+  it('同一媒体跨批次、跨状态只生成一个总组', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'active', episodeNumber: 1, status: 'downloading', batchId: 'batch-a' }),
+      task({ id: 'failed', episodeNumber: 2, status: 'failed', batchId: 'batch-b' }),
+      task({ id: 'canceled', episodeNumber: 3, status: 'canceled', batchId: 'batch-b' }),
+      task({ id: 'done-4', episodeNumber: 4, batchId: 'batch-a' }),
+      task({ id: 'done-5', episodeNumber: 5, batchId: 'batch-b' }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      mediaId: 'demo:m1',
+      totalCount: 5,
+      visibleCount: 5,
+      completedCount: 2,
+      activeCount: 1,
+      attentionCount: 2,
+      progress: 0.4,
+      sizeBytes: 2000,
+    });
+    expect(groups[0].activeBatches).toHaveLength(1);
+    expect(groups[0].attentionBatches).toHaveLength(1);
+    expect(groups[0].completedTasks.map((row) => row.id)).toEqual(['done-4', 'done-5']);
+  });
+
+  it('同剧跨 mediaId、线路和批次只生成一个展示组，原任务身份保留', () => {
+    const rows = [
+      task({ id: 'a', mediaId: 'demo:a', episodeId: 'demo:a:e1', lineId: 'line-a', batchId: 'batch-a' }),
+      task({ id: 'b', mediaId: 'demo:b', episodeId: 'demo:b:e1', lineId: 'line-b', batchId: 'batch-b', completedAt: NOW + 1 }),
+      task({ id: 'active', mediaId: 'demo:c', episodeId: 'demo:c:e2', episodeNumber: 2, status: 'downloading', batchId: 'batch-c' }),
+      task({ id: 'failed', mediaId: 'demo:c', episodeId: 'demo:c:e3', episodeNumber: 3, status: 'failed', batchId: 'batch-c' }),
+    ];
+    const groups = buildDownloadRecordGroups(rows);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      key: downloadRecordGroupKey(rows[0]),
+      mediaId: 'demo:a',
+      totalCount: 4,
+      visibleCount: 4,
+      completedCount: 2,
+      activeCount: 1,
+      attentionCount: 1,
+    });
+    expect(groups[0].completedTasks.map((row) => row.id)).toEqual(['a', 'b']);
+    const rendered = [
+      ...groups[0].activeBatches.flatMap((batch) => batch.tasks),
+      ...groups[0].attentionBatches.flatMap((batch) => batch.tasks),
+      ...groups[0].completedTasks,
+    ];
+    for (const row of rows) expect(rendered).toContain(row);
+    expect(rows.map((row) => row.mediaId)).toEqual(['demo:a', 'demo:b', 'demo:c', 'demo:c']);
+  });
+
+  it('不同剧与不同季保持独立展示组', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 's3-a', mediaId: 'demo:a', title: '绝命毒师 第三季' }),
+      task({ id: 's3-b', mediaId: 'demo:b', title: '绝命毒师 S03' }),
+      task({ id: 's4', mediaId: 'demo:c', title: '绝命毒师 第四季' }),
+      task({ id: 'other', mediaId: 'demo:d', title: '士兵突击' }),
+    ]);
+
+    expect(groups).toHaveLength(3);
+    expect(groups.find((group) => group.completedTasks.some((row) => row.id === 's3-a'))?.completedTasks.map((row) => row.id))
+      .toEqual(['s3-a', 's3-b']);
+    expect(groups.find((group) => group.completedTasks.some((row) => row.id === 's4'))?.completedTasks.map((row) => row.id))
+      .toEqual(['s4']);
+  });
+
+  it('空标题按原 mediaId 隔离，避免误合并', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'a', mediaId: 'demo:a', title: '   ' }),
+      task({ id: 'b', mediaId: 'demo:b', title: '' }),
+    ]);
+
+    expect(groups.map((group) => group.key)).toEqual(['media:demo:a', 'media:demo:b']);
+    expect(groups.map((group) => group.title)).toEqual(['未命名内容', '未命名内容']);
+  });
+
+  it('搜索与状态筛选仍作用于跨线路合并后的组内任务', () => {
+    const rows = [
+      task({ id: 'done', mediaId: 'demo:a', episodeNumber: 1 }),
+      task({ id: 'active', mediaId: 'demo:b', episodeNumber: 2, status: 'downloading' }),
+      task({ id: 'failed', mediaId: 'demo:c', episodeNumber: 3, status: 'failed' }),
+    ];
+
+    const active = buildDownloadRecordGroups(rows, { filter: 'active' });
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ totalCount: 3, visibleCount: 1, activeCount: 1, completedCount: 1 });
+    expect(active[0].activeBatches.flatMap((batch) => batch.tasks.map((row) => row.id))).toEqual(['active']);
+
+    const searched = buildDownloadRecordGroups(rows, { query: '第2集' });
+    expect(searched).toHaveLength(1);
+    expect(searched[0].visibleCount).toBe(1);
+    expect(searched[0].activeBatches.flatMap((batch) => batch.tasks.map((row) => row.id))).toEqual(['active']);
+  });
+
+  it('进行中跨批次按最小 priority 排序，批内保持队列次序', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'old-2', episodeNumber: 2, status: 'queued', priority: 6, batchId: 'batch_100_old' }),
+      task({ id: 'new-2', episodeNumber: 2, status: 'paused', priority: 2, batchId: 'batch_200_new' }),
+      task({ id: 'old-1', episodeNumber: 1, status: 'downloading', priority: 5, batchId: 'batch_100_old' }),
+      task({ id: 'new-1', episodeNumber: 1, status: 'queued', priority: 1, batchId: 'batch_200_new' }),
+    ]);
+
+    expect(groups[0].activeBatches.map((batch) => batch.batchId)).toEqual(['batch_200_new', 'batch_100_old']);
+    expect(groups[0].activeBatches.flatMap((batch) => batch.tasks.map((row) => row.id))).toEqual([
+      'new-1', 'new-2', 'old-1', 'old-2',
+    ]);
+  });
+
+  it('状态筛选不混入其它状态，失败筛选不包含已取消', () => {
+    const rows = [
+      task({ id: 'active', status: 'downloading' }),
+      task({ id: 'paused', episodeNumber: 2, status: 'paused' }),
+      task({ id: 'failed', episodeNumber: 3, status: 'failed' }),
+      task({ id: 'canceled', episodeNumber: 4, status: 'canceled' }),
+      task({ id: 'done', episodeNumber: 5 }),
+    ];
+    const idsFor = (filter: 'all' | 'active' | 'completed' | 'failed') =>
+      buildDownloadRecordGroups(rows, { filter }).flatMap((group) => [
+        ...group.activeBatches.flatMap((batch) => batch.tasks),
+        ...group.attentionBatches.flatMap((batch) => batch.tasks),
+        ...group.completedTasks,
+      ]).map((row) => row.id);
+
+    expect(idsFor('active')).toEqual(['active', 'paused']);
+    expect(idsFor('failed')).toEqual(['failed']);
+    expect(idsFor('completed')).toEqual(['done']);
+    expect(idsFor('all')).toEqual(['active', 'paused', 'canceled', 'failed', 'done']);
+  });
+
+  it('搜索匹配剧名、集数、分集标题、批次日期、批次 ID 与清晰度', () => {
+    const timestamp = new Date(2026, 10, 30, 9, 5).getTime();
+    const batchId = `batch_${timestamp}_abc`;
+    const rows = [task({
+      id: 'match',
+      episodeNumber: 2,
+      episodeTitle: '开局',
+      batchId,
+      selectedHeight: 1080,
+      createdAt: timestamp,
+    })];
+
+    for (const query of ['士兵突击', '第2集', '开局', '11月30日', '2026-11-30', batchId, '1080P']) {
+      const groups = buildDownloadRecordGroups(rows, { query, now: timestamp });
+      expect(groups, query).toHaveLength(1);
+      expect(groups[0].visibleCount, query).toBe(1);
+    }
+    expect(buildDownloadRecordGroups(rows, { query: '不存在的剧名' })).toEqual([]);
+  });
+
+  it('搜索后 visibleCount 缩小，但媒体头的完整统计保持不变', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'e1', episodeNumber: 1 }),
+      task({ id: 'e2', episodeNumber: 2 }),
+      task({ id: 'e3', episodeNumber: 3 }),
+    ], { query: '第2集' });
+
+    expect(groups[0]).toMatchObject({ totalCount: 3, visibleCount: 1, completedCount: 3, progress: 1 });
+    expect(groups[0].completedTasks.map((row) => row.id)).toEqual(['e2']);
+  });
+
+  it('无批次任务各自成批，不会被当成可整批重试的一组', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'a', episodeNumber: 1, status: 'failed', batchId: undefined }),
+      task({ id: 'b', episodeNumber: 2, status: 'failed', batchId: undefined }),
+    ]);
+
+    expect(groups[0].attentionBatches.map((batch) => batch.key)).toEqual(['solo:a', 'solo:b']);
+    expect(groups[0].attentionBatches.every((batch) => batch.batchId === '')).toBe(true);
+  });
+
+  it('已完成按集号数值排序，同集多线路记录保留', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'e16', episodeNumber: 16 }),
+      task({ id: 'new', episodeNumber: 2, lineId: 'line-b', completedAt: NOW + 2 }),
+      task({ id: 'e10', episodeNumber: 10 }),
+      task({ id: 'old', episodeNumber: 2, lineId: 'line-a', completedAt: NOW + 1 }),
+    ]);
+
+    expect(groups[0].completedTasks.map((row) => row.id)).toEqual(['old', 'new', 'e10', 'e16']);
+  });
+
+  it('批次展示集数范围与主导清晰度', () => {
+    const groups = buildDownloadRecordGroups([
+      task({ id: 'e1', episodeNumber: 1, status: 'failed', batchId: 'batch-a', selectedHeight: 1080 }),
+      task({ id: 'e2', episodeNumber: 2, status: 'failed', batchId: 'batch-a', selectedHeight: 1080 }),
+      task({ id: 'e4', episodeNumber: 4, status: 'failed', batchId: 'batch-a', quality: '720p' }),
+    ]);
+
+    expect(groups[0].attentionBatches[0]).toMatchObject({
+      range: '第 1、2、4 集',
+      quality: '1080P',
+    });
+  });
+
+  it('支持最近活动与剧名排序', () => {
+    const rows = [
+      task({ id: 'a', mediaId: 'demo:a', title: 'A 剧', updatedAt: NOW }),
+      task({ id: 'b', mediaId: 'demo:b', title: 'B 剧', updatedAt: NOW + 10 }),
+    ];
+
+    expect(buildDownloadRecordGroups(rows, { sort: 'recent' }).map((group) => group.mediaId)).toEqual(['demo:b', 'demo:a']);
+    expect(buildDownloadRecordGroups(rows, { sort: 'title' }).map((group) => group.mediaId)).toEqual(['demo:a', 'demo:b']);
+  });
+});
+
+describe('下载记录展示标签', () => {
+  it('清晰度优先使用 HLS 档位、其次高度、最后原始值', () => {
+    expect(downloadTaskQuality(task({ hlsQuality: 'max' }))).toBe('最高画质');
+    expect(downloadTaskQuality(task({ hlsQuality: '1080p' }))).toBe('1080P');
+    expect(downloadTaskQuality(task({ selectedHeight: 720 }))).toBe('720P');
+    expect(downloadTaskQuality(task({ quality: '4K' }))).toBe('4K');
+    expect(downloadTaskQuality(task({ quality: null }))).toBe('—');
+  });
+
+  it('批次标签区分今天、同年与跨年日期', () => {
+    const today = new Date(2026, 10, 30, 9, 5).getTime();
+    const sameYear = new Date(2026, 10, 29, 9, 5).getTime();
+    const lastYear = new Date(2025, 10, 30, 9, 5).getTime();
+    const labelAt = (timestamp: number) => downloadBatchLabel(task({ batchId: `batch_${timestamp}_x` }), today);
+
+    expect(labelAt(today)).toBe('今天 09:05');
+    expect(labelAt(sameYear)).toBe('11 月 29 日');
+    expect(labelAt(lastYear)).toBe('2025 年 11 月 30 日');
+    expect(downloadBatchLabel(task({ batchId: undefined }), today)).toBe('单独下载');
   });
 });

@@ -14,13 +14,14 @@ import AppHeader from '@/components/layout/AppHeader.vue';
 import SafeArea from '@/components/layout/SafeArea.vue';
 import OfflineBanner from '@/components/common/OfflineBanner.vue';
 import EmptyState from '@/components/common/EmptyState.vue';
-import SegmentedControl from '@/components/common/SegmentedControl.vue';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import PullToRefresh from '@/components/common/PullToRefresh.vue';
 import DownloadSummary from '@/components/download/DownloadSummary.vue';
 import { formatBytes } from '@/components/common/format';
 import DownloadItem from '@/components/download/DownloadItem.vue';
-import DownloadBatchGroup from '@/components/download/DownloadBatchGroup.vue';
+import PosterImage from '@/components/common/PosterImage.vue';
+import IconSearch from '@/components/icons/IconSearch.vue';
+import IconChevron from '@/components/icons/IconChevron.vue';
 import SkeletonPoster from '@/components/media/SkeletonPoster.vue';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
@@ -30,8 +31,13 @@ import { useCompletionCeremony } from '@/composables/useCompletionCeremony';
 import { attachSparkCanvas } from '@/services/sparkField';
 import { useUiStore } from '@/stores/uiStore';
 import { toErrorShape } from '@/shared/errors';
-import { groupCompletedByMedia, planCompletionToasts } from '@/services/downloadBatch';
-import type { BatchProgress } from '@/services/downloadBatch';
+import {
+  buildDownloadRecordGroups,
+  downloadBatchLabel,
+  downloadRecordGroupKey,
+  planCompletionToasts,
+} from '@/services/downloadBatch';
+import type { DownloadRecordBatch, DownloadRecordFilter, DownloadRecordGroup } from '@/services/downloadBatch';
 import type { StorageUsage } from '@/services/downloadService';
 import { downloadService } from '@/services/downloadService';
 import { appEvents, type OfflineOptimizeSnapshot } from '@/services/events';
@@ -47,6 +53,14 @@ const { isOffline } = useOnlineStatus();
 const { haptic } = useHaptic();
 
 const filter = ref<'all' | 'active' | 'completed' | 'failed'>('all');
+const searchQuery = ref('');
+const sortMode = ref<'recent' | 'title'>('recent');
+const expandedMedia = ref<Set<string>>(new Set());
+const collapsedMedia = ref<Set<string>>(new Set());
+const searchCollapsedMedia = ref<Set<string>>(new Set());
+const expandedCompleted = ref<Set<string>>(new Set());
+const collapsedCompleted = ref<Set<string>>(new Set());
+const searchCollapsedCompleted = ref<Set<string>>(new Set());
 const menuOpen = ref(false);
 const detailTask = ref<DownloadTask | null>(null);
 const detailOpen = ref(false);
@@ -77,7 +91,17 @@ const selectedIds = ref<Set<string>>(new Set());
 const batchOperating = ref(false);
 const storageUsage = ref<StorageUsage | null>(null);
 
-const FILTER_OPTIONS = [
+const DOWNLOAD_STATUS_LABELS: Record<DownloadTask['status'], string> = {
+  downloading: '下载中',
+  queued: '排队中',
+  paused: '已暂停',
+  failed: '失败',
+  completed: '已完成',
+  canceled: '已取消',
+};
+const detailStatusLabel = computed(() => (detailTask.value ? DOWNLOAD_STATUS_LABELS[detailTask.value.status] : ''));
+
+const FILTER_OPTIONS: Array<{ value: DownloadRecordFilter; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'active', label: '下载中' },
   { value: 'completed', label: '已完成' },
@@ -135,82 +159,122 @@ watch(
   },
 );
 
-/**
- * P3-1：未完成任务的列表次序 = 队列次序。
- *
- * `downloadRepo.listAll` 本来就按 `priority` 升序、同值按 `createdAt` 升序返回，所以这个
- * 排序对首次加载是恒等的；但 store 收到状态事件是**原位替换**元素，置顶之后数组顺序会
- * 落后于真实队列。不重排的话，用户点了「置顶」、行却不动，只能靠 toast 相信它。
- */
-function inQueueOrder(rows: DownloadTask[]): DownloadTask[] {
-  return [...rows].sort((a, b) => a.priority - b.priority || a.createdAt - b.createdAt);
-}
-
-const completedGroups = computed(() => groupCompletedByMedia(downloads.tasks));
-const visibleCompletedGroups = computed(() =>
-  filter.value === 'all' || filter.value === 'completed' ? completedGroups.value : [],
-);
-const completedTasks = computed(() => completedGroups.value.flatMap((group) => group.tasks));
-const remainingTasks = computed(() => downloads.tasks.filter((task) => task.status !== 'completed'));
-
-const filtered = computed(() => {
-  switch (filter.value) {
-    case 'active':
-      return inQueueOrder(downloads.tasks.filter((t) => t.status === 'downloading' || t.status === 'queued' || t.status === 'paused'));
-    case 'completed':
-      return completedTasks.value;
-    case 'failed':
-      return inQueueOrder(downloads.tasks.filter((t) => t.status === 'failed'));
-    default:
-      return [...inQueueOrder(remainingTasks.value), ...completedTasks.value];
-  }
-});
+const hasQuery = computed(() => searchQuery.value.trim().length > 0);
+const mediaGroups = computed(() => buildDownloadRecordGroups(downloads.tasks, {
+  filter: filter.value,
+  query: searchQuery.value,
+  sort: sortMode.value,
+}));
+const allMediaCount = computed(() => new Set(downloads.tasks.map(downloadRecordGroupKey)).size);
+const visibleTaskCount = computed(() => mediaGroups.value.reduce((sum, group) => sum + group.visibleCount, 0));
+const filtered = computed(() => mediaGroups.value.flatMap((group) => [
+  ...group.activeBatches.flatMap((batch) => batch.tasks),
+  ...group.attentionBatches.flatMap((batch) => batch.tasks),
+  ...group.completedTasks,
+]));
 
 const activeDownloading = computed(() => downloads.tasks.some((t) => t.status === 'downloading'));
 const hasPaused = computed(() => downloads.tasks.some((t) => t.status === 'paused'));
 const hasFailed = computed(() => downloads.tasks.some((t) => t.status === 'failed'));
 
-const batchGroups = computed(() => {
-  const groups = new Map<string, { batchId: string; label: string; tasks: DownloadTask[] }>();
-  const noBatch: DownloadTask[] = [];
-  const rows = filter.value === 'completed'
-    ? []
-    : filter.value === 'all'
-      ? inQueueOrder(remainingTasks.value)
-      : filtered.value;
+function isMediaExpanded(group: DownloadRecordGroup): boolean {
+  if (hasQuery.value) return !searchCollapsedMedia.value.has(group.key);
+  if (collapsedMedia.value.has(group.key)) return false;
+  return filter.value !== 'all'
+    || group.activeCount > 0
+    || group.attentionCount > 0
+    || expandedMedia.value.has(group.key);
+}
 
-  for (const task of rows) {
-    if (task.batchId) {
-      if (!groups.has(task.batchId)) {
-        groups.set(task.batchId, {
-          batchId: task.batchId,
-          label: task.title || '本批下载',
-          tasks: [],
-        });
-      }
-      groups.get(task.batchId)!.tasks.push(task);
-    } else {
-      noBatch.push(task);
-    }
+function setMediaExpanded(group: DownloadRecordGroup, expanded: boolean): void {
+  if (expanded) {
+    collapsedMedia.value.delete(group.key);
+    expandedMedia.value.add(group.key);
+  } else {
+    expandedMedia.value.delete(group.key);
+    collapsedMedia.value.add(group.key);
   }
+}
 
-  if (noBatch.length > 0) {
-    groups.set('', { batchId: '', label: '单独下载', tasks: noBatch });
+function toggleMedia(group: DownloadRecordGroup): void {
+  if (hasQuery.value) {
+    if (searchCollapsedMedia.value.has(group.key)) searchCollapsedMedia.value.delete(group.key);
+    else searchCollapsedMedia.value.add(group.key);
+    return;
   }
+  setMediaExpanded(group, !isMediaExpanded(group));
+}
 
-  return Array.from(groups.values());
+function isCompletedExpanded(group: DownloadRecordGroup): boolean {
+  if (hasQuery.value) return !searchCollapsedCompleted.value.has(group.key);
+  if (filter.value === 'completed') return !collapsedCompleted.value.has(group.key);
+  return expandedCompleted.value.has(group.key);
+}
+
+function setCompletedExpanded(group: DownloadRecordGroup, expanded: boolean): void {
+  if (expanded) {
+    collapsedCompleted.value.delete(group.key);
+    expandedCompleted.value.add(group.key);
+  } else {
+    expandedCompleted.value.delete(group.key);
+    collapsedCompleted.value.add(group.key);
+  }
+}
+
+function toggleCompleted(group: DownloadRecordGroup): void {
+  if (hasQuery.value) {
+    if (searchCollapsedCompleted.value.has(group.key)) searchCollapsedCompleted.value.delete(group.key);
+    else searchCollapsedCompleted.value.add(group.key);
+    return;
+  }
+  setCompletedExpanded(group, !isCompletedExpanded(group));
+}
+
+function completedPreview(group: DownloadRecordGroup): DownloadTask[] {
+  return isCompletedExpanded(group) ? group.completedTasks : group.completedTasks.slice(-2);
+}
+
+function completedRemaining(group: DownloadRecordGroup): number {
+  return isCompletedExpanded(group) ? 0 : Math.max(0, group.completedTasks.length - 2);
+}
+
+const completedToggleLabel = computed(() => {
+  if (hasQuery.value) return '搜索自动展开';
+  const eligible = mediaGroups.value.filter((group) => group.completedTasks.length > 0);
+  if (eligible.length === 0) return '暂无已完成';
+  return eligible.every((group) => isCompletedExpanded(group)) ? '收起已完成' : '展开已完成';
 });
 
-// EXT-04：计算每个批次的进度
-function getBatchProgress(tasks: DownloadTask[]): BatchProgress {
-  return {
-    total: tasks.length,
-    completed: tasks.filter((t) => t.status === 'completed').length,
-    failed: tasks.filter((t) => t.status === 'failed').length,
-    active: tasks.filter((t) => t.status === 'downloading' || t.status === 'queued').length,
-    canceled: tasks.filter((t) => t.status === 'canceled').length,
-  };
+function toggleAllCompleted(): void {
+  if (hasQuery.value) return;
+  const eligible = mediaGroups.value.filter((group) => group.completedTasks.length > 0);
+  const collapse = eligible.every((group) => isCompletedExpanded(group));
+  for (const group of eligible) {
+    setCompletedExpanded(group, !collapse);
+    if (!collapse) setMediaExpanded(group, true);
+  }
 }
+
+function clearSearch(): void {
+  searchQuery.value = '';
+  searchCollapsedMedia.value.clear();
+  searchCollapsedCompleted.value.clear();
+}
+
+function resetResults(): void {
+  if (hasQuery.value) clearSearch();
+  else filter.value = 'all';
+}
+
+function toggleSort(): void {
+  sortMode.value = sortMode.value === 'recent' ? 'title' : 'recent';
+}
+
+const resultCountText = computed(() => hasQuery.value
+  ? `找到 ${visibleTaskCount.value} 项 · ${mediaGroups.value.length} 部内容`
+  : `${mediaGroups.value.length} 部内容 · ${visibleTaskCount.value} 项`);
+
+const storageSize = computed(() => storageUsage.value ? formatBytes(storageUsage.value.totalBytes) : '计算中…');
 
 // EXT-04：限速展示
 const speedLimitText = computed(() => {
@@ -239,19 +303,6 @@ const currentSpeedText = computed(() => {
 /** 功能扩展-10：批量选择相关 */
 const selectedCount = computed(() => selectedIds.value.size);
 const canBatchDelete = computed(() => selectedCount.value > 0);
-
-/** 功能扩展-10：格式化存储大小 */
-const storageText = computed(() => {
-  if (!storageUsage.value) return '计算中…';
-  const { totalBytes, fileCount, partialBytes } = storageUsage.value;
-  if (totalBytes === 0) return '暂无占用';
-  const mb = totalBytes / 1024 / 1024;
-  const gb = mb / 1024;
-  const sizeText = gb >= 1 ? `${gb.toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
-  // P2-3：残片单独点出来——只暂停不删的集数确实占着盘，但不该混进「几个文件」里
-  if (partialBytes <= 0) return `${sizeText}（${fileCount} 个文件）`;
-  return `${sizeText}（${fileCount} 个文件 · 含 ${formatBytes(partialBytes)} 未完成残片）`;
-});
 
 /** P0-1：离线文件后台优化（.ts → .mp4）状态 */
 const optimizing = ref<OfflineOptimizeSnapshot>(getOfflineOptimizeState());
@@ -373,50 +424,35 @@ async function batchDelete(): Promise<void> {
   }
 }
 
-// EXT-04：重试本批失败项
-async function retryBatch(batchId: string): Promise<void> {
+async function retryRecordBatch(batch: DownloadRecordBatch): Promise<void> {
   if (batchOperating.value) return;
-
-  /*
-   * DL-P1-3：batchId 为空串是「单独下载」组（没有批次号的存量任务）。旧代码在这里
-   * 直接 return，按钮点下去毫无反应；服务层的 retryBatch('') 按批次号查也查不到任务，
-   * 只会回一句「未找到该批次任务」。所以这一组就地按任务重试，反馈与批量路径一致。
-   */
-  if (!batchId) {
-    const group = batchGroups.value.find((entry) => entry.batchId === '');
-    const failed = (group?.tasks ?? []).filter((task) => task.status === 'failed');
-    if (failed.length === 0) {
-      toast.info('本批没有失败项');
-      return;
-    }
-    batchOperating.value = true;
-    try {
-      let retried = 0;
-      let firstError: string | null = null;
-      for (const task of failed) {
-        try {
-          await downloads.retry(task.id);
-          retried += 1;
-        } catch (e) {
-          firstError ??= toErrorShape(e).message;
-        }
-      }
-      if (retried > 0) toast.success(`已重试 ${retried} 个失败任务`);
-      if (firstError) toast.error(firstError);
-    } finally {
-      batchOperating.value = false;
-    }
+  const failed = batch.tasks.filter((task) => task.status === 'failed');
+  if (failed.length === 0) {
+    toast.info('本批没有失败项');
     return;
   }
 
   batchOperating.value = true;
   try {
-    const result = await downloadService.retryBatch(batchId);
-    if (result.retried > 0) {
-      toast.success(`已重试 ${result.retried} 个失败任务`);
-    } else {
-      toast.info('没有可重试的任务');
+    if (batch.batchId) {
+      const result = await downloadService.retryBatch(batch.batchId);
+      if (result.retried > 0) toast.success(`已重试 ${result.retried} 个失败任务`);
+      else toast.info('没有可重试的任务');
+      return;
     }
+
+    let retried = 0;
+    let firstError: string | null = null;
+    for (const task of failed) {
+      try {
+        await downloads.retry(task.id);
+        retried += 1;
+      } catch (e) {
+        firstError ??= toErrorShape(e).message;
+      }
+    }
+    if (retried > 0) toast.success(`已重试 ${retried} 个失败任务`);
+    if (firstError) toast.error(firstError);
   } catch (e) {
     toast.error(toErrorShape(e).message);
   } finally {
@@ -424,13 +460,15 @@ async function retryBatch(batchId: string): Promise<void> {
   }
 }
 
-async function deleteCompletedMedia(mediaId: string): Promise<void> {
+async function deleteCompletedGroup(group: DownloadRecordGroup): Promise<void> {
   if (batchOperating.value) return;
-  const group = completedGroups.value.find((entry) => entry.mediaId === mediaId);
-  if (!group) return;
+  const tasks = downloads.tasks.filter(
+    (task) => task.status === 'completed' && downloadRecordGroupKey(task) === group.key,
+  );
+  if (tasks.length === 0) return;
   const ok = await ui.confirm({
-    title: `删除《${group.label}》的已完成任务？`,
-    message: `将删除 ${group.tasks.length} 个任务与本地文件，此操作不可撤销。`,
+    title: `删除《${group.title}》的已完成任务？`,
+    message: `将删除 ${tasks.length} 个任务与本地文件，此操作不可撤销。`,
     confirmText: '删除',
     danger: true,
   });
@@ -438,7 +476,7 @@ async function deleteCompletedMedia(mediaId: string): Promise<void> {
   batchOperating.value = true;
   try {
     const { removed, filesLeftBehind, failed } = await downloads.removeMany(
-      group.tasks.map((task) => task.id),
+      tasks.map((task) => task.id),
       true,
     );
     const parts = [`已删除 ${removed} 个任务`];
@@ -598,7 +636,7 @@ async function onSafeRedownload(): Promise<void> {
  * P3-1：置顶。
  *
  * 提示只承诺「下一个空出的下载位」——并发上限 2 时正在跑的两路不会因为置顶提前结束，
- * 说「开始下载」就是在骗人。行位置由 `inQueueOrder` 跟着新 `priority` 走，队列次序是看得见的。
+ * 说「开始下载」就是在骗人。置顶后任务会在所属媒体总组内按队列次序更新。
  */
 async function onFront(task: DownloadTask): Promise<void> {
   try {
@@ -653,14 +691,6 @@ function onDetailPlay(): void {
   if (task) onPlay(task);
 }
 
-function onSelect(task: DownloadTask): void {
-  if (task.status === 'completed') {
-    onPlay(task);
-    return;
-  }
-  onDetails(task);
-}
-
 function goLibrary(): void {
   void router.push('/library');
 }
@@ -676,6 +706,7 @@ function goLibrary(): void {
           class="header-batch"
           type="button"
           :aria-label="batchMode ? '退出批量' : '批量操作'"
+          :aria-pressed="batchMode"
           @click="toggleBatchMode"
         >
           <svg v-if="!batchMode" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -728,113 +759,275 @@ function goLibrary(): void {
           <button class="btn btn--secondary btn--sm" type="button" @click="refresh">重试</button>
         </div>
 
-        <DownloadSummary class="state-enter" :summary="downloads.summary" :celebrate="celebrateSummary" />
+        <DownloadSummary
+          class="state-enter"
+          :summary="downloads.summary"
+          :media-count="allMediaCount"
+          :storage-label="storageSize"
+          :celebrate="celebrateSummary"
+        />
 
-        <!-- 功能扩展-10：存储占用展示 -->
-        <div class="storage-info">
-          <span class="storage-info__label">本地存储</span>
-          <span class="storage-info__value">{{ storageText }}</span>
-        </div>
-
-        <!-- P0-1：离线文件后台优化提示（转封装完成后自动消失） -->
         <div v-if="optimizing.active" class="optimizing-hint" role="status">
           <span class="optimizing-hint__spinner" aria-hidden="true" />
           <span class="optimizing-hint__text">{{ optimizingText }}</span>
         </div>
 
-        <div class="downloads-filter">
-          <SegmentedControl v-model="filter" :options="FILTER_OPTIONS" label="下载筛选" block />
+        <div class="search-row">
+          <label class="search-box" for="downloadSearch">
+            <IconSearch :size="17" />
+            <input
+              id="downloadSearch"
+              v-model="searchQuery"
+              type="search"
+              placeholder="搜索剧名、集数或批次"
+              autocomplete="off"
+              aria-label="搜索下载记录"
+            >
+            <button
+              v-if="hasQuery"
+              class="search-clear"
+              type="button"
+              aria-label="清除搜索内容"
+              @click="clearSearch"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </label>
+          <button
+            class="sort-button"
+            type="button"
+            :aria-label="sortMode === 'recent' ? '当前按最近活动排序，点击切换为剧名排序' : '当前按剧名排序，点击切换为最近活动排序'"
+            title="切换排序"
+            @click="toggleSort"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3" />
+            </svg>
+          </button>
         </div>
 
-        <!-- EXT-04：限速展示 -->
+        <div class="filter-tabs" role="group" aria-label="下载状态筛选">
+          <button
+            v-for="option in FILTER_OPTIONS"
+            :key="option.value"
+            class="filter-tab"
+            type="button"
+            :data-filter="option.value"
+            :aria-pressed="filter === option.value"
+            @click="filter = option.value"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+
         <div v-if="activeDownloading" class="downloads-speed">
           <span class="speed-label">限速：{{ speedLimitText }}</span>
           <span class="speed-value">当前：{{ currentSpeedText }}</span>
         </div>
 
-        <div v-if="batchGroups.length > 0 || visibleCompletedGroups.length > 0" class="downloads-batches state-enter">
-          <div v-for="group in batchGroups" :key="group.batchId || '__solo__'" class="batch-group">
-            <DownloadBatchGroup
-              :progress="getBatchProgress(group.tasks)"
-              :label="group.label"
-              :busy="batchOperating"
-              @retry="retryBatch(group.batchId)"
-            />
-            <TransitionGroup tag="ul" name="dl-flip" class="downloads-list">
-              <li v-for="task in group.tasks" :key="task.id">
-                <DownloadItem
-                  :task="task"
-                  :offline="isOffline"
-                  :batch-mode="batchMode"
-                  :selected="selectedIds.has(task.id)"
-                  :celebrate="task.id === celebrateId"
-                  :postprocess="downloads.postprocess[task.id] ?? null"
-                  @play="onPlay"
-                  @pause="onPause"
-                  @resume="onResume"
-                  @retry="onRetry"
-                  @front="onFront"
-                  @remove="onRemove"
-                  @details="onDetails"
-                  @select="onSelect"
-                  @toggle-select="toggleSelect"
-                />
-              </li>
-            </TransitionGroup>
-          </div>
-
-          <section
-            v-for="group in visibleCompletedGroups"
-            :key="`media:${group.mediaId}`"
-            class="completed-media"
-            role="group"
-            :aria-label="`${group.label}，已下载 ${group.tasks.length} 项`"
+        <div class="list-meta">
+          <span class="list-meta__count" aria-live="polite">{{ resultCountText }}</span>
+          <button
+            class="text-button"
+            type="button"
+            :disabled="hasQuery || !mediaGroups.some((group) => group.completedTasks.length > 0)"
+            @click="toggleAllCompleted"
           >
-            <div class="completed-media__head">
-              <div class="completed-media__heading">
-                <h2 class="completed-media__title truncate-1">{{ group.label }}</h2>
-                <span class="completed-media__count">已下载 {{ group.tasks.length }} 项</span>
-              </div>
-              <button
-                class="btn btn--secondary btn--sm"
-                type="button"
-                :disabled="batchOperating"
-                @click="deleteCompletedMedia(group.mediaId)"
-              >
-                删除本剧已完成
-              </button>
-            </div>
-            <TransitionGroup tag="ul" name="dl-flip" class="downloads-list">
-              <li v-for="task in group.tasks" :key="task.id">
-                <DownloadItem
-                  :task="task"
-                  :offline="isOffline"
-                  :batch-mode="batchMode"
-                  :selected="selectedIds.has(task.id)"
-                  :celebrate="task.id === celebrateId"
-                  :postprocess="downloads.postprocess[task.id] ?? null"
-                  @play="onPlay"
-                  @pause="onPause"
-                  @resume="onResume"
-                  @retry="onRetry"
-                  @front="onFront"
-                  @remove="onRemove"
-                  @details="onDetails"
-                  @select="onSelect"
-                  @toggle-select="toggleSelect"
+            {{ completedToggleLabel }}
+          </button>
+        </div>
+
+        <div v-if="mediaGroups.length > 0" class="media-list state-enter">
+          <section
+            v-for="group in mediaGroups"
+            :key="group.key"
+            class="media-group"
+            :data-media-group="group.key"
+            :aria-label="`${group.title} 下载记录`"
+          >
+            <button
+              class="media-group__toggle"
+              type="button"
+              :aria-expanded="isMediaExpanded(group)"
+              :aria-controls="`media-${group.key}`"
+              @click="toggleMedia(group)"
+            >
+              <span class="media-group__poster" aria-hidden="true">
+                <PosterImage
+                  :src="group.posterUrl"
+                  :alt="group.title"
+                  :fallback-title="group.title"
+                  :rounded="false"
+                  :width-px="104"
                 />
-              </li>
-            </TransitionGroup>
+              </span>
+              <span class="media-group__body">
+                <span class="media-group__title-row">
+                  <span class="media-group__title truncate-1">{{ group.title }}</span>
+                  <span v-if="group.quality !== '—'" class="quality-badge">{{ group.quality }}</span>
+                </span>
+                <span class="media-group__meta">
+                  <span>已下载 {{ group.completedCount }} 项</span>
+                  <span v-if="group.activeCount > 0" class="is-active">{{ group.activeCount }} 项进行中</span>
+                  <span v-if="group.attentionCount > 0" class="is-failed">{{ group.attentionCount }} 项待处理</span>
+                </span>
+                <span class="media-group__progress">
+                  <span class="progress-track">
+                    <span :style="{ width: `${Math.round(group.progress * 100)}%` }" />
+                  </span>
+                  <small>{{ formatBytes(group.sizeBytes) }}</small>
+                </span>
+              </span>
+              <span class="media-group__chevron">
+                <IconChevron :size="17" :direction="isMediaExpanded(group) ? 'down' : 'right'" />
+              </span>
+            </button>
+
+            <div v-show="isMediaExpanded(group)" :id="`media-${group.key}`" class="media-group__content">
+              <section v-if="group.activeBatches.length > 0" class="record-section" aria-label="进行中下载">
+                <div class="section-head">
+                  <span class="section-title"><i></i>进行中 <span class="section-count">{{ group.activeCount }}</span></span>
+                  <span class="section-count">按批次保留</span>
+                </div>
+                <div v-for="batch in group.activeBatches" :key="batch.key" class="download-batch">
+                  <div class="batch-meta">
+                    <span class="batch-badge">{{ batch.label }}</span>
+                    <span>{{ batch.range }}</span>
+                    <span v-if="batch.quality !== '—'" class="batch-quality">{{ batch.quality }}</span>
+                    <span>{{ batch.tasks.length }} 项</span>
+                  </div>
+                  <TransitionGroup tag="div" name="dl-flip" class="task-list">
+                    <DownloadItem
+                      v-for="task in batch.tasks"
+                      :key="task.id"
+                      :task="task"
+                      :batch-label="batch.label"
+                      :offline="isOffline"
+                      :batch-mode="batchMode"
+                      :selected="selectedIds.has(task.id)"
+                      :celebrate="task.id === celebrateId"
+                      :postprocess="downloads.postprocess[task.id] ?? null"
+                      @play="onPlay"
+                      @pause="onPause"
+                      @resume="onResume"
+                      @retry="onRetry"
+                      @details="onDetails"
+                      @toggle-select="toggleSelect"
+                    />
+                  </TransitionGroup>
+                </div>
+              </section>
+
+              <section v-if="group.attentionBatches.length > 0" class="record-section record-section--failed" aria-label="需处理下载">
+                <div class="section-head">
+                  <span class="section-title"><i></i>需处理 <span class="section-count">{{ group.attentionCount }}</span></span>
+                  <span class="section-count">可单独重试</span>
+                </div>
+                <div v-for="batch in group.attentionBatches" :key="batch.key" class="download-batch">
+                  <div class="batch-meta">
+                    <span class="batch-badge">{{ batch.label }}</span>
+                    <span>{{ batch.range }}</span>
+                    <span v-if="batch.quality !== '—'" class="batch-quality">{{ batch.quality }}</span>
+                    <span>{{ batch.tasks.length }} 项</span>
+                    <button
+                      v-if="batch.tasks.some((task) => task.status === 'failed')"
+                      class="batch-retry"
+                      type="button"
+                      :disabled="batchOperating"
+                      @click="retryRecordBatch(batch)"
+                    >
+                      重试本批
+                    </button>
+                  </div>
+                  <TransitionGroup tag="div" name="dl-flip" class="task-list">
+                    <DownloadItem
+                      v-for="task in batch.tasks"
+                      :key="task.id"
+                      :task="task"
+                      :batch-label="batch.label"
+                      :offline="isOffline"
+                      :batch-mode="batchMode"
+                      :selected="selectedIds.has(task.id)"
+                      :celebrate="task.id === celebrateId"
+                      :postprocess="downloads.postprocess[task.id] ?? null"
+                      @play="onPlay"
+                      @pause="onPause"
+                      @resume="onResume"
+                      @retry="onRetry"
+                      @details="onDetails"
+                      @toggle-select="toggleSelect"
+                    />
+                  </TransitionGroup>
+                </div>
+              </section>
+
+              <section v-if="group.completedTasks.length > 0" class="record-section record-section--completed" aria-label="已完成下载">
+                <div class="section-head">
+                  <button
+                    class="section-toggle"
+                    type="button"
+                    :aria-expanded="isCompletedExpanded(group)"
+                    :aria-controls="`completed-${group.key}`"
+                    @click="toggleCompleted(group)"
+                  >
+                    <span class="section-title"><i></i>已完成 <span class="section-count">{{ group.completedTasks.length }}</span></span>
+                    <span class="section-toggle__meta">
+                      {{ formatBytes(group.sizeBytes) }}
+                      <IconChevron :size="14" :direction="isCompletedExpanded(group) ? 'down' : 'right'" />
+                    </span>
+                  </button>
+                  <button
+                    class="section-delete"
+                    type="button"
+                    :disabled="batchOperating"
+                    @click="deleteCompletedGroup(group)"
+                  >
+                    删除已完成
+                  </button>
+                </div>
+                <div :id="`completed-${group.key}`">
+                  <TransitionGroup tag="div" name="dl-flip" class="task-list">
+                    <DownloadItem
+                      v-for="task in completedPreview(group)"
+                      :key="task.id"
+                      :task="task"
+                      :batch-label="downloadBatchLabel(task)"
+                      :offline="isOffline"
+                      :batch-mode="batchMode"
+                      :selected="selectedIds.has(task.id)"
+                      :celebrate="task.id === celebrateId"
+                      :postprocess="downloads.postprocess[task.id] ?? null"
+                      @play="onPlay"
+                      @pause="onPause"
+                      @resume="onResume"
+                      @retry="onRetry"
+                      @details="onDetails"
+                      @toggle-select="toggleSelect"
+                    />
+                  </TransitionGroup>
+                  <button
+                    v-if="completedRemaining(group) > 0"
+                    class="completed-more"
+                    type="button"
+                    @click="toggleCompleted(group)"
+                  >
+                    展开其余 {{ completedRemaining(group) }} 项
+                  </button>
+                </div>
+              </section>
+            </div>
           </section>
         </div>
 
         <EmptyState
-          v-if="filtered.length === 0"
-          variant="download"
-          title="该状态下没有任务"
-          description="切换到「全部」查看其它任务"
-          action-text="查看全部"
-          @action="filter = 'all'"
+          v-if="mediaGroups.length === 0"
+          variant="search"
+          :title="hasQuery ? '没有找到相关下载' : '该状态下没有任务'"
+          :description="hasQuery ? `没有匹配“${searchQuery}”的剧名、集数或批次。` : '切换到「全部」查看其它下载记录。'"
+          :action-text="hasQuery ? '清除搜索' : '查看全部'"
+          @action="resetResults"
         />
 
         <p v-if="refreshing" class="downloads-refreshing">正在刷新…</p>
@@ -873,7 +1066,7 @@ function goLibrary(): void {
         <p class="task-detail__line">
           集号：{{ detailTask.episodeNumber !== null ? `第 ${detailTask.episodeNumber} 集` : '单片' }}
         </p>
-        <p class="task-detail__line">状态：{{ detailTask.status }}</p>
+        <p class="task-detail__line">状态：{{ detailStatusLabel }}</p>
         <p v-if="detailRemuxText" class="task-detail__line">{{ detailRemuxText }}</p>
         <p v-if="detailRepairable" class="task-detail__line">
           修复拖动索引会只读扫描原文件；时间轴不可靠时不会改写文件。
@@ -888,6 +1081,9 @@ function goLibrary(): void {
         </li>
         <li v-if="detailTask?.status === 'paused'">
           <button class="sheet-list__item" type="button" @click="detailTask && onResume(detailTask)">继续</button>
+        </li>
+        <li v-if="detailTask?.status === 'queued'">
+          <button class="sheet-list__item" type="button" @click="detailTask && onFront(detailTask)">置顶到队列前面</button>
         </li>
         <li v-if="detailTask?.status === 'failed'">
           <button class="sheet-list__item" type="button" @click="detailTask && onRetry(detailTask)">重试</button>
@@ -994,7 +1190,7 @@ function goLibrary(): void {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-3) var(--layout-page-padding-x) var(--layout-tabbar-safe);
+  padding: 0 var(--space-4) var(--layout-tabbar-safe);
 }
 
 .summary-skeleton {
@@ -1035,7 +1231,7 @@ function goLibrary(): void {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   background-color: var(--color-danger-soft);
-  border: 1px solid rgba(255, 90, 95, 0.3);
+  border: 1px solid var(--color-danger-border);
 }
 
 .downloads-error__text {
@@ -1045,19 +1241,436 @@ function goLibrary(): void {
   color: var(--color-text-primary);
 }
 
-.downloads-filter {
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-top: var(--space-4);
 }
 
-.downloads-list {
+.search-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-elevated);
+  transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
+}
+
+.search-box:focus-within {
+  border-color: var(--color-brand);
+  box-shadow: var(--shadow-focus);
+}
+
+.search-box > :deep(.icon) {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.search-box:focus-within > :deep(.icon) {
+  color: var(--color-brand-text);
+}
+
+.search-box input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-14);
+}
+
+.search-box input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.search-box input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.search-clear {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-full);
+  background-color: var(--color-overlay-control);
+  color: var(--color-text-secondary);
+}
+
+.search-clear svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sort-button {
+  width: 46px;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+}
+
+.sort-button:active {
+  transform: scale(0.94);
+}
+
+.sort-button svg {
+  width: 18px;
+  height: 18px;
+}
+
+.filter-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-1);
+  height: 50px;
+  margin-top: var(--space-3);
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+}
+
+.filter-tab {
+  min-width: 0;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-medium);
+  transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+}
+
+.filter-tab:active {
+  transform: scale(0.96);
+}
+
+.filter-tab[aria-pressed='true'] {
+  background-color: var(--color-bg-pressed);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-1);
+}
+
+.list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-1) 2px 2px;
+}
+
+.list-meta__count {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text-button {
+  min-height: 44px;
+  padding: 0 var(--space-1);
+  flex: 0 0 auto;
+  color: var(--color-brand-text);
+  font-size: var(--font-size-11);
+  font-weight: var(--font-weight-semibold);
+}
+
+.text-button:disabled {
+  color: var(--color-text-disabled);
+}
+
+.media-list {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.media-group {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-bg-surface);
+}
+
+.media-group__toggle {
+  width: 100%;
+  min-height: 104px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.media-group__toggle:hover {
+  background-color: var(--color-overlay-subtle);
+}
+
+.media-group__toggle:active {
+  background-color: var(--color-overlay-press);
+}
+
+.media-group__poster {
+  width: 52px;
+  height: 76px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: var(--shadow-2);
+}
+
+.media-group__poster :deep(.poster-image) {
+  width: 100%;
+  height: 100%;
+}
+
+.media-group__body {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.media-group__title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.media-group__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-15);
+  font-weight: var(--font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quality-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.media-group__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: 10.5px;
+}
+
+.media-group__meta .is-active {
+  color: var(--color-brand-text);
+}
+
+.media-group__meta .is-failed {
+  color: var(--color-danger);
+}
+
+.media-group__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-top: var(--space-2);
+}
+
+.progress-track {
+  flex: 1 1 auto;
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background-color: var(--color-overlay-track);
+}
+
+.progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--color-brand), var(--color-brand-strong));
+  transition: width var(--duration-slow) var(--ease-standard);
+}
+
+.media-group__progress small {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-family-number);
+  font-size: 9.5px;
+}
+
+.media-group__chevron {
+  width: 30px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.media-group__content {
+  padding: 0 var(--space-3) var(--space-3);
+  border-top: 1px solid var(--color-divider);
+}
+
+.record-section + .record-section {
+  margin-top: var(--space-3);
+}
+
+.section-head {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-11);
+  font-weight: var(--font-weight-semibold);
+}
+
+.section-title i {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-brand);
+}
+
+.record-section--failed .section-title i {
+  background-color: var(--color-danger);
+}
+
+.record-section--completed .section-title i {
+  background-color: var(--color-success);
+}
+
+.section-count {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-family-number);
+  font-size: 10px;
+  font-weight: var(--font-weight-regular);
+}
+
+.section-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  text-align: left;
+}
+
+.section-toggle__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+}
+
+.section-delete {
+  min-height: 44px;
+  padding: 0 var(--space-1);
+  color: var(--color-danger);
+  font-size: 10px;
+}
+
+.section-delete:disabled {
+  color: var(--color-text-disabled);
+}
+
+.download-batch + .download-batch {
+  margin-top: var(--space-2);
+}
+
+.batch-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  min-height: 28px;
+  padding: var(--space-1) 2px var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: 9.5px;
+}
+
+.batch-badge {
+  padding: 2px 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-overlay-neutral);
+  color: var(--color-text-secondary);
+  font-size: 9px;
+  font-weight: var(--font-weight-semibold);
+}
+
+.batch-quality {
+  color: var(--color-text-secondary);
+}
+
+.batch-retry {
+  min-height: 44px;
+  margin-left: auto;
+  padding: 0 var(--space-1);
+  color: var(--color-danger);
+  font-size: 10px;
+  font-weight: var(--font-weight-semibold);
+}
+
+.batch-retry:disabled {
+  color: var(--color-text-disabled);
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.completed-more {
+  width: 100%;
+  min-height: 44px;
+  margin-top: var(--space-1);
+  border-top: 1px dashed var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
 }
 
 /* E2：队列 reorder FLIP —— 排序变化时行体平滑位移（200ms） */
 .dl-flip-move {
-  transition: transform 200ms var(--ease-standard);
+  transition: transform var(--duration-base) var(--ease-standard);
 }
 
 .downloads-refreshing {
@@ -1124,26 +1737,9 @@ function goLibrary(): void {
   height: 20px;
 }
 
-/* 功能扩展-10：存储占用展示 */
-.storage-info {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-3) var(--space-4);
-  margin-top: var(--space-3);
-  border-radius: var(--radius-md);
-  background-color: var(--color-bg-surface);
-}
-
-.storage-info__label {
-  font: var(--text-label);
-  color: var(--color-text-secondary);
-}
-
-.storage-info__value {
-  font: var(--text-body);
-  color: var(--color-text-primary);
-  font-weight: 500;
+.header-batch[aria-pressed='true'] {
+  background-color: var(--color-brand-soft);
+  color: var(--color-brand-text);
 }
 
 /* P0-1：离线文件优化提示 */
@@ -1193,7 +1789,7 @@ function goLibrary(): void {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--layout-tabbar-safe);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1201,7 +1797,7 @@ function goLibrary(): void {
   background-color: var(--color-bg-surface);
   border-top: 1px solid var(--color-border);
   box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
-  z-index: 100;
+  z-index: calc(var(--z-tabbar) + 1);
 }
 
 .batch-bar__controls {
@@ -1221,6 +1817,7 @@ function goLibrary(): void {
 }
 
 .batch-bar__btn {
+  min-height: 44px;
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md);
   font: var(--text-caption);
@@ -1273,7 +1870,8 @@ function goLibrary(): void {
   margin-bottom: var(--space-2);
   background-color: var(--color-bg-surface);
   border-radius: var(--radius-md);
-  font-size: var(--text-caption);
+  color: var(--color-text-primary);
+  font: var(--text-caption);
 }
 
 .downloads-speed .speed-label {
@@ -1281,61 +1879,7 @@ function goLibrary(): void {
 }
 
 .downloads-speed .speed-value {
-  color: var(--color-primary);
-  font-weight: 500;
-}
-
-/* EXT-04：批次分组 */
-.downloads-batches {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.batch-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.batch-group .downloads-list {
-  margin-top: 0;
-}
-
-.completed-media {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.completed-media__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  background-color: var(--color-bg-surface);
-  border: 1px solid var(--color-border);
-}
-
-.completed-media__heading {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.completed-media__title {
-  margin: 0;
-  font: var(--text-label-strong);
-  color: var(--color-text-primary);
-}
-
-.completed-media__count {
-  color: var(--color-text-secondary);
-  font: var(--text-caption);
-}
-
-.completed-media .downloads-list {
-  margin-top: 0;
+  color: var(--color-brand-text);
+  font-weight: var(--font-weight-medium);
 }
 </style>

@@ -300,6 +300,22 @@ async function onPullRefresh(): Promise<void> {
         </button>
       </div>
 
+      <!-- 豆瓣榜单入口：首页首屏优先展示 -->
+      <section class="home-section home-douban-section" aria-labelledby="home-douban">
+        <button class="home-douban-banner" type="button" @click="openDouban">
+          <span class="home-douban-banner__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22">
+              <path d="M12 2.4l2.95 6.03 6.6.96-4.78 4.7 1.13 6.6L12 17.77l-5.9 3.02 1.13-6.6L2.45 9.39l6.6-.96L12 2.4z" />
+            </svg>
+          </span>
+          <span class="home-douban-banner__text">
+            <span id="home-douban" class="home-douban-banner__title">豆瓣榜单</span>
+            <span class="home-douban-banner__desc">热门电影 · 电影榜单 · 热播剧集</span>
+          </span>
+          <span class="home-douban-banner__arrow" aria-hidden="true">›</span>
+        </button>
+      </section>
+
       <!-- loading 骨架 -->
       <template v-if="initialLoading">
         <section class="home-section">
@@ -400,22 +416,6 @@ async function onPullRefresh(): Promise<void> {
             <LoadingSpinner :size="16" />
             正在刷新…
           </p>
-        </section>
-
-        <!-- 豆瓣榜单入口 -->
-        <section class="home-section" aria-labelledby="home-douban">
-          <button class="home-douban-banner" type="button" @click="openDouban">
-            <span class="home-douban-banner__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20">
-                <path d="M12 2.4l2.95 6.03 6.6.96-4.78 4.7 1.13 6.6L12 17.77l-5.9 3.02 1.13-6.6L2.45 9.39l6.6-.96L12 2.4z" />
-              </svg>
-            </span>
-            <span class="home-douban-banner__text">
-              <span id="home-douban" class="home-douban-banner__title">豆瓣榜单</span>
-              <span class="home-douban-banner__desc">豆瓣 Top250 · 正在热映 · 热门剧集</span>
-            </span>
-            <span class="home-douban-banner__arrow" aria-hidden="true">›</span>
-          </button>
         </section>
       </template>
     </div>
@@ -576,12 +576,16 @@ async function onPullRefresh(): Promise<void> {
 }
 
 /* ---------- 豆瓣榜单入口横幅 ---------- */
+.home-douban-section {
+  margin-top: 0;
+}
+
 .home-douban-banner {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   width: 100%;
-  min-height: 60px;
+  min-height: 68px;
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-card);
   background: linear-gradient(135deg, var(--color-douban-soft) 0%, var(--color-douban-gradient-start) 100%);
@@ -597,14 +601,14 @@ async function onPullRefresh(): Promise<void> {
 
 .home-douban-banner__icon {
   flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-md);
-  background-color: var(--color-douban-soft);
-  color: var(--color-douban);
+  background-color: var(--color-douban);
+  color: #fff;
 }
 
 .home-douban-banner__text {
@@ -616,19 +620,22 @@ async function onPullRefresh(): Promise<void> {
 }
 
 .home-douban-banner__title {
-  font: var(--font-weight-semibold) 14px / 1.3 var(--font-family-base);
+  font: var(--text-title-3);
   color: var(--color-text-primary);
 }
 
 .home-douban-banner__desc {
-  font: var(--font-weight-regular) 11.5px / 1.3 var(--font-family-number);
+  font: var(--text-caption);
   color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .home-douban-banner__arrow {
   flex: 0 0 auto;
-  font: var(--font-weight-semibold) 20px / 1 var(--font-family-number);
-  color: var(--color-text-tertiary);
+  font: var(--font-weight-semibold) 24px / 1 var(--font-family-number);
+  color: var(--color-douban);
 }
 
 /* ---------- F2：连看成就徽章入口 ---------- */

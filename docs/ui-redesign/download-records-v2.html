@@ -1,0 +1,2116 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f4b85a'/%3E%3Cpath d='M16 7v11m0 0 5-5m-5 5-5-5M9 23h14' fill='none' stroke='%23111418' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <title>PeanutMov · 下载记录 UI 探索</title>
+  <link rel="stylesheet" href="../../src/styles/reset.css">
+  <link rel="stylesheet" href="../../src/styles/tokens.css">
+  <style>
+    :root {
+      --preview-page: #060709;
+      --preview-panel: rgba(20, 23, 28, 0.72);
+      --preview-line: rgba(255, 255, 255, 0.09);
+      --preview-muted: #7f8896;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    body {
+      min-height: 100dvh;
+      overflow-x: hidden;
+      background:
+        radial-gradient(circle at 72% 18%, rgba(240, 168, 46, 0.11), transparent 30%),
+        radial-gradient(circle at 18% 82%, rgba(96, 165, 250, 0.07), transparent 28%),
+        var(--preview-page);
+    }
+
+    button,
+    input {
+      font: inherit;
+    }
+
+    button {
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .studio {
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: minmax(280px, 360px) 430px;
+      align-items: center;
+      justify-content: center;
+      gap: clamp(40px, 7vw, 104px);
+      padding: 40px;
+    }
+
+    .intro {
+      align-self: center;
+      max-width: 360px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--color-brand-text);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    .eyebrow::before {
+      content: '';
+      width: 18px;
+      height: 1px;
+      background: currentColor;
+    }
+
+    .intro h1 {
+      margin-top: 18px;
+      color: var(--color-text-primary);
+      font-size: clamp(36px, 4.2vw, 54px);
+      font-weight: 750;
+      line-height: 1.08;
+      letter-spacing: -0.045em;
+    }
+
+    .intro h1 span {
+      color: var(--color-brand-text);
+    }
+
+    .intro__lead {
+      margin-top: 18px;
+      max-width: 32em;
+      color: var(--color-text-secondary);
+      font-size: 15px;
+      line-height: 1.8;
+    }
+
+    .principles {
+      display: grid;
+      gap: 14px;
+      margin-top: 30px;
+    }
+
+    .principle {
+      display: grid;
+      grid-template-columns: 30px 1fr;
+      gap: 12px;
+      padding-top: 14px;
+      border-top: 1px solid var(--preview-line);
+    }
+
+    .principle__index {
+      color: var(--color-brand-text);
+      font-family: var(--font-family-number);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .principle strong {
+      display: block;
+      color: var(--color-text-primary);
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    .principle p {
+      margin-top: 4px;
+      color: var(--preview-muted);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+
+    .demo-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 26px;
+    }
+
+    .demo-chip {
+      min-height: 38px;
+      padding: 0 13px;
+      border: 1px solid var(--preview-line);
+      border-radius: var(--radius-full);
+      background: var(--preview-panel);
+      color: var(--color-text-secondary);
+      font-size: 12px;
+      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+    }
+
+    .demo-chip:hover {
+      border-color: var(--color-border-strong);
+      color: var(--color-text-primary);
+    }
+
+    .demo-chip:active {
+      transform: scale(0.97);
+      background: var(--color-bg-pressed);
+    }
+
+    .intro__note {
+      margin-top: 16px;
+      color: var(--color-text-tertiary);
+      font-size: 11px;
+    }
+
+    .stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .stage__toolbar {
+      width: 390px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--color-text-tertiary);
+      font-size: 11px;
+      letter-spacing: 0.04em;
+    }
+
+    .stage__tools {
+      display: flex;
+      gap: 6px;
+    }
+
+    .tool-button {
+      min-height: 34px;
+      padding: 0 11px;
+      border: 1px solid var(--preview-line);
+      border-radius: var(--radius-full);
+      background: var(--preview-panel);
+      color: var(--color-text-secondary);
+      font-size: 11px;
+      transition: var(--transition-color);
+    }
+
+    .tool-button:hover {
+      color: var(--color-text-primary);
+      border-color: var(--color-border-strong);
+    }
+
+    .phone-shell {
+      width: 390px;
+      height: min(844px, calc(100dvh - 104px));
+      min-height: 620px;
+      padding: 7px;
+      border: 1px solid var(--color-border-strong);
+      border-radius: 42px;
+      background: linear-gradient(160deg, #20242b, #0a0b0e 58%);
+      box-shadow: var(--shadow-4), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+    }
+
+    .phone-screen {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border-radius: 35px;
+      background: var(--color-bg-base);
+    }
+
+    .statusbar {
+      flex: 0 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      color: var(--color-text-primary);
+      font-family: var(--font-family-number);
+      font-size: 11px;
+      font-weight: 650;
+    }
+
+    .statusbar__icons {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .statusbar__icons svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .appbar {
+      flex: 0 0 54px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 16px 0 20px;
+    }
+
+    .appbar h2 {
+      color: var(--color-text-primary);
+      font-size: 22px;
+      font-weight: 750;
+      letter-spacing: -0.03em;
+    }
+
+    .appbar__spacer {
+      flex: 1;
+    }
+
+    .icon-button {
+      width: 44px;
+      height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      border-radius: var(--radius-full);
+      color: var(--color-text-secondary);
+      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+    }
+
+    .icon-button:hover {
+      background: var(--color-overlay-subtle);
+      color: var(--color-text-primary);
+    }
+
+    .icon-button:active {
+      transform: scale(0.92);
+      background: var(--color-overlay-press-strong);
+    }
+
+    .icon-button svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .app-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 0 16px 24px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-border-strong) transparent;
+    }
+
+    .summary-card {
+      position: relative;
+      overflow: hidden;
+      padding: 16px;
+      border: 1px solid rgba(240, 168, 46, 0.2);
+      border-radius: var(--radius-lg);
+      background:
+        radial-gradient(circle at 92% 0%, rgba(240, 168, 46, 0.18), transparent 42%),
+        linear-gradient(145deg, var(--color-bg-surface), var(--color-bg-base));
+    }
+
+    .summary-card::after {
+      content: '';
+      position: absolute;
+      top: -36px;
+      right: -30px;
+      width: 112px;
+      height: 112px;
+      border: 1px solid rgba(240, 168, 46, 0.1);
+      border-radius: 50%;
+      pointer-events: none;
+    }
+
+    .summary-card__head {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .summary-card__label {
+      color: var(--color-text-tertiary);
+      font-size: 11px;
+    }
+
+    .summary-card__value {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      margin-top: 3px;
+    }
+
+    .summary-card__percent {
+      color: var(--color-text-primary);
+      font-family: var(--font-family-number);
+      font-size: 28px;
+      font-weight: 750;
+      line-height: 1;
+      letter-spacing: -0.04em;
+    }
+
+    .summary-card__done {
+      color: var(--color-text-secondary);
+      font-size: 11px;
+    }
+
+    .summary-card__storage {
+      padding-top: 2px;
+      text-align: right;
+    }
+
+    .summary-card__storage strong {
+      display: block;
+      color: var(--color-text-primary);
+      font-family: var(--font-family-number);
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    .summary-card__storage span {
+      display: block;
+      margin-top: 4px;
+      color: var(--color-brand-text);
+      font-size: 10.5px;
+    }
+
+    .progress-track {
+      height: 5px;
+      overflow: hidden;
+      border-radius: var(--radius-full);
+      background: var(--color-overlay-track);
+    }
+
+    .progress-track > span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--color-brand), var(--color-brand-strong));
+      transition: width var(--duration-slow) var(--ease-standard);
+    }
+
+    .summary-card .progress-track {
+      position: relative;
+      z-index: 1;
+      margin-top: 14px;
+    }
+
+    .summary-card__foot {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 12px;
+      margin-top: 11px;
+      color: var(--color-text-tertiary);
+      font-size: 10.5px;
+    }
+
+    .summary-card__foot span {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .summary-card__foot i {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .summary-card__foot .is-success {
+      color: var(--color-success);
+    }
+
+    .summary-card__foot .is-brand {
+      color: var(--color-brand-text);
+    }
+
+    .summary-card__foot .is-danger {
+      color: var(--color-danger);
+    }
+
+    .search-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .search-box {
+      position: relative;
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 46px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 8px 0 13px;
+      border: 1px solid var(--color-border-strong);
+      border-radius: var(--radius-md);
+      background: var(--color-bg-elevated);
+      transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
+    }
+
+    .search-box:focus-within {
+      border-color: var(--color-brand);
+      box-shadow: var(--shadow-focus);
+    }
+
+    .search-box > svg {
+      flex: 0 0 auto;
+      width: 17px;
+      height: 17px;
+      color: var(--color-text-tertiary);
+    }
+
+    .search-box:focus-within > svg {
+      color: var(--color-brand-text);
+    }
+
+    .search-box input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 100%;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--color-text-primary);
+      font-size: 14px;
+    }
+
+    .search-box input::placeholder {
+      color: var(--color-text-tertiary);
+    }
+
+    .search-box input::-webkit-search-cancel-button {
+      display: none;
+    }
+
+    .search-clear {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      border-radius: 50%;
+      color: var(--color-text-secondary);
+      background: var(--color-overlay-control);
+    }
+
+    .search-clear svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .sort-button {
+      width: 46px;
+      height: 46px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      background: var(--color-bg-surface);
+      color: var(--color-text-secondary);
+      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+    }
+
+    .sort-button:active {
+      transform: scale(0.94);
+    }
+
+    .sort-button svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    .filter-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3px;
+      height: 50px;
+      margin-top: 12px;
+      padding: 2px;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      background: var(--color-bg-surface);
+    }
+
+    .filter-tab {
+      min-width: 0;
+      border-radius: 9px;
+      color: var(--color-text-tertiary);
+      font-size: 12px;
+      font-weight: 550;
+      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+    }
+
+    .filter-tab:hover {
+      color: var(--color-text-primary);
+    }
+
+    .filter-tab:active {
+      transform: scale(0.96);
+    }
+
+    .filter-tab[aria-pressed="true"] {
+      background: var(--color-bg-pressed);
+      color: var(--color-text-primary);
+      box-shadow: var(--shadow-1);
+    }
+
+    .list-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 44px;
+      padding: 4px 2px 2px;
+    }
+
+    .list-meta__count {
+      min-width: 0;
+      overflow: hidden;
+      color: var(--color-text-tertiary);
+      font-size: 11px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .text-button {
+      min-height: 44px;
+      padding: 0 2px;
+      flex: 0 0 auto;
+      color: var(--color-brand-text);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .media-list {
+      display: grid;
+      gap: 12px;
+    }
+
+    .media-group {
+      overflow: hidden;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      background: var(--color-bg-surface);
+    }
+
+    .media-group__toggle {
+      width: 100%;
+      min-height: 104px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 13px;
+      text-align: left;
+      transition: background-color var(--duration-fast) var(--ease-standard);
+    }
+
+    .media-group__toggle:hover {
+      background: var(--color-overlay-subtle);
+    }
+
+    .media-group__toggle:active {
+      background: var(--color-overlay-press);
+    }
+
+    .poster {
+      position: relative;
+      width: 52px;
+      height: 76px;
+      flex: 0 0 auto;
+      overflow: hidden;
+      border-radius: 10px;
+      isolation: isolate;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+    }
+
+    .poster::before {
+      content: '';
+      position: absolute;
+      z-index: -1;
+      top: -18%;
+      right: -36%;
+      width: 104px;
+      height: 104px;
+      border: 1px solid rgba(255, 255, 255, 0.19);
+      border-radius: 50%;
+    }
+
+    .poster::after {
+      content: '';
+      position: absolute;
+      z-index: -1;
+      left: -18%;
+      bottom: -24%;
+      width: 94px;
+      height: 70px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      transform: rotate(-18deg);
+    }
+
+    .poster--amber {
+      background: linear-gradient(150deg, #5c3b17, #17130e 70%);
+      color: #ffd48a;
+    }
+
+    .poster--blue {
+      background: linear-gradient(150deg, #1d4568, #0a121b 72%);
+      color: #a8d8ff;
+    }
+
+    .poster--violet {
+      background: linear-gradient(150deg, #4a2d61, #120d18 72%);
+      color: #dfbcff;
+    }
+
+    .poster--sand {
+      background: linear-gradient(150deg, #765536, #19130e 72%);
+      color: #ffe0ae;
+    }
+
+    .poster__title {
+      position: absolute;
+      left: 8px;
+      right: 6px;
+      bottom: 9px;
+      font-size: 11px;
+      font-weight: 750;
+      line-height: 1.18;
+      letter-spacing: 0.06em;
+      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+    }
+
+    .poster__grain {
+      position: absolute;
+      inset: 0;
+      opacity: 0.22;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.4) 0.5px, transparent 0.5px);
+      background-size: 4px 4px;
+      mix-blend-mode: soft-light;
+    }
+
+    .media-group__body {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .media-group__title-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .media-group__title {
+      min-width: 0;
+      overflow: hidden;
+      color: var(--color-text-primary);
+      font-size: 15px;
+      font-weight: 680;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .quality-badge {
+      flex: 0 0 auto;
+      padding: 1px 5px;
+      border: 1px solid var(--color-border-strong);
+      border-radius: 5px;
+      color: var(--color-text-tertiary);
+      font-size: 9px;
+      line-height: 1.4;
+    }
+
+    .media-group__meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px 8px;
+      margin-top: 5px;
+      color: var(--color-text-tertiary);
+      font-size: 10.5px;
+    }
+
+    .media-group__meta .is-active {
+      color: var(--color-brand-text);
+    }
+
+    .media-group__meta .is-failed {
+      color: var(--color-danger);
+    }
+
+    .media-group__progress {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .media-group__progress .progress-track {
+      flex: 1 1 auto;
+      height: 3px;
+    }
+
+    .media-group__progress small {
+      flex: 0 0 auto;
+      color: var(--color-text-tertiary);
+      font-family: var(--font-family-number);
+      font-size: 9.5px;
+    }
+
+    .media-group__chevron {
+      width: 30px;
+      height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      color: var(--color-text-tertiary);
+    }
+
+    .media-group__chevron svg {
+      width: 17px;
+      height: 17px;
+      transition: transform var(--duration-base) var(--ease-standard);
+    }
+
+    .media-group__toggle[aria-expanded="true"] .media-group__chevron svg {
+      transform: rotate(90deg);
+    }
+
+    .media-group__content {
+      padding: 0 12px 12px;
+      border-top: 1px solid var(--color-divider);
+    }
+
+    .section + .section {
+      margin-top: 14px;
+    }
+
+    .section__head {
+      min-height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .section__title {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--color-text-secondary);
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: 0.02em;
+    }
+
+    .section__title i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--color-brand);
+    }
+
+    .section--failed .section__title i {
+      background: var(--color-danger);
+    }
+
+    .section--completed .section__title i {
+      background: var(--color-success);
+    }
+
+    .section__count {
+      color: var(--color-text-tertiary);
+      font-family: var(--font-family-number);
+      font-size: 10px;
+      font-weight: 500;
+    }
+
+    .section__toggle {
+      width: 100%;
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--color-text-secondary);
+      text-align: left;
+    }
+
+    .section__toggle > span:last-child {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--color-text-tertiary);
+      font-size: 10px;
+    }
+
+    .section__toggle svg {
+      width: 14px;
+      height: 14px;
+      transition: transform var(--duration-base) var(--ease-standard);
+    }
+
+    .section__toggle[aria-expanded="true"] svg {
+      transform: rotate(90deg);
+    }
+
+    .batch + .batch {
+      margin-top: 8px;
+    }
+
+    .batch__meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px 7px;
+      min-height: 28px;
+      padding: 3px 2px 5px;
+      color: var(--color-text-tertiary);
+      font-size: 9.5px;
+    }
+
+    .batch__badge {
+      padding: 2px 6px;
+      border-radius: var(--radius-full);
+      background: var(--color-overlay-neutral);
+      color: var(--color-text-secondary);
+      font-size: 9px;
+      font-weight: 600;
+    }
+
+    .batch__meta .is-quality {
+      color: var(--color-text-secondary);
+    }
+
+    .task-list {
+      display: grid;
+    }
+
+    .task {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      min-height: 76px;
+      padding: 10px 0;
+      border-top: 1px solid var(--color-divider);
+    }
+
+    .episode-tile {
+      width: 38px;
+      height: 46px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      border: 1px solid var(--color-border);
+      border-radius: 9px;
+      background: var(--color-bg-elevated);
+      color: var(--color-text-secondary);
+      font-family: var(--font-family-number);
+    }
+
+    .episode-tile span {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .episode-tile small {
+      margin-top: 4px;
+      color: var(--color-text-tertiary);
+      font-size: 8px;
+      line-height: 1;
+    }
+
+    .task[data-status="completed"] .episode-tile {
+      border-color: rgba(52, 211, 153, 0.24);
+      background: var(--color-success-soft);
+      color: var(--color-success);
+    }
+
+    .task[data-status="failed"] .episode-tile {
+      border-color: var(--color-danger-border);
+      background: var(--color-danger-soft);
+      color: var(--color-danger);
+    }
+
+    .task__body {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .task__title-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .task__title {
+      flex: 0 0 auto;
+      color: var(--color-text-primary);
+      font-size: 12.5px;
+      font-weight: 650;
+    }
+
+    .task__episode-title {
+      min-width: 0;
+      overflow: hidden;
+      color: var(--color-text-tertiary);
+      font-size: 10.5px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task__meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px 7px;
+      margin-top: 5px;
+      color: var(--color-text-tertiary);
+      font-size: 9.5px;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: var(--radius-full);
+      background: var(--color-overlay-neutral);
+      color: var(--color-text-secondary);
+      font-size: 9px;
+      font-weight: 600;
+      line-height: 1.55;
+    }
+
+    .status-chip::before {
+      content: '';
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .status-chip--brand {
+      background: var(--color-brand-soft);
+      color: var(--color-brand-text);
+    }
+
+    .status-chip--success {
+      background: var(--color-success-soft);
+      color: var(--color-success);
+    }
+
+    .status-chip--danger {
+      background: var(--color-danger-soft);
+      color: var(--color-danger);
+    }
+
+    .status-chip--warning {
+      background: var(--color-warning-soft);
+      color: var(--color-warning);
+    }
+
+    .batch-tag {
+      padding-left: 7px;
+      border-left: 1px solid var(--color-border-strong);
+    }
+
+    .task__progress {
+      height: 3px;
+      margin-top: 8px;
+      overflow: hidden;
+      border-radius: var(--radius-full);
+      background: var(--color-overlay-track);
+    }
+
+    .task__progress span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--color-brand);
+      transition: width var(--duration-base) var(--ease-standard);
+    }
+
+    .task[data-status="paused"] .task__progress span {
+      background: var(--color-text-tertiary);
+    }
+
+    .task[data-status="failed"] .task__progress span {
+      background: var(--color-danger);
+    }
+
+    .task__foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 5px;
+      color: var(--color-text-tertiary);
+      font-size: 9px;
+    }
+
+    .task__foot .is-speed {
+      color: var(--color-brand-text);
+      font-family: var(--font-family-number);
+    }
+
+    .task__error {
+      margin-top: 5px;
+      overflow: hidden;
+      color: var(--color-danger);
+      font-size: 9.5px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task__action {
+      width: 44px;
+      height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      margin-top: 2px;
+      border: 1px solid var(--color-border);
+      border-radius: 50%;
+      background: var(--color-bg-elevated);
+      color: var(--color-text-secondary);
+      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+    }
+
+    .task__action:hover {
+      color: var(--color-text-primary);
+      border-color: var(--color-border-strong);
+    }
+
+    .task__action:active {
+      transform: scale(0.9);
+      background: var(--color-bg-pressed);
+    }
+
+    .task__action--play {
+      border-color: rgba(52, 211, 153, 0.25);
+      background: var(--color-success-soft);
+      color: var(--color-success);
+    }
+
+    .task__action--retry {
+      border-color: var(--color-danger-border);
+      background: var(--color-danger-soft);
+      color: var(--color-danger);
+    }
+
+    .task__action.is-selected {
+      border-color: var(--color-brand);
+      background: var(--color-brand-soft);
+      color: var(--color-brand-text);
+    }
+
+    .selection-dot {
+      width: 14px;
+      height: 14px;
+      border: 1.5px solid var(--color-text-tertiary);
+      border-radius: 50%;
+    }
+
+    .task__action svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    .completed-more {
+      width: 100%;
+      min-height: 44px;
+      margin-top: 4px;
+      border-top: 1px dashed var(--color-border);
+      color: var(--color-text-secondary);
+      font-size: 10.5px;
+    }
+
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 48px 20px 36px;
+      text-align: center;
+    }
+
+    .empty-state__icon {
+      width: 64px;
+      height: 64px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--color-border);
+      border-radius: 22px;
+      background: var(--color-bg-surface);
+      color: var(--color-text-tertiary);
+    }
+
+    .empty-state__icon svg {
+      width: 28px;
+      height: 28px;
+    }
+
+    .empty-state h3 {
+      margin-top: 16px;
+      color: var(--color-text-primary);
+      font-size: 16px;
+      font-weight: 650;
+    }
+
+    .empty-state p {
+      max-width: 260px;
+      margin-top: 7px;
+      color: var(--color-text-tertiary);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+
+    .empty-state__suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 7px;
+      margin-top: 16px;
+    }
+
+    .empty-state__suggestions button {
+      min-height: 44px;
+      padding: 0 11px;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-full);
+      background: var(--color-bg-surface);
+      color: var(--color-text-secondary);
+      font-size: 10.5px;
+    }
+
+    .empty-state__reset {
+      min-height: 44px;
+      margin-top: 18px;
+      padding: 0 18px;
+      border-radius: var(--radius-full);
+      background: var(--color-brand);
+      color: var(--color-text-on-brand);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .tabbar {
+      position: relative;
+      flex: 0 0 70px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 7px 12px max(9px, env(safe-area-inset-bottom));
+      border-top: 1px solid var(--color-border);
+      background: var(--color-bg-glass-strong);
+      backdrop-filter: var(--blur-tabbar);
+    }
+
+    .tabbar__item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      border-radius: 12px;
+      color: var(--color-text-tertiary);
+      font-size: 9px;
+    }
+
+    .tabbar__item svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .tabbar__item.is-active {
+      color: var(--color-brand-text);
+    }
+
+    .tabbar__dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .stage__hint {
+      color: var(--color-text-tertiary);
+      font-size: 10.5px;
+      text-align: center;
+    }
+
+    .toast {
+      position: fixed;
+      z-index: 20;
+      left: 50%;
+      bottom: 28px;
+      max-width: min(360px, calc(100vw - 32px));
+      padding: 11px 16px;
+      border: 1px solid var(--color-border-strong);
+      border-radius: var(--radius-full);
+      background: var(--color-bg-glass-strong);
+      box-shadow: var(--shadow-3);
+      color: var(--color-text-primary);
+      font-size: 12px;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 12px);
+      transition: opacity var(--duration-base) var(--ease-standard), transform var(--duration-base) var(--ease-standard);
+      backdrop-filter: var(--blur-sheet);
+    }
+
+    .toast.is-visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    @media (max-width: 920px) {
+      .studio {
+        grid-template-columns: 1fr;
+        gap: 22px;
+        padding: 24px;
+      }
+
+      .intro {
+        display: none;
+      }
+    }
+
+    @media (max-width: 520px), (max-width: 920px) and (max-height: 520px) {
+      body {
+        overflow: hidden;
+      }
+
+      .studio {
+        display: block;
+        min-height: 100dvh;
+        padding: 0;
+      }
+
+      .stage {
+        min-height: 100dvh;
+        gap: 0;
+      }
+
+      .stage__toolbar,
+      .stage__hint,
+      .statusbar {
+        display: none;
+      }
+
+      .phone-shell {
+        width: 100vw;
+        height: 100dvh;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+      }
+
+      .phone-screen {
+        border-radius: 0;
+      }
+
+      .appbar {
+        min-height: calc(54px + env(safe-area-inset-top));
+        padding-top: env(safe-area-inset-top);
+      }
+
+      .tabbar {
+        min-height: calc(70px + env(safe-area-inset-bottom));
+      }
+
+      .toast {
+        bottom: calc(86px + env(safe-area-inset-bottom));
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="studio">
+    <aside class="intro" aria-label="设计方案说明">
+      <div class="eyebrow">PeanutMov · UI Exploration</div>
+      <h1>下载记录<br><span>按内容归位</span></h1>
+      <p class="intro__lead">同一部剧不再被批次拆散。剧集是唯一入口，批次与状态退到组内，查找从“翻长列表”变成“搜一下或展开一组”。</p>
+      <div class="principles">
+        <div class="principle">
+          <span class="principle__index">01</span>
+          <div>
+            <strong>一部剧，一个总组</strong>
+            <p>跨批次任务归到同一媒体下，已完成与进行中不再分裂成两个入口。</p>
+          </div>
+        </div>
+        <div class="principle">
+          <span class="principle__index">02</span>
+          <div>
+            <strong>批次保留，但不抢层级</strong>
+            <p>用日期、集数范围和清晰度标签说明来源，批次操作仍可按原范围执行。</p>
+          </div>
+        </div>
+        <div class="principle">
+          <span class="principle__index">03</span>
+          <div>
+            <strong>默认克制，搜索即展开</strong>
+            <p>已完成折叠收起；输入剧名、集数或批次日期时，自动展开所有命中。</p>
+          </div>
+        </div>
+      </div>
+      <div class="demo-actions">
+        <button class="demo-chip" type="button" data-demo-search="士兵">搜索：士兵突击</button>
+        <button class="demo-chip" type="button" data-demo-search="第 11 集">定位：第 11 集</button>
+        <button class="demo-chip" type="button" data-demo-empty>查看空结果</button>
+      </div>
+      <p class="intro__note">纯交互原型 · 不修改下载业务逻辑</p>
+    </aside>
+
+    <section class="stage" aria-label="下载记录交互原型">
+      <div class="stage__toolbar">
+        <span>DOWNLOAD RECORDS / 01</span>
+        <div class="stage__tools">
+          <button class="tool-button" id="themeToggle" type="button">切换浅色</button>
+          <button class="tool-button" id="resetDemo" type="button">重置</button>
+        </div>
+      </div>
+
+      <div class="phone-shell">
+        <div class="phone-screen">
+          <div class="statusbar" aria-hidden="true">
+            <span>9:41</span>
+            <span class="statusbar__icons">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 18v-3M9 18v-6M14 18v-9M19 18V6"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 9a13 13 0 0 1 17 0M6.6 12.4a8.6 8.6 0 0 1 10.8 0M9.8 15.8a4.2 4.2 0 0 1 4.4 0"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="8" width="17" height="8.5" rx="2.4"/><rect x="4.5" y="10" width="11" height="4.5" rx="1.2" fill="currentColor" stroke="none"/><path d="M21 11v2.4"/></svg>
+            </span>
+          </div>
+
+          <header class="appbar">
+            <h2>下载</h2>
+            <span class="appbar__spacer"></span>
+            <button class="icon-button" id="batchModeButton" type="button" aria-label="批量操作" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5h10M9 12h10M9 19h10"/><path d="M4 5h.01M4 12h.01M4 19h.01"/></svg>
+            </button>
+            <button class="icon-button" id="moreButton" type="button" aria-label="下载选项">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+            </button>
+          </header>
+
+          <div class="app-scroll" id="appScroll">
+            <section class="summary-card" aria-label="下载概览">
+              <div class="summary-card__head">
+                <div>
+                  <div class="summary-card__label">总进度</div>
+                  <div class="summary-card__value">
+                    <strong class="summary-card__percent" id="summaryPercent">81%</strong>
+                    <span class="summary-card__done" id="summaryDone">已完成 22 / 27</span>
+                  </div>
+                </div>
+                <div class="summary-card__storage">
+                  <strong id="summaryStorage">12.8 GB</strong>
+                  <span id="summaryShows">4 部内容</span>
+                </div>
+              </div>
+              <div class="progress-track" role="progressbar" aria-label="总下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="81" id="summaryProgress">
+                <span id="summaryProgressFill" style="width:81%"></span>
+              </div>
+              <div class="summary-card__foot">
+                <span class="is-success"><i></i>已完成 <b id="summaryCompleted">22</b></span>
+                <span class="is-brand"><i></i>进行中 <b id="summaryActive">3</b></span>
+                <span class="is-danger"><i></i>失败 <b id="summaryFailed">2</b></span>
+              </div>
+            </section>
+
+            <div class="search-row">
+              <label class="search-box" for="downloadSearch">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+                <input id="downloadSearch" type="search" placeholder="搜索剧名、集数或批次" autocomplete="off" aria-label="搜索下载记录">
+                <button class="search-clear" id="searchClear" type="button" aria-label="清除搜索内容" hidden>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+              </label>
+              <button class="sort-button" id="sortButton" type="button" aria-label="当前按最近活动排序，点击切换为剧名排序" title="切换排序">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"/></svg>
+              </button>
+            </div>
+
+            <div class="filter-tabs" role="group" aria-label="下载状态筛选">
+              <button class="filter-tab" type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button class="filter-tab" type="button" data-filter="active" aria-pressed="false">下载中</button>
+              <button class="filter-tab" type="button" data-filter="completed" aria-pressed="false">已完成</button>
+              <button class="filter-tab" type="button" data-filter="failed" aria-pressed="false">失败</button>
+            </div>
+
+            <div class="list-meta">
+              <span class="list-meta__count" id="resultCount" aria-live="polite">4 部内容 · 27 项</span>
+              <button class="text-button" id="completedToggle" type="button">展开已完成</button>
+            </div>
+
+            <div class="media-list" id="mediaList"></div>
+
+            <section class="empty-state" id="emptyState" hidden aria-labelledby="emptyTitle">
+              <div class="empty-state__icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M8.5 9h4M10.5 6.5v5"/></svg>
+              </div>
+              <h3 id="emptyTitle">没有找到相关下载</h3>
+              <p id="emptyDescription">试试剧名、集数或批次日期。</p>
+              <div class="empty-state__suggestions" id="emptySuggestions">
+                <button type="button" data-suggestion="士兵">士兵突击</button>
+                <button type="button" data-suggestion="第 11 集">第 11 集</button>
+                <button type="button" data-suggestion="11 月 28 日">11 月 28 日</button>
+              </div>
+              <button class="empty-state__reset" id="emptyReset" type="button">清除搜索</button>
+            </section>
+          </div>
+
+          <nav class="tabbar" aria-label="主导航">
+            <button class="tabbar__item" type="button" data-tab="首页">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
+              <span>首页</span>
+            </button>
+            <button class="tabbar__item" type="button" data-tab="媒体库">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+              <span>媒体库</span>
+            </button>
+            <button class="tabbar__item is-active" type="button" data-tab="下载" aria-current="page">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 20h16"/></svg>
+              <span>下载</span>
+              <i class="tabbar__dot"></i>
+            </button>
+            <button class="tabbar__item" type="button" data-tab="我的">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+              <span>我的</span>
+            </button>
+          </nav>
+        </div>
+      </div>
+      <p class="stage__hint">可输入“士兵”“第 11 集”或“11 月 28 日”，也可切换状态筛选</p>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const shows = [
+      {
+        id: 'soldier',
+        title: '士兵突击',
+        posterTitle: '士兵<br>突击',
+        posterClass: 'poster--amber',
+        meta: '2006 · 军旅 / 剧情',
+        totalEpisodes: 30,
+        size: '8.6 GB',
+        lastActivity: 12,
+        active: [
+          {
+            id: 'soldier-today',
+            label: '今天 14:20',
+            range: '第 11–12 集',
+            quality: '1080P',
+            tasks: [
+              { id: 'soldier-11', episode: 11, episodeTitle: '山高路远', status: 'downloading', progress: 68, downloaded: '486 MB', total: '714 MB', speed: '12.4 MB/s', eta: '约 20 秒' },
+              { id: 'soldier-12', episode: 12, episodeTitle: '明天', status: 'queued', progress: 0, downloaded: '0 MB', total: '702 MB' }
+            ]
+          }
+        ],
+        failed: [
+          {
+            id: 'soldier-old',
+            label: '11 月 28 日',
+            range: '第 10 集',
+            quality: '1080P',
+            tasks: [
+              { id: 'soldier-10', episode: 10, episodeTitle: '黎明', status: 'failed', progress: 22, downloaded: '158 MB', total: '716 MB', error: '源返回 403，可重试或换线路' }
+            ]
+          }
+        ],
+        completed: makeCompleted('soldier', 9, ['704 MB', '688 MB', '731 MB', '695 MB', '722 MB', '676 MB', '749 MB', '708 MB', '681 MB'])
+      },
+      {
+        id: 'long-season',
+        title: '漫长的季节',
+        posterTitle: '漫长<br>季节',
+        posterClass: 'poster--blue',
+        meta: '2023 · 悬疑 / 家庭',
+        totalEpisodes: 12,
+        size: '6.4 GB',
+        lastActivity: 9,
+        active: [
+          {
+            id: 'long-season-old',
+            label: '11 月 29 日',
+            range: '第 9 集',
+            quality: '1080P',
+            tasks: [
+              { id: 'long-season-9', episode: 9, episodeTitle: '往昔', status: 'paused', progress: 37, downloaded: '412 MB', total: '1.1 GB' }
+            ]
+          }
+        ],
+        failed: [],
+        completed: makeCompleted('long-season', 7, ['1.0 GB', '1.1 GB', '980 MB', '1.2 GB', '1.0 GB', '1.1 GB', '960 MB'])
+      },
+      {
+        id: 'three-body',
+        title: '三体',
+        posterTitle: '三体',
+        posterClass: 'poster--violet',
+        meta: '2023 · 科幻 / 悬疑',
+        totalEpisodes: 30,
+        size: '4.8 GB',
+        lastActivity: 6,
+        active: [],
+        failed: [
+          {
+            id: 'three-body-old',
+            label: '11 月 26 日',
+            range: '第 7 集',
+            quality: '1080P',
+            tasks: [
+              { id: 'three-body-7', episode: 7, episodeTitle: '虫子', status: 'failed', progress: 18, downloaded: '201 MB', total: '1.1 GB', error: '连接超时，文件已保留可续传' }
+            ]
+          }
+        ],
+        completed: makeCompleted('three-body', 5, ['1.0 GB', '1.1 GB', '1.2 GB', '1.0 GB', '1.1 GB'])
+      },
+      {
+        id: 'dune-2',
+        title: '沙丘 2',
+        posterTitle: '沙丘<br>II',
+        posterClass: 'poster--sand',
+        meta: '2024 · 科幻 / 冒险',
+        totalEpisodes: 1,
+        size: '4.2 GB',
+        lastActivity: 2,
+        active: [],
+        failed: [],
+        completed: makeCompleted('dune-2', 1, ['4.2 GB'])
+      }
+    ];
+
+    function makeCompleted(showId, count, sizes) {
+      return Array.from({ length: count }, (_, index) => ({
+        id: `${showId}-completed-${index + 1}`,
+        episode: showId === 'dune-2' ? null : index + 1,
+        episodeTitle: showId === 'dune-2' ? '正片' : '',
+        status: 'completed',
+        progress: 100,
+        downloaded: sizes[index],
+        quality: '1080P',
+        batch: index < 3 ? '今天 14:20' : index < 6 ? '11 月 28 日' : '11 月 20 日'
+      }));
+    }
+
+    const state = {
+      filter: 'all',
+      sort: 'recent',
+      query: '',
+      expandedMedia: new Set(shows.filter((show) => show.active.length || show.failed.length).map((show) => show.id)),
+      expandedCompleted: new Set(),
+      searchCollapsedMedia: new Set(),
+      searchCollapsedCompleted: new Set(),
+      selected: new Set(),
+      batchMode: false
+    };
+
+    const elements = {
+      search: document.getElementById('downloadSearch'),
+      searchClear: document.getElementById('searchClear'),
+      mediaList: document.getElementById('mediaList'),
+      resultCount: document.getElementById('resultCount'),
+      emptyState: document.getElementById('emptyState'),
+      emptyTitle: document.getElementById('emptyTitle'),
+      emptyDescription: document.getElementById('emptyDescription'),
+      emptyReset: document.getElementById('emptyReset'),
+      completedToggle: document.getElementById('completedToggle'),
+      sortButton: document.getElementById('sortButton'),
+      toast: document.getElementById('toast'),
+      appScroll: document.getElementById('appScroll')
+    };
+
+    const statusMeta = {
+      downloading: { label: '下载中', tone: 'brand', action: 'pause', actionLabel: '暂停' },
+      queued: { label: '等待中', tone: '', action: 'play', actionLabel: '开始下载' },
+      paused: { label: '已暂停', tone: 'warning', action: 'play', actionLabel: '继续下载' },
+      failed: { label: '失败', tone: 'danger', action: 'retry', actionLabel: '重试' },
+      completed: { label: '已完成', tone: 'success', action: 'play', actionLabel: '播放' }
+    };
+
+    const iconPaths = {
+      chevron: '<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>',
+      pause: '<path d="M9 5v14M15 5v14"/>',
+      play: '<path d="m8 5 11 7-11 7z"/>',
+      retry: '<path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/>',
+      check: '<path d="m5 12 4 4L19 6"/>'
+    };
+
+    function icon(name) {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]}</svg>`;
+    }
+
+    function normalize(value) {
+      return String(value ?? '').toLowerCase().replace(/\s+/g, '');
+    }
+
+    function allTasks(show) {
+      return [
+        ...show.active.flatMap((batch) => batch.tasks),
+        ...show.failed.flatMap((batch) => batch.tasks),
+        ...show.completed
+      ];
+    }
+
+    function matchesStatus(task) {
+      if (state.filter === 'all') return true;
+      if (state.filter === 'active') return ['downloading', 'queued', 'paused'].includes(task.status);
+      return task.status === state.filter;
+    }
+
+    function matchesQuery(show, task, batchLabel) {
+      const query = normalize(state.query);
+      if (!query) return true;
+      const episodeText = task.episode === null ? '' : `第${task.episode}集`;
+      return normalize([
+        show.title,
+        show.meta,
+        episodeText,
+        task.episodeTitle,
+        batchLabel,
+        task.batch,
+        task.quality
+      ].join(' ')).includes(query);
+    }
+
+    function filterBatch(show, batch) {
+      return {
+        ...batch,
+        tasks: batch.tasks.filter((task) => matchesStatus(task) && matchesQuery(show, task, batch.label))
+      };
+    }
+
+    function visibleShows() {
+      const visible = shows.map((show) => {
+        const active = show.active.map((batch) => filterBatch(show, batch)).filter((batch) => batch.tasks.length);
+        const failed = show.failed.map((batch) => filterBatch(show, batch)).filter((batch) => batch.tasks.length);
+        const completed = show.completed.filter((task) => matchesStatus(task) && matchesQuery(show, task, task.batch));
+        return { ...show, active, failed, completed };
+      }).filter((show) => show.active.length || show.failed.length || show.completed.length);
+
+      return visible.sort((a, b) => {
+        if (state.sort === 'title') return a.title.localeCompare(b.title, 'zh-CN', { numeric: true });
+        return b.lastActivity - a.lastActivity;
+      });
+    }
+
+    function isMediaExpanded(showId) {
+      return state.query
+        ? !state.searchCollapsedMedia.has(showId)
+        : state.expandedMedia.has(showId);
+    }
+
+    function isCompletedExpanded(showId) {
+      return state.query
+        ? !state.searchCollapsedCompleted.has(showId)
+        : state.expandedCompleted.has(showId);
+    }
+
+    function completedSize(tasks) {
+      if (!tasks.length) return '';
+      if (tasks.length === 1) return tasks[0].downloaded;
+      return `${tasks.length} 集`;
+    }
+
+    function renderPoster(show) {
+      return `<span class="poster ${show.posterClass}" aria-hidden="true"><span class="poster__title">${show.posterTitle}</span><span class="poster__grain"></span></span>`;
+    }
+
+    function renderTask(show, task, batch) {
+      const meta = statusMeta[task.status];
+      const batchLabel = batch?.label ?? task.batch;
+      const episode = task.episode === null ? '正片' : task.episode;
+      const episodeUnit = task.episode === null ? '' : 'EP';
+      const title = task.episode === null ? '沙丘 2' : `第 ${task.episode} 集`;
+      const selected = state.selected.has(task.id);
+      const showProgress = ['downloading', 'queued', 'paused', 'failed'].includes(task.status);
+      const actionClass = task.status === 'completed' ? 'task__action--play' : task.status === 'failed' ? 'task__action--retry' : '';
+      const selection = state.batchMode
+        ? `<button class="task__action${selected ? ' is-selected' : ''}" type="button" data-select-task="${task.id}" aria-label="${selected ? '取消选择' : '选择'}${title}" aria-pressed="${selected}">${selected ? icon('check') : '<span class="selection-dot"></span>'}</button>`
+        : `<button class="task__action ${actionClass}" type="button" data-task-action="${task.id}" data-show-id="${show.id}" aria-label="${meta.actionLabel}${title}">${icon(meta.action)}</button>`;
+
+      return `
+        <div class="task" data-status="${task.status}" data-task-row="${task.id}">
+          <div class="episode-tile" aria-hidden="true"><span>${episode}</span><small>${episodeUnit}</small></div>
+          <div class="task__body">
+            <div class="task__title-row">
+              <span class="task__title">${title}</span>
+              ${task.episodeTitle ? `<span class="task__episode-title">${task.episodeTitle}</span>` : ''}
+            </div>
+            <div class="task__meta">
+              <span class="status-chip status-chip--${meta.tone}">${meta.label}</span>
+              <span>${task.downloaded}${showProgress && task.total ? ` / ${task.total}` : ''}</span>
+              <span class="is-quality">${task.quality ?? batch?.quality ?? '1080P'}</span>
+              <span class="batch-tag">${batchLabel}</span>
+            </div>
+            ${showProgress ? `<div class="task__progress" role="progressbar" aria-label="${title}下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${task.progress}"><span style="width:${Math.max(task.progress, 2)}%"></span></div>` : ''}
+            ${task.status === 'downloading' ? `<div class="task__foot"><span class="is-speed">${task.speed}</span><span>${task.eta}</span></div>` : ''}
+            ${task.status === 'failed' ? `<div class="task__error">${task.error}</div>` : ''}
+          </div>
+          ${selection}
+        </div>`;
+    }
+
+    function renderBatch(show, batch) {
+      return `
+        <div class="batch">
+          <div class="batch__meta">
+            <span class="batch__badge">${batch.label}</span>
+            <span>${batch.range}</span>
+            <span class="is-quality">${batch.quality}</span>
+            <span>${batch.tasks.length} 项</span>
+          </div>
+          <div class="task-list">${batch.tasks.map((task) => renderTask(show, task, batch)).join('')}</div>
+        </div>`;
+    }
+
+    function renderCompleted(show) {
+      if (!show.completed.length) return '';
+      const expanded = isCompletedExpanded(show.id);
+      const tasks = expanded ? show.completed : show.completed.slice(-2);
+      const remaining = expanded ? 0 : show.completed.length - tasks.length;
+      return `
+        <section class="section section--completed" aria-label="已完成下载">
+          <button class="section__toggle" type="button" data-completed-toggle="${show.id}" aria-expanded="${expanded}" aria-controls="completed-${show.id}">
+            <span class="section__title"><i></i>已完成 <span class="section__count">${show.completed.length}</span></span>
+            <span>${completedSize(show.completed)} ${icon('chevron')}</span>
+          </button>
+          <div id="completed-${show.id}">
+            <div class="task-list">${tasks.map((task) => renderTask(show, task, null)).join('')}</div>
+            ${remaining > 0 ? `<button class="completed-more" type="button" data-completed-toggle="${show.id}">展开其余 ${remaining} 集</button>` : ''}
+          </div>
+        </section>`;
+    }
+
+    function renderShow(show) {
+      const expanded = isMediaExpanded(show.id);
+      const activeCount = show.active.reduce((sum, batch) => sum + batch.tasks.length, 0);
+      const failedCount = show.failed.reduce((sum, batch) => sum + batch.tasks.length, 0);
+      const sourceShow = shows.find((item) => item.id === show.id) ?? show;
+      const downloaded = Math.min(show.totalEpisodes, sourceShow.completed.length);
+      const progress = Math.round((downloaded / show.totalEpisodes) * 100);
+      const hasActive = activeCount > 0;
+      const hasFailed = failedCount > 0;
+
+      return `
+        <section class="media-group" data-media-group="${show.id}" aria-label="${show.title} 下载记录">
+          <button class="media-group__toggle" type="button" data-media-toggle="${show.id}" aria-expanded="${expanded}" aria-controls="media-${show.id}">
+            ${renderPoster(show)}
+            <span class="media-group__body">
+              <span class="media-group__title-row">
+                <span class="media-group__title">${show.title}</span>
+                <span class="quality-badge">1080P</span>
+              </span>
+              <span class="media-group__meta">
+                <span>${show.meta}</span>
+                <span>已下载 ${downloaded}/${show.totalEpisodes}${show.totalEpisodes === 1 ? ' 部' : ' 集'}</span>
+                ${hasActive ? `<span class="is-active">${activeCount} 项进行中</span>` : ''}
+                ${hasFailed ? `<span class="is-failed">${failedCount} 项待处理</span>` : ''}
+              </span>
+              <span class="media-group__progress">
+                <span class="progress-track"><span style="width:${progress}%"></span></span>
+                <small>${show.size}</small>
+              </span>
+            </span>
+            <span class="media-group__chevron">${icon('chevron')}</span>
+          </button>
+          <div class="media-group__content" id="media-${show.id}" ${expanded ? '' : 'hidden'}>
+            ${show.active.length ? `<section class="section" aria-label="进行中下载"><div class="section__head"><span class="section__title"><i></i>进行中 <span class="section__count">${activeCount}</span></span><span class="section__count">按批次保留</span></div>${show.active.map((batch) => renderBatch(show, batch)).join('')}</section>` : ''}
+            ${show.failed.length ? `<section class="section section--failed" aria-label="失败下载"><div class="section__head"><span class="section__title"><i></i>需处理 <span class="section__count">${failedCount}</span></span><span class="section__count">可单独重试</span></div>${show.failed.map((batch) => renderBatch(show, batch)).join('')}</section>` : ''}
+            ${renderCompleted(show)}
+          </div>
+        </section>`;
+    }
+
+    function updateSummary() {
+      const tasks = shows.flatMap(allTasks);
+      const completed = tasks.filter((task) => task.status === 'completed').length;
+      const active = tasks.filter((task) => ['downloading', 'queued', 'paused'].includes(task.status)).length;
+      const failed = tasks.filter((task) => task.status === 'failed').length;
+      const percent = Math.round((completed / tasks.length) * 100);
+      document.getElementById('summaryPercent').textContent = `${percent}%`;
+      document.getElementById('summaryDone').textContent = `已完成 ${completed} / ${tasks.length}`;
+      document.getElementById('summaryCompleted').textContent = completed;
+      document.getElementById('summaryActive').textContent = active;
+      document.getElementById('summaryFailed').textContent = failed;
+      document.getElementById('summaryShows').textContent = `${shows.length} 部内容`;
+      document.getElementById('summaryProgressFill').style.width = `${percent}%`;
+      document.getElementById('summaryProgress').setAttribute('aria-valuenow', String(percent));
+    }
+
+    function updateCompletedToggle() {
+      if (state.query) {
+        elements.completedToggle.textContent = '搜索自动展开';
+        elements.completedToggle.disabled = true;
+        return;
+      }
+      elements.completedToggle.disabled = false;
+      const eligible = shows.filter((show) => show.completed.length);
+      const allExpanded = eligible.length > 0 && eligible.every((show) => state.expandedCompleted.has(show.id));
+      elements.completedToggle.textContent = allExpanded ? '收起已完成' : '展开已完成';
+    }
+
+    function render() {
+      const visible = visibleShows();
+      const count = visible.reduce((sum, show) => sum + allTasks(show).length, 0);
+      elements.mediaList.innerHTML = visible.map(renderShow).join('');
+      elements.mediaList.hidden = visible.length === 0;
+      elements.emptyState.hidden = visible.length > 0;
+      elements.searchClear.hidden = !state.query;
+      elements.resultCount.textContent = state.query
+        ? `找到 ${count} 项 · ${visible.length} 部内容`
+        : `${visible.length} 部内容 · ${count} 项`;
+
+      if (!visible.length) {
+        elements.emptyTitle.textContent = state.query ? '没有找到相关下载' : '该状态下没有任务';
+        elements.emptyDescription.textContent = state.query
+          ? `没有匹配“${state.query}”的剧名、集数或批次。`
+          : '切换到「全部」查看其它下载记录。';
+        elements.emptyReset.textContent = state.query ? '清除搜索' : '查看全部';
+        document.getElementById('emptySuggestions').hidden = !state.query;
+      }
+
+      document.querySelectorAll('[data-filter]').forEach((button) => {
+        button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
+      });
+
+      elements.sortButton.setAttribute('aria-label', state.sort === 'recent'
+        ? '当前按最近活动排序，点击切换为剧名排序'
+        : '当前按剧名排序，点击切换为最近活动排序');
+
+      updateCompletedToggle();
+      updateBatchMode();
+    }
+
+    function findTask(taskId) {
+      for (const show of shows) {
+        for (const batch of [...show.active, ...show.failed]) {
+          const task = batch.tasks.find((item) => item.id === taskId);
+          if (task) return { show, task, batch };
+        }
+        const completed = show.completed.find((item) => item.id === taskId);
+        if (completed) return { show, task: completed, batch: null };
+      }
+      return null;
+    }
+
+    let toastTimer;
+    function showToast(message) {
+      clearTimeout(toastTimer);
+      elements.toast.textContent = message;
+      elements.toast.classList.add('is-visible');
+      toastTimer = setTimeout(() => elements.toast.classList.remove('is-visible'), 2200);
+    }
+
+    function setSearch(value) {
+      state.query = value;
+      elements.search.value = value;
+      state.searchCollapsedMedia.clear();
+      state.searchCollapsedCompleted.clear();
+      render();
+      elements.appScroll.scrollTop = 0;
+    }
+
+    function updateBatchMode() {
+      const button = document.getElementById('batchModeButton');
+      button.setAttribute('aria-pressed', String(state.batchMode));
+      button.setAttribute('aria-label', state.batchMode ? '退出批量操作' : '批量操作');
+      document.querySelectorAll('.task').forEach((row) => row.classList.toggle('is-batch-mode', state.batchMode));
+    }
+
+    elements.search.addEventListener('input', (event) => {
+      state.query = event.target.value;
+      state.searchCollapsedMedia.clear();
+      state.searchCollapsedCompleted.clear();
+      render();
+    });
+
+    elements.searchClear.addEventListener('click', () => {
+      setSearch('');
+      elements.search.focus();
+    });
+
+    document.querySelectorAll('[data-filter]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.filter = button.dataset.filter;
+        if (state.filter !== 'all') {
+          shows.forEach((show) => state.expandedMedia.add(show.id));
+        }
+        if (state.filter === 'completed') {
+          shows.forEach((show) => state.expandedCompleted.add(show.id));
+        }
+        render();
+      });
+    });
+
+    elements.mediaList.addEventListener('click', (event) => {
+      const mediaToggle = event.target.closest('[data-media-toggle]');
+      if (mediaToggle) {
+        const id = mediaToggle.dataset.mediaToggle;
+        if (state.query) {
+          if (state.searchCollapsedMedia.has(id)) state.searchCollapsedMedia.delete(id);
+          else state.searchCollapsedMedia.add(id);
+        } else if (state.expandedMedia.has(id)) {
+          state.expandedMedia.delete(id);
+        } else {
+          state.expandedMedia.add(id);
+        }
+        render();
+        return;
+      }
+
+      const completedToggle = event.target.closest('[data-completed-toggle]');
+      if (completedToggle) {
+        const id = completedToggle.dataset.completedToggle;
+        if (state.query) {
+          if (state.searchCollapsedCompleted.has(id)) state.searchCollapsedCompleted.delete(id);
+          else state.searchCollapsedCompleted.add(id);
+        } else if (state.expandedCompleted.has(id)) {
+          state.expandedCompleted.delete(id);
+        } else {
+          state.expandedCompleted.add(id);
+        }
+        render();
+        return;
+      }
+
+      const selectTask = event.target.closest('[data-select-task]');
+      if (selectTask) {
+        const id = selectTask.dataset.selectTask;
+        if (state.selected.has(id)) state.selected.delete(id);
+        else state.selected.add(id);
+        render();
+        showToast(state.selected.size ? `已选择 ${state.selected.size} 项` : '已取消全部选择');
+        return;
+      }
+
+      const action = event.target.closest('[data-task-action]');
+      if (!action) return;
+      const found = findTask(action.dataset.taskAction);
+      if (!found) return;
+      const { show, task } = found;
+      if (task.status === 'downloading') {
+        task.status = 'paused';
+        showToast(`已暂停《${show.title}》第 ${task.episode} 集`);
+      } else if (task.status === 'queued' || task.status === 'paused') {
+        task.status = 'downloading';
+        if (!task.speed) task.speed = '8.6 MB/s';
+        if (!task.eta) task.eta = '约 1 分钟';
+        showToast(`已继续《${show.title}》第 ${task.episode} 集`);
+      } else if (task.status === 'failed') {
+        task.status = 'queued';
+        task.error = '';
+        showToast(`已重新加入队列：第 ${task.episode} 集`);
+      } else if (task.status === 'completed') {
+        showToast(`开始离线播放《${show.title}》${task.episode === null ? '' : `第 ${task.episode} 集`}`);
+      }
+      updateSummary();
+      render();
+    });
+
+    elements.completedToggle.addEventListener('click', () => {
+      const eligible = shows.filter((show) => show.completed.length);
+      const allExpanded = eligible.every((show) => state.expandedCompleted.has(show.id));
+      eligible.forEach((show) => {
+        if (allExpanded) state.expandedCompleted.delete(show.id);
+        else {
+          state.expandedCompleted.add(show.id);
+          state.expandedMedia.add(show.id);
+        }
+      });
+      render();
+    });
+
+    elements.sortButton.addEventListener('click', () => {
+      state.sort = state.sort === 'recent' ? 'title' : 'recent';
+      render();
+      showToast(state.sort === 'recent' ? '已按最近活动排序' : '已按剧名排序');
+    });
+
+    elements.emptyReset.addEventListener('click', () => {
+      if (state.query) setSearch('');
+      else {
+        state.filter = 'all';
+        render();
+      }
+    });
+
+    document.getElementById('emptySuggestions').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-suggestion]');
+      if (button) setSearch(button.dataset.suggestion);
+    });
+
+    document.querySelectorAll('[data-demo-search]').forEach((button) => {
+      button.addEventListener('click', () => setSearch(button.dataset.demoSearch));
+    });
+
+    document.querySelector('[data-demo-empty]').addEventListener('click', () => setSearch('不存在的剧集'));
+
+    document.getElementById('themeToggle').addEventListener('click', (event) => {
+      const light = document.documentElement.dataset.theme === 'light';
+      document.documentElement.dataset.theme = light ? 'dark' : 'light';
+      event.currentTarget.textContent = light ? '切换浅色' : '切换深色';
+    });
+
+    document.getElementById('batchModeButton').addEventListener('click', () => {
+      state.batchMode = !state.batchMode;
+      state.selected.clear();
+      render();
+      showToast(state.batchMode ? '批量模式：点击任务右侧选择' : '已退出批量模式');
+    });
+
+    document.getElementById('moreButton').addEventListener('click', () => {
+      showToast('原型菜单：全部暂停 / 全部继续 / 清理已完成');
+    });
+
+    document.querySelectorAll('[data-tab]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (button.dataset.tab === '下载') return;
+        showToast(`原型导航：${button.dataset.tab}`);
+      });
+    });
+
+    document.getElementById('resetDemo').addEventListener('click', () => {
+      state.filter = 'all';
+      state.sort = 'recent';
+      state.expandedMedia = new Set(shows.filter((show) => show.active.length || show.failed.length).map((show) => show.id));
+      state.expandedCompleted.clear();
+      state.selected.clear();
+      state.batchMode = false;
+      setSearch('');
+      showToast('已恢复默认视图');
+    });
+
+    updateSummary();
+    render();
+  </script>
+</body>
+</html>

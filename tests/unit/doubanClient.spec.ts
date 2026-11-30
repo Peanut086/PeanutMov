@@ -1,4 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: vi.fn(() => false) },
+  CapacitorHttp: { request: vi.fn() },
+}));
 
 /**
  * 豆瓣客户端单测
@@ -43,6 +49,8 @@ const HOT_GAIA = {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+  vi.mocked(CapacitorHttp.request).mockReset();
 });
 
 describe('豆瓣客户端', () => {
@@ -86,6 +94,31 @@ describe('豆瓣客户端', () => {
     expect(String(url)).toContain('apikey=');
     expect(headers['User-Agent']).toContain('MicroMessenger');
     expect(headers['Referer']).toContain('servicewechat.com');
+  });
+
+  it('原生端使用 CapacitorHttp，避免 WebView 丢弃小程序请求头', async () => {
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    const requestMock = vi.mocked(CapacitorHttp.request).mockResolvedValue({
+      status: 200,
+      data: HOT_GAIA,
+      headers: {},
+      url: 'https://frodo.douban.com/api/v2/movie/hot_gaia',
+    });
+
+    const page = await fetchCategoryPage(DOUBAN_CATEGORIES[0]!, 1);
+
+    expect(page.items).toHaveLength(1);
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(requestMock.mock.calls[0]?.[0]).toMatchObject({
+      method: 'GET',
+      responseType: 'json',
+      headers: {
+        'User-Agent': expect.stringContaining('MicroMessenger'),
+        Referer: expect.stringContaining('servicewechat.com'),
+      },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('fetchCategoryPage(collection)：走 subject_collection/{id}/items', async () => {
