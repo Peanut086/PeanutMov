@@ -15,6 +15,7 @@
  */
 import { reactive } from 'vue';
 
+import { KV_KEY_LINE_HEALTH } from '@/db/kvKeys';
 import type { ErrorCode } from '@/types';
 import { logger } from '@/shared/logger';
 
@@ -42,7 +43,6 @@ export interface LineHealthEntry {
   checkedAt: number;
 }
 
-const KV_KEY = 'line-health-v1';
 const TTL_OK_MS = 24 * 60 * 60 * 1000;
 const TTL_FAIL_MS = 30 * 60 * 1000;
 const MAX_ENTRIES = 500;
@@ -95,12 +95,12 @@ async function flushPending(): Promise<void> {
   pendingFlush.clear();
   try {
     const { kvRepo } = await import('@/db/repositories/kvRepo');
-    const existing = (await kvRepo.get<Record<string, LineHealthEntry>>(KV_KEY)) ?? {};
+    const existing = (await kvRepo.get<Record<string, LineHealthEntry>>(KV_KEY_LINE_HEALTH)) ?? {};
     for (const [key, entry] of entries) {
       existing[key] = entry;
     }
     evictInMemory(existing);
-    await kvRepo.set(KV_KEY, existing);
+    await kvRepo.set(KV_KEY_LINE_HEALTH, existing);
   } catch (e) {
     logger.debug('批量写入线路健康失败', { error: (e as Error)?.message });
   }
@@ -155,7 +155,7 @@ async function ensureLoaded(): Promise<void> {
   loaded = true;
   try {
     const { kvRepo } = await import('@/db/repositories/kvRepo');
-    const existing = (await kvRepo.get<Record<string, LineHealthEntry>>(KV_KEY)) ?? {};
+    const existing = (await kvRepo.get<Record<string, LineHealthEntry>>(KV_KEY_LINE_HEALTH)) ?? {};
     for (const [key, entry] of Object.entries(existing)) {
       cache.set(key, entry);
     }
@@ -235,7 +235,7 @@ export const lineHealthService = {
     }
     try {
       const { kvRepo } = await import('@/db/repositories/kvRepo');
-      await kvRepo.delete(KV_KEY);
+      await kvRepo.delete(KV_KEY_LINE_HEALTH);
     } catch (e) {
       logger.debug('清除线路健康持久化失败', { error: (e as Error)?.message });
     }

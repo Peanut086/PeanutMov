@@ -4,10 +4,10 @@ import { epgSourceRepo } from '@/db/repositories/epgSourceRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { KV_KEY_BACKUP_PRE_IMPORT } from '@/db/kvKeys';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { subscriptionRepo } from '@/db/repositories/subscriptionRepo';
 import {
-  BACKUP_PRE_IMPORT_KV_KEY,
   BACKUP_PRE_IMPORT_TTL_MS,
   backupService,
   normalizeBackupFile,
@@ -356,7 +356,7 @@ describe('A6④ 导入前快照', () => {
     expect(info?.size).toBeGreaterThan(0);
 
     // 快照走 collectBackup(false)：备份里可以有源 id，不能有明文口令/Token
-    const stored = await readKv<{ createdAt: number; reason: string; text: string }>(BACKUP_PRE_IMPORT_KV_KEY);
+    const stored = await readKv<{ createdAt: number; reason: string; text: string }>(KV_KEY_BACKUP_PRE_IMPORT);
     expect(stored?.text).toContain('s-old');
     expect(stored?.text).not.toContain(PW);
     expect(stored?.text).not.toContain(TOKEN);
@@ -370,7 +370,7 @@ describe('A6④ 导入前快照', () => {
 
     await backupService.discardPreImportSnapshot();
     expect(await backupService.getPreImportSnapshot()).toBeNull();
-    expect(await kvRepo.get(BACKUP_PRE_IMPORT_KV_KEY)).toBeNull();
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT)).toBeNull();
   });
 
   it('skipSnapshot 用于回退自身；超 7 天的快照读到时即清理', async () => {
@@ -381,13 +381,13 @@ describe('A6④ 导入前快照', () => {
     expect(skipped.snapshotTaken).toBe(false);
     expect(await backupService.getPreImportSnapshot()).toBeNull();
 
-    await kvRepo.set(BACKUP_PRE_IMPORT_KV_KEY, {
+    await kvRepo.set(KV_KEY_BACKUP_PRE_IMPORT, {
       createdAt: Date.now() - BACKUP_PRE_IMPORT_TTL_MS - 60_000,
       reason: '覆盖导入',
       text: JSON.stringify(file),
     });
     expect(await backupService.getPreImportSnapshot()).toBeNull();
     // 不是"看不见"，是真的删掉了（不留一份回不去的历史占空间）
-    expect(await kvRepo.get(BACKUP_PRE_IMPORT_KV_KEY)).toBeNull();
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT)).toBeNull();
   });
 });

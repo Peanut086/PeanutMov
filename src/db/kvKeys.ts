@@ -1,0 +1,218 @@
+/**
+ * kv 键登记表（B10① / O7 前半）
+ *
+ * 为什么要有这一页——三条都是实测出来的存量状态，不是预防性的：
+ * - `source-empty-streak` 有两个主人：`libraryService` 声明成局部常量，
+ *   `playabilityService:90/96` 直接写裸字面量。同一份「源空结果连击」状态被两处
+ *   各自读写，改一侧的键名只会静默分裂成两份；
+ * - `live-channel-favorites` 的键声明在 `LiveView.vue:80`，视图直接持有 `kvRepo`
+ *   （数据层被表现层穿了一次）；
+ * - 备份白名单原先在 `backupService:1026/1031` 各写一份字面量，与新加的用户数据键
+ *   彼此不知情：「忘了进白名单 = 换机即丢」和「顺手进白名单 = 把缓存或派生密钥搬进
+ *   备份」两个方向都没有拦网。
+ *
+ * 口径：
+ * - **键的字面量只在本页出现一次**。已在 `@/shared/constants`（SCF 冻结层）的 10 个
+ *   历史键由本页 re-export 收口——不改冻结层，但「一个键有没有主人」只需查这一页；
+ * - `BACKUP_KV_EXACT_KEYS` / `BACKUP_KV_PREFIXES` 从本页派生，且必须与迁移前的白名单
+ *   **逐键等集**（`tests/arch/layerBoundaries.spec.ts` 用字面快照锁住）。要动这个集合
+ *   属于安全评审：kv 里既有用户数据，也有 `backup-encryption-key` 这种 PBKDF2 派生密钥；
+ * - `KvSchema` 写的是「落库形状」。它是查表用的契约，不是编译器闸门——防御式读取
+ *   （老数据可能是任意形状）仍应 `kvRepo.get<unknown>(key)` 再 normalize，本表不拦这种读法。
+ *   真正的闸门在守卫测试里：`kvRepo.*` 的键位不许出现裸字面量，视图/组件不许 import 数据层；
+ * - 本页对服务层只有 `import type` 依赖（构建期擦除，不产生 db → services 的运行时反向边）。
+ */
+import {
+  KV_KEY_CATCHUP_PROBES,
+  KV_KEY_DEMO_SEEDED,
+  KV_KEY_IMPORT_RECORDS,
+  KV_KEY_LAST_SESSION,
+  KV_KEY_PLAYBACK_BLACKBOX,
+  KV_KEY_SEARCH_ALIASES,
+  KV_KEY_SETTINGS,
+  KV_KEY_SKIPBIAS_PREFIX,
+  KV_KEY_SKIPCAL_PREFIX,
+  KV_KEY_SKIPMARK_PREFIX,
+} from '@/shared/constants';
+import type { AliasTable } from '@/services/aliasService';
+import type { ImportRecord } from '@/services/importService';
+import type { PreImportSnapshot } from '@/services/backupService';
+import type { CachedSeed } from '@/services/paletteService';
+import type { AchievementBadge } from '@/stores/achievementStore';
+import type { LineHealthEntry } from '@/services/lineHealthService';
+import type { LikeBook } from '@/services/danmakuLikeService';
+import type { HealthTrendSnapshot } from '@/services/healthCenterService';
+import type { LegacySkipMarks } from '@/services/skipMarkService';
+import type { ProbeCache } from '@/services/replayService';
+import type { SearchFailMark } from '@/services/libraryService';
+import type { SessionSnapshot } from '@/services/sessionRestoreService';
+import type { SkipBiasRow } from '@/services/skipBias';
+import type { BlackboxSnapshot } from '@/services/blackboxService';
+import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
+import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycleService';
+import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
+import type { AppSettings, BackupRecord, SkipCalibration } from '@/types';
+
+/* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
+export {
+  KV_KEY_CATCHUP_PROBES,
+  KV_KEY_DEMO_SEEDED,
+  KV_KEY_IMPORT_RECORDS,
+  KV_KEY_LAST_SESSION,
+  KV_KEY_PLAYBACK_BLACKBOX,
+  KV_KEY_SEARCH_ALIASES,
+  KV_KEY_SETTINGS,
+  KV_KEY_SKIPBIAS_PREFIX,
+  KV_KEY_SKIPCAL_PREFIX,
+  KV_KEY_SKIPMARK_PREFIX,
+};
+
+/* ---------- 此前声明在各服务内部的键，收拢到本页 ---------- */
+
+/** 线路可靠性记忆（原 `lineHealthService.KV_KEY`） */
+export const KV_KEY_LINE_HEALTH = 'line-health-v1';
+/** 直链时效（原 `playUrlLifetimeService.KV_KEY`） */
+export const KV_KEY_PLAY_URL_LIFETIME = 'play-url-lifetime-v1';
+/** 成就徽章（原 `achievementStore.KV_KEY`） */
+export const KV_KEY_ACHIEVEMENT_BADGES = 'achievement-badges';
+/** 健康中心 7 日趋势（原 `healthCenterService.HEALTH_TREND_KV_KEY`） */
+export const KV_KEY_HEALTH_TREND = 'health-center-trend';
+/** 搜索确定性失败连击（原 `libraryService.KV_SEARCH_FAIL_STREAK`） */
+export const KV_KEY_SEARCH_FAIL_STREAK = 'source-search-fail-streak';
+/**
+ * 源空结果连击。`libraryService` 与 `playabilityService` 共用同一份——原先两侧各写各的
+ * （后者是裸字面量），这是本次登记表抓到的唯一一处真重复。
+ */
+export const KV_KEY_SOURCE_EMPTY_STREAK = 'source-empty-streak';
+/** 订阅后台刷新时间戳（原 `subscriptionLifecycleService.KV_REFRESH_STATE`） */
+export const KV_KEY_SUBSCRIPTION_REFRESH_STATE = 'subscription-refresh-state';
+/** 订阅刷新台账（原 `KV_REFRESH_OUTCOMES`） */
+export const KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES = 'subscription-refresh-outcomes';
+/** 源体检连续 bad 次数（原 `KV_HEALTH_STREAK`） */
+export const KV_KEY_SOURCE_HEALTH_STREAK = 'source-health-streak';
+/** 直播频道收藏（原先声明在 `LiveView.vue`，随 B10③ 归位到 `channelPrefsService`） */
+export const KV_KEY_LIVE_CHANNEL_FAVORITES = 'live-channel-favorites';
+/** 爬虫源加载失败台账（原 `spiderLoadLedger.KV_KEY_SPIDER_LOAD_FAILURES`） */
+export const KV_KEY_SPIDER_LOAD_FAILURES = 'spider_load_failures';
+/** 云备份索引（原 `backupService.BACKUP_INDEX_KV_KEY`） */
+export const KV_KEY_BACKUP_INDEX = 'backup-index';
+/**
+ * WebDAV 加密的本机派生密钥缓存（原 `BACKUP_KEY_KV_KEY`）。
+ * **只存 PBKDF2 派生密钥，不存密码明文**；它是凭据，永远不得进备份白名单。
+ */
+export const KV_KEY_BACKUP_ENCRYPTION_KEY = 'backup-encryption-key';
+/** 导入前的库快照（原 `BACKUP_PRE_IMPORT_KV_KEY`；`collectBackup(false)` 产出，不含明文凭据） */
+export const KV_KEY_BACKUP_PRE_IMPORT = 'backup-pre-import';
+
+/* ---------- 前缀族（一个键名对应多条记录） ---------- */
+
+/** 弹幕点赞分桶（原 `danmakuLikeService.PREFIX`） */
+export const KV_PREFIX_DANMAKU_LIKES = 'danmakuLikes:';
+/** 海报取色缓存（原 `paletteService.KV_PREFIX`） */
+export const KV_PREFIX_PALETTE = 'palette:v1:';
+/** Web 端备份正文（原 `backupService.BACKUP_FILE_KV_PREFIX`） */
+export const KV_PREFIX_BACKUP_FILE = 'backup-file:';
+
+/** `danmakuLikes:${mediaId}#${episodeNumber}` */
+export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
+  return `${KV_PREFIX_DANMAKU_LIKES}${mediaId}#${episodeNumber}`;
+}
+
+/* ---------- key → 落库形状 ---------- */
+
+export interface KvSchema {
+  'app-settings': AppSettings;
+  'demo-seeded': boolean;
+  'import-records': ImportRecord[];
+  'last-session': SessionSnapshot;
+  'playback-blackbox': BlackboxSnapshot;
+  'search-aliases': AliasTable;
+  'live-catchup-probes': ProbeCache;
+  'line-health-v1': Record<string, LineHealthEntry>;
+  'play-url-lifetime-v1': Record<string, UrlLifetimeEntry>;
+  'achievement-badges': AchievementBadge[];
+  'health-center-trend': HealthTrendSnapshot[];
+  'source-search-fail-streak': Record<string, SearchFailMark>;
+  'source-empty-streak': Record<string, number>;
+  'subscription-refresh-state': Record<string, number>;
+  'subscription-refresh-outcomes': Record<string, SubscriptionRefreshOutcome>;
+  'source-health-streak': Record<string, number>;
+  'live-channel-favorites': string[];
+  spider_load_failures: SpiderLoadFailure[];
+  'backup-index': BackupRecord[];
+  'backup-encryption-key': string;
+  'backup-pre-import': PreImportSnapshot;
+  [key: `danmakuLikes:${string}`]: LikeBook;
+  [key: `palette:v1:${string}`]: CachedSeed;
+  [key: `skipmark:${string}`]: LegacySkipMarks;
+  [key: `skipbias:${string}`]: SkipBiasRow;
+  [key: `skipcal:${string}`]: SkipCalibration;
+  [key: `backup-file:${string}`]: string;
+}
+
+/* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
+
+/**
+ * 登记表里的全部精确键，供守卫测试反查「同一个字面量不在别处再出现」。
+ * 注意：`KvSchema` 的键位是类型，运行时拿不到——这条清单与它的一致性靠人工维护，
+ * 测试只能保证「列出的键唯一且单主」，不能保证「每个 KvSchema 条目都登记了」。
+ */
+export const KV_EXACT_KEYS: readonly string[] = [
+  KV_KEY_SETTINGS,
+  KV_KEY_DEMO_SEEDED,
+  KV_KEY_IMPORT_RECORDS,
+  KV_KEY_LAST_SESSION,
+  KV_KEY_PLAYBACK_BLACKBOX,
+  KV_KEY_SEARCH_ALIASES,
+  KV_KEY_CATCHUP_PROBES,
+  KV_KEY_LINE_HEALTH,
+  KV_KEY_PLAY_URL_LIFETIME,
+  KV_KEY_ACHIEVEMENT_BADGES,
+  KV_KEY_HEALTH_TREND,
+  KV_KEY_SEARCH_FAIL_STREAK,
+  KV_KEY_SOURCE_EMPTY_STREAK,
+  KV_KEY_SUBSCRIPTION_REFRESH_STATE,
+  KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES,
+  KV_KEY_SOURCE_HEALTH_STREAK,
+  KV_KEY_LIVE_CHANNEL_FAVORITES,
+  KV_KEY_SPIDER_LOAD_FAILURES,
+  KV_KEY_BACKUP_INDEX,
+  KV_KEY_BACKUP_ENCRYPTION_KEY,
+  KV_KEY_BACKUP_PRE_IMPORT,
+];
+
+/** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */
+export const KV_PREFIX_KEYS: readonly string[] = [
+  KV_PREFIX_DANMAKU_LIKES,
+  KV_PREFIX_PALETTE,
+  KV_PREFIX_BACKUP_FILE,
+  KV_KEY_SKIPMARK_PREFIX,
+  KV_KEY_SKIPBIAS_PREFIX,
+  KV_KEY_SKIPCAL_PREFIX,
+];
+
+/**
+ * 随用户备份导出的精确键。
+ * 只有导入记录：它是用户自己录入的数据，换机后无法重算。
+ *
+ * 白名单而非黑名单——`kv` 里同时躺着 `app-settings`、`backup-index`、
+ * `backup-encryption-key` 与 `backup-file:*`（备份自身的元数据与密钥）。按前缀全收会让
+ * 一份备份文件递归套住自己，更要命的是导入侧照单全收等于把「恢复数据」变成
+ * 「任意键写入通道」：手改的备份能直接盖掉加密密钥。
+ */
+export const BACKUP_KV_EXACT_KEYS: readonly string[] = [KV_KEY_IMPORT_RECORDS];
+
+/**
+ * 随用户备份导出的键前缀。
+ * - `danmakuLikes:`：用户点过赞的弹幕，站侧无从恢复；
+ * - `skipmark:`：v7 及以前的片头/片尾标记原行。v4 起真身在 `skipMarks` 表里，
+ *   这里仍带上它——导入到还没升 v8 的旧版本时读不到新表，只有这些原行能让标记活下来
+ *   （两份都带，各取能读的）。
+ * 缓存类（线路健康、回看探测、EPG/弹幕缓存、取色、各类 streak）刻意不收：
+ * 换机后重算比搬过去更正确；`backup-encryption-key` 是凭据，任何时候不得加入。
+ */
+export const BACKUP_KV_PREFIXES: readonly string[] = [KV_PREFIX_DANMAKU_LIKES, KV_KEY_SKIPMARK_PREFIX];
+
+export function isBackupKvKey(key: string): boolean {
+  return BACKUP_KV_EXACT_KEYS.includes(key) || BACKUP_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}

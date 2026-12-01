@@ -19,6 +19,7 @@
  * 代价说清楚：判错一次 = 多跑一次解析（本来 30 分钟内可以省掉）。反过来不学，
  * 代价是一整集看不下去。所以宁可早一次重新取址。
  */
+import { KV_KEY_PLAY_URL_LIFETIME } from '@/db/kvKeys';
 import { logger } from '@/shared/logger';
 
 export interface UrlLifetimeEntry {
@@ -29,7 +30,6 @@ export interface UrlLifetimeEntry {
   updatedAt: number;
 }
 
-const KV_KEY = 'play-url-lifetime-v1';
 const MAX_HOSTS = 200;
 const FLUSH_WINDOW_MS = 5_000;
 const MIN_STALE_SAMPLES = 2;
@@ -86,10 +86,10 @@ async function flushPending(): Promise<void> {
   pendingFlush.clear();
   try {
     const { kvRepo } = await import('@/db/repositories/kvRepo');
-    const existing = (await kvRepo.get<Record<string, UrlLifetimeEntry>>(KV_KEY)) ?? {};
+    const existing = (await kvRepo.get<Record<string, UrlLifetimeEntry>>(KV_KEY_PLAY_URL_LIFETIME)) ?? {};
     for (const [host, entry] of entries) existing[host] = entry;
     evictOverflow(existing);
-    await kvRepo.set(KV_KEY, existing);
+    await kvRepo.set(KV_KEY_PLAY_URL_LIFETIME, existing);
   } catch (e) {
     logger.debug('批量写入地址寿命失败', { error: (e as Error)?.message });
   }
@@ -110,7 +110,7 @@ async function ensureLoaded(): Promise<void> {
   loaded = true;
   try {
     const { kvRepo } = await import('@/db/repositories/kvRepo');
-    const existing = (await kvRepo.get<Record<string, UrlLifetimeEntry>>(KV_KEY)) ?? {};
+    const existing = (await kvRepo.get<Record<string, UrlLifetimeEntry>>(KV_KEY_PLAY_URL_LIFETIME)) ?? {};
     for (const [host, entry] of Object.entries(existing)) {
       // 读盘期间可能已经记了新样本（本次会话的观测比磁盘上的旧结论新），不能被覆盖
       const live = cache.get(host);

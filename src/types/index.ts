@@ -1044,7 +1044,7 @@ export type BackupLocation = 'local' | 'webdav';
  * 备份增强设置（落在 `AppSettings.backup`）。
  *
  * 安全约束：**不存密码明文**。只落 PBKDF2 的 salt 与"校验块"（verifier），
- * 派生密钥单独缓存在 kv（见 `backupService` 的 `BACKUP_KEY_KV_KEY`）。
+ * 派生密钥单独缓存在 kv（见 kv 键 `backup-encryption-key`（`src/db/kvKeys.ts`））。
  */
 export interface BackupSettings {
   /** 定时模式 */

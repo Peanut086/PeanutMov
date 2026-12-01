@@ -16,7 +16,7 @@ import { canonicalizeQuery } from '@/services/queryExpansion';
 import { KV_KEY_SEARCH_ALIASES } from '@/shared/constants';
 import { logger } from '@/shared/logger';
 
-interface AliasBucket {
+export interface AliasBucket {
   /** 首次写入时的片面（仅用于展示与调试） */
   canonical: string;
   /** 已学习的片面形态（含 canonical 自身之外的替代写法） */
@@ -24,7 +24,7 @@ interface AliasBucket {
   updatedAt: number;
 }
 
-type AliasTable = Record<string, AliasBucket>;
+export type AliasTable = Record<string, AliasBucket>;
 
 /** 桶总数上限：按编辑成本取 300，覆盖重度用户全部在追的片绰绰有余 */
 const MAX_BUCKETS = 300;

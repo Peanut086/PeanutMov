@@ -23,6 +23,7 @@
  */
 import { reactive } from 'vue';
 
+import { KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
 import type { MediaItem } from '@/types';
 import { isOnline } from '@/native/network';
 import { logger } from '@/shared/logger';
@@ -87,13 +88,13 @@ function flushPending(): void {
 /** 批量记录空壳连败：每源一次 kv 读写，达到阈值标 empty（P2-8） */
 async function recordEmptyStreaks(counts: Array<[string, number]>): Promise<void> {
   const { kvRepo } = await import('@/db/repositories/kvRepo');
-  const streaks = (await kvRepo.get<Record<string, number>>('source-empty-streak')) ?? {};
+  const streaks = (await kvRepo.get<Record<string, number>>(KV_KEY_SOURCE_EMPTY_STREAK)) ?? {};
   const crossed: string[] = [];
   for (const [sourceId, count] of counts) {
     streaks[sourceId] = (streaks[sourceId] ?? 0) + count;
     if (streaks[sourceId] >= 3) crossed.push(sourceId);
   }
-  await kvRepo.set('source-empty-streak', streaks);
+  await kvRepo.set(KV_KEY_SOURCE_EMPTY_STREAK, streaks);
   if (crossed.length > 0) {
     const { sourceService } = await import('@/services/sourceService');
     for (const sourceId of crossed) {

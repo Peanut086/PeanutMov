@@ -36,7 +36,6 @@ import {
   channelRefFromLive,
   extrasOfUrl,
 } from '@/services/channelIdentity';
-import { kvRepo } from '@/db/repositories/kvRepo';
 import { appEvents } from '@/services/events';
 import { LIVE_DEAD_STREAK, LIVE_AUTO_SWITCH_MAX, LIVE_SWITCH_STABLE_MS, EPG_PREFETCH_MAX, CATCHUP_MAX_DAYS } from '@/shared/constants';
 import { CATCHUP_TOKENS, validateCatchupTemplate } from '@/shared/catchupTemplate';
@@ -76,8 +75,7 @@ const channelSwitching = ref(false);
 const epgNow = ref<EpgProgramme | null>(null);
 const epgNext = ref<EpgProgramme[]>([]);
 
-/** 频道收藏（channel name 集合，落 kv，跨会话保留） */
-const KV_LIVE_FAVORITES = 'live-channel-favorites';
+/** 频道收藏（channel name 集合，读写走 `channelPrefsService`，跨会话保留） */
 const favoriteNames = ref<Set<string>>(new Set());
 
 /** 失效频道：起播超时累计 ≥ LIVE_DEAD_STREAK 次沉底标记 */
@@ -89,8 +87,7 @@ const autoSwitchCount = ref(0);
 const allChannelsDead = ref(false);
 
 async function loadFavorites(): Promise<void> {
-  const list = await kvRepo.get<string[]>(KV_LIVE_FAVORITES);
-  favoriteNames.value = new Set(Array.isArray(list) ? list : []);
+  favoriteNames.value = new Set(await channelPrefsService.listFavorites());
 }
 
 async function toggleFavorite(name: string): Promise<void> {
@@ -98,7 +95,7 @@ async function toggleFavorite(name: string): Promise<void> {
   if (next.has(name)) next.delete(name);
   else next.add(name);
   favoriteNames.value = next;
-  await kvRepo.set(KV_LIVE_FAVORITES, [...next]);
+  await channelPrefsService.setFavorites([...next]);
 }
 
 function isFavorite(name: string): boolean {

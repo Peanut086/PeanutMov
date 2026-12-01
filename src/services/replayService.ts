@@ -24,7 +24,7 @@ import type { CatchupCapability, CatchupProbeState } from '@/types';
 
 export { renderCatchupUrl } from '@/shared/catchupTemplate';
 
-interface ProbeCacheEntry {
+export interface ProbeCacheEntry {
   state: CatchupProbeState;
   checkedAt: number;
   status: number | null;
@@ -32,7 +32,7 @@ interface ProbeCacheEntry {
   days: number;
 }
 
-type ProbeCache = Record<string, ProbeCacheEntry>;
+export type ProbeCache = Record<string, ProbeCacheEntry>;
 
 /** 探测并发闸门（≤2） */
 const CATCHUP_PROBE_CONCURRENCY = 2;

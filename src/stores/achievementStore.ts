@@ -12,6 +12,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
+import { KV_KEY_ACHIEVEMENT_BADGES } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { logger } from '@/shared/logger';
 import { newId } from '@/shared/id';
@@ -25,7 +26,6 @@ export interface AchievementBadge {
   earnedAt: number;
 }
 
-const KV_KEY = 'achievement-badges';
 const BADGE_MAX = 30;
 /** 连看里程碑集数 */
 export const BINGE_MILESTONE = 3;
@@ -63,7 +63,7 @@ export const useAchievementStore = defineStore('achievement', () => {
   async function load(): Promise<void> {
     if (loaded.value) return;
     try {
-      const stored = await kvRepo.get<AchievementBadge[]>(KV_KEY);
+      const stored = await kvRepo.get<AchievementBadge[]>(KV_KEY_ACHIEVEMENT_BADGES);
       badges.value = Array.isArray(stored) ? stored.filter(isBadge) : [];
     } catch (e) {
       logger.warn('成就徽章读取失败', e);
@@ -75,7 +75,7 @@ export const useAchievementStore = defineStore('achievement', () => {
 
   async function persist(): Promise<void> {
     try {
-      await kvRepo.set(KV_KEY, badges.value);
+      await kvRepo.set(KV_KEY_ACHIEVEMENT_BADGES, badges.value);
     } catch (e) {
       logger.warn('成就徽章写入失败', e);
     }

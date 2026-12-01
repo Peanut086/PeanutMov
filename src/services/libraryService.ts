@@ -14,6 +14,7 @@ import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { appEvents } from '@/services/events';
 import { downloadService } from '@/services/downloadService';
@@ -1895,9 +1896,8 @@ const DETERMINISTIC_SEARCH_HEALTH = new Set<SourceHealth>(['auth_failed', 'bad_c
 
 /** 连续两轮同类确定性失败才定罪：单轮的 401/解析失败可能只是源侧抖动 */
 const SEARCH_HEALTH_STREAK = 2;
-const KV_SEARCH_FAIL_STREAK = 'source-search-fail-streak';
 
-interface SearchFailMark {
+export interface SearchFailMark {
   health: SourceHealth;
   count: number;
 }
@@ -1914,7 +1914,7 @@ async function settleSearchHealth(
 ): Promise<void> {
   if (deterministic.size === 0 && aliveIds.length === 0) return;
   try {
-    const marks = (await kvRepo.get<Record<string, SearchFailMark>>(KV_SEARCH_FAIL_STREAK)) ?? {};
+    const marks = (await kvRepo.get<Record<string, SearchFailMark>>(KV_KEY_SEARCH_FAIL_STREAK)) ?? {};
     // 真实链路成功是最强反证：本轮出结果的源把连击清零
     for (const sourceId of aliveIds) delete marks[sourceId];
     const crossed: Array<{ sourceId: string; health: SourceHealth; error: AppErrorShape }> = [];
@@ -1929,7 +1929,7 @@ async function settleSearchHealth(
         marks[sourceId] = { health: fail.health, count };
       }
     }
-    await kvRepo.set(KV_SEARCH_FAIL_STREAK, marks);
+    await kvRepo.set(KV_KEY_SEARCH_FAIL_STREAK, marks);
     if (crossed.length === 0) return;
     const { sourceService } = await import('@/services/sourceService');
     for (const hit of crossed) {
@@ -1950,16 +1950,15 @@ export type { LibraryFilters };
 
 /* ---------- P2-8：空壳健康态（连续详情 0 集自动降级） ---------- */
 
-const KV_EMPTY_STREAK = 'source-empty-streak';
 const EMPTY_STREAK_THRESHOLD = 3;
 
 /** 记录空壳连续次数；达到阈值后标记源健康为 'empty' */
 async function recordEmptyStreak(sourceId: string): Promise<void> {
   try {
-    const streaks = (await kvRepo.get<Record<string, number>>(KV_EMPTY_STREAK)) ?? {};
+    const streaks = (await kvRepo.get<Record<string, number>>(KV_KEY_SOURCE_EMPTY_STREAK)) ?? {};
     const count = (streaks[sourceId] ?? 0) + 1;
     streaks[sourceId] = count;
-    await kvRepo.set(KV_EMPTY_STREAK, streaks);
+    await kvRepo.set(KV_KEY_SOURCE_EMPTY_STREAK, streaks);
     if (count >= EMPTY_STREAK_THRESHOLD) {
       const { sourceService } = await import('@/services/sourceService');
       await sourceService.markHealth(sourceId, 'empty');
@@ -1973,10 +1972,10 @@ async function recordEmptyStreak(sourceId: string): Promise<void> {
 /** 重置空壳连续次数（详情有剧集时调用） */
 async function resetEmptyStreak(sourceId: string): Promise<void> {
   try {
-    const streaks = (await kvRepo.get<Record<string, number>>(KV_EMPTY_STREAK)) ?? {};
+    const streaks = (await kvRepo.get<Record<string, number>>(KV_KEY_SOURCE_EMPTY_STREAK)) ?? {};
     if (streaks[sourceId] !== undefined) {
       delete streaks[sourceId];
-      await kvRepo.set(KV_EMPTY_STREAK, streaks);
+      await kvRepo.set(KV_KEY_SOURCE_EMPTY_STREAK, streaks);
     }
   } catch {
     // 静默

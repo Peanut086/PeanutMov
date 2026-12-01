@@ -7,7 +7,9 @@
  * 排序语义（AC-166/167）：失效沉底 > 收藏置顶 > 自定义序 > 源分组原始顺序；
  * 排序写入为「整表覆盖」，新增频道追加末尾、被删频道顺序项保留但不渲染（可一键清理）。
  */
+import { KV_KEY_LIVE_CHANNEL_FAVORITES } from '@/db/kvKeys';
 import { channelPrefsRepo } from '@/db/repositories/channelPrefsRepo';
+import { kvRepo } from '@/db/repositories/kvRepo';
 import { normalizeChannelName } from '@/shared/channelKey';
 import { channelKeyFromLive } from '@/services/channelIdentity';
 import { CHANNEL_ORDER_MAX, LIVE_GROUP_MAX, LIVE_GROUP_NAME_MAX } from '@/shared/constants';
@@ -325,6 +327,23 @@ export const channelPrefsService = {
   /** 直播源删除时级联清理 */
   async remove(liveSourceId: string): Promise<void> {
     await channelPrefsRepo.remove(liveSourceId);
+  },
+
+  /**
+   * 频道收藏（B10③ 从 `LiveView.vue` 搬来）。原先视图自己 `import { kvRepo }` 并持有键名，
+   * 是数据层被表现层穿的那一次；键与「存的是频道名数组」这个口径现在只在本模块出现。
+   *
+   * 与分组偏好不同，收藏是**全局单键**、按频道名而非身份键存：直播源换地址后
+   * `tvg-id` 可能没了，但「我想常看湖南卫视」这件事不该跟着丢。
+   */
+  async listFavorites(): Promise<string[]> {
+    const list = await kvRepo.get<unknown>(KV_KEY_LIVE_CHANNEL_FAVORITES);
+    return Array.isArray(list) ? list.filter((name): name is string => typeof name === 'string') : [];
+  },
+
+  /** 整表覆盖（调用方给全集，与 `setOrder` 同口径） */
+  async setFavorites(names: string[]): Promise<void> {
+    await kvRepo.set(KV_KEY_LIVE_CHANNEL_FAVORITES, [...names]);
   },
 
   /**

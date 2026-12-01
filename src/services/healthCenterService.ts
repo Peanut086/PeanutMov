@@ -9,12 +9,11 @@
  *
  * 不直接读源表：源列表由 `sourceStore` 传入，保证与 UI 展示同一份数据。
  */
+import { KV_KEY_HEALTH_TREND } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { logger } from '@/shared/logger';
 import type { Source, SourceHealth } from '@/types';
 
-/** 趋势快照在 `kv` 中的键名（唯一写入点：本模块） */
-export const HEALTH_TREND_KV_KEY = 'health-center-trend';
 /** 趋势图展示天数（含今天） */
 export const HEALTH_TREND_DAYS = 7;
 /** 快照保留上限（每日最多 1 条，30 条足够覆盖月度回看且读取恒定开销） */
@@ -247,7 +246,7 @@ export function buildTrendSeries(
 /** 读取本地快照；异常返回空数组（健康中心首屏可用，只是没有历史） */
 export async function loadHealthTrend(): Promise<HealthTrendSnapshot[]> {
   try {
-    return normalizeSnapshots(await kvRepo.get<unknown>(HEALTH_TREND_KV_KEY));
+    return normalizeSnapshots(await kvRepo.get<unknown>(KV_KEY_HEALTH_TREND));
   } catch (e) {
     logger.warn('健康趋势快照读取失败', e);
     return [];
@@ -257,7 +256,7 @@ export async function loadHealthTrend(): Promise<HealthTrendSnapshot[]> {
 /** 写入本地快照；失败静默（不阻断治理操作） */
 export async function saveHealthTrend(snapshots: readonly HealthTrendSnapshot[]): Promise<void> {
   try {
-    await kvRepo.set(HEALTH_TREND_KV_KEY, normalizeSnapshots(snapshots));
+    await kvRepo.set(KV_KEY_HEALTH_TREND, normalizeSnapshots(snapshots));
   } catch (e) {
     logger.warn('健康趋势快照写入失败', e);
   }
@@ -279,7 +278,7 @@ export async function recordHealthTrend(
 /** 清除全部趋势快照（数据清理入口，当前无 UI 调用，供数据重置链路复用） */
 export async function clearHealthTrend(): Promise<void> {
   try {
-    await kvRepo.delete(HEALTH_TREND_KV_KEY);
+    await kvRepo.delete(KV_KEY_HEALTH_TREND);
   } catch (e) {
     logger.warn('健康趋势快照清除失败', e);
   }

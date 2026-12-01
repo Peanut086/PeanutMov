@@ -19,13 +19,12 @@
  * 剩下的「显式复检」入口由健康中心提供。作用范围只到**跳过后台预热**——真实搜索照常发起，
  * 判错种类也不会让用户拿不到结果。
  */
+import { KV_KEY_SPIDER_LOAD_FAILURES } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { APP_VERSION } from '@/shared/constants';
 import { logger } from '@/shared/logger';
 import type { Source } from '@/types';
 
-/** `kv` store 中的键名 */
-export const KV_KEY_SPIDER_LOAD_FAILURES = 'spider_load_failures';
 
 /** 可确定的加载失败种类 */
 export type DeterministicLoadKind = 'class_incompatible' | 'jar_integrity' | 'script_syntax';

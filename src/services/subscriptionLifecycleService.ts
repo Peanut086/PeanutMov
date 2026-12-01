@@ -18,6 +18,11 @@
  * 不新增 Source 字段以外的表；自动禁用标记在 `Source.autoDisabledAt`。
  * 触发闸门（`autoRefreshRunAt` / 在途 Promise）只存内存，不落库。
  */
+import {
+  KV_KEY_SOURCE_HEALTH_STREAK,
+  KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES,
+  KV_KEY_SUBSCRIPTION_REFRESH_STATE,
+} from '@/db/kvKeys';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { subscriptionRepo } from '@/db/repositories/subscriptionRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
@@ -36,10 +41,7 @@ import { formatRelativeTime } from '@/shared/time';
 import { sourceRegistry } from '@/sources/registry';
 import type { Source, SubscriptionSummary } from '@/types';
 
-const KV_REFRESH_STATE = 'subscription-refresh-state';
 /** P2-1：逐订阅刷新台账（最近尝试 / 最近成功 / 失败或部分成功原因） */
-const KV_REFRESH_OUTCOMES = 'subscription-refresh-outcomes';
-const KV_HEALTH_STREAK = 'source-health-streak';
 
 type RefreshState = Record<string, number>;
 /** 源 → 连续体检 bad 次数 */
@@ -108,7 +110,7 @@ async function writeOutcome(
   url: string,
   patch: { ok: boolean; reason?: string | null; note?: string | null },
 ): Promise<SubscriptionRefreshOutcome> {
-  const outcomes = await readMap<SubscriptionRefreshOutcome>(KV_REFRESH_OUTCOMES);
+  const outcomes = await readMap<SubscriptionRefreshOutcome>(KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES);
   const prev = outcomes[url];
   const now = Date.now();
   const next: SubscriptionRefreshOutcome = patch.ok
@@ -127,13 +129,13 @@ async function writeOutcome(
         note: prev?.note ?? null,
         failCount: (prev?.failCount ?? 0) + 1,
       };
-  await kvRepo.set(KV_REFRESH_OUTCOMES, { ...outcomes, [url]: next });
+  await kvRepo.set(KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES, { ...outcomes, [url]: next });
   return next;
 }
 
 /** 逐订阅刷新台账（订阅管理页展示用；只含当前已有的订阅） */
 export async function listRefreshOutcomes(): Promise<OutcomeState> {
-  return readMap<SubscriptionRefreshOutcome>(KV_REFRESH_OUTCOMES);
+  return readMap<SubscriptionRefreshOutcome>(KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES);
 }
 
 /** 台账一行话的语气：成功 / 有缺口 / 失败 */
@@ -242,8 +244,8 @@ export async function refreshTracked(
     if (counts.jarDead > 0) parts.push(`${counts.jarDead} 个 jar 已失效未覆盖`);
     if (counts.livesFailed > 0) parts.push(`${counts.livesFailed} 个直播源同步失败`);
     const outcome = await writeOutcome(url, { ok: true, note: parts.length > 0 ? parts.join('，') : null });
-    const state = await readMap<number>(KV_REFRESH_STATE);
-    await kvRepo.set(KV_REFRESH_STATE, { ...state, [url]: outcome.succeededAt ?? Date.now() });
+    const state = await readMap<number>(KV_KEY_SUBSCRIPTION_REFRESH_STATE);
+    await kvRepo.set(KV_KEY_SUBSCRIPTION_REFRESH_STATE, { ...state, [url]: outcome.succeededAt ?? Date.now() });
     return { ok: true, reason: null, outcome, counts };
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
@@ -401,8 +403,8 @@ export const subscriptionLifecycleService = {
   ): Promise<{ refreshed: number; failed: number; deferred: number }> {
     const records = await listImportRecords();
     if (records.length === 0) return { refreshed: 0, failed: 0, deferred: 0 };
-    const state = await readMap<number>(KV_REFRESH_STATE);
-    const outcomes = await readMap<SubscriptionRefreshOutcome>(KV_REFRESH_OUTCOMES);
+    const state = await readMap<number>(KV_KEY_SUBSCRIPTION_REFRESH_STATE);
+    const outcomes = await readMap<SubscriptionRefreshOutcome>(KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES);
     const now = Date.now();
 
     const due: string[] = [];
@@ -479,7 +481,7 @@ export const subscriptionLifecycleService = {
   async summarize(): Promise<SubscriptionSummary[]> {
     const [sources, refreshState] = await Promise.all([
       sourceRepo.list(),
-      readMap<number>(KV_REFRESH_STATE),
+      readMap<number>(KV_KEY_SUBSCRIPTION_REFRESH_STATE),
     ]);
     const bySubscription = new Map<string, Source[]>();
     for (const source of sources) {
@@ -537,7 +539,7 @@ export const subscriptionLifecycleService = {
    */
   async applyHealthDegradation(): Promise<number> {
     const sources = await sourceRepo.list();
-    const streaks = await readMap<number>(KV_HEALTH_STREAK);
+    const streaks = await readMap<number>(KV_KEY_SOURCE_HEALTH_STREAK);
     const now = Date.now();
     let degraded = 0;
     let dirty = false;
@@ -573,7 +575,7 @@ export const subscriptionLifecycleService = {
         }
       }
     }
-    if (dirty) await kvRepo.set(KV_HEALTH_STREAK, streaks);
+    if (dirty) await kvRepo.set(KV_KEY_SOURCE_HEALTH_STREAK, streaks);
     return degraded;
   },
 
@@ -581,9 +583,9 @@ export const subscriptionLifecycleService = {
   async restore(sourceId: string): Promise<void> {
     const source = await sourceRepo.get(sourceId);
     if (!source) return;
-    const streaks = await readMap<number>(KV_HEALTH_STREAK);
+    const streaks = await readMap<number>(KV_KEY_SOURCE_HEALTH_STREAK);
     delete streaks[sourceId];
-    await kvRepo.set(KV_HEALTH_STREAK, streaks);
+    await kvRepo.set(KV_KEY_SOURCE_HEALTH_STREAK, streaks);
     await sourceRepo.save({
       ...source,
       enabled: true,

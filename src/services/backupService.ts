@@ -46,6 +46,13 @@ import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { epgSourceRepo } from '@/db/repositories/epgSourceRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
+import {
+  isBackupKvKey,
+  KV_KEY_BACKUP_ENCRYPTION_KEY,
+  KV_KEY_BACKUP_INDEX,
+  KV_KEY_BACKUP_PRE_IMPORT,
+  KV_PREFIX_BACKUP_FILE,
+} from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';
 import { reminderRepo } from '@/db/repositories/reminderRepo';
@@ -73,7 +80,7 @@ import {
 } from '@/services/backupEncryption';
 import { WebDAVClient } from '@/services/webdavService';
 import { appEvents } from '@/services/events';
-import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_IMPORT_RECORDS, KV_KEY_SKIPMARK_PREFIX } from '@/shared/constants';
+import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_SKIPMARK_PREFIX } from '@/shared/constants';
 import { AppError, toAppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import { redactExt, redactHeaders, stripSensitiveQuery } from '@/shared/redact';
@@ -139,12 +146,6 @@ export interface BackupService {
 
 /** 受管理备份目录（原生文件系统 Data 目录下） */
 export const BACKUP_DIR = 'backups';
-/** 备份索引（kv） */
-export const BACKUP_INDEX_KV_KEY = 'backup-index';
-/** Web 端备份正文（kv，无原生文件系统时使用） */
-export const BACKUP_FILE_KV_PREFIX = 'backup-file:';
-/** 本机派生密钥缓存（kv；只存 PBKDF2 派生密钥，**不存密码明文**） */
-export const BACKUP_KEY_KV_KEY = 'backup-encryption-key';
 
 export const BACKUP_RETENTION_DEFAULT = 5;
 export const BACKUP_RETENTION_MIN = 1;
@@ -283,7 +284,7 @@ function withIndexLock<T>(task: () => Promise<T>): Promise<T> {
 }
 
 async function readIndex(): Promise<BackupRecord[]> {
-  const raw = await kvRepo.get<unknown>(BACKUP_INDEX_KV_KEY);
+  const raw = await kvRepo.get<unknown>(KV_KEY_BACKUP_INDEX);
   if (!Array.isArray(raw)) return [];
   return raw
     .map(normalizeRecord)
@@ -293,7 +294,7 @@ async function readIndex(): Promise<BackupRecord[]> {
 
 async function writeIndex(records: BackupRecord[]): Promise<void> {
   const sorted = [...records].sort((a, b) => b.timestamp - a.timestamp);
-  await kvRepo.set(BACKUP_INDEX_KV_KEY, sorted);
+  await kvRepo.set(KV_KEY_BACKUP_INDEX, sorted);
 }
 
 function byteLength(text: string): number {
@@ -301,7 +302,7 @@ function byteLength(text: string): number {
 }
 
 function localKvKeyOf(record: BackupRecord): string {
-  return `${BACKUP_FILE_KV_PREFIX}${record.id}`;
+  return `${KV_PREFIX_BACKUP_FILE}${record.id}`;
 }
 
 /* ---------- 加密密钥缓存（不落密码明文） ---------- */
@@ -311,7 +312,7 @@ let cachedKey: CryptoKey | null = null;
 /** 取本机缓存的加密密钥（没有则返回 null） */
 export async function ensureBackupEncryptionKey(): Promise<CryptoKey | null> {
   if (cachedKey) return cachedKey;
-  const stored = await kvRepo.get<string>(BACKUP_KEY_KV_KEY);
+  const stored = await kvRepo.get<string>(KV_KEY_BACKUP_ENCRYPTION_KEY);
   if (typeof stored !== 'string' || stored.length === 0) return null;
   try {
     cachedKey = await importKeyFromBase64(stored);
@@ -341,7 +342,7 @@ export async function setupBackupEncryption(password: string): Promise<void> {
   const salt = generateSalt();
   const key = await deriveKey(password, salt, undefined, true);
   const [verifier, keyB64] = await Promise.all([createVerifier(key), exportKeyToBase64(key)]);
-  await kvRepo.set(BACKUP_KEY_KV_KEY, keyB64);
+  await kvRepo.set(KV_KEY_BACKUP_ENCRYPTION_KEY, keyB64);
   cachedKey = key;
   await updateBackupSettings({
     encryptionEnabled: true,
@@ -353,7 +354,7 @@ export async function setupBackupEncryption(password: string): Promise<void> {
 /** 关闭加密：清缓存与 salt/校验块（已生成的 .enc 文件仍可用原密码恢复） */
 export async function disableBackupEncryption(): Promise<void> {
   cachedKey = null;
-  await kvRepo.delete(BACKUP_KEY_KV_KEY);
+  await kvRepo.delete(KV_KEY_BACKUP_ENCRYPTION_KEY);
   await updateBackupSettings({ encryptionEnabled: false, encryptionSalt: null, encryptionVerifier: null });
 }
 
@@ -1013,28 +1014,6 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
 }
 
 /**
- * 随备份走的散装用户数据 kv 键（白名单，导出与导入共用）。
- *
- * 白名单而非黑名单：`kv` 里同时躺着 `app-settings`、`backup-index`、
- * `backup-encryption-key` 与 `backup-file:*`（备份自身的元数据与密钥）。
- * 按前缀全收会让一份备份文件递归套住自己，更要命的是导入侧照单全收等于
- * 把"恢复数据"变成"任意键写入通道"——手改的备份能直接盖掉加密密钥。
- *
- * 也不收缓存类键（线路健康、回看探测、EPG/弹幕缓存、各类 streak 标记）：
- * 它们是本机运行推导出来的，换机后重算比搬过来更正确。
- */
-const BACKUP_KV_EXACT_KEYS: readonly string[] = [KV_KEY_IMPORT_RECORDS];
-/**
- * `skipmark:*` 是 v7 及以前的片头/片尾标记。v4 起真身在 `skipMarks` 表里，这里仍带上它：
- * 导入到还没升 v8 的旧版本时读不到新表，只有这些原行能让标记活下来（两份都带，各取能读的）。
- */
-const BACKUP_KV_PREFIXES: readonly string[] = ['danmakuLikes:', KV_KEY_SKIPMARK_PREFIX];
-
-function isBackupKvKey(key: string): boolean {
-  return BACKUP_KV_EXACT_KEYS.includes(key) || BACKUP_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
-}
-
-/**
  * 备份里的设置 → `settingsService.update` 的补丁。
  *
  * 全量回落：此前这里是手写的 8 个键，云备份地址、网盘画质、弹幕、定时备份与加密
@@ -1124,12 +1103,10 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
 
 /* ---------- A6④：导入前自动快照 ---------- */
 
-/** 导入前快照的 kv 键（只留最新一份） */
-export const BACKUP_PRE_IMPORT_KV_KEY = 'backup-pre-import';
 /** 快照有效期：超过 7 天不再算"可回退"，读到时即丢弃 */
 export const BACKUP_PRE_IMPORT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-interface PreImportSnapshot {
+export interface PreImportSnapshot {
   createdAt: number;
   reason: string;
   text: string;
@@ -1139,7 +1116,7 @@ interface PreImportSnapshot {
 async function capturePreImportSnapshot(reason: string): Promise<boolean> {
   try {
     const text = await serializeBackup(await collectBackup(false));
-    await kvRepo.set(BACKUP_PRE_IMPORT_KV_KEY, {
+    await kvRepo.set(KV_KEY_BACKUP_PRE_IMPORT, {
       createdAt: Date.now(),
       reason,
       text,
@@ -1152,11 +1129,11 @@ async function capturePreImportSnapshot(reason: string): Promise<boolean> {
 }
 
 async function readPreImportSnapshot(): Promise<PreImportSnapshot | null> {
-  const stored = await kvRepo.get<PreImportSnapshot>(BACKUP_PRE_IMPORT_KV_KEY);
+  const stored = await kvRepo.get<PreImportSnapshot>(KV_KEY_BACKUP_PRE_IMPORT);
   if (!stored || typeof stored.text !== 'string' || stored.text.length === 0) return null;
   if (typeof stored.createdAt !== 'number' || Date.now() - stored.createdAt > BACKUP_PRE_IMPORT_TTL_MS) {
     // 超期即删：界面上写着"可回退"却回退到半年前，比没有更糟
-    await kvRepo.delete(BACKUP_PRE_IMPORT_KV_KEY).catch(() => undefined);
+    await kvRepo.delete(KV_KEY_BACKUP_PRE_IMPORT).catch(() => undefined);
     return null;
   }
   return stored;
@@ -1478,7 +1455,7 @@ export const backupService: BackupService = {
   },
 
   async discardPreImportSnapshot(): Promise<void> {
-    await kvRepo.delete(BACKUP_PRE_IMPORT_KV_KEY).catch(() => undefined);
+    await kvRepo.delete(KV_KEY_BACKUP_PRE_IMPORT).catch(() => undefined);
   },
 
   /* ---------- EXT-05 phase1 ---------- */

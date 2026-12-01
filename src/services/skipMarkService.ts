@@ -500,7 +500,7 @@ export function resetCache(): void {
 }
 
 /** 一条旧 kv 记录（v7 形态） */
-interface LegacySkipMarks {
+export interface LegacySkipMarks {
   introEndSec?: unknown;
   creditsStartSec?: unknown;
   updatedAt?: unknown;

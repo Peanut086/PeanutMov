@@ -7,13 +7,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { KV_KEY_HEALTH_TREND } from '@/db/kvKeys';
 import {
   buildTrendSeries,
   clearHealthTrend,
   dateKeyOf,
   FAILURE_REASON_META,
   failureDistributionOf,
-  HEALTH_TREND_KV_KEY,
   HEALTH_TREND_MAX_SNAPSHOTS,
   isFailureHealth,
   loadHealthTrend,
@@ -272,7 +272,7 @@ describe('趋势快照持久化（kv）', () => {
       failed: 2,
       unknown: 1,
     });
-    expect(await readKv(HEALTH_TREND_KV_KEY)).toEqual(first);
+    expect(await readKv(KV_KEY_HEALTH_TREND)).toEqual(first);
 
     const second = await recordHealthTrend(
       summaryOf({ total: 6, healthy: 3, failed: 2, unknown: 1 }),
@@ -283,10 +283,10 @@ describe('趋势快照持久化（kv）', () => {
   });
 
   it('损坏数据降级：非数组读出空数组，脏条目被清洗', async () => {
-    await kvRepo.set(HEALTH_TREND_KV_KEY, 'not-an-array');
+    await kvRepo.set(KV_KEY_HEALTH_TREND, 'not-an-array');
     expect(await loadHealthTrend()).toEqual([]);
 
-    await kvRepo.set(HEALTH_TREND_KV_KEY, [
+    await kvRepo.set(KV_KEY_HEALTH_TREND, [
       { date: '2026-11-05', total: 3, healthy: 2, failed: 1, unknown: 0 },
       { date: 'bad-date', total: 1, healthy: 1, failed: 0, unknown: 0 },
       null,
@@ -300,11 +300,11 @@ describe('趋势快照持久化（kv）', () => {
       { date: '2026-11-06', total: 2, healthy: 1, failed: 1, unknown: 0 },
       { date: '2026-11-06', total: 4, healthy: 3, failed: 1, unknown: 0 },
     ]);
-    const stored = await readKv<HealthTrendSnapshot[]>(HEALTH_TREND_KV_KEY);
+    const stored = await readKv<HealthTrendSnapshot[]>(KV_KEY_HEALTH_TREND);
     expect(stored).toHaveLength(1);
     expect(stored?.[0].total).toBe(4);
 
     await clearHealthTrend();
-    expect(await readKv(HEALTH_TREND_KV_KEY)).toBeNull();
+    expect(await readKv(KV_KEY_HEALTH_TREND)).toBeNull();
   });
 });

@@ -8,20 +8,15 @@
  */
 import { ref, type Ref } from 'vue';
 
+import { danmakuLikeKeyOf } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import type { DanmakuComment } from '@/types';
 
-const PREFIX = 'danmakuLikes:';
-
-type LikeBook = Record<string, number>;
+export type LikeBook = Record<string, number>;
 
 /** 每个分桶一个 ref：换集/换剧各自独立，不会把上一部的赞带过来 */
 const entries = new Map<string, Ref<LikeBook>>();
 const loadedKeys = new Set<string>();
-
-function bucketKey(mediaId: string, episodeNumber: number | string): string {
-  return `${PREFIX}${mediaId}#${episodeNumber}`;
-}
 
 /** FNV-1a：够短、够稳，同一条弹幕在任意次拉取里算出同一个键 */
 function hashText(text: string): string {
@@ -39,7 +34,7 @@ export function likeKey(comment: DanmakuComment): string {
 }
 
 export function countsRef(mediaId: string, episodeNumber: number | string): Ref<LikeBook> {
-  const key = bucketKey(mediaId, episodeNumber);
+  const key = danmakuLikeKeyOf(mediaId, episodeNumber);
   let entry = entries.get(key);
   if (!entry) {
     entry = ref<LikeBook>({});
@@ -50,7 +45,7 @@ export function countsRef(mediaId: string, episodeNumber: number | string): Ref<
 
 /** 首次读取；进入某集时调用，之后的点赞都直接改同一个 ref */
 export async function loadLikes(mediaId: string, episodeNumber: number | string): Promise<LikeBook> {
-  const key = bucketKey(mediaId, episodeNumber);
+  const key = danmakuLikeKeyOf(mediaId, episodeNumber);
   const entry = countsRef(mediaId, episodeNumber);
   if (loadedKeys.has(key)) return entry.value;
   const stored = await kvRepo.get<LikeBook>(key);
@@ -66,7 +61,7 @@ export async function toggleLike(
   episodeNumber: number | string,
   comment: DanmakuComment,
 ): Promise<boolean> {
-  const key = bucketKey(mediaId, episodeNumber);
+  const key = danmakuLikeKeyOf(mediaId, episodeNumber);
   const entry = countsRef(mediaId, episodeNumber);
   const id = likeKey(comment);
   const next: LikeBook = { ...entry.value };

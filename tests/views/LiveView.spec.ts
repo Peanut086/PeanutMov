@@ -18,6 +18,7 @@ import { channelPrefsService } from '@/services/channelPrefsService';
 import { useUiStore } from '@/stores/uiStore';
 import { AppError } from '@/shared/errors';
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { KV_KEY_LIVE_CHANNEL_FAVORITES } from '@/db/kvKeys';
 import type { LiveChannel } from '@/sources/live/liveParsers';
 import type { LiveChannelExtrasMap, LiveRecord } from '@/types';
 
@@ -297,7 +298,7 @@ describe('LiveView 查询参数定位（REV-11）', () => {
 
 describe('LiveView EPG 预取（REV-18）', () => {
   it('频道列表就绪后调用 prefetch（收藏 + 当前作用域前 N，上限 30）', async () => {
-    await kvRepo.set('live-channel-favorites', [HUNAN]);
+    await kvRepo.set(KV_KEY_LIVE_CHANNEL_FAVORITES, [HUNAN]);
     await mountView();
     expect(vi.mocked(epgService.prefetch)).toHaveBeenCalled();
     const [refs, , limit] = vi.mocked(epgService.prefetch).mock.calls.at(-1)!;

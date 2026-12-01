@@ -11,6 +11,7 @@
  * 消费方分两条路：`paletteForPoster` 会补齐缓存（可能要拉海报字节），`peekPalette` 只读缓存
  * ——整墙浏览要用后者，否则首屏会变成几十张大图请求。
  */
+import { KV_PREFIX_PALETTE } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { requestBytes } from '@/services/danmaku/nativeHttp';
 import { logger } from '@/shared/logger';
@@ -24,7 +25,6 @@ export interface PaletteSeed {
 
 type Rgb = [number, number, number];
 
-const KV_PREFIX = 'palette:v1:';
 const MEM_LIMIT = 50;
 const FETCH_TIMEOUT_MS = 6000;
 /** 取样画布尺寸：够统计主色，又不至于在低端机上产生可感知开销 */
@@ -63,7 +63,7 @@ function cacheKey(url: string): string {
     hash ^= url.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  return `${KV_PREFIX}${(hash >>> 0).toString(36)}`;
+  return `${KV_PREFIX_PALETTE}${(hash >>> 0).toString(36)}`;
 }
 
 /* ---------- 色彩换算 ---------- */
@@ -273,7 +273,7 @@ async function decodeRemote(url: string): Promise<ImageBitmap | null> {
 }
 
 /** 落库形态：主色本身，或「判定过无主色」的负记录 */
-type CachedSeed = PaletteSeed | { none: true };
+export type CachedSeed = PaletteSeed | { none: true };
 
 /**
  * 读缓存，并把「查过但是灰调」与「根本没查过」分开——`kvRepo.get` 对两者都返回 null，
