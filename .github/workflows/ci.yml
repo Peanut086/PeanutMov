@@ -1,0 +1,64 @@
+name: CI
+
+# A2：回归在合并前暴露。此前 `npm run test:run` 只在打 tag 的 release 流程里跑，
+# push 到 main 没有任何红绿信号——0.1.8 发布当天就是在 tag 上才第一次撞见并发假红。
+# 这里只跑前端三关（类型 / 单测 / 构建 + 体积预算），Android 构建仍归 release.yml。
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Typecheck · Test · Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # vitest.config.ts 已固化 fileParallelism: false（全量约 12 分钟），不再靠 CLI 参数保证串行。
+      # 额外确认"确实收集到用例"：`passWithNoTests: true` 会让一个都没跑的情况以 exit 0 收场
+      # （本地实测 `npx vitest run tests/unit/__definitely_missing__.spec.ts` →
+      # "No test files found, exiting with code 0"）。include 口径被改坏时，CI 不能是绿的。
+      - name: Test
+        run: |
+          set -o pipefail
+          npm run test:run 2>&1 | tee vitest.log
+          # 摘要里 "Test Files" 与数字之间夹着 ANSI 序列（CI 非 TTY 也在），先去色再判
+          sed -e 's/\x1b\[[0-9;]*m//g' vitest.log > vitest.plain.log
+          grep -qE 'Test Files[[:space:]]+[1-9][0-9]*[[:space:]]' vitest.plain.log || {
+            echo "单测未收集到任何用例（不是通过，是没跑）" >&2
+            tail -n 20 vitest.plain.log >&2
+            exit 1
+          }
+
+      - name: Build web assets
+        # 上一步已 typecheck，这里用 build:only 免得 vue-tsc 再跑一遍
+        run: npm run build:only
+
+      - name: Bundle size budget
+        run: node scripts/bundle-budget.mjs

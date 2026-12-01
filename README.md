@@ -77,9 +77,14 @@ npm run dev        # http://localhost:5173/
 npm run build      # 类型检查 + 生产构建（产物 dist/）
 npm run preview    # 预览构建产物
 npm run typecheck  # vue-tsc + tsc
-npm run test:run   # 单次运行全部测试
+npm run test:run   # 单次运行全部测试（vitest.config.ts 已固化 fileParallelism: false，无需再加 --maxWorkers=1）
+npm run test:related -- <文件>  # 只跑与改动相关的 spec，本地首选（全量串行约 11 分钟）
 npm run test:cov   # 覆盖率
+node scripts/bundle-budget.mjs          # 包体积预算门（需先 npm run build）
+node scripts/bundle-budget.mjs --write  # 有意增大后，按当前 dist 重写阈值常量
 ```
+
+CI：push 到 `main` 与 PR 触发 `.github/workflows/ci.yml`（typecheck → 串行全量单测 → 构建 → 体积预算，约 12 分钟，不含 Android 构建）；打 tag 的 `release.yml` 仍独立自测后出签名 APK。体积阈值写在 `scripts/bundle-budget.mjs` 顶部常量，超过 5% 即红——放宽需改常量并随 PR 评审，避免门槛被随手调没。
 
 环境变量：复制 `.env.example` 为 `.env.local` 后按需修改（`.env*.local` 不入库）。Vite 仅注入 `VITE_` 前缀变量，勿在其中放真实凭据。
 
