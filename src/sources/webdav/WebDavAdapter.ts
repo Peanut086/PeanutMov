@@ -4,6 +4,7 @@
  * 实现：
  * - 目录浏览走 `PROPFIND Depth:1`（XML 见 `xmlParser.ts`）；
  * - 视频文件 → 条目；目录 → 条目（目录内的视频作为剧集）；
+ * - 目录内的 `tvshow.nfo` / `movie.nfo` 提供片名/简介/年份/分集名与海报优先级（B4）；
  * - 播放地址为该文件的 WebDAV 直链（Basic Auth 头随 PlaybackSource 返回，由播放器注入）；
  * - 分类为根目录（`ext.root` / `pathPrefix` / `/`）下的子目录。
  */
@@ -20,6 +21,15 @@ import {
   normalizeTitle,
   parseCategoryValue,
 } from '@/sources/base/normalize';
+import {
+  episodeTitleFromMeta,
+  findNfoFileName,
+  orderVideoEntries,
+  parseLocalNfo,
+  pickPosterEntry,
+  shouldReadNfo,
+  type LocalShowMeta,
+} from '@/sources/mapping/localMetadata';
 import { isSelfEntry, parseWebDavXml, type WebDavResource } from '@/sources/webdav/xmlParser';
 import type {
   BrowseParams,
@@ -41,6 +51,9 @@ import type {
 const VIDEO_EXT = /\.(mp4|m4v|webm|ts|mov|mkv|avi|flv|m3u8|wmv)$/i;
 const IMAGE_EXT = /\.(jpg|jpeg|png|webp|avif|bmp)$/i;
 const SUBTITLE_EXT = /\.(vtt|srt)$/i;
+
+/** B4：NFO 只有几 KB，短窗口读取；超时/报错一律降级为「没有本地元数据」 */
+const NFO_TIMEOUT_MS = 4000;
 
 const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:">
@@ -146,10 +159,13 @@ export class WebDavAdapter extends BaseAdapter {
     const { source, sourceItemId } = params;
     this.assertEnabled(source);
     const isFile = VIDEO_EXT.test(sourceItemId);
-    const title = normalizeTitle(baseName(sourceItemId.slice(sourceItemId.lastIndexOf('/') + 1)));
+    const segment = sourceItemId.slice(sourceItemId.lastIndexOf('/') + 1);
+    const title = normalizeTitle(baseName(segment));
+    const folderName = normalizeTitle(segment);
 
     let videos: WebDavResource[];
     let posterUrl: string | null = null;
+    let meta: LocalShowMeta | null = null;
     if (isFile) {
       videos = [
         {
@@ -165,12 +181,14 @@ export class WebDavAdapter extends BaseAdapter {
       ];
     } else {
       const resources = await this.propfind(source, sourceItemId, 1, params.signal);
-      videos = resources
-        .filter((resource) => !resource.isDir && VIDEO_EXT.test(resource.name))
-        .sort((a, b) => naturalCompare(a.name, b.name));
+      videos = orderVideoEntries(
+        resources
+          .filter((resource) => !resource.isDir && VIDEO_EXT.test(resource.name))
+          .sort((a, b) => naturalCompare(a.name, b.name)),
+      );
+      meta = await this.readNfoMeta(source, resources, params.signal);
       const images = resources.filter((resource) => !resource.isDir && IMAGE_EXT.test(resource.name));
-      const picked =
-        images.find((image) => baseName(image.name).toLowerCase() === title.toLowerCase()) ?? images[0];
+      const picked = pickPosterEntry(images, [meta?.title ?? null, folderName, title]);
       posterUrl = picked ? this.fileUrl(source, picked.path) : null;
     }
 
@@ -181,8 +199,10 @@ export class WebDavAdapter extends BaseAdapter {
     const now = Date.now();
     const item = this.makeItem(source, {
       sourceItemId,
-      title: isFile ? title : normalizeTitle(sourceItemId.slice(sourceItemId.lastIndexOf('/') + 1)),
+      title: isFile ? title : (meta?.title ?? folderName),
       type: inferMediaType(null, sourceItemId),
+      year: meta?.year ?? null,
+      description: meta?.plot ?? null,
       posterUrl: posterUrl ?? fallbackPoster(title),
       episodeCount: videos.length,
       now,
@@ -204,7 +224,7 @@ export class WebDavAdapter extends BaseAdapter {
       sourceId: source.id,
       lineId,
       number: index + 1,
-      title: baseName(resource.name),
+      title: episodeTitleFromMeta(meta, { fileName: resource.name, position: index }) ?? baseName(resource.name),
       durationSec: null,
       subtitles: [],
       updatedAt: now,
@@ -234,9 +254,12 @@ export class WebDavAdapter extends BaseAdapter {
       ];
     } else {
       const resources = await this.propfind(source, sourceItemId, 1, params.signal);
-      videos = resources
-        .filter((resource) => !resource.isDir && VIDEO_EXT.test(resource.name))
-        .sort((a, b) => naturalCompare(a.name, b.name));
+      // 与 getDetail 用同一个排序函数：集 ID 由 `index + 1` 推导，两边顺序不一致就会错集
+      videos = orderVideoEntries(
+        resources
+          .filter((resource) => !resource.isDir && VIDEO_EXT.test(resource.name))
+          .sort((a, b) => naturalCompare(a.name, b.name)),
+      );
       subtitles = resources.filter((resource) => !resource.isDir && SUBTITLE_EXT.test(resource.name));
     }
 
@@ -314,6 +337,31 @@ export class WebDavAdapter extends BaseAdapter {
       signal,
     });
     return parseWebDavXml(xml);
+  }
+
+  /** B4：读目录内的 tvshow.nfo / movie.nfo；列表里没有该文件名时零额外请求 */
+  private async readNfoMeta(
+    source: Source,
+    resources: WebDavResource[],
+    signal?: AbortSignal,
+  ): Promise<LocalShowMeta | null> {
+    const name = findNfoFileName(resources.map((resource) => resource.name));
+    const hit = resources.find((resource) => resource.name === name && !resource.isDir);
+    if (!hit || !shouldReadNfo(hit.name, hit.size)) return null;
+    try {
+      const text = await httpClient.request<string>(this.fileUrl(source, hit.path), {
+        method: 'GET',
+        headers: this.playbackHeaders(source),
+        responseType: 'text',
+        timeoutMs: NFO_TIMEOUT_MS,
+        retries: 0,
+        signal,
+      });
+      return parseLocalNfo(text);
+    } catch {
+      // 无权限读取 / 服务端不支持 GET：详情照旧出，只是少这一项元数据
+      return null;
+    }
   }
 
   private async walk(

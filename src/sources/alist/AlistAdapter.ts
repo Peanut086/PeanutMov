@@ -9,7 +9,8 @@
  *
  * 映射约定：
  * - `sourceItemId` = 条目在 AList 中的路径（目录或单个视频文件）；
- * - 目录条目 → 每集一个视频文件（自然序）；单文件条目 → 1 集；
+ * - 目录条目 → 每集一个视频文件（自然序 + 文件名集号重排）；单文件条目 → 1 集；
+ * - 目录内的 `tvshow.nfo` / `movie.nfo` 提供片名/简介/年份/分集名（B4，见 `localMetadata.ts`）；
  * - 线路固定 1 条（AList 无多线路概念）。
  */
 import { AppError } from '@/shared/errors';
@@ -24,8 +25,16 @@ import {
   normalizeFormat,
   normalizeTitle,
   parseCategoryValue,
-  stripHtml,
 } from '@/sources/base/normalize';
+import {
+  episodeTitleFromMeta,
+  findNfoFileName,
+  orderVideoEntries,
+  parseLocalNfo,
+  pickPosterEntry,
+  shouldReadNfo,
+  type LocalShowMeta,
+} from '@/sources/mapping/localMetadata';
 import {
   ALIST_OK,
   type AlistExt,
@@ -56,6 +65,8 @@ const IMAGE_EXT = /\.(jpg|jpeg|png|webp|avif|bmp)$/i;
 const SUBTITLE_EXT = /\.(vtt|srt)$/i;
 
 const TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
+/** B4：NFO 只有几 KB，短窗口读取；超时/报错一律降级为「没有本地元数据」 */
+const NFO_TIMEOUT_MS = 4000;
 /** token 缓存：sourceId → { token, expiresAt } */
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
 
@@ -173,15 +184,16 @@ export class AlistAdapter extends BaseAdapter {
   async getDetail(params: GetDetailParams): Promise<MediaDetail> {
     const { source, sourceItemId } = params;
     this.assertEnabled(source);
-    const resolved = await this.resolvePathEntries(source, sourceItemId, params.signal);
-    const { title, videos, posterUrl } = resolved;
+    const resolved = await this.resolvePathEntries(source, sourceItemId, params.signal, true);
+    const { title, videos, posterUrl, meta } = resolved;
 
     const now = Date.now();
     const item = this.makeItem(source, {
       sourceItemId,
       title,
       type: inferMediaType(null, sourceItemId),
-      description: null,
+      year: meta?.year ?? null,
+      description: meta?.plot ?? null,
       posterUrl: posterUrl ?? fallbackPoster(title),
       episodeCount: videos.length,
       now,
@@ -203,7 +215,7 @@ export class AlistAdapter extends BaseAdapter {
       sourceId: source.id,
       lineId,
       number: index + 1,
-      title: baseName(entry.name),
+      title: episodeTitleFromMeta(meta, { fileName: entry.name, position: index }) ?? baseName(entry.name),
       durationSec: null,
       subtitles: [],
       updatedAt: now,
@@ -267,7 +279,14 @@ export class AlistAdapter extends BaseAdapter {
     source: Source,
     path: string,
     signal?: AbortSignal,
-  ): Promise<{ title: string; videos: AlistEntry[]; subtitles: AlistEntry[]; posterUrl: string | null }> {
+    withMeta = false,
+  ): Promise<{
+    title: string;
+    videos: AlistEntry[];
+    subtitles: AlistEntry[];
+    posterUrl: string | null;
+    meta: LocalShowMeta | null;
+  }> {
     const segment = lastSegment(path);
     if (VIDEO_EXT.test(segment)) {
       return {
@@ -275,33 +294,62 @@ export class AlistAdapter extends BaseAdapter {
         videos: [{ name: segment, path, isDir: false, size: 0, modified: '', posterUrl: null }],
         subtitles: [],
         posterUrl: null,
+        meta: null,
       };
     }
 
     const entries = await this.listDir(source, path, signal);
-    const videos = entries
-      .filter((entry) => !entry.isDir && VIDEO_EXT.test(entry.name))
-      .sort((a, b) => naturalCompare(a.name, b.name));
+    // 集号由顺序推导（见 localMetadata），详情与取址必须同一份排序
+    const videos = orderVideoEntries(
+      entries
+        .filter((entry) => !entry.isDir && VIDEO_EXT.test(entry.name))
+        .sort((a, b) => naturalCompare(a.name, b.name)),
+    );
     const subtitles = entries.filter((entry) => !entry.isDir && SUBTITLE_EXT.test(entry.name));
-    const poster = this.pickPoster(entries, segment);
+    const meta = withMeta ? await this.readNfoMeta(source, entries, signal) : null;
+    const images = entries.filter((entry) => !entry.isDir && IMAGE_EXT.test(entry.name));
+    // 只在「拿得到图」的候选里排优先级，否则同名空缩略图会把有图的挡掉
+    const poster = pickPosterEntry(
+      images.filter((entry) => entry.posterUrl !== null),
+      [meta?.title ?? null, segment],
+    )?.posterUrl ?? null;
 
     if (videos.length > 0) {
-      return { title: normalizeTitle(segment), videos, subtitles, posterUrl: poster };
+      return { title: meta?.title ?? normalizeTitle(segment), videos, subtitles, posterUrl: poster, meta };
     }
 
     const subDirs = entries.filter((entry) => entry.isDir);
     if (subDirs.length === 1 && subDirs[0]) {
-      return this.resolvePathEntries(source, subDirs[0].path, signal);
+      return this.resolvePathEntries(source, subDirs[0].path, signal, withMeta);
     }
 
     throw new AppError('E_NOT_FOUND', '该位置没有可播放的视频文件');
   }
 
-  private pickPoster(entries: AlistEntry[], baseTitle: string): string | null {
-    const images = entries.filter((entry) => !entry.isDir && IMAGE_EXT.test(entry.name));
-    const exact = images.find((entry) => baseName(entry.name).toLowerCase() === baseTitle.toLowerCase());
-    const picked = exact ?? images.find((entry) => /poster|cover|folder|fanart/i.test(entry.name)) ?? images[0];
-    return picked?.posterUrl ?? null;
+  /** B4：目录里有 tvshow.nfo / movie.nfo 时最多补 1 次 GET；任何失败降级为无元数据 */
+  private async readNfoMeta(
+    source: Source,
+    entries: AlistEntry[],
+    signal?: AbortSignal,
+  ): Promise<LocalShowMeta | null> {
+    const name = findNfoFileName(entries.map((entry) => entry.name));
+    const hit = entries.find((entry) => entry.name === name && !entry.isDir);
+    if (!hit || !shouldReadNfo(hit.name, hit.size)) return null;
+    try {
+      const authHeaders = await this.authHeaders(source, signal);
+      const url = apiUrl(source, `/api/fs/raw?path=${encodeURIComponent(hit.path)}`);
+      const text = await httpClient.request<string>(url, {
+        method: 'GET',
+        headers: this.headersWith(source, authHeaders),
+        responseType: 'text',
+        timeoutMs: NFO_TIMEOUT_MS,
+        retries: 0,
+        signal,
+      });
+      return parseLocalNfo(text);
+    } catch {
+      return null;
+    }
   }
 
   /** 递归展开目录（限制深度，单目录失败不影响整体） */
@@ -379,13 +427,14 @@ export class AlistAdapter extends BaseAdapter {
     }
     const content = response.data?.content ?? [];
     const images = content.filter((item) => !item.is_dir && IMAGE_EXT.test(item.name));
+    const root = joinUrl(source.baseUrl, '/');
 
     return content.map((item) => {
       const itemPath = joinPath(path, item.name);
       const poster =
         item.thumb && item.thumb.length > 0
-          ? toAbsoluteUrl(joinUrl(source.baseUrl, '/'), item.thumb)
-          : this.thumbnailOf(images, item);
+          ? toAbsoluteUrl(root, item.thumb)
+          : this.thumbnailOf(source, images, item);
       return {
         name: item.name,
         path: itemPath,
@@ -397,14 +446,19 @@ export class AlistAdapter extends BaseAdapter {
     });
   }
 
-  /** 目录条目找同名图片；视频文件找同名图片 */
+  /**
+   * 目录条目找同名图片；视频文件找同名图片。
+   * AList 的 `thumb` 是站内相对路径（`/p/...`），不绝对化在 App 里就是裂图。
+   */
   private thumbnailOf(
+    source: Source,
     images: Array<{ name: string; thumb: string; is_dir: boolean }>,
     item: { name: string; is_dir: boolean },
   ): string | null {
     const target = item.is_dir ? item.name : baseName(item.name);
     const match = images.find((image) => baseName(image.name).toLowerCase() === target.toLowerCase());
-    return match && match.thumb.length > 0 ? match.thumb : null;
+    if (!match || match.thumb.length === 0) return null;
+    return toAbsoluteUrl(joinUrl(source.baseUrl, '/'), match.thumb);
   }
 
   private async getDownloadUrl(source: Source, filePath: string, signal?: AbortSignal): Promise<string> {
@@ -447,6 +501,3 @@ export class AlistAdapter extends BaseAdapter {
 export function resetAlistTokenCache(): void {
   tokenCache.clear();
 }
-
-/** 未使用的占位导入抑制（stripHtml 保留给后续描述解析） */
-export const __alistStripHtml = stripHtml;
