@@ -350,6 +350,19 @@ describe('DownloadsView 下载记录', () => {
     expect(h.removeMany).toHaveBeenCalledWith(['e1', 'e2', 'e3'], true);
   });
 
+  it('多选态点击整行只切换选择，不打开详情弹层', async () => {
+    h.tasks = [task({ id: 'q1', status: 'queued' })];
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.find('.header-batch').trigger('click');
+    await wrapper.find('.download-item__main').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.batch-bar__count').text()).toContain('已选 1 项');
+    expect(wrapper.find('.task-detail').exists()).toBe(false);
+  });
+
   it('排队任务的置顶能力保留在详情弹层', async () => {
     h.tasks = [task({ id: 'queued', status: 'queued' })];
     const wrapper = mountView();

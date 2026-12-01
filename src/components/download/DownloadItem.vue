@@ -188,7 +188,13 @@ function runAction(): void {
       </span>
     </div>
 
-    <button class="download-item__main" type="button" :aria-label="`查看${episodeLabel}详情`" @click="emit('details', task)">
+    <button
+      class="download-item__main"
+      type="button"
+      :aria-label="batchMode ? `${selected ? '取消选择' : '选择'}${episodeLabel}` : `查看${episodeLabel}详情`"
+      :aria-pressed="batchMode ? selected : undefined"
+      @click="batchMode ? emit('toggleSelect', task) : emit('details', task)"
+    >
       <span class="download-item__body">
         <span class="download-item__title-row">
           <span class="download-item__title">{{ episodeLabel }}</span>
@@ -236,12 +242,13 @@ function runAction(): void {
       :aria-pressed="batchMode ? selected : undefined"
       @click.stop="batchMode ? emit('toggleSelect', task) : runAction()"
     >
-      <IconPlay v-if="action === 'play'" :size="17" />
+      <!-- 多选态一律给勾选语义，优先于播放/重试图标：否则已完成任务右侧仍显示 ▶，让人找不到选择入口 -->
+      <IconCheck v-if="batchMode && selected" :size="17" />
+      <span v-else-if="batchMode" class="download-item__select-dot" aria-hidden="true" />
+      <IconPlay v-else-if="action === 'play'" :size="17" />
       <IconPause v-else-if="action === 'pause'" :size="17" />
       <IconPlay v-else-if="action === 'resume'" :size="17" />
       <IconRefresh v-else-if="action === 'retry'" :size="17" />
-      <IconCheck v-else-if="batchMode && selected" :size="17" />
-      <span v-else-if="batchMode" class="download-item__select-dot" aria-hidden="true" />
       <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
         <circle cx="5.5" cy="12" r="1.7" />
         <circle cx="12" cy="12" r="1.7" />

@@ -107,7 +107,11 @@ import {
   resolveTargetEpisode,
 } from "@/player/episodeFallback";
 import { DanmakuOverlay } from "@/player/DanmakuOverlay";
-import { buildLocalEpisodeCatalog } from "@/player/localEpisodeCatalog";
+import {
+  buildEpisodeNavigation,
+  dedupeEpisodesByNumber,
+  type EpisodeNavSource,
+} from "@/player/localEpisodeCatalog";
 import { buildLocalPlaybackOptions } from "@/player/localPlayback";
 import {
   isSameDanmakuIdentity,
@@ -245,12 +249,6 @@ const completedLocalTasks = computed(() =>
     (task) => task.mediaId === mediaId.value && task.status === "completed",
   ),
 );
-const localEpisodeCatalog = computed(() =>
-  buildLocalEpisodeCatalog(
-    completedLocalTasks.value,
-    localIdentity.value?.episodeId ?? episodeIdParam.value,
-  ),
-);
 
 /**
  * BB-01 黑匣子恢复点：进入播放页时读一次，为首帧提供「集号锚 + 线路 + 倍速」。
@@ -379,19 +377,62 @@ const episodes = computed<Episode[]>(() => {
   return filtered.sort((a, b) => a.number - b.number);
 });
 
+/**
+ * 本地优先起播的导航来源：详情可得时给全集（集号去重，当前集 → 当前线路优先），
+ * 否则返回空数组，由 `buildEpisodeNavigation` 退回「仅已下载」目录。
+ */
+function localNavSource(preferredEpisodeId: string | null): EpisodeNavSource[] {
+  const all = library.detail?.episodes ?? [];
+  if (all.length === 0) return [];
+  return dedupeEpisodesByNumber(
+    all.map((episode) => ({
+      episodeId: episode.id,
+      number: episode.number,
+      title: episode.title,
+      lineId: episode.lineId,
+    })),
+    { preferredEpisodeId, preferredLineId: currentLineId.value },
+  );
+}
+
+/**
+ * 本地优先起播的导航目录（全集 + 每集是否已下载）；在线播放时返回 null。
+ * 「下一集」必须按集号 +1——只用已下载目录会越过未下载的集。
+ */
+const localNavigation = computed(() => {
+  const identity = localIdentity.value;
+  if (!identity) return null;
+  return buildEpisodeNavigation({
+    episodes: localNavSource(identity.episodeId),
+    tasks: completedLocalTasks.value,
+    preferredEpisodeId: identity.episodeId,
+    preferredLineId: currentLineId.value,
+  });
+});
+
 const navigationEpisodes = computed<Episode[]>(() => {
-  if (!localIdentity.value) return episodes.value;
-  return localEpisodeCatalog.value.map(({ episode, task }) => ({
-    id: episode.episodeId,
-    mediaId: mediaId.value,
-    sourceId: task.sourceId,
-    lineId: task.lineId ?? "local",
-    number: episode.number,
-    title: episode.title,
-    durationSec: null,
-    subtitles: [],
-    updatedAt: task.updatedAt,
-  }));
+  const nav = localNavigation.value;
+  if (!nav) return episodes.value;
+  const onlineById = new Map(
+    (library.detail?.episodes ?? []).map((episode) => [episode.id, episode]),
+  );
+  return nav.map(({ episode, localTask }) => {
+    // 全集里有的集直接用在线条目（线路/字幕等字段齐全）
+    const online = onlineById.get(episode.episodeId);
+    if (online) return online;
+    // 当前集来自别的源/线路、不在全集里：用本地任务合成一条，保证选集高亮与集号索引
+    return {
+      id: episode.episodeId,
+      mediaId: mediaId.value,
+      sourceId: localTask?.sourceId ?? "",
+      lineId: localTask?.lineId ?? "local",
+      number: episode.number,
+      title: episode.title,
+      durationSec: null,
+      subtitles: [],
+      updatedAt: localTask?.updatedAt ?? 0,
+    };
+  });
 });
 
 /**
@@ -728,6 +769,8 @@ const playerCtl = usePlayerController({
   describe: () => {
     // 页面卸载后不再写回进度，避免死实例拿错上下文污染历史记录
     if (!pageAlive) return null;
+    // 切集加载中：画面可能还是旧集，此时的身份已是新集——写回会把旧集进度记到新集上
+    if (player.loading) return null;
     const it = item.value;
     // 用「正在播的这一集」而不是详情列表解析出的当前集：写错集号会让历史记录自增殖
     const identity = playingIdentity.value;
@@ -772,6 +815,7 @@ const {
   hasEpisodeNav,
   nextEpisodeId,
   prevEpisodeId,
+  updateEpisodeNav,
   autoNextTarget,
   acknowledgeAutoNext,
   audioOnly,
@@ -836,6 +880,18 @@ watch(remoteEpisodeTarget, (targetId) => {
   const ep = navigationEpisodes.value.find((e) => e.id === targetId);
   acknowledgeRemoteEpisode();
   if (ep) chooseEpisode(ep);
+});
+
+/**
+ * 本地优先起播早于详情到达：起播时导航只能拿「仅已下载」目录，
+ * 详情到齐后把它升级为「全集 + 下载标记」，上下集/自动连播才会按集号走。
+ */
+watch(localNavigation, (nav) => {
+  if (!nav) return;
+  updateEpisodeNav(
+    nav.map((entry) => entry.episode),
+    nav.length,
+  );
 });
 
 /* ---------- F2：连看里程碑爆米花桶 ----------
@@ -1526,10 +1582,15 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
   pageLoading.value = true;
   loadError.value = null;
   loadErrorShape.value = null;
-  // 先锁定本地意图，详情随后加载出不同选集时不能把它误报成在线目标集丢失
-  localIdentity.value = identity;
   startLoadingProgress();
   try {
+    // 切集瞬间旧画面还在播：先按「旧身份」暂停并把进度落库，
+    // 否则 ProgressReporter 会用翻转后的新身份把第 N 集的进度写成第 N+1 集
+    const ctl = controller.value;
+    if (ctl) {
+      ctl.pause();
+      await ctl.flushProgress().catch(() => undefined);
+    }
     const playback = await downloadService.taskToPlayback(task);
     if (!pageAlive || epoch !== loadEpoch) return;
     const prepared = await preparePlayback(playback);
@@ -1562,10 +1623,14 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
       playback: prepared,
       startPositionSec: start,
       preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
+      // 导航用全集：本地目录缺少的集标注为未下载，下一集按集号 +1
+      allEpisodes: localNavSource(task.episodeId),
       loadTask: (candidate) => downloadService.taskToPlayback(candidate),
       preparePlayback,
     });
     currentPlayback.value = opts.playback;
+    // 翻转播放身份紧贴 load：之前的等待/进度读取都还属于「旧集」
+    localIdentity.value = identity;
     // P0-3：与 resolveAndLoad 走同一个组合式 load——自动起播与错误落点都在那条链里
     await load(opts);
   } catch (e) {
@@ -1598,6 +1663,8 @@ async function tryPlayLocalFirst(episodeId: string): Promise<boolean> {
   const localTask = selectCompletedTask(completedLocalTasks.value, {
     episodeId,
     episodeNumber: requestedNumber,
+    // 同集号兜底时优先当初解析到的那条线路，避免换上另一条线路的文件
+    lineId: lineIdParam.value,
   });
   if (!localTask) return false;
 
@@ -3134,12 +3201,17 @@ function chooseEpisode(ep: Episode): void {
     playEpisodeLeader(ep.number);
     haptic("light");
   }
+  /*
+   * 线路只在路由里已显式带过时才沿用：App 按 query 重建播放页，主动补写 lineId
+   * 会让每次切集都整页重建（全屏/控制器状态被拆掉）。真正换线走 switchLine，它会写线路。
+   */
+  const routeLineId = typeof route.query.lineId === "string" ? route.query.lineId : null;
   void router.replace({
     name: "player",
     params: { mediaId: mediaId.value, episodeId: ep.id },
     query: {
       ...(route.query.local === "1" || localIdentity.value ? { local: "1" } : {}),
-      ...(currentLineId.value ? { lineId: currentLineId.value } : {}),
+      ...(routeLineId ? { lineId: routeLineId } : {}),
     },
   });
 }
@@ -3924,6 +3996,12 @@ watch(episodeIdParam, async (next, prev) => {
   stallRecoverRounds.value = 0;
   if (route.query.local === "1" || localIdentity.value) {
     if (next && (await tryPlayLocalFirst(next))) {
+      announceOfflineEpisode();
+      return;
+    }
+    // 本地没有这一集：本地导航已按全集走，未下载的集回落在线播放而不是报错
+    if (next && library.detail?.episodes.some((episode) => episode.id === next)) {
+      await resolveAndLoad();
       announceOfflineEpisode();
       return;
     }

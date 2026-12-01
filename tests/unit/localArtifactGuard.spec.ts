@@ -168,6 +168,15 @@ describe('P0-2 本地命中不跨集', () => {
     expect(selectCompletedTask(completed, { episodeId: 'other-line', episodeNumber: 1 })?.id).toBe('ep1');
   });
 
+  it('同集号多线路时优先命中调用方指定的线路', () => {
+    const multiLine = [
+      task({ id: 'l1-ep2', episodeId: 'L1:ep2', episodeNumber: 2, lineId: 'L1' }),
+      task({ id: 'l2-ep2', episodeId: 'L2:ep2', episodeNumber: 2, lineId: 'L2' }),
+    ];
+    expect(selectCompletedTask(multiLine, { episodeId: 'other', episodeNumber: 2, lineId: 'L2' })?.id).toBe('l2-ep2');
+    expect(selectCompletedTask(multiLine, { episodeId: 'other', episodeNumber: 2, lineId: 'L9' })?.id).toBe('l1-ep2');
+  });
+
   it('只下过第 1 集时，播第 2 集不再兜底命中第 1 集', () => {
     const onlyEp1 = [completed[0]!];
     expect(selectCompletedTask(onlyEp1, { episodeId: 'demo:m1:ep2', episodeNumber: 2 })).toBeNull();

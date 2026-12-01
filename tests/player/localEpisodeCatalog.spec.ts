@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildLocalEpisodeCatalog } from '@/player/localEpisodeCatalog';
+import {
+  buildEpisodeNavigation,
+  buildLocalEpisodeCatalog,
+  dedupeEpisodesByNumber,
+} from '@/player/localEpisodeCatalog';
 import type { DownloadTask } from '@/types';
 
 function task(overrides: Partial<DownloadTask> = {}): DownloadTask {
@@ -95,5 +99,96 @@ describe('buildLocalEpisodeCatalog', () => {
 
     expect(catalog[0]?.task.id).toBe('a');
     expect(catalog[0]?.episode.title).toBe('第 1 集');
+  });
+});
+
+describe('dedupeEpisodesByNumber', () => {
+  const source = (episodeId: string, number: number, lineId: string) => ({
+    episodeId,
+    number,
+    title: `第 ${number} 集`,
+    lineId,
+  });
+
+  it('同集号多线路只保留一条，优先当前播放 id', () => {
+    const deduped = dedupeEpisodesByNumber(
+      [source('L1:ep2', 2, 'L1'), source('L2:ep2', 2, 'L2'), source('L1:ep3', 3, 'L1')],
+      { preferredEpisodeId: 'L2:ep2', preferredLineId: 'L1' },
+    );
+
+    expect(deduped.map((episode) => episode.episodeId)).toEqual(['L2:ep2', 'L1:ep3']);
+  });
+
+  it('没有当前 id 时按当前线路挑选，并按集号排序', () => {
+    const deduped = dedupeEpisodesByNumber(
+      [source('L1:ep10', 10, 'L1'), source('L2:ep2', 2, 'L2'), source('L1:ep2', 2, 'L1')],
+      { preferredLineId: 'L2' },
+    );
+
+    expect(deduped.map((episode) => episode.episodeId)).toEqual(['L2:ep2', 'L1:ep10']);
+  });
+
+  it('无偏好时保留先出现的一条', () => {
+    const deduped = dedupeEpisodesByNumber([
+      source('L1:ep1', 1, 'L1'),
+      source('L2:ep1', 1, 'L2'),
+    ]);
+
+    expect(deduped.map((episode) => episode.episodeId)).toEqual(['L1:ep1']);
+  });
+});
+
+describe('buildEpisodeNavigation', () => {
+  const episodes = [
+    { episodeId: 'L1:ep1', number: 1, title: '第 1 集', lineId: 'L1' },
+    { episodeId: 'L1:ep2', number: 2, title: '第 2 集', lineId: 'L1' },
+    { episodeId: 'L1:ep3', number: 3, title: '第 3 集', lineId: 'L1' },
+    { episodeId: 'L1:ep4', number: 4, title: '第 4 集', lineId: 'L1' },
+  ];
+
+  it('全集可见时按集号导航，未下载集标 null 而不是被跳过', () => {
+    const nav = buildEpisodeNavigation({
+      episodes,
+      tasks: [
+        task({ id: 'ep1', episodeId: 'L1:ep1', episodeNumber: 1 }),
+        task({ id: 'ep3', episodeId: 'L1:ep3', episodeNumber: 3 }),
+      ],
+      preferredEpisodeId: 'L1:ep1',
+      preferredLineId: 'L1',
+    });
+
+    expect(nav.map((entry) => entry.episode.number)).toEqual([1, 2, 3, 4]);
+    expect(nav.map((entry) => entry.localTask?.id ?? null)).toEqual(['ep1', null, 'ep3', null]);
+  });
+
+  it('全集不可得（离线）时退回仅已下载目录', () => {
+    const nav = buildEpisodeNavigation({
+      episodes: [],
+      tasks: [
+        task({ id: 'ep2', episodeId: 'L1:ep2', episodeNumber: 2 }),
+        task({ id: 'ep1', episodeId: 'L1:ep1', episodeNumber: 1 }),
+      ],
+      preferredEpisodeId: 'L1:ep1',
+    });
+
+    expect(nav.map((entry) => entry.episode.episodeId)).toEqual(['L1:ep1', 'L1:ep2']);
+    expect(nav.every((entry) => entry.localTask !== null)).toBe(true);
+  });
+
+  it('当前播放集不在全集里时补进导航，避免集号索引丢失', () => {
+    const nav = buildEpisodeNavigation({
+      episodes: episodes.slice(0, 2),
+      tasks: [
+        task({ id: 'ep2', episodeId: 'L1:ep2', episodeNumber: 2 }),
+        task({ id: 'other-ep2', episodeId: 'L2:ep2', episodeNumber: 2 }),
+        task({ id: 'extra', episodeId: 'L3:ep5', episodeNumber: 5, lineId: 'L3' }),
+      ],
+      preferredEpisodeId: 'L3:ep5',
+      preferredLineId: 'L1',
+    });
+
+    expect(nav.map((entry) => entry.episode.episodeId)).toEqual(['L1:ep1', 'L1:ep2', 'L3:ep5']);
+    expect(nav[2]?.localTask?.id).toBe('extra');
+    expect(nav[1]?.localTask?.id).toBe('ep2');
   });
 });

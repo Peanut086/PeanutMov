@@ -10,7 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
 import type { PlaybackRate, ResizeMode, SaveProgressInput, SubtitleSettings } from '@/types';
-import type { PlayerEventMap, PlayerLoadOptions } from '@/player/types';
+import type { PlayerEventMap, EpisodeRef, PlayerLoadOptions } from '@/player/types';
 import { PlayerController } from '@/player/PlayerController';
 import type { GestureIntent } from '@/player/GestureRecognizer';
 import { ProgressReporter } from '@/player/ProgressReporter';
@@ -879,6 +879,17 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
   });
   const isEnded = computed(() => controller.value?.getPlayerState() === 'ended');
 
+  /**
+   * 导航列表热更新：本地优先起播早于详情到达，起播时只能拿「仅已下载」目录；
+   * 详情到齐后升级为「全集 + 下载标记」，让上下集/自动连播按集号走而不是跳过未下载集。
+   * 只替换 episodes/totalEpisodes，不动正在播放的参数。
+   */
+  function updateEpisodeNav(episodes: EpisodeRef[], totalEpisodes: number | null): void {
+    const opts = currentOptions.value;
+    if (!opts || episodes.length === 0) return;
+    currentOptions.value = { ...opts, episodes, totalEpisodes };
+  }
+
   return {
     controller,
     player,
@@ -901,6 +912,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     isEnded,
     nextEpisodeId,
     prevEpisodeId,
+    updateEpisodeNav,
     createController,
     load,
     reload,

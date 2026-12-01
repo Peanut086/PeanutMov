@@ -707,7 +707,12 @@ function mergedFormatOf(task: DownloadTask): MediaFormat {
  */
 export function selectCompletedTask(
   completed: DownloadTask[],
-  opts: { episodeId?: string | null; episodeNumber?: number | null },
+  opts: {
+    episodeId?: string | null;
+    episodeNumber?: number | null;
+    /** 同集号多线路兜底时的线路偏好（取自路由/下载入口） */
+    lineId?: string | null;
+  },
 ): DownloadTask | null {
   if (completed.length === 0) return null;
 
@@ -716,8 +721,21 @@ export function selectCompletedTask(
     if (exact) return exact;
   }
   if (opts.episodeNumber != null) {
-    const byNumber = completed.find((t) => t.episodeNumber === opts.episodeNumber);
-    if (byNumber) return byNumber;
+    const sameNumber = completed.filter((t) => t.episodeNumber === opts.episodeNumber);
+    const byNumber = (opts.lineId
+      ? sameNumber.find((t) => t.lineId === opts.lineId)
+      : undefined) ?? sameNumber[0];
+    if (byNumber) {
+      if (opts.lineId && byNumber.lineId !== opts.lineId) {
+        logger.warn('本地同集号命中不同线路的任务', {
+          episodeNumber: opts.episodeNumber,
+          wantedLineId: opts.lineId,
+          taskLineId: byNumber.lineId ?? null,
+          taskId: byNumber.id,
+        });
+      }
+      return byNumber;
+    }
   }
   if (!opts.episodeId && opts.episodeNumber == null && completed.length === 1) {
     logger.warn('本地命中未提供剧集身份，回退唯一已完成任务', {

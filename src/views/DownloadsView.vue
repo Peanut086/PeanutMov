@@ -681,6 +681,11 @@ function onPlay(task: DownloadTask): void {
 }
 
 function onDetails(task: DownloadTask): void {
+  // 多选态下任何"查看详情"入口都视为选择动作，避免弹层打断勾选
+  if (batchMode.value) {
+    toggleSelect(task);
+    return;
+  }
   detailTask.value = task;
   detailOpen.value = true;
 }

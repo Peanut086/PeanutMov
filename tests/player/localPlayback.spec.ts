@@ -145,4 +145,35 @@ describe('buildLocalPlaybackOptions', () => {
       { episodeId: 'L2:ep2', number: 2, title: '第 2 集' },
     ]);
   });
+
+  it('提供全集时导航按集号排列，未下载集跳过解析时明确失败', async () => {
+    const ep1 = task({ id: 'ep1', episodeId: 'L1:ep1', episodeNumber: 1, episodeTitle: '第 1 集' });
+    const ep3 = task({ id: 'ep3', episodeId: 'L1:ep3', episodeNumber: 3, episodeTitle: '第 3 集' });
+    const allEpisodes = [1, 2, 3, 4].map((number) => ({
+      episodeId: `L1:ep${number}`,
+      number,
+      title: `第 ${number} 集`,
+      lineId: 'L1',
+    }));
+    const loadTask = vi.fn(async (selected: DownloadTask) => playback(selected.episodeId));
+    const options = buildLocalPlaybackOptions({
+      mediaId: 'media-1',
+      task: current,
+      tasks: [ep1, current, ep3],
+      playback: playback('L1:ep2'),
+      startPositionSec: 0,
+      allEpisodes,
+      loadTask,
+    });
+
+    expect(options.totalEpisodes).toBe(4);
+    expect(options.episodes?.map((episode) => episode.number)).toEqual([1, 2, 3, 4]);
+
+    const next = await options.resolveEpisode?.('L1:ep3');
+    expect(loadTask).toHaveBeenCalledWith(ep3);
+    expect(next).toMatchObject({ episodeId: 'L1:ep3', totalEpisodes: 4, preferLocal: true });
+    expect(next?.episodes?.map((episode) => episode.number)).toEqual([1, 2, 3, 4]);
+
+    await expect(options.resolveEpisode?.('L1:ep4')).rejects.toThrow('本地文件不可用，请重新下载这一集');
+  });
 });

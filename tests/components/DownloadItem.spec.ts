@@ -122,6 +122,35 @@ describe('DownloadItem', () => {
     expect(wrapper.emitted('toggleSelect')?.[0]?.[0]).toMatchObject({ id: task.id });
   });
 
+  it('批量模式点击整行只切换选择，不打开详情', async () => {
+    const task = makeTask({ status: 'completed' });
+    const wrapper = mount(DownloadItem, { props: { task, batchMode: true, selected: false } });
+
+    const main = wrapper.find('.download-item__main');
+    expect(main.attributes('aria-label')).toBe('选择第 3 集');
+    expect(main.attributes('aria-pressed')).toBe('false');
+    await main.trigger('click');
+
+    expect(wrapper.emitted('details')).toBeUndefined();
+    expect(wrapper.emitted('toggleSelect')?.[0]?.[0]).toMatchObject({ id: task.id });
+  });
+
+  it('批量模式已完成任务用勾选语义替代播放图标', () => {
+    const task = makeTask({ status: 'completed' });
+    const unselected = mount(DownloadItem, { props: { task, batchMode: true, selected: false } });
+    const action = unselected.find('.download-item__action');
+    expect(unselected.find('.download-item__select-dot').exists()).toBe(true);
+    expect(action.find('path[d^="m5 12.8"]').exists()).toBe(false);
+    expect(action.find('path[d^="M8.2 5.4"]').exists()).toBe(false);
+
+    const selected = mount(DownloadItem, { props: { task, batchMode: true, selected: true } });
+    const selectedAction = selected.find('.download-item__action');
+    expect(selected.find('.download-item__select-dot').exists()).toBe(false);
+    expect(selectedAction.find('path[d^="m5 12.8"]').exists()).toBe(true);
+    expect(selected.find('.download-item__main').attributes('aria-pressed')).toBe('true');
+    expect(selected.find('.download-item__main').attributes('aria-label')).toBe('取消选择第 3 集');
+  });
+
   it('离线时暂停与排队任务都标注等待网络', () => {
     for (const status of ['paused', 'queued'] as const) {
       const wrapper = mount(DownloadItem, {
