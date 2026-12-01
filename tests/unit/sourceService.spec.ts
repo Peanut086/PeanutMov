@@ -672,3 +672,128 @@ describe('源服务（AC-03 ~ AC-07）', () => {
     expect(await mediaRepo.countBySource(DEMO_SOURCE_ID)).toBe(original);
   });
 });
+
+describe('网盘登录态复位（A3）', () => {
+  beforeEach(async () => {
+    await resetAll();
+    settingsService.__resetCache();
+  });
+
+  function createSpider(name: string, initExt: string): Promise<Source> {
+    return sourceService.create({
+      name,
+      type: 'spider',
+      baseUrl: 'https://spider.example.com',
+      ext: { initExt },
+    });
+  }
+
+  it('只复位「爬虫 + 需网盘 cookie + auth_failed」的源', async () => {
+    const quark = await createSpider('夸克网盘源', 'spider://quark');
+    const common = await createSpider('普通爬虫源', 'spider://common');
+    const netdiskWebdav = await sourceService.create({
+      name: '我的网盘 WebDAV',
+      type: 'webdav',
+      baseUrl: 'https://dav.example.com',
+    });
+
+    for (const source of [quark, common, netdiskWebdav]) {
+      await sourceService.markHealth(source.id, 'auth_failed', null);
+    }
+
+    expect(await sourceService.noteNetdiskRelogin()).toBe(1);
+    expect((await sourceService.get(quark.id))?.health).toBe('unknown');
+    // 非网盘爬虫的凭据失效仍要挂「认证失败」，普通源不该被登录动作洗白
+    expect((await sourceService.get(common.id))?.health).toBe('auth_failed');
+    // 类型门槛：只有 spider 走 jar 取址，其它源的 auth_failed 与网盘登录无关
+    expect((await sourceService.get(netdiskWebdav.id))?.health).toBe('auth_failed');
+  });
+
+  it('ok 的网盘源不被改动，也不产生复位计数', async () => {
+    const quark = await createSpider('夸克网盘源', 'spider://quark');
+    await sourceService.markHealth(quark.id, 'ok', null);
+    expect(await sourceService.noteNetdiskRelogin()).toBe(0);
+    expect((await sourceService.get(quark.id))?.health).toBe('ok');
+  });
+
+  it('复位同时清掉 lastErrorCode，并广播 sources:health', async () => {
+    const quark = await createSpider('夸克网盘源', 'spider://quark');
+    await sourceService.markHealth(
+      quark.id,
+      'auth_failed',
+      new AppError('E_NETDISK_LOGIN_REQUIRED').toShape(),
+    );
+    expect((await sourceService.get(quark.id))?.lastErrorCode).toBe('E_NETDISK_LOGIN_REQUIRED');
+
+    const seen: Array<{ sourceId: string; health: string }> = [];
+    const off = appEvents.on('sources:health', (payload) => seen.push(payload));
+    await sourceService.noteNetdiskRelogin();
+    off();
+
+    expect((await sourceService.get(quark.id))?.lastErrorCode).toBeNull();
+    expect(seen).toEqual([{ sourceId: quark.id, health: 'unknown' }]);
+  });
+});
+
+/**
+ * A4（2026-12-01）：删除网盘源时的凭据残留口径。
+ *
+ * 登录态按平台共享存在 /sdcard/TVBox，删掉一个源不代表没人用它，也不能顺手代删
+ * （代删会打挂共用同一平台的其它源）。因此只在「没有启用的网盘源了」时提示清理入口。
+ */
+describe('网盘源删除后的凭据残留提示（A4）', () => {
+  beforeEach(async () => {
+    await resetAll();
+    settingsService.__resetCache();
+    appEvents.clear();
+  });
+
+  async function removeAndCollectToasts(id: string): Promise<string[]> {
+    const texts: string[] = [];
+    const off = appEvents.on('toast', (payload) => texts.push(payload.text));
+    await sourceService.remove(id);
+    off();
+    return texts;
+  }
+
+  it('删掉最后一个网盘源时提示去设置页清理，且不改动任何源', async () => {
+    const quark = await sourceService.create({
+      name: '夸克网盘源',
+      type: 'spider',
+      baseUrl: 'https://spider.example.com',
+      ext: { initExt: 'spider://quark' },
+    });
+
+    const texts = await removeAndCollectToasts(quark.id);
+    expect(texts.some((text) => text.includes('网盘账号'))).toBe(true);
+    expect(await sourceRepo.list()).toHaveLength(0);
+  });
+
+  it('还有其它启用的网盘源时保持安静（凭据仍在用）', async () => {
+    const first = await sourceService.create({
+      name: '夸克网盘源 A',
+      type: 'spider',
+      baseUrl: 'https://spider.example.com',
+      ext: { initExt: 'spider://quark' },
+    });
+    await sourceService.create({
+      name: '夸克网盘源 B',
+      type: 'spider',
+      baseUrl: 'https://spider.example.com',
+      ext: { initExt: 'spider://quark' },
+    });
+
+    expect(await removeAndCollectToasts(first.id)).toEqual([]);
+  });
+
+  it('删非网盘源不提示', async () => {
+    const common = await sourceService.create({
+      name: '普通爬虫源',
+      type: 'spider',
+      baseUrl: 'https://spider.example.com',
+      ext: { initExt: 'spider://common' },
+    });
+
+    expect(await removeAndCollectToasts(common.id)).toEqual([]);
+  });
+});

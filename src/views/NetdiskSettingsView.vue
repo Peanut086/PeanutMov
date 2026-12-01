@@ -72,6 +72,7 @@
           <div v-if="platform.saved" class="platform-actions">
             <button class="action-btn" @click.stop="backup(platform)">备份</button>
             <button class="action-btn" @click.stop="restore(platform)">恢复</button>
+            <button class="action-btn action-btn--danger" @click.stop="logout(platform)">退出登录</button>
           </div>
         </div>
       </div>
@@ -146,6 +147,8 @@
           <li>UC / 百度保存 Cookie；123 / 天翼 / 阿里 / 迅雷 / 光鸭保存登录态 JSON</li>
           <li>除夸克外均不提供会员/容量信息，保存成功不代表账号已验证</li>
           <li>所有 TVBox 系爬虫源共享登录态</li>
+          <li>登录态以明文写入共享目录 /sdcard/TVBox（jar 的读取约定），同一设备上的其它应用可读，无法在应用侧加密</li>
+          <li>「退出登录」会删掉该平台的共享文件与应用私有备份；因为登录态是共享的，其它使用同一平台的爬虫源会随之失效</li>
           <li>网页打不开时，可在 PC 浏览器登录后导出 Cookie 或登录态 JSON 粘贴进来</li>
         </ul>
       </div>
@@ -181,18 +184,21 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount, onMounted, computed } from 'vue';
 import { useRouter } from 'vue-router';
-import { Netdisk, backupCookieFile, loginWebView, restoreCookieFile, writeCookieFile } from '@/native/netdiskPlugin';
+import { Netdisk, backupCookieFile, deleteCookieFile, loginWebView, restoreCookieFile, writeCookieFile } from '@/native/netdiskPlugin';
 import { useToast } from '@/composables/useToast';
 import { useDebounce } from '@/composables/useDebounce';
 import { toErrorShape } from '@/shared/errors';
 import { getAllPlatforms, COOKIE_ONLY_CAPABILITY_NOTE, type NetdiskPlatform } from '@/services/netdiskPlatforms';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useUiStore } from '@/stores/uiStore';
 import { writeNetdiskConfig } from '@/services/netdiskConfig';
+import { sourceService } from '@/services/sourceService';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 
 const router = useRouter();
 const toast = useToast();
 const settings = useSettingsStore();
+const ui = useUiStore();
 
 const hasAllFilesAccess = ref(false);
 const advancedOpen = ref(false);
@@ -452,6 +458,9 @@ async function login(platform: PlatformStatus) {
       return;
     }
     await checkLoginStatus();
+    // A3：登录态写入后解除「需登录」健康标记——搜索候选会排除 auth_failed，
+    // 不复位的话用户登录回来仍然查不到这个源。
+    await sourceService.noteNetdiskRelogin();
     if (result.verified) {
       toast.success(
         result.nickname ? `${platform.name}登录成功（${result.nickname}）` : `${platform.name}登录成功`,
@@ -533,6 +542,7 @@ async function confirmPaste() {
     await writeCookieFile(platform.key, content);
     pasteSheetOpen.value = false;
     await checkLoginStatus();
+    await sourceService.noteNetdiskRelogin();
     toast.success(`${platform.name}登录态已保存（账号未验证）`);
   } catch (e) {
     console.error('Paste credential failed', e);
@@ -592,6 +602,39 @@ async function restore(platform: PlatformStatus) {
   } catch (e) {
     console.error('Restore failed', e);
     toast.error('恢复失败');
+  }
+}
+
+/**
+ * A4：退出登录 = 删除共享目录的登录态文件 + 应用私有备份。
+ *
+ * 只能由用户显式触发：登录态是全设备 TVBox 系爬虫源共享的，挂在「删除/禁用某个源」
+ * 上会把无关源一起打挂。
+ */
+async function logout(platform: PlatformStatus): Promise<void> {
+  const ok = await ui.confirm({
+    title: `退出${platform.name}登录？`,
+    message: '将删除 /sdcard/TVBox 下的登录态文件与应用私有备份。所有使用该平台的爬虫源会一并失去登录态。',
+    confirmText: '退出登录',
+    cancelText: '取消',
+    danger: true,
+  });
+  if (!ok) return;
+
+  try {
+    const result = await deleteCookieFile(platform.key);
+    await checkLoginStatus();
+    if (!result.removedShared && !result.removedBackup) {
+      toast.info(`${platform.name}没有已保存的登录态`);
+    } else if (!result.removedShared) {
+      // 共享文件才是爬虫实际读的那份，删不掉等于没退出，不能说「已退出登录」
+      toast.error(`${platform.name}共享文件未能删除，请检查「所有文件访问」权限`);
+    } else {
+      toast.success(`${platform.name}已退出登录`);
+    }
+  } catch (e) {
+    console.error('Logout failed', e);
+    toast.error(toErrorShape(e).message || '退出登录失败');
   }
 }
 
@@ -730,6 +773,17 @@ function goBack() {
 .action-btn:hover {
   background: var(--color-brand);
   border-color: var(--color-brand);
+}
+
+.action-btn--danger {
+  color: var(--color-danger, #ff4d4f);
+  border-color: var(--color-danger-border, rgba(255, 77, 79, 0.35));
+}
+
+.action-btn--danger:hover {
+  background: var(--color-danger, #ff4d4f);
+  border-color: var(--color-danger, #ff4d4f);
+  color: var(--bg-primary, #fff);
 }
 
 .platform-icon {

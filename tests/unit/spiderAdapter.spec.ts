@@ -196,7 +196,8 @@ describe('SpiderAdapter', () => {
     const result = await adapter.testConnection(makeSource({ name: '夸克 • 网盘' }));
     expect(result.ok).toBe(false);
     expect(result.error?.code).toBe('E_NETDISK_LOGIN_REQUIRED');
-    expect(result.health).toBe('unknown');
+    // A3 起网盘登录归 auth_failed（`healthOfError`）：健康结论要能被首页/体检当成"去登录"的坏源
+    expect(result.health).toBe('auth_failed');
     expect(invoke.mock.calls.map((call) => call[0].method)).toEqual(['homeContent']);
   });
 

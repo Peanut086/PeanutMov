@@ -99,7 +99,12 @@ const checkedText = computed(() => {
           检测中…
         </span>
         <template v-else>
-          <HealthBadge :health="source.health" :tier="tier" :latency-ms="latencyMs" />
+          <HealthBadge
+            :health="source.health"
+            :tier="tier"
+            :latency-ms="latencyMs"
+            :last-error-code="source.lastErrorCode"
+          />
           <span class="source-card__checked">{{ checkedText }}</span>
         </template>
         <span v-if="!source.enabled" class="source-card__disabled">已禁用</span>

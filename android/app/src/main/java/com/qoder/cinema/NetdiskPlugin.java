@@ -360,6 +360,54 @@ public class NetdiskPlugin extends Plugin {
         }
     }
 
+    /**
+     * A4: 删除某平台的登录态文件（共享目录 + 应用私有备份）
+     *
+     * 只按 NetdiskPlatform 映射出的平台文件名删，不清空 TVBox 目录：
+     * 目录里还有别的 jar 共用的配置与 cookie。
+     *
+     * @param platform 平台名
+     */
+    @PluginMethod
+    public void deleteCookieFile(PluginCall call) {
+        String platform = call.getString("platform");
+        if (platform == null) {
+            call.reject("缺少 platform 参数");
+            return;
+        }
+
+        String fileName = resolveFileName(call, platform);
+        if (fileName == null) return;
+
+        boolean removedShared = false;
+        boolean removedBackup = false;
+
+        File tvBoxDir = getTvBoxDir(false);
+        if (tvBoxDir != null) {
+            removedShared = deleteIfExists(new File(tvBoxDir, fileName));
+            // writeCookieFile 的原子写残留（正常路径会自删，异常中断时可能留下）
+            deleteIfExists(new File(tvBoxDir, fileName + ".tmp"));
+        }
+
+        File backup = new File(new File(getContext().getFilesDir(), "netdisk_backup"), fileName);
+        removedBackup = deleteIfExists(backup);
+
+        JSObject ret = new JSObject();
+        ret.put("success", true);
+        ret.put("removedShared", removedShared);
+        ret.put("removedBackup", removedBackup);
+        call.resolve(ret);
+    }
+
+    private boolean deleteIfExists(File file) {
+        if (!file.exists()) return false;
+        if (!file.delete()) {
+            Log.w(TAG, "Failed to delete " + file.getAbsolutePath());
+            return false;
+        }
+        return true;
+    }
+
     private String resolveFileName(PluginCall call, String platform) {
         try {
             return NetdiskPlatform.fileNameFor(platform);
@@ -371,13 +419,17 @@ public class NetdiskPlugin extends Plugin {
 
     /**
      * 获取 /sdcard/TVBox 目录（TVBox jar 爬虫约定路径）
+     *
+     * @param create 目录不存在时是否创建。写入/恢复传 true；删除传 false，
+     *               否则一次「退出登录」会在空设备上凭空建出共享目录。
      */
-    private File getTvBoxDir() {
+    private File getTvBoxDir(boolean create) {
         try {
             File ext = Environment.getExternalStorageDirectory();
             if (ext == null) return null;
             File dir = new File(ext, TVBOX_DIR);
             if (!dir.exists()) {
+                if (!create) return null;
                 if (!dir.mkdirs()) {
                     Log.w(TAG, "Failed to create TVBox dir");
                     return null;
@@ -388,5 +440,9 @@ public class NetdiskPlugin extends Plugin {
             Log.e(TAG, "Failed to get TVBox dir", e);
             return null;
         }
+    }
+
+    private File getTvBoxDir() {
+        return getTvBoxDir(true);
     }
 }

@@ -30,6 +30,15 @@ export interface BackupCookieFileResult {
   path?: string;
 }
 
+/** 原生 `deleteCookieFile` 的返回体（`success=false` 时由代理层抛错，不外传） */
+export type DeleteCookieFileCallResult = DeleteCookieFileResult & { success: boolean };
+
+/** A4：删除结果按位置回报，便于「退出登录」提示哪些副本没删掉 */
+export interface DeleteCookieFileResult {
+  removedShared: boolean;
+  removedBackup: boolean;
+}
+
 /**
  * 登录页返回结果（R-DEV04-05 / AND-06 / AND-07）
  *
@@ -53,6 +62,7 @@ export interface NetdiskPluginInterface {
   loginWebView(options: { platform: string; loginUrl: string }): Promise<LoginWebViewResult>;
   backupCookieFile(options: { platform: string }): Promise<BackupCookieFileResult>;
   restoreCookieFile(options: { platform: string }): Promise<BackupCookieFileResult>;
+  deleteCookieFile(options: { platform: string }): Promise<DeleteCookieFileCallResult>;
 }
 
 const Netdisk = registerPlugin<NetdiskPluginInterface>('Netdisk', {
@@ -162,6 +172,28 @@ export async function restoreCookieFile(platform: string): Promise<boolean> {
   } catch (e) {
     logger.error('Failed to restore cookie file', e);
     return false;
+  }
+}
+
+/**
+ * A4: 删除某平台的登录态文件（共享目录 + 应用私有备份）
+ *
+ * 与 `writeCookieFile` 一致按抛错处理：调用方是「退出登录」这类用户显式动作，
+ * 静默失败会让人以为凭据已清掉。尽力而为的场景（禁用/删除源）自行 catch。
+ */
+export async function deleteCookieFile(platform: string): Promise<DeleteCookieFileResult> {
+  try {
+    const result = await Netdisk.deleteCookieFile({ platform });
+    if (!result?.success) {
+      throw new Error('删除失败');
+    }
+    return {
+      removedShared: result.removedShared === true,
+      removedBackup: result.removedBackup === true,
+    };
+  } catch (e) {
+    logger.error('Failed to delete cookie file', e);
+    throw e;
   }
 }
 

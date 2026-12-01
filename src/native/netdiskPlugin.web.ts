@@ -3,7 +3,7 @@
  *
  * Web 端不支持网盘登录功能，所有方法抛出错误。
  */
-import type { NetdiskPluginInterface, WriteCookieFileResult, ReadCookieFileResult, BackupCookieFileResult, LoginWebViewResult } from './netdiskPlugin';
+import type { NetdiskPluginInterface, WriteCookieFileResult, ReadCookieFileResult, BackupCookieFileResult, DeleteCookieFileCallResult, LoginWebViewResult } from './netdiskPlugin';
 
 export class NetdiskWeb implements NetdiskPluginInterface {
   async hasAllFilesAccess() {
@@ -32,5 +32,10 @@ export class NetdiskWeb implements NetdiskPluginInterface {
 
   async restoreCookieFile(_options: { platform: string }): Promise<BackupCookieFileResult> {
     return { success: false, exists: false };
+  }
+
+  /** Web 端从不落盘登录态，删除按幂等空操作成功处理，免得「退出登录」在预览里报错 */
+  async deleteCookieFile(_options: { platform: string }): Promise<DeleteCookieFileCallResult> {
+    return { success: true, removedShared: false, removedBackup: false };
   }
 }

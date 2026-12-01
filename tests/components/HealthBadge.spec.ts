@@ -106,6 +106,34 @@ describe('HealthBadge · tier 模式（CHG-05）', () => {
   });
 });
 
+describe('HealthBadge · A3 网盘登录态细分', () => {
+  it('auth_failed + E_NETDISK_LOGIN_REQUIRED → 「网盘未登录」', () => {
+    const wrapper = mountBadge({ health: 'auth_failed', lastErrorCode: 'E_NETDISK_LOGIN_REQUIRED' });
+    expect(wrapper.text()).toBe('网盘未登录');
+    expect(wrapper.find('.health-badge').classes()).toContain('health-badge--danger');
+    expect(wrapper.find('.health-badge').attributes('aria-label')).toBe('网盘未登录');
+  });
+
+  it('auth_failed + 其它失败码仍显示「认证失败」', () => {
+    expect(mountBadge({ health: 'auth_failed', lastErrorCode: 'E_AUTH' }).text()).toBe('认证失败');
+    expect(mountBadge({ health: 'auth_failed' }).text()).toBe('认证失败');
+  });
+
+  it('bad 档位下同样走细分文案（FR-47 保留具体故障）', () => {
+    const wrapper = mountBadge({
+      tier: 'bad',
+      health: 'auth_failed',
+      lastErrorCode: 'E_NETDISK_LOGIN_REQUIRED',
+      latencyMs: 500,
+    });
+    expect(wrapper.text()).toBe('网盘未登录');
+  });
+
+  it('非 auth_failed 时 lastErrorCode 不参与文案', () => {
+    expect(mountBadge({ health: 'unreachable', lastErrorCode: 'E_NETDISK_LOGIN_REQUIRED' }).text()).toBe('无法连接');
+  });
+});
+
 describe('HealthBadge · 无 tier 向后兼容', () => {
   const legacy: Array<[SourceHealth, string, string]> = [
     ['ok', '正常', 'health-badge--success'],

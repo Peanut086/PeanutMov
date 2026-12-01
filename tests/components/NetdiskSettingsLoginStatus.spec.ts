@@ -39,11 +39,13 @@ vi.mock('@/native/netdiskPlugin', () => ({
   loginWebView: vi.fn(),
   backupCookieFile: vi.fn().mockResolvedValue(true),
   restoreCookieFile: vi.fn().mockResolvedValue(true),
+  deleteCookieFile: vi.fn().mockResolvedValue({ removedShared: true, removedBackup: true }),
   writeCookieFile: vi.fn().mockResolvedValue('/sdcard/TVBox/quark_cookie.txt'),
 }));
 
 import NetdiskSettingsView from '@/views/NetdiskSettingsView.vue';
-import { Netdisk, writeCookieFile } from '@/native/netdiskPlugin';
+import { Netdisk, deleteCookieFile, writeCookieFile } from '@/native/netdiskPlugin';
+import { useUiStore } from '@/stores/uiStore';
 import { getAllPlatforms } from '@/services/netdiskPlatforms';
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -94,6 +96,7 @@ beforeEach(() => {
   vi.mocked(Netdisk.hasAllFilesAccess).mockResolvedValue({ granted: true });
   vi.mocked(Netdisk.readCookieFile).mockReset();
   vi.mocked(writeCookieFile).mockReset().mockResolvedValue('/sdcard/TVBox/test.txt');
+  vi.mocked(deleteCookieFile).mockReset().mockResolvedValue({ removedShared: true, removedBackup: true });
 });
 
 describe('NetdiskSettingsView 登录态三态（批次 24）', () => {
@@ -290,6 +293,78 @@ describe('NetdiskSettingsView 手动登录态兜底', () => {
 
     expect(writeCookieFile).not.toHaveBeenCalled();
     expect(toastMocks.error).toHaveBeenCalledWith('登录态 JSON 缺少该平台必需字段，请检查后重试');
+    wrapper.unmount();
+  });
+});
+
+/**
+ * A4（2026-12-01）：退出登录要真的把设备上那份明文凭据删掉。
+ *
+ * 原生 `deleteCookieFile` 同时删共享目录文件与应用私有备份；UI 只在「已保存」的卡片上
+ * 给入口，并且共享文件删不掉时不得声称已退出——那才是爬虫实际读取的那一份。
+ */
+describe('NetdiskSettingsView · 退出登录（A4）', () => {
+  async function mountWithQuarkCredential(): Promise<VueWrapper> {
+    let saved = true;
+    vi.mocked(Netdisk.readCookieFile).mockImplementation(async ({ platform }) =>
+      saved && platform === 'quark'
+        ? { success: true, exists: true, content: JSON.stringify({ nickname: '小明', cookie: 'cookie=1' }) }
+        : { success: true, exists: false },
+    );
+    vi.mocked(deleteCookieFile).mockImplementation(async () => {
+      saved = false;
+      return { removedShared: true, removedBackup: true };
+    });
+    return mountView();
+  }
+
+  it('仅已保存登录态的平台出现「退出登录」，确认后删文件并刷新为未登录', async () => {
+    const wrapper = await mountWithQuarkCredential();
+    expect(wrapper.findAll('.action-btn--danger')).toHaveLength(1);
+
+    await wrapper.find('.action-btn--danger').trigger('click');
+    await settle(2);
+    useUiStore().resolveConfirm(true);
+    await settle();
+
+    expect(deleteCookieFile).toHaveBeenCalledWith('quark');
+    expect(statusTexts(wrapper)[0]).toBe('未登录');
+    expect(wrapper.findAll('.action-btn--danger')).toHaveLength(0);
+    expect(toastMocks.success).toHaveBeenCalledWith('夸克网盘已退出登录');
+    wrapper.unmount();
+  });
+
+  it('取消确认时一个文件都不动', async () => {
+    const wrapper = await mountWithQuarkCredential();
+
+    await wrapper.find('.action-btn--danger').trigger('click');
+    await settle(2);
+    useUiStore().resolveConfirm(false);
+    await settle();
+
+    expect(deleteCookieFile).not.toHaveBeenCalled();
+    expect(statusTexts(wrapper)[0]).toBe('已登录（小明）');
+    wrapper.unmount();
+  });
+
+  it('共享文件删不掉时报错，不谎称已退出登录', async () => {
+    let saved = true;
+    vi.mocked(Netdisk.readCookieFile).mockImplementation(async ({ platform }) =>
+      saved && platform === 'quark'
+        ? { success: true, exists: true, content: 'cookie=1' }
+        : { success: true, exists: false },
+    );
+    // 只删掉了私有备份（例如存储权限中途被回收）
+    vi.mocked(deleteCookieFile).mockResolvedValue({ removedShared: false, removedBackup: true });
+
+    const wrapper = await mountView();
+    await wrapper.find('.action-btn--danger').trigger('click');
+    await settle(2);
+    useUiStore().resolveConfirm(true);
+    await settle();
+
+    expect(toastMocks.error).toHaveBeenCalledWith(expect.stringContaining('共享文件未能删除'));
+    expect(toastMocks.success).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });

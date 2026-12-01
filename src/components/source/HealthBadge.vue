@@ -11,7 +11,7 @@
  */
 import { computed } from 'vue';
 
-import type { SourceHealth } from '@/types';
+import type { ErrorCode, SourceHealth } from '@/types';
 import { HEALTH_TIER_LABELS } from '@/shared/healthTier';
 import type { HealthTier } from '@/shared/healthTier';
 
@@ -25,8 +25,10 @@ const props = withDefaults(
     /** 线路质量档位；缺省时沿用 health 映射（v1.2 / CHG-05） */
     tier?: HealthTier;
     withText?: boolean;
+    /** 最近一次失败码（A3）：用于把「认证失败」细分成可行动的「网盘未登录」 */
+    lastErrorCode?: ErrorCode | null;
   }>(),
-  { latencyMs: null, tier: undefined, withText: true },
+  { latencyMs: null, tier: undefined, withText: true, lastErrorCode: null },
 );
 
 const MAP: Record<SourceHealth, { label: string; tone: Tone }> = {
@@ -38,6 +40,9 @@ const MAP: Record<SourceHealth, { label: string; tone: Tone }> = {
   empty: { label: '空壳', tone: 'warning' },
   unknown: { label: '未检测', tone: 'neutral' },
 };
+
+/** A3：auth_failed 里网盘登录态失效是另一条处置路径（去「设置 → 网盘登录」，不是改源凭据） */
+const NETDISK_LOGIN_LABEL = '网盘未登录';
 
 /** 档位 → 色调（17.3 表；slow 与 unknown 同为灰调，靠文字区分） */
 const TIER_TONE: Record<HealthTier, Tone> = {
@@ -56,18 +61,27 @@ const hasLatency = computed(
   () => typeof props.latencyMs === 'number' && Number.isFinite(props.latencyMs) && props.latencyMs >= 0,
 );
 
+/** health → 展示文案/色调；auth_failed 按最近失败码细分 */
+const failure = computed(() => {
+  const base = MAP[props.health];
+  if (props.health === 'auth_failed' && props.lastErrorCode === 'E_NETDISK_LOGIN_REQUIRED') {
+    return { label: NETDISK_LOGIN_LABEL, tone: base.tone };
+  }
+  return base;
+});
+
 const label = computed(() => {
   const tier = props.tier;
-  if (tier === undefined) return MAP[props.health].label;
+  if (tier === undefined) return failure.value.label;
   // 「异常」对用户没有行动指引，保留具体故障文案（FR-47）
-  if (tier === 'bad') return MAP[props.health].label;
+  if (tier === 'bad') return failure.value.label;
   const base = HEALTH_TIER_LABELS[tier];
   if (!LATENCY_TIERS.has(tier) || !hasLatency.value) return base;
   return `${base} ${Math.round(props.latencyMs as number)}ms`;
 });
 
 const tone = computed<Tone>(() =>
-  props.tier === undefined ? MAP[props.health].tone : TIER_TONE[props.tier],
+  props.tier === undefined ? failure.value.tone : TIER_TONE[props.tier],
 );
 </script>
 

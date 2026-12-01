@@ -14,6 +14,7 @@ import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { DEMO_SOURCE_ID, DEMO_SOURCE_SORT, seedDemoData } from '@/data/demo/demoSeed';
 import { appEvents } from '@/services/events';
 import { settingsService } from '@/services/settingsService';
+import { requiresNetdiskCookie } from '@/services/netdiskPlatforms';
 import {
   HEALTH_CHECK_CONCURRENCY,
   SOURCE_NAME_MAX_LENGTH,
@@ -334,6 +335,20 @@ export const sourceService = {
       await settingsService.update({ defaultSourceId: null });
     }
     await emitChange('remove');
+
+    // A4：网盘登录态按平台共享存放在 /sdcard/TVBox，删源不等于该凭据没人用了，
+    // 所以这里不代删（代删会打挂共用同一平台的其他源），只在"没有源再需要它"时指个清理入口。
+    if (requiresNetdiskCookie(existing)) {
+      const stillNeeded = (await sourceRepo.list()).some(
+        (source) => source.enabled && source.type === 'spider' && requiresNetdiskCookie(source),
+      );
+      if (!stillNeeded) {
+        appEvents.emit('toast', {
+          text: '该网盘源的登录态仍保存在设备上（同平台多源共用），可在 设置 → 网盘账号 退出登录清理',
+          type: 'info',
+        });
+      }
+    }
   },
 
   async setEnabled(id: string, enabled: boolean): Promise<void> {
@@ -549,6 +564,32 @@ export const sourceService = {
     const map: Record<string, HealthCheckResult> = {};
     for (const result of results) map[result.sourceId] = result;
     return map;
+  },
+
+  /**
+   * A3（2026-12-01）：网盘登录态写入后，解除被误判为「需登录」的爬虫源。
+   *
+   * 为什么必须成对做：`healthOfError` 现在把 `E_NETDISK_LOGIN_REQUIRED` 归 `auth_failed`，
+   * 而搜索候选会排除 `auth_failed`（`libraryService.ts:768`）。没有这条复位，用户登录回来
+   * 之后那个源依然查不到——比改之前更糟。
+   *
+   * 复位到 `unknown` 而不是 `ok`：登录态可用只证明凭据，不证明源整体可用，
+   * 结论仍交给下一次体检或真实调用（`noteAlive`）。
+   *
+   * @returns 被复位的源数
+   */
+  async noteNetdiskRelogin(): Promise<number> {
+    const sources = await sourceRepo.list();
+    const targets = sources.filter(
+      (source) =>
+        source.type === 'spider'
+        && source.health === 'auth_failed'
+        && requiresNetdiskCookie(source),
+    );
+    for (const source of targets) {
+      await this.markHealth(source.id, 'unknown', null);
+    }
+    return targets.length;
   },
 
   async markHealth(sourceId: string, health: SourceHealth, error?: AppErrorShape | null): Promise<void> {

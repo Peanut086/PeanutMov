@@ -205,9 +205,18 @@ export abstract class BaseAdapter implements SourceAdapter {
 
 /** 错误码 → 源健康状态（AC-15/AC-16） */
 export function healthOfError(error: AppError): SourceHealth {
+  const kind = classifySourceFailure(error.toShape());
   // F9：jar 依赖冲突在进程内每次必现，属于配置级故障。按错误码它会落到 unreachable/unknown，
   // 于是永远进不了 bad_config、也就永远不会被 searchCandidate 排除——每次搜索都得重付一遍失败代价。
-  if (classifySourceFailure(error.toShape()) === 'jar_conflict') return 'bad_config';
+  // A3（2026-12-01）：类名与 jar 不匹配同理（订阅配置过期，重试无效），一并按配置级处理。
+  if (kind === 'jar_conflict' || kind === 'spider_mismatch') return 'bad_config';
+  // A3：`E_NETDISK_LOGIN_REQUIRED` 不在下面的错误码分支里，此前一律落 unknown——而消费侧
+  // （首页 `sourceLooksBroken` 只认 unreachable/bad_config、`healthTierOf` 把 unknown 排为未检测）
+  // 都不把 unknown 当坏源，于是网盘登录过期对用户表现为「这个源搜不到东西」而不是「去登录」。
+  // 它与源凭据失效同属「改凭据才能修」，归 auth_failed。
+  if (kind === 'netdisk_login' || kind === 'auth') return 'auth_failed';
+  // 其余仍以错误码为准，不改主键：分类器把 E_PARSE 归 source_dead、E_UNSUPPORTED_FORMAT 拆成
+  // 四类、E_INVALID_INPUT 归 unknown，换成按 kind 映射会静默挪动这三档已有的健康结论。
   switch (error.code) {
     case 'E_AUTH':
     case 'E_HTTP_401':

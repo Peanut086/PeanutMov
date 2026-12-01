@@ -234,6 +234,12 @@ function menuEdit(): void {
   closeMenu();
 }
 
+/** A3：登录态失效的源给一条直达「设置 → 网盘登录」的路（登录页回来后会自动复位健康标记） */
+function menuNetdiskLogin(): void {
+  closeMenu();
+  void router.push('/settings/netdisk');
+}
+
 async function menuSetDefault(): Promise<void> {
   if (!menuSource.value) return;
   try {
@@ -700,6 +706,7 @@ onMounted(() => {
                 :health="source.health"
                 :tier="tierOf(source)"
                 :latency-ms="latencyOf(source.id)"
+                :last-error-code="source.lastErrorCode"
               />
               <span v-if="source.builtin" class="source-manage__builtin">内置</span>
               <span v-if="source.autoDisabledAt" class="source-manage__auto">已自动禁用</span>
@@ -757,6 +764,9 @@ onMounted(() => {
     <!-- 更多操作菜单 -->
     <BottomSheet v-model="menuOpen" title="源操作">
       <ul v-if="menuSource" class="sheet-list">
+        <li v-if="menuSource.lastErrorCode === 'E_NETDISK_LOGIN_REQUIRED'">
+          <button class="sheet-list__item" type="button" @click="menuNetdiskLogin">去网盘登录</button>
+        </li>
         <li v-if="menuSource.type !== 'demo'">
           <button class="sheet-list__item" type="button" @click="menuEdit">编辑</button>
         </li>
