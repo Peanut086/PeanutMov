@@ -10,6 +10,7 @@ import { onMounted, ref } from 'vue';
 
 import { logApi, type CrashEvent, type CrashEventDetail } from '@/native/logs';
 import { formatLocalTs } from '@/shared/logLine';
+import { redactLogText } from '@/shared/redact';
 import { toErrorShape } from '@/shared/errors';
 import { useToast } from '@/composables/useToast';
 import { Share } from '@capacitor/share';
@@ -67,7 +68,9 @@ function kindClass(kind: string): string {
 
 function copyDetail(): void {
   if (!detail.value) return;
-  navigator.clipboard.writeText(detail.value.text).then(
+  // getCrashDetail 读的是磁盘原文：单事件取证分享走原生（已 RedactingWriter），
+  // 但复制到剪贴板这条路不经原生，旧版本落的未脱敏栈会原样进群里
+  navigator.clipboard.writeText(redactLogText(detail.value.text)).then(
     () => toast.success('已复制到剪贴板'),
     () => toast.error('复制失败'),
   );

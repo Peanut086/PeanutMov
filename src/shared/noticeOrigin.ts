@@ -9,7 +9,9 @@
  * - 日志里没有任何一行能说明提示是业务响应、爬虫 msg、系统 Toast、WebView 页面还是视频画面，
  *   下一轮复现时还是只能靠猜。
  *
- * 本模块只负责**来源与脱敏**这两件事；分档（鉴权 / 额度 / 限流 / 无地址）仍然走
+ * 本模块只负责**来源与分档**；展示脱敏的口径从 A7③ 起收敛到 `@/shared/redact` 的
+ * `redactLogText`（与原生 `LogRedactor` 同一句话），这里不再自成一派。
+ * 分档（鉴权 / 额度 / 限流 / 无地址）仍然走
  * `sourceFailure.classifySourceFailure` 这一套唯一口径，这里不建第二套分类。
  *
  * 能力边界（不假装覆盖）：
@@ -21,7 +23,7 @@
  */
 import { logger } from '@/shared/logger';
 import { djb2 } from '@/shared/id';
-import { redactUrl } from '@/shared/url';
+import { redactLogText } from '@/shared/redact';
 import {
   classifySourceFailure,
   guidanceOf,
@@ -93,129 +95,6 @@ export function newNoticeRequestId(seed?: string): string {
   return `n-${head}-${tail}`;
 }
 
-/**
- * 凭据形态脱敏：只打值、留键名。
- *
- * 上游 msg 常把带签名的直链或整串 cookie 拼进提示里；`redactUrl` 只管 URL 查询串，
- * 管不了 `Cookie: __pus=…`、`token=…` 这种头部写法，所以这里补齐值区。
- * 键名保留是因为「上游带过哪些会话键」本身就是排障线索；值不足 6 位不打码，
- * 免得把 `t=1` 这类短参数打成一片星号。
- *
- * 规则口径刻意与原生 `LogRedactor` 一致（cookie 值区逐对打码、属性名保留、`,` 是响应头
- * map 的分隔符而非 cookie 的分隔符）——界面与日志两处必须给出同一句话，否则用户拿界面上
- * 那行字去日志里 grep 会 grep 到两个版本。**cookie 必须先于具名键处理**：否则
- * `Cookie: __pus=x; __puus=y` 会被通用键值规则当成一个值整段吞掉，后半串反而漏码。
- */
-
-/** 带方案名的键：值区第一个词可能是 `Bearer`/`Basic`，真令牌在它后面 */
-const AUTH_KEY = /\b(authorization|proxy-authorization)\b(\s*[:=]\s*)(bearer|basic)?(\s*)["']?[^\s"',;&}\\]+/gi;
-
-/** 没带键名、方案名与长令牌同时出现（curl 回显、原始请求行） */
-const BARE_SCHEME_TOKEN = /\b(bearer|basic)\s+[A-Za-z0-9._+/=\-]{8,}/gi;
-
-/** 其余具名凭据与身份键（`cookie` 不在内，由值区规则逐对处理） */
-const CREDENTIAL_KEY = new RegExp(
-  '\\b(auth|token|access_token|refresh_token|id_token|open_token|opentoken|ptoken|jwt'
-    + '|api_?key|apikey|app_?key|secret|secret_key|app_?secret|client_secret|sign|msign|qsign|signature|tmp_key|temp_key'
-    + '|pwd|password|passwd|session|sessionid|session_id|jsessionid|phpsessid|wssecret|wssession'
-    + '|device_id|android_id|oaid|imei|idfa|uid|user_id|userid|unionid|open_id|openid|nickname|nick_name'
-    + '|mobile|phone|share_id|shareid|surl|fid)\\b(\\s*[:=]\\s*)["\']?([^"\';&,\\s}\\]]{6,})',
-  'gi',
-);
-
-/** cookie 属性名：值留着才能判断域与有效期，不算凭据 */
-const COOKIE_ATTRS = new Set([
-  'path', 'domain', 'expires', 'max-age', 'httponly', 'secure', 'samesite',
-  'version', 'comment', 'partitioned',
-]);
-
-/** cookie 头定位：`Cookie:` / `Set-Cookie=` / `"cookie":"` 之后的值区起点 */
-const COOKIE_HEAD = /\b(?:set-)?cookie["']?\s*[:=]\s*["']?/i;
-
-/** 值区里的一个 `名=值` */
-const COOKIE_PAIR = /([A-Za-z0-9_.\-]{1,64})=([^;,)}\]'"\\]*)/g;
-
-/** 到下一个分隔符为止（不含）；`,` 之后就是响应头的下一项 */
-function segmentEnd(text: string, from: number): number {
-  for (let i = from; i < text.length; i++) {
-    if (',;}])\'"\\'.includes(text[i]) || text[i] === '\n' || text[i] === '\r') return i;
-  }
-  return text.length;
-}
-
-/** 这一段还像 cookie 吗（`名=值` 或纯属性名） */
-function isCookieSegment(raw: string): boolean {
-  const seg = raw.trim();
-  if (seg.length === 0) return false;
-  const eq = seg.indexOf('=');
-  if (eq < 0) return COOKIE_ATTRS.has(seg.toLowerCase());
-  return /^[A-Za-z0-9_.\-]{1,64}$/.test(seg.slice(0, eq));
-}
-
-/** cookie 值区右边界：`;` 之后仍是 cookie 段就继续，遇 `,` 引号 括号 换行即止 */
-function cookieRunEnd(text: string, from: number): number {
-  let pos = from;
-  for (;;) {
-    const stop = segmentEnd(text, pos);
-    if (!isCookieSegment(text.slice(pos, stop))) return pos;
-    if (stop >= text.length || text[stop] !== ';') return stop;
-    let next = stop + 1;
-    while (next < text.length && text[next] === ' ') next++;
-    if (next >= text.length) return stop;
-    pos = next;
-  }
-}
-
-/** 值区内逐个 `名=值` 打码，属性名（path / Max-Age 等）原样保留 */
-function maskCookieRun(run: string): string {
-  return run.replace(COOKIE_PAIR, (match, name: string) =>
-    COOKIE_ATTRS.has(name.toLowerCase()) ? match : `${name}=***`,
-  );
-}
-
-/** `Cookie: <没有 名=值 结构的长串>`：整段就是凭据，直接盖掉 */
-const BARE_COOKIE = /^[0-9A-Za-z._+/=-]{8,}$/;
-
-/** 所有 cookie 头之后的值区逐个打码 */
-function maskCookieRuns(text: string): string {
-  let out = '';
-  let rest = text;
-  for (;;) {
-    const head = COOKIE_HEAD.exec(rest);
-    if (!head || head.index === undefined) break;
-    const from = head.index + head[0].length;
-    const to = cookieRunEnd(rest, from);
-    out += rest.slice(0, from);
-    if (to > from) {
-      out += maskCookieRun(rest.slice(from, to));
-    } else {
-      // 没有 cookie 结构可留：值区起点到第一个分隔符之间若是长串，整段打掉（裸令牌形态）
-      const stop = segmentEnd(rest, from);
-      const seg = rest.slice(from, stop).trim();
-      out += BARE_COOKIE.test(seg) ? '***' : seg.length > 0 ? seg : '';
-      rest = rest.slice(stop);
-      continue;
-    }
-    rest = rest.slice(to);
-  }
-  out += rest;
-  return out;
-}
-
-export function redactNoticeText(raw: string | null | undefined): string {
-  if (typeof raw !== 'string' || raw.length === 0) return '';
-  let masked = maskCookieRuns(raw);
-  masked = masked.replace(AUTH_KEY, (_m, name: string, sep: string, scheme?: string, sp?: string) =>
-    `${name}${sep}${scheme ?? ''}${sp ?? ''}***`,
-  );
-  masked = masked.replace(BARE_SCHEME_TOKEN, '$1 ***');
-  masked = masked.replace(
-    CREDENTIAL_KEY,
-    (_m, name: string, sep: string) => `${name}${sep}***`,
-  );
-  return redactUrl(masked);
-}
-
 /** 从上游原文里读 Retry-After（只认纯秒数，HTTP-date 形态不猜） */
 export function retryAfterSecOf(raw: string | null | undefined): number | null {
   const m = /retry[-_ ]after["']?\s*[:=]\s*(\d{1,6})/i.exec(raw ?? '');
@@ -235,7 +114,7 @@ export function recordUpstreamNotice(
   ctx: NoticeContext,
 ): RecordedNotice {
   const trimmed = (rawMessage ?? '').replace(/\s*\n\s*/g, ' ').trim();
-  const detail = redactNoticeText(trimmed).slice(0, 300);
+  const detail = redactLogText(trimmed).slice(0, 300);
   const httpStatus = ctx.httpStatus ?? null;
   const businessCode = ctx.businessCode ?? null;
   const retryAfterSec = ctx.retryAfterSec ?? retryAfterSecOf(trimmed);

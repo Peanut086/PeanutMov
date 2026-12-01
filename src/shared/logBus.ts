@@ -6,11 +6,12 @@
  * 2. 捕获 window.onerror / unhandledrejection / securitypolicyviolation（B7①）
  * 3. 环形缓冲（2000 条），供 Web 环境直接查看
  * 4. 批量转发到原生 SpiderLogStore（500ms / 32 条一批）
- * 5. 脱敏（URL token/password、对象 key）
+ * 5. 脱敏（口径在 `@/shared/redact`：文本走 `redactLogText`，对象 key 走 `SENSITIVE_META_KEY`）
  * 6. 防递归（内部错误不走 logger）
  */
 import { logApi, type LogEntry } from '@/native/logs';
 import { redactUrl } from '@/shared/url';
+import { redactLogText, SENSITIVE_META_KEY } from '@/shared/redact';
 import { isNative } from '@/shared/platform';
 
 export type LogLevel = 'D' | 'I' | 'W' | 'E';
@@ -175,10 +176,12 @@ function parseArgs(args: unknown[], isError: boolean): { tag: string; message: s
 function serialize(value: unknown, depth = 0): string {
   if (depth > 4) return '[depth-limit]';
   if (value === null || value === undefined) return String(value);
-  if (typeof value === 'string') return redactUrl(value);
+  if (typeof value === 'string') return redactLogText(value);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value instanceof Error) {
-    return value.stack || `${value.name}: ${value.message}`;
+    // 堆栈不能原样进缓冲：栈里的 `?token=`、`Cookie:` 与出问题的 URL 同源。
+    // 原生侧靠 LogRedactor 在写入时兜（LogRedactorTest 的 crashStackUrlParamsAreMaskedFramesStay），Web 分支没这道
+    return redactLogText(value.stack || `${value.name}: ${value.message}`);
   }
   if (Array.isArray(value)) {
     return '[' + value.map((v) => serialize(v, depth + 1)).join(', ') + ']';
@@ -186,7 +189,7 @@ function serialize(value: unknown, depth = 0): string {
   if (typeof value === 'object') {
     const entries: string[] = [];
     for (const [k, v] of Object.entries(value)) {
-      if (/token|password|pwd|authorization|cookie|api_?key/i.test(k)) {
+      if (SENSITIVE_META_KEY.test(k)) {
         entries.push(`"${k}": "***"`);
       } else {
         entries.push(`"${k}": ${serialize(v, depth + 1)}`);

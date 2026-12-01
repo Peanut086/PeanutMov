@@ -76,6 +76,7 @@ import { appEvents } from '@/services/events';
 import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_IMPORT_RECORDS, KV_KEY_SKIPMARK_PREFIX } from '@/shared/constants';
 import { AppError, toAppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
+import { redactExt, redactHeaders, stripSensitiveQuery } from '@/shared/redact';
 import { formatDateStamp } from '@/shared/time';
 import { Share } from '@capacitor/share';
 import { isNative } from '@/shared/platform';
@@ -547,7 +548,8 @@ function saltOf(value: string): Uint8Array {
  *
  * A4（2026-12-01）前只清 `auth.password/token`，于是两类凭据照旧进明文备份：
  * `headers`（用户给 WebDAV/Jellyfin 配的 Authorization、Cookie）与 `ext` 顶层
- * 同名键（网盘源常带 `cookie`/`token`）。口径与下载元数据一致，按**键名**命中剔除。
+ * 同名键（网盘源常带 `cookie`/`token`）。口径与下载元数据一致，按**键名**命中剔除，
+ * 名单与实现都在 `@/shared/redact`（A7③ 外提，日志侧共用同一份）。
  *
  * 已知边界：订阅若把 cookie 塞进 `ext.initExt` 的 JSON 字符串内部，这里不动——
  * 该串是原样下发给爬虫的载荷，重写它的键序/格式会影响爬虫初始化，风险大于收益。
@@ -563,16 +565,6 @@ function redactSource(source: Source): Source {
     headers: redactHeaders(source.headers ?? {}),
     ext: redactExt(source.ext),
   };
-}
-
-function redactExt(ext: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!ext) return null;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(ext)) {
-    if (SENSITIVE_META_KEY.test(key)) continue;
-    out[key] = value;
-  }
-  return out;
 }
 
 /**
@@ -600,34 +592,6 @@ function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-/** 凭据类 header / query 参数名（导出脱敏时命中即剔除） */
-const SENSITIVE_META_KEY = /authorization|cookie|token|api[-_]?key|secret|password|passwd/i;
-
-function redactHeaders(headers: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    if (SENSITIVE_META_KEY.test(key)) continue; // 整条丢弃，不写空值占位
-    out[key] = value;
-  }
-  return out;
-}
-
-function redactUrl(raw: string): string {
-  try {
-    const url = new URL(raw);
-    let changed = false;
-    for (const key of [...url.searchParams.keys()]) {
-      if (SENSITIVE_META_KEY.test(key)) {
-        url.searchParams.delete(key);
-        changed = true;
-      }
-    }
-    return changed ? url.toString() : raw;
-  } catch {
-    return raw; // 非绝对 URL（相对路径/自定义 scheme）原样保留
-  }
-}
-
 /**
  * 下载任务 → 备份元数据。
  *
@@ -644,7 +608,7 @@ function toDownloadMeta(task: DownloadTask, includeCredentials: boolean): Backup
     ...meta,
     // 瞬时速度对备份无意义（导入不恢复任务），统一落 0，避免把运行时噪声写进文件
     speedBps: 0,
-    url: includeCredentials ? meta.url : redactUrl(meta.url),
+    url: includeCredentials ? meta.url : stripSensitiveQuery(meta.url),
     headers: includeCredentials ? meta.headers : redactHeaders(meta.headers ?? {}),
   };
 }
@@ -1146,10 +1110,10 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     settings: includeCredentials ? settingsForBackup(settings) : redactSettings(settingsForBackup(settings)),
     downloads: downloads.map((task) => toDownloadMeta(task, includeCredentials)),
     // 直播源地址常带 token，与下载直链同一套脱敏口径
-    lives: includeCredentials ? lives : lives.map((live) => ({ ...live, url: redactUrl(live.url) })),
+    lives: includeCredentials ? lives : lives.map((live) => ({ ...live, url: stripSensitiveQuery(live.url) })),
     epgSources: includeCredentials
       ? epgSources
-      : epgSources.map((source) => ({ ...source, endpoint: redactUrl(source.endpoint) })),
+      : epgSources.map((source) => ({ ...source, endpoint: stripSensitiveQuery(source.endpoint) })),
     channelPrefs,
     reminders,
     kvEntries,

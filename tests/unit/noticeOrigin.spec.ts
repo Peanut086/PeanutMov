@@ -4,47 +4,8 @@ import {
   NOTICE_ORIGIN_LABELS,
   newNoticeRequestId,
   recordUpstreamNotice,
-  redactNoticeText,
   retryAfterSecOf,
 } from '@/shared/noticeOrigin';
-
-describe('redactNoticeText（P1-2 展示脱敏）', () => {
-  it('cookie 值区逐对打码：属性名与后续响应头仍可读，会话值不可恢复', () => {
-    const out = redactNoticeText(
-      'Cookie: __pus=1a2b3c4d5e6f7g8h; __puus=abcdef9876543210; path=/, Accept=text/html',
-    );
-    expect(out).toContain('__pus=***');
-    expect(out).toContain('__puus=***');
-    expect(out).toContain('path=/');
-    expect(out).toContain('Accept=text/html');
-    expect(out).not.toContain('1a2b3c4d5e6f7g8h');
-    expect(out).not.toContain('abcdef9876543210');
-  });
-
-  it('没有 名=值 结构的裸 cookie 串整段打掉', () => {
-    const out = redactNoticeText('Cookie: AxVRT0aaaaRRRR8888bbbbCCCC');
-    expect(out).toBe('Cookie: ***');
-  });
-
-  it('Authorization 留方案名、打真令牌', () => {
-    const out = redactNoticeText('请求头 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
-    expect(out).toContain('Bearer ***');
-    expect(out).not.toContain('eyJhbGci');
-  });
-
-  it('上游 msg 里拼的签名直链盖掉值区', () => {
-    const out = redactNoticeText('播放失败 https://pan.example.com/d/l.php?sign=WRONGTOK123&uk=1234567890');
-    expect(out).toContain('sign=***');
-    expect(out).not.toContain('WRONGTOK123');
-  });
-
-  it('人话文案一字不改（否则界面提示会被打码打坏）', () => {
-    const text = '该线路没有返回播放地址，请换线路';
-    expect(redactNoticeText(text)).toBe(text);
-    expect(redactNoticeText('')).toBe('');
-    expect(redactNoticeText(null)).toBe('');
-  });
-});
 
 describe('retryAfterSecOf', () => {
   it('只认纯秒数，HTTP-date 形态不猜', () => {

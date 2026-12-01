@@ -6,6 +6,7 @@
  *
  * 续行（无时间戳前缀）归并到上一条的 message。
  */
+import { redactLogText } from '@/shared/redact';
 
 export type LogLevel = 'D' | 'I' | 'W' | 'E' | 'F';
 
@@ -149,7 +150,13 @@ export function formatLocalTs(ts: number): string {
 
 /**
  * 格式化条目为可读字符串（用于复制/分享）。
+ *
+ * 出口处再脱敏一遍，与原生导出用 `RedactingWriter` 兜一遍同理：日志页显示的这行字来自
+ * `readTail` 读到的落盘原文，而磁盘上还有旧版本写的未脱敏历史行；剪贴板是这些原文
+ * 离应用前的最后一个 JS 入口。键名、时间戳、堆栈帧与主机路径都不受影响。
  */
 export function formatEntry(entry: LogEntry): string {
-  return `${formatLocalTs(entry.ts)} ${entry.level} [${entry.thread}] ${entry.tag}: ${entry.message}`;
+  return redactLogText(
+    `${formatLocalTs(entry.ts)} ${entry.level} [${entry.thread}] ${entry.tag}: ${entry.message}`,
+  );
 }

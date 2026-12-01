@@ -34,7 +34,8 @@ import {
   SPIDER_MISMATCH_MESSAGE,
   sanitizeSourceMessage,
 } from '@/shared/sourceFailure';
-import { recordUpstreamNotice, redactNoticeText } from '@/shared/noticeOrigin';
+import { recordUpstreamNotice } from '@/shared/noticeOrigin';
+import { redactLogText } from '@/shared/redact';
 import {
   LOAD_FAILURE_LABELS,
   classifyDeterministicLoadFailure,
@@ -1657,7 +1658,7 @@ export class SpiderAdapter extends BaseAdapter {
         businessCode: played.code ?? null,
         errorCode: errorCode ?? 'E_NO_PLAY_URL',
       });
-      const display = redactNoticeText(sanitizeSourceMessage(msg));
+      const display = redactLogText(sanitizeSourceMessage(msg));
       throw new AppError(errorCode ?? 'E_NO_PLAY_URL', display || '爬虫未返回播放地址', {
         detail: notice.detail,
         meta: { requestId: notice.requestId, noticeOrigin: notice.noticeOrigin, failureKind: notice.kind },
