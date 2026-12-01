@@ -38,6 +38,12 @@ import { useSourceStore } from '@/stores/sourceStore';
 import { useTheme } from '@/composables/useTheme';
 import { useToast } from '@/composables/useToast';
 import { useUiStore } from '@/stores/uiStore';
+import {
+  peekStoragePersistence,
+  readStoragePersistence,
+  requestStoragePersistence,
+  type PersistenceStatus,
+} from '@/services/storagePersistence';
 import { toErrorShape } from '@/shared/errors';
 import { logApi, type DebugLogStatus } from '@/native/logs';
 import { Share } from '@capacitor/share';
@@ -65,6 +71,8 @@ const clearDataOpen = ref(false);
 const keepDemo = ref(true);
 const clearing = ref(false);
 const cacheCleared = ref(false);
+/** B2①：存储持久化状态（进页面只读实况，点行才真正发申请） */
+const persistence = ref<PersistenceStatus | null>(peekStoragePersistence());
 const sourceSectionOpen = ref(false);
 
 // EXT-04：下载设置
@@ -216,6 +224,8 @@ onMounted(async () => {
   
   // v1.8: 获取日志状态
   await refreshLogStatus();
+  // B2①：读取存储持久化实况（只查不申请，申请留给用户点这一行）
+  persistence.value = await readStoragePersistence().catch(() => null);
 });
 
 /** 外部入口（详情/搜索的「去源管理」）带 ?sources=1 进来时直接展开并滚动到源管理区 */
@@ -450,6 +460,38 @@ async function setExperimentalNativePlayer(value: boolean): Promise<void> {
     toast.info('已切回内置引擎（WebView 软解），部分源可能因 CORS 限制无法播放', 2800);
   }
   await update({ experimentalNativePlayer: value });
+}
+
+const persistenceLabel = computed(() => {
+  const state = persistence.value;
+  if (!state) return '未检测';
+  if (!state.supported) return '内核不支持';
+  return state.persisted ? '已持久化' : '未持久化';
+});
+
+const persistenceDescription = computed(() => {
+  const state = persistence.value;
+  if (state?.persisted) return '系统不会因空间压力清理本站数据（历史/收藏/下载记录）';
+  return '未持久化时系统可按空间压力清理本站数据，点击申请';
+});
+
+/** B2①：在用户手势上下文里申请持久化（部分内核只在有手势时才批） */
+async function togglePersistence(): Promise<void> {
+  const status = await requestStoragePersistence().catch(() => null);
+  persistence.value = status;
+  if (!status) {
+    toast.error('存储状态读取失败');
+    return;
+  }
+  if (!status.supported) {
+    toast.info('当前内核不支持存储持久化申请');
+    return;
+  }
+  if (status.persisted) {
+    toast.success('存储已持久化');
+  } else {
+    toast.error('持久化申请被拒绝，数据仍可能被系统清理');
+  }
 }
 
 async function clearCache(): Promise<void> {
@@ -790,6 +832,13 @@ async function exportLogs(): Promise<void> {
             :value="preloadLimitLabel"
             chevron
             @click="preloadLimitOpen = true"
+          />
+          <SettingsRow
+            label="存储持久化"
+            :description="persistenceDescription"
+            :value="persistenceLabel"
+            chevron
+            @click="togglePersistence"
           />
           <SettingsRow
             label="清理缓存"

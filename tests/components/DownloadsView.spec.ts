@@ -8,6 +8,7 @@ import { downloadRecordGroupKey } from '@/services/downloadBatch';
 
 const h = vi.hoisted(() => ({
   tasks: [] as DownloadTask[],
+  headroom: { measured: false, freeBytes: 0, minFreeBytes: 0, enough: true, checkedAt: 0 },
   removeMany: vi.fn(),
   confirm: vi.fn(),
   bringToFront: vi.fn(),
@@ -79,6 +80,9 @@ vi.mock('@/services/downloadService', () => ({
     bringToFront: h.bringToFront,
     retryBatch: h.retryBatch,
   },
+}));
+vi.mock('@/services/storageHeadroom', () => ({
+  readHeadroom: () => Promise.resolve(h.headroom),
 }));
 
 const NOW = 1_700_000_000_000;
@@ -399,5 +403,34 @@ describe('DownloadsView 下载记录', () => {
     expect(wrapper.text()).toContain('状态：失败');
     expect(wrapper.text()).not.toContain('状态：failed');
     expect(wrapper.text()).toContain('下载地址已过期');
+  });
+});
+describe('DownloadsView 入队空间提示（B2③）', () => {
+  beforeEach(() => {
+    h.tasks = [];
+    h.headroom = { measured: false, freeBytes: 0, minFreeBytes: 0, enough: true, checkedAt: 0 };
+  });
+
+  it('一条记录都没有也提示水位：拦截后落到空列表才是最需要解释的一态', async () => {
+    h.headroom = { measured: true, freeBytes: 420_000_000, minFreeBytes: 524_288_000, enough: false, checkedAt: 0 };
+    const wrapper = mountView();
+    await flushPromises();
+
+    const hint = wrapper.find('[data-test="storage-tight-hint"]');
+    expect(hint.exists()).toBe(true);
+    expect(hint.attributes('role')).toBe('status');
+    expect(hint.text()).toContain('新建下载已拦截');
+  });
+
+  it('空间够用或探测不到时不渲染提示', async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.find('[data-test="storage-tight-hint"]').exists()).toBe(false);
+
+    h.headroom = { measured: true, freeBytes: 2_000_000_000, minFreeBytes: 524_288_000, enough: true, checkedAt: 0 };
+    h.tasks = [task()];
+    const second = mountView();
+    await flushPromises();
+    expect(second.find('[data-test="storage-tight-hint"]').exists()).toBe(false);
   });
 });

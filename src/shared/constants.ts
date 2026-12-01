@@ -78,6 +78,16 @@ export const CONTINUE_WATCHING_LIMIT = 10;
 /** 搜索结果条数上限 */
 export const SEARCH_LOCAL_LIMIT = 50;
 /**
+ * 单源元数据缓存条数上限（B2② / O3）。
+ * 定 2000 与 `libraryService.listAreas`「读 2000 行推地区」的口径对齐：再低会让筛选面板
+ * 少一批地区选项，再高等于没有上限（每页浏览和每次搜索都 upsert，行数只增不减）。
+ */
+export const METADATA_CACHE_MAX_PER_SOURCE = 2000;
+/** 越过上限后一次回落到的水位：留出余量，不必每条写入都开一轮删除事务 */
+export const METADATA_CACHE_TRIM_TO = 1800;
+/** 单次淘汰最多删除的媒体条数，控制单个事务时长（级联的 lines/episodes 不计入） */
+export const METADATA_CACHE_TRIM_BATCH = 500;
+/**
  * 聚合分组重算的合并窗口（P1-5）：渐进回调每到一个源就追加一次结果，
  * 旧口径下每一次追加都重跑「去重 + 分组 + 三级排序」，96 源扇出时是主线程长任务的集中来源。
  * 追加只按本窗口合并（窗口内后续追加并入同一次重算，不会因源源不断而饿死）。
@@ -213,6 +223,14 @@ export const DOWNLOAD_RETRY_BACKOFF_MS = [1000, 3000] as const;
 export const DOWNLOAD_WEB_SIZE_WARN_BYTES = 1024 * 1024 * 1024;
 /** 移动网络下下载超过该体积前提示（Q-03） */
 export const DOWNLOAD_CELLULAR_WARN_BYTES = 500 * 1024 * 1024;
+/**
+ * 入队前必须保留的可用空间（B2③ / O3）。
+ * 预检链的「估算 ×1.1」是相对判定，且详情页/播放页的「下载全部」根本不走预检；
+ * 这条是绝对水位，低于它直接拒入队，避免把设备写到 0 之后连系统都卡死。
+ */
+export const DOWNLOAD_MIN_FREE_BYTES = 500 * 1024 * 1024;
+/** 可用空间探测复用窗口：批量入队 50 集只查一次原生磁盘 */
+export const STORAGE_HEADROOM_PROBE_TTL_MS = 5000;
 /** 下载进度落库间隔 */
 export const DOWNLOAD_PROGRESS_PERSIST_MS = 2000;
 /** 下载限速档位对应的字节/秒 */

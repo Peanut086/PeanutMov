@@ -45,6 +45,8 @@ import {
   isPlaybackDemandInFlight,
 } from '@/services/prewarmState';
 import { isLocalArtifactUrl, LOCAL_ARTIFACT_MESSAGE } from '@/player/sourceGuard';
+import { enforceSourceCacheCap } from '@/services/metadataCacheQuota';
+import { ensureStoragePersisted } from '@/services/storagePersistence';
 import { logger } from '@/shared/logger';
 import { isOnline } from '@/native/network';
 import { isNativeBearingSpiderSource } from '@/sources/spider/SpiderAdapter';
@@ -268,6 +270,17 @@ function invalidateResolvedPlayCache(mediaId: string): void {
 }
 
 const EMPTY_FILTERS: LibraryFilters = { type: null, yearFrom: null, yearTo: null, area: null, ext: null };
+
+/**
+ * B2①②：元数据缓存落库之后的两件"尽力而为"——申请存储持久化 + 按源 LRU 水位。
+ * 都不许把失败抛回上屏路径：持久化内部已吞异常，淘汰只可能败在事务上，记一条 debug 即可。
+ */
+function afterCacheWrite(sourceId: string): void {
+  void ensureStoragePersisted();
+  void enforceSourceCacheCap(sourceId).catch((e: unknown) => {
+    logger.debug('元数据缓存水位检查失败', { sourceId, error: toErrorShape(e) });
+  });
+}
 
 function filtersAreEmpty(filters: LibraryFilters): boolean {
   return (
@@ -920,6 +933,7 @@ export const libraryService: LibraryService = {
     } else {
       await mediaRepo.upsertMany(items.map((item) => ({ ...item })));
     }
+    afterCacheWrite(query.sourceId);
 
     return {
       items: hideDemo ? items.filter((item) => !item.isDemo) : items,
@@ -1042,6 +1056,7 @@ export const libraryService: LibraryService = {
             await mediaRepo.upsertMany(visible).catch((e: unknown) => {
               logger.warn('搜索结果即时落库失败（不影响上屏）', { sourceId: source.id, error: toErrorShape(e) });
             });
+            afterCacheWrite(source.id);
           }
           params.onPartial?.({ sourceId: source.id, items: visible, error: null, done, total });
         } catch (e) {
@@ -1278,6 +1293,7 @@ export const libraryService: LibraryService = {
           updatedAt: Date.now(),
         };
         await mediaRepo.save(newItem);
+        afterCacheWrite(source.id);
         return newItem;
       }
     } catch {
@@ -1815,6 +1831,7 @@ async function refreshDetail(item: MediaItem): Promise<MediaDetail> {
   await mediaRepo.save(mediaItem);
   await lineRepo.saveMany(mergedDetail.lines);
   await episodeRepo.saveMany(mergedDetail.episodes);
+  afterCacheWrite(item.sourceId);
   appEvents.emit('library:changed', { sourceId: item.sourceId });
 
   return { item: mediaItem, lines: mergedDetail.lines, episodes: mergedDetail.episodes };

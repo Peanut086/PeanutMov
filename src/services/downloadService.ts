@@ -50,6 +50,8 @@ import {
   tasksOfBatch,
 } from '@/services/downloadBatch';
 import { downloadPreflight, type PreflightOptions, type PreflightResult } from '@/services/downloadPreflight';
+import { assertEnqueueHeadroom } from '@/services/storageHeadroom';
+import { ensureStoragePersisted } from '@/services/storagePersistence';
 import { markOfflineFileInUse } from '@/services/offlineRemuxMigration';
 import { scheduleSkipCalibration } from '@/services/skipRecalibrate';
 import { buildLocalHlsManifest, isCompleteLocalHlsIndex, localHlsIndexPathOf } from '@/services/localHlsIndex';
@@ -778,6 +780,12 @@ async function runCreate(
   if (existing) {
     return { task: existing, existed: true };
   }
+
+  // B2①③：`create`/`createMany`/`createBatch` 都汇到这一条路，闸门放这里才没有绕开的入口。
+  // 已存在的重复任务在上面就返回了，不该因为"现在没空间"报错误删用户已有记录。
+  void ensureStoragePersisted();
+  // 低于水位拒入队（`E_STORAGE_QUOTA` 由调用方已有的 catch → toast 呈现）
+  await assertEnqueueHeadroom();
 
   // 默认假设支持续传，让下载引擎在实际下载时验证（见 downloadEngine.ts 124-130 行）
   // 如果服务器不支持 Range，引擎会自动降级并更新 task.resumable

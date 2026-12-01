@@ -18,6 +18,7 @@ import BottomSheet from '@/components/common/BottomSheet.vue';
 import PullToRefresh from '@/components/common/PullToRefresh.vue';
 import DownloadSummary from '@/components/download/DownloadSummary.vue';
 import { formatBytes } from '@/components/common/format';
+import { readHeadroom, type HeadroomView } from '@/services/storageHeadroom';
 import DownloadItem from '@/components/download/DownloadItem.vue';
 import PosterImage from '@/components/common/PosterImage.vue';
 import IconSearch from '@/components/icons/IconSearch.vue';
@@ -90,6 +91,8 @@ const batchMode = ref(false);
 const selectedIds = ref<Set<string>>(new Set());
 const batchOperating = ref(false);
 const storageUsage = ref<StorageUsage | null>(null);
+/** B2③：`storageHeadroom` 的水位读数（入队闸门的同一份数据） */
+const headroom = ref<HeadroomView | null>(null);
 
 const DOWNLOAD_STATUS_LABELS: Record<DownloadTask['status'], string> = {
   downloading: '下载中',
@@ -276,6 +279,13 @@ const resultCountText = computed(() => hasQuery.value
 
 const storageSize = computed(() => storageUsage.value ? formatBytes(storageUsage.value.totalBytes) : '计算中…');
 
+const storageTight = computed(() => Boolean(headroom.value?.measured && !headroom.value.enough));
+const storageTightText = computed(() => {
+  const view = headroom.value;
+  if (!view) return '';
+  return `剩余 ${formatBytes(view.freeBytes)}，低于入队水位 ${formatBytes(view.minFreeBytes)}：新建下载已拦截，清理空间后重试`;
+});
+
 // EXT-04：限速展示
 const speedLimitText = computed(() => {
   const { limit } = downloadService.getSpeedLimit();
@@ -350,6 +360,8 @@ async function loadStorageUsage(): Promise<void> {
   } catch {
     storageUsage.value = null;
   }
+  // B2③：与入队闸门共用一次探测（force 让进页面时拿到的是当前实况而不是 5s 前的缓存）
+  headroom.value = await readHeadroom({ force: true }).catch(() => null);
 }
 
 /** 功能扩展-10：切换批量模式 */
@@ -734,6 +746,12 @@ function goLibrary(): void {
     <PullToRefresh :loading="refreshing" @refresh="refresh">
     <div class="downloads-body" data-scroll="page">
       <OfflineBanner v-if="isOffline" text="离线模式，已完成内容可正常播放" />
+
+      <!-- B2③：可用空间低于入队水位时，「点了下载却没动」需要一个当场可见的解释。
+           放在状态分支之前：空列表（记录一条都没落上）才是最需要这句话的一态。 -->
+      <div v-if="storageTight" class="downloads-error" role="status" data-test="storage-tight-hint">
+        <span class="downloads-error__text">{{ storageTightText }}</span>
+      </div>
 
       <!-- loading -->
       <template v-if="loading">
