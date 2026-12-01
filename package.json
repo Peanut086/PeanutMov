@@ -12,6 +12,7 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:related": "vitest related --run",
     "test:cov": "vitest run --coverage",
     "cap:sync": "cap sync android",
     "cap:android": "cap open android",

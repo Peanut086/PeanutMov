@@ -20,6 +20,11 @@ export default defineConfig({
     include: ['tests/**/*.spec.ts'],
     exclude: ['node_modules', 'dist', 'android'],
     clearMocks: true,
+    // A1（2026-12-01）：固化串行基线。并发跑多个 spec 会出现与改动无关的假红
+    // （0.1.8 发布实测：默认并发 3 例超时红，串行 342 文件 3630 例全绿），
+    // 此前靠人工加 `--maxWorkers=1` 复跑判定，容易把时序问题当成回归。
+    // 代价是全量约 194s → 666s：本地改动用 `npm run test:related -- <文件>`，全量交给 CI。
+    fileParallelism: false,
     // 数据层用例的 beforeEach 会 closeDb/deleteDatabase（fake-indexeddb）；
     // 并发文件数从 26 涨到 200 后，钩子排队等资源的时间远超断言本身
     // （downloadCreateInFlight 单跑 4.3s，全量时 beforeEach 顶到 30s 超时）。
