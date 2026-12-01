@@ -3,7 +3,9 @@
  * 数据备份与恢复（页面蓝图 §14）
  *
  * 导出：是否包含凭据（勾选需二次确认）；Web 触发下载，Android 走 `exportToFile` + 系统分享。
- * 导入：选择 JSON → `backupService.parseBackup` 校验 → 预览计数 → 合并/覆盖（覆盖需二次确认）。
+ * 导入：选择 JSON → `backupService.parseBackup` 校验（含 v5 内容摘要）→ 预览计数 + 与当前库的差异
+ * （新增/覆盖/删除按集合）→ 合并/覆盖（覆盖需二次确认）。每次导入前服务侧自动留一份
+ * 导入前快照（不含明文凭据，7 天内有效），本页提供「回退到导入前」入口。
  *
  * 功能扩展-4：WebDAV 云备份
  * - 配置 WebDAV 服务器（坚果云/Nextcloud 等）
@@ -18,7 +20,15 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 
-import type { BackupFile, BackupImportReport, BackupMode, BackupRecord, BackupSettings } from '@/types';
+import type {
+  BackupDiff,
+  BackupFile,
+  BackupImportReport,
+  BackupMode,
+  BackupRecord,
+  BackupSettings,
+  BackupSnapshotInfo,
+} from '@/types';
 import type { WebDAVConfig, WebDAVFileEntry } from '@/services/webdavService';
 import { formatDateStamp, formatRelativeTime } from '@/shared/time';
 
@@ -34,6 +44,7 @@ import {
   ensureBackupEncryptionKey,
   normalizeBackupFile,
   setupBackupEncryption,
+  verifyBackupDigest,
 } from '@/services/backupService';
 import { describeNextRun, startBackupScheduler } from '@/services/backupScheduler';
 import { WebDAVClient, validateWebDAVConfig } from '@/services/webdavService';
@@ -65,6 +76,13 @@ const parsed = ref<BackupFile | null>(null);
 const parseError = ref<string | null>(null);
 const parsing = ref(false);
 const lastExportName = ref<string | null>(null);
+
+/** A6③：待导入备份与当前库的差异（随导入方式切换重算） */
+const importDiff = ref<BackupDiff | null>(null);
+const diffLoading = ref(false);
+/** A6④：服务侧自动留的导入前快照 */
+const snapshot = ref<BackupSnapshotInfo | null>(null);
+const snapshotBusy = ref(false);
 
 // WebDAV 状态
 const webdavConfig = ref<WebDAVConfig>({
@@ -133,7 +151,10 @@ const previewCounts = computed(() => {
     epgSources: b.epgSources.length,
     channelPrefs: b.channelPrefs.length,
     reminders: b.reminders.length,
+    subscriptions: b.subscriptions.length,
     settings: b.settings !== null,
+    /** v5 起才有内容摘要；旧备份显示"无摘要"，用户至少知道它自检不了完整性 */
+    digested: typeof b.digest === 'string' && b.digest.length > 0,
     schemaVersion: b.schemaVersion,
     exportedAt: b.exportedAt,
   };
@@ -147,11 +168,14 @@ function reportText(report: BackupImportReport, prefix: string): string {
     report.channelPrefs > 0 ? `频道分组${report.channelPrefs}` : '',
     report.reminders > 0 ? `提醒${report.reminders}` : '',
     report.kvEntries > 0 ? `导入记录与点赞${report.kvEntries}` : '',
+    report.skipMarks > 0 ? `片头片尾标记${report.skipMarks}` : '',
+    report.subscriptions > 0 ? `订阅${report.subscriptions}` : '',
   ].filter(Boolean);
   return (
     `${prefix} 源${report.sources}/收藏${report.favorites}/历史${report.history}` +
     (live.length > 0 ? `/${live.join('/')}` : '') +
-    (report.settingsRestored ? '（含设置）' : '')
+    (report.settingsRestored ? '（含设置）' : '') +
+    (report.snapshotTaken ? '（已留导入前快照）' : '')
   );
 }
 
@@ -256,6 +280,7 @@ async function onFileChange(ev: Event): Promise<void> {
 
   parseError.value = null;
   parsed.value = null;
+  importDiff.value = null;
   selectedFile.value = file;
   parsing.value = true;
   try {
@@ -263,8 +288,9 @@ async function onFileChange(ev: Event): Promise<void> {
       parseError.value = '备份文件格式不支持（仅支持 .json）';
       return;
     }
-    // backupService.parseBackup 负责空文件/非 JSON/不支持的 schemaVersion（E_VERSION_UNSUPPORTED）
+    // backupService.parseBackup 负责空文件/非 JSON/不支持的 schemaVersion/内容摘要不符
     parsed.value = await backupService.parseBackup(file);
+    await refreshDiff();
   } catch (e) {
     parseError.value = toErrorShape(e, 'E_PARSE').message;
   } finally {
@@ -272,12 +298,38 @@ async function onFileChange(ev: Event): Promise<void> {
   }
 }
 
+/** 算一次「这份备份落到当前库上会变成什么」；失败只影响预览，不挡导入按钮 */
+async function refreshDiff(): Promise<void> {
+  if (!parsed.value) {
+    importDiff.value = null;
+    return;
+  }
+  diffLoading.value = true;
+  try {
+    importDiff.value = await backupService.previewImport(parsed.value, importMode.value);
+  } catch {
+    // 差异预览是附加信息：算不出来（旧库缺表等）不该挡在导入前面
+    importDiff.value = null;
+  } finally {
+    diffLoading.value = false;
+  }
+}
+
+async function onImportModeChange(next: unknown): Promise<void> {
+  importMode.value = next === 'overwrite' ? 'overwrite' : 'merge';
+  await refreshDiff();
+}
+
 async function startImport(): Promise<void> {
   if (!parsed.value) return;
   if (importMode.value === 'overwrite') {
+    const diff = importDiff.value;
+    const message = diff
+      ? `将删除现有的 ${diff.removed} 条不在备份里的数据（源、收藏、历史、订阅、直播域、标记），再写入新增 ${diff.added} / 覆盖 ${diff.overwritten} 条。导入前会自动留一份快照，7 天内可回退。`
+      : `将删除现有的 ${sources.sources.length} 个源、${favorites.items.length} 条收藏、${history.items.length} 条历史，然后导入备份内容。`;
     const ok = await ui.confirm({
       title: '覆盖现有数据？',
-      message: `将删除现有的 ${sources.sources.length} 个源、${favorites.items.length} 条收藏、${history.items.length} 条历史，然后导入备份内容。`,
+      message,
       confirmText: '覆盖导入',
       danger: true,
     });
@@ -285,16 +337,65 @@ async function startImport(): Promise<void> {
   }
   importing.value = true;
   try {
-    const report = await backupService.importData(parsed.value, importMode.value);
+    const report = await backupService.importData(parsed.value, importMode.value, {
+      snapshotReason: '手动导入备份',
+    });
     // 导入后刷新相关 Store（sourceStore/historyStore/favoriteStore 也订阅了事件，这里显式刷新保证 UI 立刻反映）
     await Promise.all([sources.load(), favorites.load(), history.load()]);
     toast.success(reportText(report, '已导入'));
     parsed.value = null;
     selectedFile.value = null;
+    importDiff.value = null;
+    await loadSnapshot();
   } catch (e) {
     toast.error(`导入失败，未导入任何数据：${toErrorShape(e, 'E_DB').message}`);
   } finally {
     importing.value = false;
+  }
+}
+
+/** 读取导入前快照（无快照/已过期都显示为没有） */
+async function loadSnapshot(): Promise<void> {
+  try {
+    snapshot.value = await backupService.getPreImportSnapshot();
+  } catch {
+    snapshot.value = null;
+  }
+}
+
+async function rollbackSnapshot(): Promise<void> {
+  if (!snapshot.value || snapshotBusy.value) return;
+  const ok = await ui.confirm({
+    title: '回退到导入前？',
+    message:
+      `把库恢复成 ${formatBackupTime(snapshot.value.createdAt)}（${snapshot.value.reason}）之前的状态，当前数据会被覆盖。` +
+      '快照不含密码与 Token，源凭据需重新填写。',
+    confirmText: '回退',
+    danger: true,
+  });
+  if (!ok) return;
+  snapshotBusy.value = true;
+  try {
+    const report = await backupService.restorePreImportSnapshot();
+    await Promise.all([sources.load(), favorites.load(), history.load()]);
+    toast.success(reportText(report, '已回退到导入前'));
+    await loadSnapshot();
+  } catch (e) {
+    toast.error(`回退失败：${toErrorShape(e, 'E_DB').message}`);
+  } finally {
+    snapshotBusy.value = false;
+  }
+}
+
+async function discardSnapshot(): Promise<void> {
+  if (snapshotBusy.value) return;
+  snapshotBusy.value = true;
+  try {
+    await backupService.discardPreImportSnapshot();
+    snapshot.value = null;
+    toast.info('已丢弃导入前快照');
+  } finally {
+    snapshotBusy.value = false;
   }
 }
 
@@ -422,12 +523,17 @@ async function downloadFromWebDAV(file: WebDAVFileEntry): Promise<void> {
     const blob = await webdavClient.value.downloadFile(`${webdavConfig.value.backupPath}/${file.name}`);
     const text = await blob.text();
     const raw = JSON.parse(text);
+    // 云端文件是"最可能被改动/传坏"的一条路径，落库前先按摘要校验（A6②）
+    await verifyBackupDigest(raw, 'webdav-file');
     const backupFile = normalizeBackupFile(raw);
 
     // 复用导入逻辑
-    const report = await backupService.importData(backupFile, importMode.value);
+    const report = await backupService.importData(backupFile, importMode.value, {
+      snapshotReason: '云端导入备份',
+    });
     await Promise.all([sources.load(), favorites.load(), history.load()]);
     toast.success(reportText(report, '已导入'));
+    await loadSnapshot();
   } catch (e) {
     toast.error(`下载失败：${toErrorShape(e).message}`);
   } finally {
@@ -672,6 +778,7 @@ onMounted(() => {
   void settings.load();
   void loadManagedBackups();
   void refreshKeyReady();
+  void loadSnapshot();
   // App 未运行期间的漏跑在启动/回到前台时补执行；失败不影响页面
   void startBackupScheduler().catch(() => undefined);
   tickTimer = setInterval(() => {
@@ -766,10 +873,47 @@ onUnmounted(() => {
             {{ previewCounts.channelPrefs }} · 节目提醒 {{ previewCounts.reminders }}
           </p>
           <p v-else class="backup-preview__sub">该备份不含直播域数据（旧版本导出）</p>
+          <p class="backup-preview__line">
+            订阅 {{ previewCounts.subscriptions }} · 内容摘要
+            {{ previewCounts.digested ? '已附带' : '未附带（旧版本导出）' }}
+          </p>
           <p class="backup-preview__sub">
             schemaVersion {{ previewCounts.schemaVersion }} ·
             导出于 {{ previewCounts.exportedAt ? new Date(previewCounts.exportedAt).toLocaleString('zh-CN') : '未知时间' }}
           </p>
+        </div>
+
+        <div v-if="parsed" class="backup-diff">
+          <div class="backup-diff__head">
+            <span class="backup-diff__title">与当前库的差异</span>
+            <LoadingSpinner v-if="diffLoading" :size="14" />
+            <span v-else-if="importDiff && !importDiff.empty" class="backup-diff__sum">
+              新增 {{ importDiff.added }} · 覆盖 {{ importDiff.overwritten }} · 删除 {{ importDiff.removed }}
+            </span>
+          </div>
+          <p v-if="diffLoading" class="backup-diff__hint">正在比对…</p>
+          <p v-else-if="!importDiff" class="backup-diff__hint">暂时算不出差异，不影响导入。</p>
+          <p v-else-if="importDiff.empty" class="backup-diff__hint">
+            {{ importMode === 'overwrite' ? '当前库与备份内容完全一致。' : '备份里的数据当前库全都有，合并不会改变任何记录。' }}
+          </p>
+          <table v-else class="backup-diff__table">
+            <thead>
+              <tr>
+                <th scope="col">类别</th>
+                <th scope="col">新增</th>
+                <th scope="col">覆盖</th>
+                <th v-if="importMode === 'overwrite'" scope="col">删除</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in importDiff.rows" :key="row.label">
+                <td>{{ row.label }}</td>
+                <td>{{ row.added || '—' }}</td>
+                <td>{{ row.overwritten || '—' }}</td>
+                <td v-if="importMode === 'overwrite'">{{ row.removed || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
 
         <div class="backup-mode">
@@ -778,7 +922,7 @@ onUnmounted(() => {
             :model-value="importMode"
             :options="modeOptions"
             label="导入方式"
-            @update:model-value="importMode = $event === 'overwrite' ? 'overwrite' : 'merge'"
+            @update:model-value="onImportModeChange"
           />
         </div>
 
@@ -791,13 +935,41 @@ onUnmounted(() => {
           <LoadingSpinner v-if="importing" :size="16" />
           {{ importing ? '正在导入…' : '开始导入' }}
         </button>
+
+        <div v-if="snapshot" class="backup-snapshot">
+          <div class="backup-snapshot__texts">
+            <span class="backup-snapshot__label">导入前快照（{{ snapshot.reason }}）</span>
+            <span class="backup-snapshot__hint">
+              {{ formatBackupTime(snapshot.createdAt) }} · {{ formatBytes(snapshot.size) }} · 7 天后自动清理
+            </span>
+          </div>
+          <div class="backup-snapshot__actions">
+            <button
+              class="btn btn--secondary btn--sm"
+              type="button"
+              :disabled="snapshotBusy"
+              @click="rollbackSnapshot"
+            >
+              <LoadingSpinner v-if="snapshotBusy" :size="13" />
+              回退
+            </button>
+            <button
+              class="btn btn--ghost btn--sm"
+              type="button"
+              :disabled="snapshotBusy"
+              @click="discardSnapshot"
+            >
+              丢弃
+            </button>
+          </div>
+        </div>
       </section>
 
       <section class="backup-notes">
         <h2 class="backup-section__title">说明</h2>
         <ul class="backup-notes__list">
           <li>备份不含视频文件与下载内容，仅含任务元数据。</li>
-          <li>覆盖模式会删除现有源、收藏与历史，操作前建议先导出一次。</li>
+          <li>覆盖模式会删除现有源、收藏与历史，导入前会自动留一份快照（不含密码与 Token）。</li>
           <li>备份文件保存在本机，不上传服务器。</li>
         </ul>
       </section>
@@ -1252,6 +1424,100 @@ onUnmounted(() => {
 .backup-preview__sub {
   font: var(--text-caption);
   color: var(--color-text-tertiary);
+}
+
+.backup-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-elevated);
+  border: var(--border-default);
+}
+
+.backup-diff__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.backup-diff__title {
+  font: var(--text-label-strong);
+  color: var(--color-text-primary);
+}
+
+.backup-diff__sum {
+  margin-left: auto;
+  font: var(--text-caption);
+  color: var(--color-text-secondary);
+}
+
+.backup-diff__hint {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.backup-diff__table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--text-label);
+  color: var(--color-text-primary);
+}
+
+.backup-diff__table th,
+.backup-diff__table td {
+  padding: 4px 2px;
+  text-align: right;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.backup-diff__table th:first-child,
+.backup-diff__table td:first-child {
+  text-align: left;
+}
+
+.backup-diff__table th {
+  font: var(--text-caption);
+  font-weight: 500;
+  color: var(--color-text-tertiary);
+}
+
+.backup-diff__table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.backup-snapshot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  border: var(--border-default);
+}
+
+.backup-snapshot__texts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.backup-snapshot__label {
+  font: var(--text-label-strong);
+  color: var(--color-text-primary);
+}
+
+.backup-snapshot__hint {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.backup-snapshot__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-2);
 }
 
 .backup-mode {

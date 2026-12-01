@@ -5,7 +5,7 @@ import { channelPrefsRepo } from '@/db/repositories/channelPrefsRepo';
 import { epgSourceRepo } from '@/db/repositories/epgSourceRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';
 import { reminderRepo } from '@/db/repositories/reminderRepo';
-import { BUILTIN_EPG_SOURCE_ID } from '@/shared/constants';
+import { BUILTIN_EPG_SOURCE_ID, BACKUP_SCHEMA_VERSION } from '@/shared/constants';
 import type { BackupFile, ChannelPrefs, EpgSource, LiveRecord, Reminder } from '@/types';
 
 import { resetAll } from './helpers';
@@ -108,7 +108,8 @@ describe('备份导出直播域四表（A5）', () => {
     const blob = await backupService.exportData({ includeCredentials: true });
     const json = JSON.parse(await blob.text()) as BackupFile;
 
-    expect(json.schemaVersion).toBe(3);
+    // 跟着常量走：skipMarks 入备份把 schema 抬到 4，写死 3 会在下次升版时再假红一次
+    expect(json.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
     expect(json.lives).toHaveLength(1);
     expect(json.lives[0]?.name).toBe('测试直播源');
     // 内置源也在 epgSources 表里，一并导出

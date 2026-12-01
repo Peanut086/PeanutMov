@@ -95,6 +95,8 @@ function makeBackup(): BackupFile {
     channelPrefs: [],
     reminders: [],
     kvEntries: [],
+    skipMarks: [],
+    subscriptions: [],
   };
 }
 

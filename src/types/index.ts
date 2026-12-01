@@ -1327,6 +1327,22 @@ export interface BackupFile {
    * 只收白名单键，见 `backupService` 的 `BACKUP_KV_ALLOWLIST`；v2 及更早的备份缺省为空数组。
    */
   kvEntries: KvBackupEntry[];
+  /**
+   * v4：片头/片尾标记（`skipMarks` store）。v3 及更早的备份没有这个字段，归一化后为空数组。
+   * 旧设备的 `skipmark:*` kv 行同样随白名单走，两份都带是为了降级/换到未升 v8 的设备仍可用。
+   */
+  skipMarks: SkipMarkRecord[];
+  /**
+   * v5：订阅实体（`subscriptions` store）。此前只搬源，`Source.subscriptionId` 有了但订阅名
+   * 与拉取地址没了——恢复后订阅页整片变「未命名」，CHG-19 存的名称白丢。v4 及更早缺省为空数组。
+   */
+  subscriptions: Subscription[];
+  /**
+   * v5：正文内容摘要（SHA-256，算在剔除本字段后的规范化 JSON 上）。
+   * 导入时不符即拒绝——截断/手改/传输损坏在落库前就被挡下。缺字段（旧备份或摘要生成时
+   * Web Crypto 不可用）只告警不拒。
+   */
+  digest?: string;
 }
 
 /** 备份里的一条 kv 用户数据（值原样存取，由归属模块自己解释） */
@@ -1346,7 +1362,44 @@ export interface BackupImportReport {
   reminders: number;
   /** v3：随备份恢复的散装用户数据 kv 条数（订阅导入记录、弹幕点赞分桶） */
   kvEntries: number;
+  /** v4：随备份恢复的片头/片尾标记条数 */
+  skipMarks: number;
+  /** v5：随备份恢复的订阅实体条数 */
+  subscriptions: number;
+  /**
+   * v5：本次导入前是否已自动留快照（`backup-pre-import` kv）。
+   * 快照不含明文凭据，只是"误覆盖能回退到导入前的数据"，不是完整备份。
+   */
+  snapshotTaken: boolean;
   settingsRestored: boolean;
+}
+
+/** 导入差异预览的单行（A6③：按集合给「新增 / 覆盖 / 删除」，删除仅在覆盖模式下有值） */
+export interface BackupDiffRow {
+  /** 集合中文名（源 / 收藏 / 历史 / 订阅 …） */
+  label: string;
+  added: number;
+  overwritten: number;
+  removed: number;
+}
+
+/** 导入差异预览结果 */
+export interface BackupDiff {
+  rows: BackupDiffRow[];
+  added: number;
+  overwritten: number;
+  removed: number;
+  /** 备份里有没有可对比的数据（全空的备份要说明"不会写入任何内容"） */
+  empty: boolean;
+}
+
+/** 导入前自动快照的元信息（正文存在同一条 kv 里） */
+export interface BackupSnapshotInfo {
+  createdAt: Timestamp;
+  /** 正文字节数 */
+  size: number;
+  /** 来源：手动导入 / 恢复某条备份 */
+  reason: string;
 }
 
 /* ---------- 界面状态 ---------- */

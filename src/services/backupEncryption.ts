@@ -66,6 +66,17 @@ function randomBytes(length: number): Uint8Array {
   return bytes;
 }
 
+/**
+ * SHA-256 十六进制摘要（A6：备份正文完整性校验）。
+ * 只依赖 `subtle.digest`，与加密开关无关——明文备份同样带摘要。
+ */
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await subtle().digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 /** 校验密码强度（≥ 8 位） */
 export function validatePassword(password: string): void {
   if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {

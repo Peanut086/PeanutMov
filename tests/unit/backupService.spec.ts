@@ -281,3 +281,83 @@ describe('backupService 既有契约回归（sources / favorites / history）', 
     expect(await sourceService.list()).toHaveLength(1);
   });
 });
+
+/**
+ * A4（2026-12-01）：默认备份不得带出网盘/站点凭据。
+ *
+ * 脱敏按键名命中（`SENSITIVE_META_KEY`），覆盖 `auth` / `headers` / `ext` 顶层。
+ */
+describe('backupService · 源凭据脱敏（A4）', () => {
+  beforeEach(async () => {
+    await resetAll();
+  });
+
+  async function createNetdiskSource() {
+    return sourceService.create({
+      key: 'quark-spider',
+      name: '夸克网盘源',
+      type: 'spider',
+      baseUrl: 'https://example.com/jar',
+      headers: { Authorization: 'Bearer SECRET-HDR', Cookie: 'SECRET-COOKIE', 'X-Trace': 'keep-me' },
+      ext: { initExt: 'https://example.com/jar;md5;abc', cookie: 'SECRET-EXT-COOKIE', token: 'SECRET-EXT-TOKEN', quality: '1080P' },
+    });
+  }
+
+  it('默认导出剔除 headers 与 ext 里的凭据键，保留非敏感字段', async () => {
+    await createNetdiskSource();
+
+    const json = JSON.parse(
+      await (await backupService.exportData({ includeCredentials: false })).text(),
+    ) as BackupFile;
+    const source = json.sources[0];
+
+    expect(source?.headers).toEqual({ 'X-Trace': 'keep-me' });
+    expect(source?.ext).toEqual({ initExt: 'https://example.com/jar;md5;abc', quality: '1080P' });
+
+    const text = JSON.stringify(json);
+    for (const secret of ['SECRET-HDR', 'SECRET-COOKIE', 'SECRET-EXT-COOKIE', 'SECRET-EXT-TOKEN']) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it('勾选「包含凭据」时 headers 与 ext 原样保留', async () => {
+    await createNetdiskSource();
+
+    const json = JSON.parse(
+      await (await backupService.exportData({ includeCredentials: true })).text(),
+    ) as BackupFile;
+    const source = json.sources[0];
+
+    expect(source?.headers['Cookie']).toBe('SECRET-COOKIE');
+    expect(source?.ext?.cookie).toBe('SECRET-EXT-COOKIE');
+  });
+
+  it('受管理备份不显式传 includeCredentials 时同样脱敏（默认即安全）', async () => {
+    await createNetdiskSource();
+
+    const result = await backupService.runBackup({ source: 'scheduled', local: true, webdav: false });
+    expect(result.records).toHaveLength(1);
+
+    const text = await backupService.readBackupText(result.records[0]);
+    expect(text).toContain('夸克网盘源');
+    expect(text).not.toContain('SECRET-HDR');
+    expect(text).not.toContain('SECRET-COOKIE');
+    expect(text).not.toContain('SECRET-EXT-COOKIE');
+  });
+
+  it('已知边界：initExt 字符串内部的 cookie 不重写（爬虫载荷按原样下发）', async () => {
+    await sourceService.create({
+      key: 'in-ext',
+      name: '内嵌 cookie 的源',
+      type: 'spider',
+      baseUrl: 'https://example.com/jar',
+      ext: { initExt: '{"api":"csp_Quark","cookie":"SECRET-INSIDE"}' },
+    });
+
+    const json = JSON.parse(
+      await (await backupService.exportData({ includeCredentials: false })).text(),
+    ) as BackupFile;
+    // 锁定现状而非宣称已脱敏：改写该串等于改爬虫初始化载荷
+    expect(JSON.stringify(json.sources[0]?.ext)).toContain('SECRET-INSIDE');
+  });
+});

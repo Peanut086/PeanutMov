@@ -1,9 +1,9 @@
 /**
  * 备份服务（API-13）
  *
- * - 导出：`schemaVersion = 3`，默认脱敏 `auth.password` / `auth.token`；
+ * - 导出：`schemaVersion = 5`，默认脱敏 `auth.password` / `auth.token`；
  * - 导入：校验 `schemaVersion`（缺失/过高 → `E_VERSION_UNSUPPORTED`），
- *   单事务写 sources/favorites/history + 直播域四表 + 设置 + 用户数据 kv，失败全回滚。
+ *   单事务写 sources/favorites/history + 直播域四表 + skipMarks + subscriptions + 设置 + 用户数据 kv，失败全回滚。
  *
  * 直播域（v2）：`lives` / `epgSources` / `channelPrefs` / `reminders` 一并备份——
  * 这四张表是换机后最难手工重建的数据（订阅地址、分组排序、节目提醒）。
@@ -15,15 +15,29 @@
  * 云备份配置、网盘画质、弹幕、定时备份、搜索预算等一律"备份里有、恢复后没了"。
  * 现按 `SETTINGS_RESTORE_KEYS` 全量回落，只把 `schemaVersion`/`updatedAt` 让给设置服务自己维护。
  *
- * 用户数据 kv（v3）：`import-records` 与 `danmakuLikes:*` 这类散装键走 `kvEntries`，
+ * 用户数据 kv（v3）：`import-records` 与 `danmakuLikes:*`、`skipmark:*` 这类散装键走 `kvEntries`，
  * 白名单在导出与导入两侧都生效——否则一份手改的备份就能覆盖 `app-settings`
  * 或 `backup-encryption-key`，把恢复变成写入通道。
+ *
+ * 片头/片尾标记（v4）：`skipMarks` 表整表随备份走（换机后不必重标，也不需要联网）。
+ * 同时保留 `skipmark:*` 这些 kv 原行：恢复到未升 v8 的版本时只有它们读得到。
  *
  * `downloads`（FR-40 / CHG-04）：备份**包含下载任务元数据**，但不含视频文件与
  * blob 内容，且剔除 `sink`/`filePath`/`blobKey` 三个"指向本机存储"的字段
  * （`BackupFile.downloads` 的 `Omit<...>` 即此意）。导入时**不恢复**下载任务：
  * 元数据脱离了视频文件与源缓存后无法续传，恢复只会造出死任务；`BackupImportReport.downloads`
  * 仅表示"备份文件中携带的下载任务条数"，UI 不展示为"已恢复"。
+ *
+ * 订阅实体（v5）：`subscriptions` 表整表随备份走。此前只搬源，源上的 `subscriptionId` 有了
+ * 但订阅名称与拉取地址没了——恢复后订阅页整片回退成主机名，CHG-19 存的名称白丢。
+ *
+ * 正文摘要（v5）：`digest` 是剔除本字段后规范化 JSON 的 SHA-256，读原文的两条入口
+ * （`parseBackup` 文件导入、`restoreBackup` 恢复记录）都在解析后、落库前校验，不符即拒——
+ * 截断、改动、传输损坏不该静默变成"恢复成功但数据少了"。缺字段只告警（v4 及更早的备份、
+ * 以及摘要生成时 Web Crypto 不可用的设备）。加密备份的摘要算在内层明文上，解出来照样校验。
+ *
+ * 导入前快照（v5）：每次导入自动把当前库（**不含明文凭据**）写进 kv `backup-pre-import`，
+ * 覆盖导入失手时可以一键退回导入前。只留最新一份，超过 7 天视为过期直接丢弃。
  */
 import { withTx } from '@/db/index';
 import { STORE_NAMES } from '@/db/schema';
@@ -35,7 +49,11 @@ import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';
 import { reminderRepo } from '@/db/repositories/reminderRepo';
+import { skipMarkRepo } from '@/db/repositories/skipMarkRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { subscriptionRepo } from '@/db/repositories/subscriptionRepo';
+import { skipMarkService } from '@/services/skipMarkService';
+import { EPISODE_ANY, skipMarkIdOf } from '@/services/skipProjection';
 import { reminderService } from '@/services/reminderService';
 import { settingsService, settingsForBackup } from '@/services/settingsService';
 import { resetDanmakuLikeCache } from '@/services/danmakuLikeService';
@@ -49,12 +67,13 @@ import {
   generateSalt,
   importKeyFromBase64,
   encryptBackupText,
+  sha256Hex,
   validatePassword,
   verifyPassword,
 } from '@/services/backupEncryption';
 import { WebDAVClient } from '@/services/webdavService';
 import { appEvents } from '@/services/events';
-import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_IMPORT_RECORDS } from '@/shared/constants';
+import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_IMPORT_RECORDS, KV_KEY_SKIPMARK_PREFIX } from '@/shared/constants';
 import { AppError, toAppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import { formatDateStamp } from '@/shared/time';
@@ -63,11 +82,14 @@ import { isNative } from '@/shared/platform';
 import { deleteFile, readTextFile, writeTextFile } from '@/native/fs';
 import type {
   AppSettings,
+  BackupDiff,
+  BackupDiffRow,
   BackupFile,
   BackupImportReport,
   BackupMode,
   BackupRecord,
   BackupSettings,
+  BackupSnapshotInfo,
   BackupSource,
   ChannelPrefs,
   DeepPartial,
@@ -78,14 +100,28 @@ import type {
   KvBackupEntry,
   LiveRecord,
   Reminder,
+  SkipMarkRecord,
   Source,
+  Subscription,
 } from '@/types';
 
 export interface BackupService {
   exportData(opts: { includeCredentials: boolean }): Promise<Blob>;
   exportToFile(opts: { includeCredentials: boolean; fileName?: string }): Promise<{ path: string | null; fileName: string }>;
   parseBackup(file: File): Promise<BackupFile>;
-  importData(backup: BackupFile, mode: BackupMode): Promise<BackupImportReport>;
+  /** A6③：导入前差异预览（新增/覆盖/删除按集合给数字，不落库） */
+  previewImport(backup: BackupFile, mode: BackupMode): Promise<BackupDiff>;
+  importData(
+    backup: BackupFile,
+    mode: BackupMode,
+    opts?: { skipSnapshot?: boolean; snapshotReason?: string },
+  ): Promise<BackupImportReport>;
+  /** A6④：当前保留的导入前快照（过期/无快照为 null） */
+  getPreImportSnapshot(): Promise<BackupSnapshotInfo | null>;
+  /** A6④：回退到导入前快照（覆盖式恢复，不含明文凭据） */
+  restorePreImportSnapshot(): Promise<BackupImportReport>;
+  /** A6④：丢弃导入前快照 */
+  discardPreImportSnapshot(): Promise<void>;
   /** EXT-05：备份版本列表（按时间倒序） */
   listBackups(): Promise<BackupRecord[]>;
   /** EXT-05：执行一次受管理备份（含加密、版本保留） */
@@ -414,7 +450,7 @@ async function runBackupImpl(opts: RunBackupOptions): Promise<RunBackupResult> {
   const timestamp = opts.now ?? Date.now();
   const encrypted = Boolean(backupSettings.encryptionEnabled);
 
-  let text = JSON.stringify(await collectBackup(Boolean(opts.includeCredentials)), null, 2);
+  let text = await serializeBackup(await collectBackup(Boolean(opts.includeCredentials)));
   if (encrypted) {
     const key = await ensureBackupEncryptionKey();
     if (!key) throw new AppError('E_INVALID_STATE', '加密密钥不可用，请重新设置备份密码');
@@ -506,6 +542,16 @@ function saltOf(value: string): Uint8Array {
 }
 
 
+/**
+ * 不含凭据导出时的源脱敏。
+ *
+ * A4（2026-12-01）前只清 `auth.password/token`，于是两类凭据照旧进明文备份：
+ * `headers`（用户给 WebDAV/Jellyfin 配的 Authorization、Cookie）与 `ext` 顶层
+ * 同名键（网盘源常带 `cookie`/`token`）。口径与下载元数据一致，按**键名**命中剔除。
+ *
+ * 已知边界：订阅若把 cookie 塞进 `ext.initExt` 的 JSON 字符串内部，这里不动——
+ * 该串是原样下发给爬虫的载荷，重写它的键序/格式会影响爬虫初始化，风险大于收益。
+ */
 function redactSource(source: Source): Source {
   return {
     ...source,
@@ -514,7 +560,19 @@ function redactSource(source: Source): Source {
       password: null,
       token: null,
     },
+    headers: redactHeaders(source.headers ?? {}),
+    ext: redactExt(source.ext),
   };
+}
+
+function redactExt(ext: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!ext) return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(ext)) {
+    if (SENSITIVE_META_KEY.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
 }
 
 /**
@@ -792,6 +850,138 @@ function validateReminder(value: unknown): Reminder | null {
   };
 }
 
+/** 边界秒：非有限数一律按「未标」——脏值和没标过在投影侧该是同一种结果 */
+function skipSec(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : null;
+}
+
+/**
+ * 备份里允许出现的记录来源。`frame_match` 不在其中：那是"某个版本的校准结果"，
+ * 属于本机可重算的派生数据（kv `skipcal:`），而不是跨设备通用的季集人工事实。
+ * `imported` 与它相反——外部媒体服务器给的那条秒数一旦落进 `skipMarks` 就是这台设备的既有
+ * 事实（重算不回来），换设备时必须带上出处。
+ */
+const SKIP_MARK_SOURCES = ['manual', 'kv_legacy', 'imported'] as const;
+
+/**
+ * 片头/片尾标记（schemaVersion 4 起）。
+ *
+ * 主键按 `showKey + 集号` 重算，不认备份里带来的 id：库里有一条硬不变量
+ * （`id === skipMarkIdOf(showKey, episodeNumber)`），照抄外部 id 会让同一集出现两行，
+ * 后续写入只覆盖派生键那一行，另一行永远阴在表里。
+ */
+function validateSkipMark(value: unknown): SkipMarkRecord | null {
+  if (!isRecord(value)) return null;
+  const showKey = value['showKey'];
+  const episodeNumber = value['episodeNumber'];
+  if (typeof showKey !== 'string' || !showKey) return null;
+  if (typeof episodeNumber !== 'number' || !Number.isFinite(episodeNumber)) return null;
+  const now = Date.now();
+  const createdAt = typeof value['createdAt'] === 'number' ? value['createdAt'] : now;
+  const episode = Math.max(EPISODE_ANY, Math.round(episodeNumber));
+  return {
+    id: skipMarkIdOf(showKey, episode),
+    showKey,
+    season: typeof value['season'] === 'number' && Number.isFinite(value['season'])
+      ? Math.round(value['season'])
+      : null,
+    episodeNumber: episode,
+    introEndSec: skipSec(value['introEndSec']),
+    creditsStartSec: skipSec(value['creditsStartSec']),
+    // 0 = 无分母（v7 迁移来的老数据）：投影退化为绝对秒。负数/脏值同样归 0，不猜
+    refDurationSec:
+      typeof value['refDurationSec'] === 'number' && Number.isFinite(value['refDurationSec'])
+        ? Math.max(0, Math.round(value['refDurationSec']))
+        : 0,
+    originMediaId: typeof value['originMediaId'] === 'string' ? value['originMediaId'] : '',
+    // L1 直传用的产物指纹：只有本地下过下来的版本才有，脏值按「没有」处理，宁可退回投影
+    originDigest:
+      typeof value['originDigest'] === 'string' && value['originDigest']
+        ? value['originDigest']
+        : null,
+    // 学偏置用的线路键：丢了它，导入后这条锚点会被当成「别条线量来的」再平移一次
+    originLine:
+      typeof value['originLine'] === 'string' && value['originLine'] ? value['originLine'] : null,
+    source: pick(value['source'], SKIP_MARK_SOURCES, 'manual'),
+    verified: value['verified'] !== false,
+    createdAt,
+    updatedAt: typeof value['updatedAt'] === 'number' ? value['updatedAt'] : createdAt,
+  };
+}
+
+/**
+ * 规范化 JSON（键按字典序、无缩进、丢掉 undefined）——摘要的输入必须是
+ * 「同一份内容无论怎么排版都得到同一个串」，否则用户用别的编辑器格式化一下备份就校验不过。
+ */
+function canonicalizeJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJson(item === undefined ? null : item)).join(',')}]`;
+  }
+  const parts: string[] = [];
+  for (const [key, item] of Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  )) {
+    // 与 JSON.stringify 对齐：undefined / 函数不出现在正文里，也就不能进摘要
+    if (item === undefined || typeof item === 'function') continue;
+    parts.push(`${JSON.stringify(key)}:${canonicalizeJson(item)}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
+/** 摘要输入：剔除顶层 `digest` 之后的规范化正文 */
+function digestInputOf(raw: Record<string, unknown>): string {
+  const rest = { ...raw };
+  delete rest.digest;
+  return canonicalizeJson(rest);
+}
+
+/**
+ * 校验备份正文摘要（A6②）。读原文的入口在落库前调用：
+ * `parseBackup`（选文件）、`restoreBackup`（版本列表/云端恢复）、云端直接下载导入。
+ *
+ * 缺字段只告警不拒：v4 及更早的备份根本没有摘要，Web Crypto 不可用的设备导出时也不会硬失败。
+ */
+export async function verifyBackupDigest(raw: unknown, where: string): Promise<void> {
+  if (!isRecord(raw)) return;
+  const declared = raw['digest'];
+  if (typeof declared !== 'string' || declared.length === 0) {
+    logger.warn('备份缺少内容摘要，跳过完整性校验', { where });
+    return;
+  }
+  const actual = await sha256Hex(digestInputOf(raw));
+  if (actual !== declared) {
+    throw new AppError('E_PARSE', '备份内容摘要不符，文件可能已损坏或被改动，已拒绝导入', {
+      detail: `期望 ${declared.slice(0, 12)}…，实得 ${actual.slice(0, 12)}…`,
+    });
+  }
+}
+
+/** 备份正文序列化：先算摘要再落到顶层字段（失败不阻断导出，退化成"无摘要"备份） */
+async function serializeBackup(payload: BackupFile): Promise<string> {
+  let digest: string | null = null;
+  try {
+    digest = await sha256Hex(digestInputOf({ ...payload }));
+  } catch (e) {
+    logger.warn('备份摘要生成失败，本次导出不带摘要', e);
+  }
+  return JSON.stringify(digest ? { ...payload, digest } : payload, null, 2);
+}
+
+function validateSubscription(value: unknown): Subscription | null {
+  if (!isRecord(value)) return null;
+  if (typeof value['id'] !== 'string' || typeof value['key'] !== 'string') return null;
+  return {
+    id: value['id'],
+    key: value['key'],
+    url: typeof value['url'] === 'string' ? value['url'] : null,
+    fileName: typeof value['fileName'] === 'string' ? value['fileName'] : null,
+    name: typeof value['name'] === 'string' && value['name'].trim() ? value['name'] : null,
+    createdAt: typeof value['createdAt'] === 'number' ? value['createdAt'] : Date.now(),
+    updatedAt: typeof value['updatedAt'] === 'number' ? value['updatedAt'] : Date.now(),
+  };
+}
+
 /** 校验并规范化备份文件结构（不发 IO） */
 export function normalizeBackupFile(raw: unknown): BackupFile {
   if (!isRecord(raw)) {
@@ -847,6 +1037,14 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
         return { key, value: entry['value'] };
       })
       .filter((value): value is KvBackupEntry => value !== null),
+    skipMarks: asArray<unknown>(raw['skipMarks'])
+      .map(validateSkipMark)
+      .filter((value): value is SkipMarkRecord => value !== null),
+    subscriptions: asArray<unknown>(raw['subscriptions'])
+      .map(validateSubscription)
+      .filter((value): value is Subscription => value !== null),
+    // 摘要原样带过去（`verifyBackupDigest` 已在读原文的入口算过，这里不重复校验）
+    ...(typeof raw['digest'] === 'string' ? { digest: raw['digest'] } : {}),
   };
 }
 
@@ -862,7 +1060,11 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
  * 它们是本机运行推导出来的，换机后重算比搬过来更正确。
  */
 const BACKUP_KV_EXACT_KEYS: readonly string[] = [KV_KEY_IMPORT_RECORDS];
-const BACKUP_KV_PREFIXES: readonly string[] = ['danmakuLikes:'];
+/**
+ * `skipmark:*` 是 v7 及以前的片头/片尾标记。v4 起真身在 `skipMarks` 表里，这里仍带上它：
+ * 导入到还没升 v8 的旧版本时读不到新表，只有这些原行能让标记活下来（两份都带，各取能读的）。
+ */
+const BACKUP_KV_PREFIXES: readonly string[] = ['danmakuLikes:', KV_KEY_SKIPMARK_PREFIX];
 
 function isBackupKvKey(key: string): boolean {
   return BACKUP_KV_EXACT_KEYS.includes(key) || BACKUP_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
@@ -905,19 +1107,33 @@ async function collectKvEntries(): Promise<KvBackupEntry[]> {
  * 不读 `blobs` 表，故备份体积与已下载视频大小无关。
  */
 async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
-  const [sources, favorites, history, settings, downloads, lives, epgSources, channelPrefs, reminders, kvEntries] =
-    await Promise.all([
-      sourceRepo.list(),
-      favoriteRepo.listByCreated(),
-      historyRepo.listAll(HISTORY_MAX),
-      settingsService.get(),
-      downloadRepo.listAll(),
-      liveRepo.list(),
-      epgSourceRepo.list(),
-      channelPrefsRepo.list(),
-      reminderRepo.list(),
-      collectKvEntries(),
-    ]);
+  const [
+    sources,
+    favorites,
+    history,
+    settings,
+    downloads,
+    lives,
+    epgSources,
+    channelPrefs,
+    reminders,
+    kvEntries,
+    skipMarks,
+    subscriptions,
+  ] = await Promise.all([
+    sourceRepo.list(),
+    favoriteRepo.listByCreated(),
+    historyRepo.listAll(HISTORY_MAX),
+    settingsService.get(),
+    downloadRepo.listAll(),
+    liveRepo.list(),
+    epgSourceRepo.list(),
+    channelPrefsRepo.list(),
+    reminderRepo.list(),
+    collectKvEntries(),
+    skipMarkRepo.list(),
+    subscriptionRepo.list(),
+  ]);
 
   return {
     schemaVersion: BACKUP_SCHEMA_VERSION,
@@ -937,13 +1153,73 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     channelPrefs,
     reminders,
     kvEntries,
+    skipMarks,
+    subscriptions,
   };
 }
 
+/* ---------- A6④：导入前自动快照 ---------- */
+
+/** 导入前快照的 kv 键（只留最新一份） */
+export const BACKUP_PRE_IMPORT_KV_KEY = 'backup-pre-import';
+/** 快照有效期：超过 7 天不再算"可回退"，读到时即丢弃 */
+export const BACKUP_PRE_IMPORT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface PreImportSnapshot {
+  createdAt: number;
+  reason: string;
+  text: string;
+}
+
+/** 导入前留一份当前库（**不含明文凭据**）；失败只记日志，不能挡住导入本身 */
+async function capturePreImportSnapshot(reason: string): Promise<boolean> {
+  try {
+    const text = await serializeBackup(await collectBackup(false));
+    await kvRepo.set(BACKUP_PRE_IMPORT_KV_KEY, {
+      createdAt: Date.now(),
+      reason,
+      text,
+    });
+    return true;
+  } catch (e) {
+    logger.warn('导入前快照失败，导入照常执行', e);
+    return false;
+  }
+}
+
+async function readPreImportSnapshot(): Promise<PreImportSnapshot | null> {
+  const stored = await kvRepo.get<PreImportSnapshot>(BACKUP_PRE_IMPORT_KV_KEY);
+  if (!stored || typeof stored.text !== 'string' || stored.text.length === 0) return null;
+  if (typeof stored.createdAt !== 'number' || Date.now() - stored.createdAt > BACKUP_PRE_IMPORT_TTL_MS) {
+    // 超期即删：界面上写着"可回退"却回退到半年前，比没有更糟
+    await kvRepo.delete(BACKUP_PRE_IMPORT_KV_KEY).catch(() => undefined);
+    return null;
+  }
+  return stored;
+}
+
+/* ---------- A6③：导入差异预览 ---------- */
+
+/** 单集合的差异：按主键比，`removed` 只在覆盖模式下有意义 */
+function diffRow(label: string, incomingKeys: string[], existingKeys: string[]): BackupDiffRow {
+  const incoming = new Set(incomingKeys);
+  const existing = new Set(existingKeys);
+  let added = 0;
+  let overwritten = 0;
+  for (const key of incoming) {
+    if (existing.has(key)) overwritten += 1;
+    else added += 1;
+  }
+  let removed = 0;
+  for (const key of existing) {
+    if (!incoming.has(key)) removed += 1;
+  }
+  return { label, added, overwritten, removed };
+}
+
 export const backupService: BackupService = {
-  async exportData(opts: { includeCredentials: boolean }): Promise<Blob> {
-    const payload = await collectBackup(opts.includeCredentials);
-    return new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  async exportData(opts: { includeCredentials: boolean }): Promise<Blob> {    const payload = await collectBackup(opts.includeCredentials);
+    return new Blob([await serializeBackup(payload)], { type: 'application/json' });
   },
 
   async exportToFile(opts: {
@@ -987,10 +1263,76 @@ export const backupService: BackupService = {
     } catch (e) {
       throw new AppError('E_PARSE', '备份文件格式不支持', { cause: e });
     }
+    // A6②：摘要先判，损坏的文件不能走到落库那步才发现少了一半
+    await verifyBackupDigest(raw, 'file');
     return normalizeBackupFile(raw);
   },
 
-  async importData(backup: BackupFile, mode: BackupMode): Promise<BackupImportReport> {
+  async previewImport(backup: BackupFile, mode: BackupMode): Promise<BackupDiff> {
+    const normalized = normalizeBackupFile(backup);
+    const [
+      sources,
+      favorites,
+      history,
+      lives,
+      epgSources,
+      channelPrefs,
+      reminders,
+      skipMarks,
+      subscriptions,
+    ] = await Promise.all([
+      sourceRepo.list(),
+      favoriteRepo.listAll(),
+      historyRepo.listAllRaw(),
+      liveRepo.list(),
+      epgSourceRepo.list(),
+      channelPrefsRepo.list(),
+      reminderRepo.list(),
+      skipMarkRepo.list(),
+      subscriptionRepo.list(),
+    ]);
+    const rows: BackupDiffRow[] = [
+      diffRow('媒体源', normalized.sources.map((s) => s.id), sources.map((s) => s.id)),
+      diffRow('收藏', normalized.favorites.map((f) => f.id), favorites.map((f) => f.id)),
+      diffRow('观看历史', normalized.history.map((h) => h.id), history.map((h) => h.id)),
+      diffRow('订阅', normalized.subscriptions.map((s) => s.id), subscriptions.map((s) => s.id)),
+      diffRow('直播源', normalized.lives.map((l) => l.id), lives.map((l) => l.id)),
+      // 内置 EPG 源在覆盖模式下也不会被清掉，算进"删除"就是虚报
+      diffRow(
+        'EPG 源',
+        normalized.epgSources.map((e) => e.id),
+        epgSources.filter((e) => !e.builtin).map((e) => e.id),
+      ),
+      diffRow(
+        '频道分组',
+        normalized.channelPrefs.map((p) => p.liveSourceId),
+        channelPrefs.map((p) => p.liveSourceId),
+      ),
+      diffRow('节目提醒', normalized.reminders.map((r) => r.id), reminders.map((r) => r.id)),
+      diffRow('片头/片尾标记', normalized.skipMarks.map((m) => m.id), skipMarks.map((m) => m.id)),
+    ];
+    // 合并模式一条都不删——这是两种模式在预览里唯一的区别，必须说清楚
+    if (mode === 'merge') {
+      for (const row of rows) row.removed = 0;
+    }
+    const added = rows.reduce((sum, row) => sum + row.added, 0);
+    const overwritten = rows.reduce((sum, row) => sum + row.overwritten, 0);
+    const removed = rows.reduce((sum, row) => sum + row.removed, 0);
+    return {
+      rows: rows.filter((row) => row.added + row.overwritten + row.removed > 0),
+      added,
+      overwritten,
+      removed,
+      // 三份差都为 0 才算"没变化"：空备份覆盖满库是 added=0 但 removed>0，说"完全一致"是骗人
+      empty: added + overwritten + removed === 0,
+    };
+  },
+
+  async importData(
+    backup: BackupFile,
+    mode: BackupMode,
+    opts?: { skipSnapshot?: boolean; snapshotReason?: string },
+  ): Promise<BackupImportReport> {
     const normalized = normalizeBackupFile(backup);
     const now = Date.now();
 
@@ -1001,9 +1343,28 @@ export const backupService: BackupService = {
     const favorites = normalized.favorites.map((record) => ({ ...record }));
     const history = normalized.history.slice(0, HISTORY_MAX).map((record) => ({ ...record }));
 
+    // A6④：先把当前库留一份快照再动手——覆盖导入是唯一不可逆的操作。
+    //        回退快照本身不能再留（`skipSnapshot`），否则一次失手就把唯一的救命副本换成坏状态
+    const snapshotTaken = opts?.skipSnapshot
+      ? false
+      : await capturePreImportSnapshot(
+          opts?.snapshotReason ?? (mode === 'overwrite' ? '覆盖导入' : '合并导入'),
+        );
+
     try {
       await withTx(
-        ['sources', 'favorites', 'history', 'lives', 'epgSources', 'channelPrefs', 'reminders', 'kv'],
+        [
+          'sources',
+          'favorites',
+          'history',
+          'lives',
+          'epgSources',
+          'channelPrefs',
+          'reminders',
+          'skipMarks',
+          'subscriptions',
+          'kv',
+        ],
         'readwrite',
         async (tx) => {
           if (mode === 'overwrite') {
@@ -1013,6 +1374,10 @@ export const backupService: BackupService = {
             await tx.objectStore(STORE_NAMES.lives).clear();
             await tx.objectStore(STORE_NAMES.channelPrefs).clear();
             await tx.objectStore(STORE_NAMES.reminders).clear();
+            // 标记整表清空：`skipMarks` 是本应用私有数据，没有内置项要保留（EPG 那种例外不适用）
+            await skipMarkRepo.clear(tx);
+            // 订阅同理：备份里的订阅就是全部订阅，留着旧的会让订阅页多出没了源的空条目
+            await tx.objectStore(STORE_NAMES.subscriptions).clear();
             // 内置 EPG 源由 DB 迁移一次性种入，清空后不会重建 → 只清用户源
             const epgStore = tx.objectStore(STORE_NAMES.epgSources);
             const existingEpg = await epgStore.getAll();
@@ -1042,6 +1407,11 @@ export const backupService: BackupService = {
           for (const record of normalized.channelPrefs) await prefsStore.put(record);
           const reminderStore = tx.objectStore(STORE_NAMES.reminders);
           for (const record of normalized.reminders) await reminderStore.put(record);
+          // 片头/片尾标记：id 已在归一化时按 `showKey + 集号` 重算，不会与库内既有键打架
+          await skipMarkRepo.saveMany(normalized.skipMarks, tx);
+          // 订阅实体（v5）：主键就是 `stableId('sub', key)`，备份原样带上即可
+          const subStore = tx.objectStore(STORE_NAMES.subscriptions);
+          for (const record of normalized.subscriptions) await subStore.put(record);
           // 散装用户数据（订阅导入记录、弹幕点赞分桶）——键已在归一化时过白名单
           const kvStore = tx.objectStore(STORE_NAMES.kv);
           for (const entry of normalized.kvEntries) {
@@ -1056,6 +1426,19 @@ export const backupService: BackupService = {
     if (normalized.kvEntries.length > 0) {
       // 点赞分桶有模块级内存缓存，不清掉的话本次会话看过的集读不到刚落库的数据
       resetDanmakuLikeCache();
+    }
+
+    const legacySkipKeys = normalized.kvEntries.filter((entry) =>
+      entry.key.startsWith(KV_KEY_SKIPMARK_PREFIX),
+    ).length;
+    if (normalized.skipMarks.length > 0 || legacySkipKeys > 0) {
+      // 标记槽位（作品键 + 已解析区间）是模块级缓存，不重置的话本轮会话仍是导入前的区间
+      skipMarkService.resetCache();
+      // v3 及更早的备份只有 `skipmark:*` kv 行、没有 skipMarks 表：就地补一次幂等搬表，
+      // 否则刚恢复的标记要等下次启动才生效
+      await skipMarkService
+        .migrateLegacyKvMarks()
+        .catch((e: unknown) => logger.warn('导入后片头/片尾标记搬表失败', e));
     }
 
     let settingsRestored = false;
@@ -1097,8 +1480,41 @@ export const backupService: BackupService = {
       channelPrefs: normalized.channelPrefs.length,
       reminders: normalized.reminders.length,
       kvEntries: normalized.kvEntries.length,
+      skipMarks: normalized.skipMarks.length,
+      subscriptions: normalized.subscriptions.length,
+      snapshotTaken,
       settingsRestored,
     };
+  },
+
+  async getPreImportSnapshot(): Promise<BackupSnapshotInfo | null> {
+    const stored = await readPreImportSnapshot();
+    if (!stored) return null;
+    return {
+      createdAt: stored.createdAt,
+      size: byteLength(stored.text),
+      reason: stored.reason,
+    };
+  },
+
+  async restorePreImportSnapshot(): Promise<BackupImportReport> {
+    const stored = await readPreImportSnapshot();
+    if (!stored) {
+      throw new AppError('E_FILE_MISSING', '没有可回退的导入前快照（超过 7 天即失效）');
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(stored.text);
+    } catch (e) {
+      throw new AppError('E_PARSE', '导入前快照已损坏，无法回退', { cause: e });
+    }
+    await verifyBackupDigest(raw, 'snapshot');
+    // 回退本身不再留快照：否则一次失手就把唯一的救命副本换成坏状态
+    return this.importData(normalizeBackupFile(raw), 'overwrite', { skipSnapshot: true });
+  },
+
+  async discardPreImportSnapshot(): Promise<void> {
+    await kvRepo.delete(BACKUP_PRE_IMPORT_KV_KEY).catch(() => undefined);
   },
 
   /* ---------- EXT-05 phase1 ---------- */
@@ -1174,6 +1590,8 @@ export const backupService: BackupService = {
     } catch (e) {
       throw new AppError('E_PARSE', '备份文件格式不支持', { cause: e });
     }
+    // A6②：加密文件解出来同样要过摘要——口令对但正文被截断，GCM 是测不出"少了一行"的
+    await verifyBackupDigest(raw, 'restore');
     return this.importData(normalizeBackupFile(raw), opts.mode);
   },
 };
@@ -1190,6 +1608,10 @@ export function summarizeBackup(backup: BackupFile): {
   epgSources: number;
   channelPrefs: number;
   reminders: number;
+  skipMarks: number;
+  subscriptions: number;
+  /** 备份是否自带内容摘要（v5 起才有；没有就提示"这份文件无法自检完整性"） */
+  digested: boolean;
   exportedAt: number;
 } {
   return {
@@ -1201,6 +1623,9 @@ export function summarizeBackup(backup: BackupFile): {
     epgSources: backup.epgSources.length,
     channelPrefs: backup.channelPrefs.length,
     reminders: backup.reminders.length,
+    skipMarks: backup.skipMarks.length,
+    subscriptions: backup.subscriptions.length,
+    digested: typeof backup.digest === 'string' && backup.digest.length > 0,
     exportedAt: backup.exportedAt,
   };
 }
