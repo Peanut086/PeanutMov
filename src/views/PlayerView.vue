@@ -1189,6 +1189,8 @@ const skipIntro = useSkipIntro({
   currentTime: computed(() => player.currentTime),
   duration: computed(() => player.duration),
   autoSkip: computed(() => playerSettings.value.autoSkipIntro),
+  // 续播起播不当自动跳的触发条件：见 useSkipIntro 的 auto 闸门
+  resumed: computed(() => player.resumeStartSec > 0),
   seek: (sec) => void seek(sec),
 });
 // 嵌套 ref 在模板里不会自动解包，摊平成顶层绑定再喂给控件

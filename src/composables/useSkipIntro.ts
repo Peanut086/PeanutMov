@@ -80,6 +80,8 @@ export function useSkipIntro(input: {
   duration: Ref<number>;
   /** settings.player.autoSkipIntro */
   autoSkip: Ref<boolean>;
+  /** 本次起播是续播（起播点 > 0）：只出胶囊，不替用户跳 */
+  resumed: Ref<boolean>;
   /** 跳转到目标秒：与手动拖进度条走同一个出口，才会正常触发续播/连播判定 */
   seek: (sec: number) => void;
 }): SkipIntroApi {
@@ -99,6 +101,9 @@ export function useSkipIntro(input: {
    */
   const auto = computed(() => {
     if (!input.autoSkip.value) return false;
+    // 续播进来的位置落在片头区里，说明这条边界与用户的真实进度对不上：替他跳过去等于把
+    // 「继续上次播放」抹掉，跳完落库还会覆盖成边界后的秒数——下次再进来就成了从片头尾起播。
+    if (input.resumed.value) return false;
     const side = sideOf(marks.value, zone.value);
     // 没有来源信息（v7 kv 那种老形状）时保持升级前行为，不该因为读不到置信就把功能关掉
     return side === null || side.confidence >= CONFIDENCE_AUTO;

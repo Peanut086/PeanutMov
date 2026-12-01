@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CONFIDENCE_AUTO,
   CONFIDENCE_CALIBRATED_MAX,
   EPISODE_ANY,
   MIN_CREDITS_TAIL_SEC,
@@ -19,6 +20,8 @@ import {
   confidenceFromMatch,
   confidenceOf,
   digestHitOf,
+  introAutoSkippable,
+  introTooLong,
   pickSide,
   projectCreditsSec,
   projectIntroSec,
@@ -499,5 +502,56 @@ describe('skipProjection · 校准结果合并（P2）', () => {
     const flipped = applyOverlay(weak, cal({ introEndSec: 300, creditsStartSec: 200 }), 3);
     expect(flipped?.intro).toBeNull();
     expect(flipped?.credits?.sec).toBe(200);
+  });
+});
+
+/**
+ * P3：拖错一格的「片头」能把续播顶飞。
+ *
+ * 真机 2026-12-01 现场是一条 `introEndSec: 1449 / 时长 2795` 的人工标记——播到 400s 返回再点进来，
+ * 3 秒后被自动跳到 1450，随后落库盖成 1450，用户看到的就是「进度从没记住」。
+ * 所以这里只压置信、不删边界：区间照画、胶囊照出、手点照跳，只是不再替用户跳。
+ */
+describe('skipProjection · 片头长度合理性上限（P3）', () => {
+  it('上限取「绝对秒」与「四分之一时长」的较小者', () => {
+    expect(introTooLong(601, 2400)).toBe(true);
+    expect(introTooLong(599, 2400)).toBe(false);
+    expect(introTooLong(401, 1600)).toBe(true);
+    expect(introTooLong(399, 1600)).toBe(false);
+    // 时长还没报出来：这条判据没有分母，不该凭它把功能判死
+    expect(introTooLong(1449, 0)).toBe(false);
+  });
+
+  it('本集人工标记也照样压：秒数与片尾那一侧都不动', () => {
+    const marks = resolveMarksFor(
+      [record({ episodeNumber: 1, introEndSec: 1449, creditsStartSec: 2572, refDurationSec: 2795 })],
+      1,
+      2795,
+    );
+    // 同集同长的人工事实本来就是满分自动跳档，压点只在长度不合理时才生效
+    expect(marks?.intro?.confidence).toBe(1);
+    expect(skipTierOf(marks?.intro?.confidence ?? 0)).toBe('confirmed');
+
+    const capped = introAutoSkippable(marks, 2795);
+    expect(capped?.introEndSec).toBe(1449);
+    expect(skipTierOf(capped?.intro?.confidence ?? 0)).toBe('suspect');
+    expect(capped?.credits?.confidence).toBe(marks?.credits?.confidence);
+  });
+
+  it('同指纹直传的满分也压得回去：上限只认秒数与时长，不认来历', () => {
+    const direct = resolveMarksFor(
+      [record({ episodeNumber: 1, originDigest: 'b013e44', introEndSec: 1449, refDurationSec: 2795 })],
+      1,
+      2795,
+      { digest: 'b013e44' },
+    );
+    expect(direct?.intro?.confidence).toBe(1);
+    expect(introAutoSkippable(direct, 2795)?.intro?.confidence).toBeLessThan(CONFIDENCE_AUTO);
+  });
+
+  it('长度合理时原样返回同一个对象：不该为没必要的降级触发一次重渲染', () => {
+    const marks = resolveMarksFor([record({ introEndSec: 90 })], 1, 600);
+    expect(introAutoSkippable(marks, 600)).toBe(marks);
+    expect(introAutoSkippable(null, 600)).toBeNull();
   });
 });

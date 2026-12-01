@@ -27,7 +27,7 @@ import {
   showRefOf,
   skipMarkIdOf,
 } from '@/services/skipProjection';
-import { applyOverlay, type SkipSideKey } from '@/services/skipProjection';
+import { applyOverlay, introAutoSkippable, type SkipSideKey } from '@/services/skipProjection';
 import { biasOf, recordBiasSample, type SkipBias } from '@/services/skipBias';
 import { deleteCalibrationsByShow, getCalibration } from '@/services/skipCalibration';
 import { toAppError } from '@/shared/errors';
@@ -194,7 +194,10 @@ function apply(slot: Slot): SkipMarks | null {
           lineKey: slot.biasKey,
         });
   // 校准行是按这份素材量出来的绝对秒，只在有分母可用时参与合并（没有时长就整个功能都不该出胶囊）
-  const marks = usable ? applyOverlay(base, slot.calibration, slot.episodeNumber) : null;
+  // P3：合并完再压一道片头合理性上限——拖错的长片头只出胶囊，不替用户跳（见 `introAutoSkippable`）
+  const marks = usable
+    ? introAutoSkippable(applyOverlay(base, slot.calibration, slot.episodeNumber), slot.durationSec)
+    : null;
   slot.marks.value = marks;
   return marks;
 }

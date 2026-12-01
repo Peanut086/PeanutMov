@@ -36,12 +36,21 @@ interface Harness {
   currentTime: Ref<number>;
   duration: Ref<number>;
   autoSkip: Ref<boolean>;
+  /** 本次起播是续播（起播点 > 0）；P3 起它单独是一道闸门 */
+  resumed: Ref<boolean>;
   seeked: number[];
 }
 
 async function setup(
   marks: Partial<{ intro: number; credits: number | null }>,
-  opts: { markEpisode?: number; playEpisode?: number; markDuration?: number; duration?: number } = {},
+  opts: {
+    markEpisode?: number;
+    playEpisode?: number;
+    markDuration?: number;
+    duration?: number;
+    /** 起播点：非 0 就是「继续上次播放」进来的 */
+    startSec?: number;
+  } = {},
 ): Promise<Harness> {
   // 标记打在 which 集、正在播哪一集、两版时长各是多少——P1 的三态全靠这三者错开
   const playEpisode = opts.playEpisode ?? 1;
@@ -67,6 +76,8 @@ async function setup(
   const currentTime = ref(0);
   const duration = ref(opts.duration ?? DURATION);
   const autoSkip = ref(true);
+  // 续播起播：起播点就摆在正在播的这一秒上，胶囊闸门要看它
+  const resumed = ref((opts.startSec ?? 0) > 0);
   const seeked: number[] = [];
   const targetComputed: ComputedRef<SkipMarkTarget> = computed(() => target.value);
   const api = useSkipIntro({
@@ -75,6 +86,7 @@ async function setup(
     currentTime,
     duration,
     autoSkip,
+    resumed,
     seek: (sec) => {
       seeked.push(sec);
       currentTime.value = sec;
@@ -82,7 +94,7 @@ async function setup(
   });
 
   await nextTick();
-  return { api, target, otherTarget, episodeId, currentTime, duration, autoSkip, seeked };
+  return { api, target, otherTarget, episodeId, currentTime, duration, autoSkip, resumed, seeked };
 }
 
 async function move(sec: number, h: Harness): Promise<void> {
@@ -338,5 +350,71 @@ describe('useSkipIntro · 置信度三态（P1）', () => {
 
     expect(h.api.tier.value).toBe('confirmed');
     expect(h.api.auto.value).toBe(false);
+  });
+});
+
+/**
+ * P3：续播点不该被自动跳顶掉（真机 2026-12-01 现场）。
+ *
+ * 用户从下载记录点进来，历史里存的是 400s——起播 3 秒后被「跳过片头」拉到片头边界，
+ * 跳完再落库就把真实进度盖成边界后的秒数，症状看起来就是"进度从没记住"。
+ * 所以续播这一趟只出胶囊：跳与不跳交回给人，档位文案与置信都不动。
+ */
+describe('useSkipIntro · 续播起播（P3）', () => {
+  it('续播点落在片头区：只出胶囊、倒计时为 0，跑满 5s 也不跳；点一下照旧跳', async () => {
+    const h = await setup({ intro: 90 }, { startSec: 60 });
+    await move(60, h);
+
+    expect(h.api.zone.value).toBe('intro');
+    expect(h.api.tier.value).toBe('confirmed');
+    expect(h.api.auto.value).toBe(false);
+    expect(h.api.countdown.value).toBe(0);
+
+    vi.advanceTimersByTime(5000);
+    expect(h.seeked).toEqual([]);
+
+    h.api.skip();
+    expect(h.seeked).toEqual([91]);
+  });
+
+  it('片尾那侧同理：续播点落在片尾区不自动跳到结尾', async () => {
+    const h = await setup({ credits: 540 }, { startSec: 550 });
+    await move(550, h);
+
+    expect(h.api.zone.value).toBe('credits');
+    expect(h.api.auto.value).toBe(false);
+
+    vi.advanceTimersByTime(5000);
+    expect(h.seeked).toEqual([]);
+
+    h.api.skip();
+    expect(h.seeked).toEqual([599]);
+  });
+
+  it('同一份标记从头起播时照旧自动跳：闸门只管续播这一趟', async () => {
+    const h = await setup({ intro: 90 }, { startSec: 0 });
+
+    expect(h.api.auto.value).toBe(true);
+    vi.advanceTimersByTime(3000);
+    await nextTick();
+    expect(h.seeked).toEqual([91]);
+  });
+
+  it('拖错的长片头：即便从头起播也只出胶囊（合理性上限走服务层接线）', async () => {
+    // 真机那条就是 2795s 的片子上标了 1449s「片头」——上限取 min(600, 时长/4)=600
+    const h = await setup({ intro: 1449, credits: 2572 }, { markDuration: 2795, duration: 2795 });
+    await move(10, h);
+
+    expect(h.api.zone.value).toBe('intro');
+    expect(h.api.marks.value?.introEndSec).toBe(1449);
+    expect(h.api.tier.value).toBe('suspect');
+    expect(h.api.auto.value).toBe(false);
+
+    vi.advanceTimersByTime(5000);
+    expect(h.seeked).toEqual([]);
+
+    // 手点仍然按原边界跳：只压置信不删边界
+    h.api.skip();
+    expect(h.seeked).toEqual([1450]);
   });
 });

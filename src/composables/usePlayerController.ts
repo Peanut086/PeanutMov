@@ -460,6 +460,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       error: null,
       playing: false,
       currentTime: opts.startPositionSec,
+      resumeStartSec: opts.startPositionSec,
       duration: 0,
       durationKnown: false,
       seekable: false,

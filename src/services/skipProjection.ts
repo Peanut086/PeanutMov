@@ -44,6 +44,23 @@ export const MIN_CREDITS_TAIL_SEC = 5;
 export const MAX_INTRO_RATIO = 0.5;
 export const MIN_CREDITS_RATIO = 0.5;
 
+/**
+ * 片头长度的合理性上限（P3）。
+ *
+ * 上面的结构闸门只管跨时长投影，本集自己标的那条按「用户事实」原样生效——可拖错一格就是
+ * 一条 24 分钟的「片头」（真机 2026-12-01：`introEndSec: 1449 / 时长 2795`）。续播点落在它里面
+ * 会被自动跳顶掉，落库再盖一层，用户看到的就是「进度从没记住」。超过上限不再当片头看：
+ * 边界留着（胶囊照出、手点照跳），只是不替用户跳。
+ */
+export const MAX_AUTO_INTRO_SEC = 600;
+export const MAX_AUTO_INTRO_RATIO = 0.25;
+
+/** 这条片头长到不像片头（只管片头侧：片尾落点在结尾，跳错也跳不出正片） */
+export function introTooLong(sec: number, durationSec: number): boolean {
+  if (!(durationSec > 0)) return false;
+  return sec > Math.min(MAX_AUTO_INTRO_SEC, durationSec * MAX_AUTO_INTRO_RATIO);
+}
+
 /** 时长差在这一秒数以内按「同一版」处理：浮点时长与取整误差不该触发结构闸门 */
 const SAME_SPACE_TOLERANCE_SEC = 1;
 
@@ -305,6 +322,20 @@ export function applyOverlay(
     intro,
     credits,
   };
+}
+
+/**
+ * 这一侧的片头该不该替用户跳（P3）。
+ *
+ * 放在覆盖层合并之后统一判：指纹直传给满分、线路偏置把置信抬到自动档，这两条路都可能把一条
+ * 拖错的长片头送进「自动跳」——合理性上限只认秒数与时长，谁抬上来的都照样压回疑似档。
+ * 只动置信不动秒数，所以进度条上的区间、胶囊文案与「点一下即采用」全都保持原样。
+ */
+export function introAutoSkippable(marks: SkipMarks | null, durationSec: number): SkipMarks | null {
+  if (!marks?.intro || !introTooLong(marks.intro.sec, durationSec)) return marks;
+  const confidence = Math.min(marks.intro.confidence, CONFIDENCE_AUTO - 0.01);
+  if (confidence === marks.intro.confidence) return marks;
+  return { ...marks, intro: { ...marks.intro, confidence } };
 }
 
 /**

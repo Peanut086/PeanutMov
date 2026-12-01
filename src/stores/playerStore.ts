@@ -55,6 +55,13 @@ export const usePlayerStore = defineStore('player', () => {
   const loading = ref(false);
   /** v1.8/CHG-25：当前引擎类型（native/hls/video）；null = 尚未加载 */
   const engineKind = ref<'native' | 'hls' | 'video' | null>(null);
+  /**
+   * 本次起播用的是哪一秒的续播位置（0 = 从头起播）。
+   *
+   * `currentTime` 会被引擎盖掉，「这次是不是续播进来的」只能单独记一份：片头胶囊要它才不会
+   * 在用户明确「继续上次」之后 3 秒把播放头顶到片头边界上（见 `useSkipIntro` 的自动跳闸门）。
+   */
+  const resumeStartSec = ref(0);
 
   const progress = computed(() => (duration.value > 0 ? currentTime.value / duration.value : 0));
 
@@ -85,6 +92,7 @@ export const usePlayerStore = defineStore('player', () => {
     error.value = null;
     loading.value = false;
     engineKind.value = null;
+    resumeStartSec.value = 0;
   }
 
   /** 批量补丁：只更新传入的字段（避免整对象替换导致响应式抖动） */
@@ -115,6 +123,7 @@ export const usePlayerStore = defineStore('player', () => {
     error: AppErrorShape | null;
     loading: boolean;
     engineKind: 'native' | 'hls' | 'video' | null;
+    resumeStartSec: number;
   }>): void {
     if (p.mediaId !== undefined) mediaId.value = p.mediaId;
     if (p.episodeId !== undefined) episodeId.value = p.episodeId;
@@ -142,6 +151,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (p.error !== undefined) error.value = p.error;
     if (p.loading !== undefined) loading.value = p.loading;
     if (p.engineKind !== undefined) engineKind.value = p.engineKind;
+    if (p.resumeStartSec !== undefined) resumeStartSec.value = p.resumeStartSec;
   }
 
   return {
@@ -171,6 +181,7 @@ export const usePlayerStore = defineStore('player', () => {
     error,
     loading,
     engineKind,
+    resumeStartSec,
     progress,
     reset,
     patch,
