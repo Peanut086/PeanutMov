@@ -180,6 +180,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresLayout: false, depth: 1, title: '运行日志' },
   },
   {
+    // P2/P3：片头片尾标记的「账本」页。播放页的面板只能改当前这一集，重复劳动究竟省没省、
+    // 机器学的偏置对不对、外部标记进没进来，都只有在这里才看得见——没有它，投影是黑盒。
+    path: '/settings/skip-marks',
+    name: 'skip-marks',
+    component: () => import('@/views/SkipMarksView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '片头 / 片尾标记' },
+  },
+  {
     // EXT-01：源健康治理中心（设置页进入，二级页）
     path: '/health-center',
     name: 'health-center',

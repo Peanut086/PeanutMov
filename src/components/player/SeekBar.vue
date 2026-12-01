@@ -16,6 +16,8 @@
 import { computed, ref } from "vue";
 
 import { formatPlayerClock } from "@/shared/time";
+import { CONFIDENCE_CONFIRMED } from "@/services/skipProjection";
+import type { SkipBoundary } from "@/types";
 import type { RhythmBand } from "@/player/cutRhythm";
 
 const props = withDefaults(
@@ -38,10 +40,14 @@ const props = withDefaults(
     /**
      * B-06：片头/片尾区间（秒）。给了就把轨道切成有语义的三段，
      * 边界画刻度、区间铺淡底；没有标记时进度条与从前完全一致。
+     * P1：带上 `intro` / `credits` 来源时，未确认（低置信沿用）的那侧画虚线，
+     * 让用户分得清「这条线是我标的」和「这条线是别的版本投影过来的」。
      */
     marks?: {
       introEndSec: number | null;
       creditsStartSec: number | null;
+      intro?: SkipBoundary | null;
+      credits?: SkipBoundary | null;
     } | null;
     /**
      * G-A03：磁吸强度 0~100。**0 = 一切新行为不启用**（不画刻度、不吸附、不发事件），
@@ -107,15 +113,18 @@ const bufferedPercent = computed(() =>
  */
 const zones = computed(() => {
   const total = safeDuration.value;
-  const out: { kind: "intro" | "credits"; from: number; to: number }[] = [];
+  const out: { kind: "intro" | "credits"; from: number; to: number; pending: boolean }[] = [];
   if (total <= 0 || !props.marks) return out;
   const intro = props.marks.introEndSec;
   const credits = props.marks.creditsStartSec;
+  // 没有来源信息（升级前写进 kv 的那批）按已确认画，否则老用户的实线全变虚线
+  const pending = (side: SkipBoundary | null | undefined): boolean =>
+    !!side && side.confidence < CONFIDENCE_CONFIRMED;
   if (intro !== null && intro > 0 && intro < total) {
-    out.push({ kind: "intro", from: 0, to: (intro / total) * 100 });
+    out.push({ kind: "intro", from: 0, to: (intro / total) * 100, pending: pending(props.marks.intro) });
   }
   if (credits !== null && credits > 0 && credits < total) {
-    out.push({ kind: "credits", from: (credits / total) * 100, to: 100 });
+    out.push({ kind: "credits", from: (credits / total) * 100, to: 100, pending: pending(props.marks.credits) });
   }
   return out;
 });
@@ -564,7 +573,10 @@ const ariaText = computed(() =>
           v-for="zone in zones"
           :key="`zone-${zone.kind}`"
           class="seekbar__zone"
-          :class="{ 'seekbar__zone--end': zone.kind === 'credits' }"
+          :class="{
+            'seekbar__zone--end': zone.kind === 'credits',
+            'seekbar__zone--pending': zone.pending,
+          }"
           :style="{ left: `${zone.from}%`, width: `${zone.to - zone.from}%` }"
           aria-hidden="true"
         />
@@ -574,6 +586,7 @@ const ariaText = computed(() =>
           v-for="zone in zones"
           :key="`edge-${zone.kind}`"
           class="seekbar__zone-edge"
+          :class="{ 'seekbar__zone-edge--pending': zone.pending }"
           :style="{ left: `${zone.kind === 'intro' ? zone.to : zone.from}%` }"
           aria-hidden="true"
         />
@@ -750,6 +763,18 @@ const ariaText = computed(() =>
   margin-left: -1px;
   background: var(--ov-solid, #ffffff);
   opacity: 0.7;
+}
+
+/* P1：低置信沿用来的边界画虚线——实线是用户标过的事实，虚线是投影的推测，不能一个长相 */
+.seekbar__zone-edge--pending {
+  width: 0;
+  background: none;
+  border-left: 2px dashed var(--ov-solid, #ffffff);
+  opacity: 0.42;
+}
+
+.seekbar__zone--pending {
+  opacity: 0.55;
 }
 
 .seekbar__hover-line {

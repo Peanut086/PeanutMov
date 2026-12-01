@@ -677,6 +677,12 @@ async function exportLogs(): Promise<void> {
             :switch-value="autoSkipIntro"
             @update:switch-value="setAutoSkipIntro"
           />
+          <SettingsRow
+            label="片头 / 片尾标记"
+            description="查看多版本复用、线路偏置与导入导出"
+            chevron
+            @click="go('/settings/skip-marks')"
+          />
           <SettingsRow label="手势灵敏度" :value="sensitivityLabel" chevron @click="sensitivityOpen = true" />
           <SettingsRow label="手势说明" description="查看播放页手势操作指引" chevron @click="showGestureGuide" />
           <SettingsRow label="快进退秒数" :value="`${seekStepSecLabel}s`" chevron @click="seekStepOpen = true" />

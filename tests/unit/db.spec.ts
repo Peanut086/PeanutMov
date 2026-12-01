@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：17 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions）与全部索引均存在', async () => {
+  it('建表：18 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -61,6 +61,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'lines',
         'media',
         'reminders',
+        'skipMarks',
         'sources',
         'subscriptions',
       ].sort(),
@@ -78,6 +79,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'channelPrefs',
         'reminders',
         'subscriptions',
+        'skipMarks',
       ],
       'readonly',
     );
@@ -147,7 +149,8 @@ describe('DB 表结构与事务（AC-14）', () => {
     await deleteDatabase();
     resetDbConnection();
     const db = await getDb();
-    expect([...db.objectStoreNames].length).toBe(17);
+    // 跟着 STORE_NAMES 走，不再手写数字：升版时这里不会莫名变红
+    expect([...db.objectStoreNames].sort()).toEqual(Object.keys(STORE_NAMES).sort());
     expect(await sourceRepo.count()).toBe(0);
   });
 

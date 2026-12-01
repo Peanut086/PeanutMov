@@ -972,6 +972,17 @@ input[type="range"].pl-rng::-moz-range-thumb {
   color: var(--tx-2);
 }
 
+/* P1 疑似档：边框改虚线、去品牌色，避免与「跳过片头（沿用）」那种已生效标记同色同形 */
+.pl-skip--suspect .pl-skip__btn {
+  border-style: dashed;
+  border-color: var(--tx-3, rgba(255, 255, 255, 0.38));
+  color: var(--tx-1);
+}
+
+.pl-skip--suspect .pl-skip__btn:active {
+  background: var(--glass-strong, rgba(255, 255, 255, 0.14));
+}
+
 /* 本集不再提示：保留既有能力，视觉上退到条尾 */
 .pl-skip__dismiss {
   display: inline-flex;

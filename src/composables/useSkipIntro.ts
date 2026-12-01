@@ -10,11 +10,24 @@
  */
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue';
 
-import { skipMarkService } from '@/services/skipMarkService';
+import { skipMarkService, type SkipMarkTarget } from '@/services/skipMarkService';
+import { CONFIDENCE_AUTO, skipTierOf } from '@/services/skipProjection';
 import { SKIP_INTRO_COUNTDOWN_SEC } from '@/player/constants';
-import type { SkipMarks } from '@/types';
+import type { SkipMarks, SkipTier } from '@/types';
 
 export type SkipZone = 'intro' | 'credits';
+
+/** 当前区段那一条边界（含来源）；老 kv 形状没有 sides，返回 null */
+function sideOf(marks: SkipMarks | null, zone: SkipZone | null) {
+  if (!marks || !zone) return null;
+  return (zone === 'intro' ? marks.intro : marks.credits) ?? null;
+}
+
+/** 当前展示区段的可信度分档（P1）：决定文案语气与要不要自动跳 */
+export function zoneTier(marks: SkipMarks | null, zone: SkipZone | null): SkipTier | null {
+  const side = sideOf(marks, zone);
+  return side ? skipTierOf(side.confidence) : null;
+}
 
 export interface SkipIntroApi {
   /** 进度条分段用的区间标记（无数据为 null，进度条退回原样） */
@@ -24,8 +37,13 @@ export interface SkipIntroApi {
   /** 剩余秒数；不自动跳时恒为 0 */
   countdown: Ref<number>;
   total: number;
-  /** 是否倒计时到点自动跳（透传给胶囊 UI） */
+  /**
+   * 是否倒计时到点自动跳（透传给胶囊 UI）。
+   * P1 起还要过置信度闸门：「疑似」档（跨版本投影差得远）只出胶囊等人点。
+   */
   auto: ComputedRef<boolean>;
+  /** 当前区段的可信度分档；null = 没有胶囊 */
+  tier: ComputedRef<SkipTier | null>;
   /** 点胶囊：跳出区间 */
   skip: () => void;
   /** 点 ✕：本集该区段不再提示 */
@@ -55,7 +73,8 @@ function jumpTarget(zone: SkipZone, sec: number, duration: number, marks: SkipMa
 }
 
 export function useSkipIntro(input: {
-  mediaId: Ref<string>;
+  /** 正在播的条目（作品身份 + 集号）；标记按它解析，槽位按 mediaId 存 */
+  target: ComputedRef<SkipMarkTarget>;
   episodeId: Ref<string>;
   currentTime: Ref<number>;
   duration: Ref<number>;
@@ -70,13 +89,32 @@ export function useSkipIntro(input: {
   const prompted = new Set<string>();
   let timer: ReturnType<typeof setInterval> | null = null;
 
-  const marks = computed(() => skipMarkService.marksRef(input.mediaId.value).value);
-  const auto = computed(() => input.autoSkip.value);
+  const marks = computed(() => skipMarkService.marksRef(input.target.value.mediaId).value);
+  const tier = computed(() => zoneTier(marks.value, zone.value));
+  /**
+   * 自动跳闸门：设置开着 + 当前这一段够可信。
+   *
+   * 只对正在展示的那一段生效——片头是用户自己标的那一侧照旧自动跳，
+   * 隔壁集投影来又差得远的片尾降级成「点击采用」，两者互不拖累。
+   */
+  const auto = computed(() => {
+    if (!input.autoSkip.value) return false;
+    const side = sideOf(marks.value, zone.value);
+    // 没有来源信息（v7 kv 那种老形状）时保持升级前行为，不该因为读不到置信就把功能关掉
+    return side === null || side.confidence >= CONFIDENCE_AUTO;
+  });
 
+  // 换条目、换集、引擎报出时长——都要重算一次：投影分母就是时长
   watch(
-    () => input.mediaId.value,
-    (id) => {
-      void skipMarkService.loadMarks(id);
+    () =>
+      [
+        input.target.value.mediaId,
+        input.target.value.episodeNumber,
+        input.target.value.title,
+        input.duration.value,
+      ] as const,
+    () => {
+      void skipMarkService.resolve(input.target.value, input.duration.value);
     },
     { immediate: true },
   );
@@ -100,6 +138,16 @@ export function useSkipIntro(input: {
     if (!current || !m || duration <= 0) {
       hide();
       return;
+    }
+    // 疑似档点一次 = 采用 + 跳过去：把投影来的边界升格成本集 verified 记录，
+    // 否则这一版下一集还是疑似档，用户得反复点。落点两档相同，差别只在这一笔写。
+    if (tier.value === 'suspect') {
+      const sec = current === 'intro' ? m.introEndSec : m.creditsStartSec;
+      if (sec !== null) {
+        void (current === 'intro'
+          ? skipMarkService.markIntroEnd(input.target.value, sec, duration)
+          : skipMarkService.markCreditsStart(input.target.value, sec, duration));
+      }
     }
     hide();
     input.seek(jumpTarget(current, input.currentTime.value, duration, m));
@@ -168,5 +216,5 @@ export function useSkipIntro(input: {
   // 组件外的作用域里调用（如单测直接起）没有可挂靠的 scope，不能强注册
   if (getCurrentScope()) onScopeDispose(stopCountdown);
 
-  return { marks, zone, countdown, total: SKIP_INTRO_COUNTDOWN_SEC, auto, skip, dismiss };
+  return { marks, zone, countdown, total: SKIP_INTRO_COUNTDOWN_SEC, auto, tier, skip, dismiss };
 }

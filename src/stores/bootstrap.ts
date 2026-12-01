@@ -23,6 +23,7 @@ import { runOfflineRemuxMigration } from '@/services/offlineRemuxMigration';
 import { appEvents } from '@/services/events';
 import { lineHealthService } from '@/services/lineHealthService';
 import { libraryService } from '@/services/libraryService';
+import { skipMarkService } from '@/services/skipMarkService';
 import { configureDoubanRuntime } from '@/sources/douban/doubanRuntime';
 import { useUiStore } from '@/stores/uiStore';
 import { toAppError } from '@/shared/errors';
@@ -108,6 +109,23 @@ export async function initDownloads(): Promise<void> {
 /** 恢复演示源（重新启用并补齐条目，不重复插入）；供源管理页「恢复演示源」使用 */
 export function restoreDemoSource(): Promise<Source> {
   return seedService.restoreDemo();
+}
+
+/**
+ * v7 → v8 片头/片尾标记搬表（B-06 / DB v8），幂等。
+ *
+ * 旧数据是 `skipmark:<mediaId>` 的 kv 行（绝对秒、整季一条），要换算成「作品身份 + 集号」
+ * 的新记录，而作品身份靠条目标题解析——所以放在演示数据种子之后跑，别把键退化成
+ * `m:<mediaId>` 这种换源即失效的私人键。原 kv 行保留，降级回 v7 仍读得懂。
+ * 失败只记日志：新表读不到旧标记，比启动卡住好。
+ */
+export async function initSkipMarkMigration(): Promise<void> {
+  try {
+    const { migrated } = await skipMarkService.migrateLegacyKvMarks();
+    if (migrated > 0) logger.debug('片头/片尾标记已迁入 v8 表', { migrated });
+  } catch (e) {
+    logger.warn('片头/片尾标记迁移失败（不阻塞启动）', toAppError(e, 'E_DB').message);
+  }
 }
 
 /**

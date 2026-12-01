@@ -10,6 +10,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 
 import SeekBar from '@/components/player/SeekBar.vue';
+import type { SkipBoundary, SkipMarks } from '@/types';
 
 const CELL_W = 72;
 const TRACK_W = 360;
@@ -249,5 +250,66 @@ describe('SeekBar · 时间行口径（设计稿）', () => {
     expect(wrapper.emitted('seeking')).toBeUndefined();
     expect(wrapper.emitted('seek')).toBeUndefined();
     expect(hit.attributes('aria-disabled')).toBe('true');
+  });
+});
+
+/**
+ * P1：进度条要分得清「我标过的」和「别的版本投过来的」。
+ * 判据是置信度而不是来源——同一条整季默认锚，用在它自己那一集上就是事实。
+ */
+describe('SeekBar · 已确认实线与未确认虚线（P1）', () => {
+  function mountProxied(marks: Partial<SkipMarks> | null): VueWrapper {
+    return mount(SeekBar, { props: { currentTime: 0, duration: DURATION, marks: marks as SkipMarks | null } });
+  }
+  function boundary(confidence: number): SkipBoundary {
+    return {
+      sec: 30,
+      episodeNumber: 2,
+      source: 'manual',
+      confidence,
+      verified: true,
+      inherited: true,
+    };
+  }
+
+  it('置信不足的那一侧端点画虚线，够高的那一侧仍是实线', () => {
+    const wrapper = mountProxied({
+      introEndSec: 30,
+      creditsStartSec: 180,
+      intro: boundary(0.9),
+      credits: boundary(0.4),
+    });
+    const zones = wrapper.findAll('.seekbar__zone');
+    const edges = wrapper.findAll('.seekbar__zone-edge');
+
+    expect(edges[0]!.classes()).not.toContain('seekbar__zone-edge--pending');
+    expect(edges[1]!.classes()).toContain('seekbar__zone-edge--pending');
+    expect(zones[1]!.classes()).toContain('seekbar__zone--pending');
+  });
+
+  it('阈值取 CONFIDENCE_CONFIRMED：0.85 算已确认，0.84 算未确认', () => {
+    const solid = mountProxied({ introEndSec: 30, creditsStartSec: null, intro: boundary(0.85) });
+    const dashed = mountProxied({ introEndSec: 30, creditsStartSec: null, intro: boundary(0.84) });
+
+    expect(solid.get('.seekbar__zone-edge').classes()).not.toContain('seekbar__zone-edge--pending');
+    expect(dashed.get('.seekbar__zone-edge').classes()).toContain('seekbar__zone-edge--pending');
+  });
+
+  it('没有来历的老数据一律按实线画（否则升级当天所有人的标记都会变虚）', () => {
+    const wrapper = mountProxied({ introEndSec: 30, creditsStartSec: 180 });
+
+    expect(wrapper.findAll('.seekbar__zone-edge').every((e) => !e.classes().includes('seekbar__zone-edge--pending'))).toBe(true);
+  });
+
+  it('越界标记依旧不画，虚线不参与几何', () => {
+    const wrapper = mountProxied({
+      introEndSec: 260,
+      creditsStartSec: -5,
+      intro: boundary(0.4),
+      credits: boundary(0.4),
+    });
+
+    expect(wrapper.find('.seekbar__zone').exists()).toBe(false);
+    expect(wrapper.find('.seekbar__zone-edge').exists()).toBe(false);
   });
 });

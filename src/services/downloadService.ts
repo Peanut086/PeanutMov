@@ -51,6 +51,7 @@ import {
 } from '@/services/downloadBatch';
 import { downloadPreflight, type PreflightOptions, type PreflightResult } from '@/services/downloadPreflight';
 import { markOfflineFileInUse } from '@/services/offlineRemuxMigration';
+import { scheduleSkipCalibration } from '@/services/skipRecalibrate';
 import { buildLocalHlsManifest, isCompleteLocalHlsIndex, localHlsIndexPathOf } from '@/services/localHlsIndex';
 import { repairLocalTsIndex, type LocalTsRepairResult } from '@/services/localTsRepair';
 import { createSafeReplacement, promoteReplacement } from '@/services/downloadReplacement';
@@ -505,6 +506,10 @@ async function ensureQueue(): Promise<DownloadQueue> {
         });
         // 发送下载完成通知（N-02：窗口内合并，批量下载不再逐集刷屏）
         queueDownloadCompleteNotice(task);
+        // P2：多版本片头/片尾校准。这是唯一两边都在本机的时刻，所以挂这儿而不是播放链路
+        void scheduleSkipCalibration(task).catch((e) => {
+          logger.debug('片头/片尾校准入队失败（忽略）', { taskId: task.id, error: toAppError(e).message });
+        });
       }
     },
     beforeStart: refreshBeforeStart,

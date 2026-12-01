@@ -71,3 +71,133 @@ describe('SkipMarkSheet', () => {
     expect(wrapper.emitted('update:autoSkip')).toEqual([[false]]);
   });
 });
+
+/**
+ * P1：面板要能看出「这条边界不是我标的」，并给够改它的力气。
+ *
+ * 状态行只在继承时出现（本集标过的没值得解释）；微调按侧派发；锁定读的是 verified，
+ * 因为它决定的是「P2 的自动校准能不能覆盖本集」。
+ */
+describe('SkipMarkSheet · 来历与校正（P1）', () => {
+  function boundary(patch: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      sec: 90,
+      episodeNumber: 3,
+      source: 'manual',
+      confidence: 0.65,
+      verified: true,
+      inherited: true,
+      ...patch,
+    };
+  }
+  function marksWith(intro: Record<string, unknown> | null, credits: Record<string, unknown> | null) {
+    return { introEndSec: 90, creditsStartSec: 540, updatedAt: 1, intro, credits };
+  }
+
+  it('沿用别的集：写出「沿用自第几集」与置信度', () => {
+    const wrapper = mountSheet({ duration: 600, marks: marksWith(boundary(), null) });
+    const intro = row(wrapper, 0);
+
+    expect(intro.get('.skip-sheet__status').text()).toBe('沿用自 第 3 集 · 置信 0.65');
+    // 片尾那侧是用户在本集标的（无来历），不该跟着编一句解释
+    expect(row(wrapper, 1).find('.skip-sheet__status').exists()).toBe(false);
+  });
+
+  it('整季默认锚说「沿用自整季默认」', () => {
+    const wrapper = mountSheet({
+      duration: 600,
+      marks: marksWith(boundary({ episodeNumber: -1 }), null),
+    });
+
+    expect(row(wrapper, 0).get('.skip-sheet__status').text()).toBe('沿用自 整季默认 · 置信 0.65');
+  });
+
+  it('差得远的投影改口「疑似沿用」，不把集号当结论念', () => {
+    const wrapper = mountSheet({
+      duration: 600,
+      marks: marksWith(boundary({ confidence: 0.35 }), null),
+    });
+
+    expect(row(wrapper, 0).get('.skip-sheet__status').text()).toBe('疑似沿用 · 置信 0.35');
+  });
+
+  it('同集的值是画面校准量出来的：也要写来历，不能看着像用户自己标的', () => {
+    const wrapper = mountSheet({
+      duration: 600,
+      marks: marksWith(
+        boundary({ episodeNumber: 1, inherited: false, source: 'frame_match', confidence: 0.84 }),
+        boundary({ episodeNumber: 1, inherited: false, source: 'imported', confidence: 0.9, sec: 540 }),
+      ),
+    });
+
+    expect(row(wrapper, 0).get('.skip-sheet__status').text()).toBe('画面校准 · 置信 0.84');
+    expect(row(wrapper, 1).get('.skip-sheet__status').text()).toBe('外部导入 · 置信 0.90');
+  });
+
+  it('本集手动标的仍保持沉默', () => {
+    const wrapper = mountSheet({
+      duration: 600,
+      marks: marksWith(boundary({ episodeNumber: 1, inherited: false, source: 'manual', confidence: 1 }), null),
+    });
+
+    expect(row(wrapper, 0).find('.skip-sheet__status').exists()).toBe(false);
+  });
+
+  it('±5s / ±30s 四档按侧派发微调', async () => {
+    const wrapper = mountSheet({
+      duration: 600,
+      marks: { introEndSec: 90, creditsStartSec: 540, updatedAt: 1 },
+    });
+    const introNudges = wrapper.findAll('.skip-sheet__item')[0]!.findAll('.skip-sheet__nudge');
+    const creditsNudges = wrapper.findAll('.skip-sheet__item')[1]!.findAll('.skip-sheet__nudge');
+
+    expect(introNudges).toHaveLength(4);
+    expect(introNudges.map((b) => b.text())).toEqual(['-30s', '-5s', '+5s', '+30s']);
+
+    await introNudges[2]!.trigger('click');
+    await creditsNudges[1]!.trigger('click');
+    expect(wrapper.emitted('nudge')).toEqual([
+      ['intro', 5],
+      ['credits', -5],
+    ]);
+  });
+
+  it('没标过的一侧微调按不下去（没有基准就无从平移）', () => {
+    const wrapper = mountSheet({ duration: 600, marks: { introEndSec: 90, creditsStartSec: null, updatedAt: 1 } });
+    const creditsNudges = wrapper.findAll('.skip-sheet__item')[1]!.findAll('.skip-sheet__nudge');
+
+    expect(creditsNudges.every((b) => b.attributes('disabled') !== undefined)).toBe(true);
+  });
+
+  it('套用整季把当前两侧交回宿主', async () => {
+    const wrapper = mountSheet({ duration: 600, marks: { introEndSec: 90, creditsStartSec: 540, updatedAt: 1 } });
+    const apply = wrapper.get('.skip-sheet__bulk button');
+
+    expect(apply.attributes('disabled')).toBeUndefined();
+    await apply.trigger('click');
+    expect(wrapper.emitted('apply-season')).toEqual([[]]);
+  });
+
+  it('一条边界都没有时不给套用整季', () => {
+    const wrapper = mountSheet({ duration: 600 });
+
+    expect(wrapper.get('.skip-sheet__bulk button').attributes('disabled')).toBeDefined();
+  });
+
+  it('锁定开关读两侧是否都已人工确认，切换时派发目标状态', async () => {
+    const bothVerified = mountSheet({
+      duration: 600,
+      marks: marksWith(boundary({ inherited: false }), boundary({ sec: 540, inherited: false })),
+    });
+    const lock = bothVerified.get('.skip-sheet__bulk [role="switch"]');
+    expect(lock.attributes('aria-checked')).toBe('true');
+    await lock.trigger('click');
+    expect(bothVerified.emitted('lock')).toEqual([[false]]);
+
+    const unverified = mountSheet({
+      duration: 600,
+      marks: marksWith(boundary({ inherited: false, verified: false }), boundary({ sec: 540, inherited: false })),
+    });
+    expect(unverified.get('.skip-sheet__bulk [role="switch"]').attributes('aria-checked')).toBe('false');
+  });
+});

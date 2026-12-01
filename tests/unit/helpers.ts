@@ -86,6 +86,7 @@ export function fmp4Segment(type = 'moof', payloadBytes = 96): Uint8Array {
  */
 const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.subscriptions]: 7,
+  [STORE_NAMES.skipMarks]: 8,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

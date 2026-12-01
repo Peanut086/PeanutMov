@@ -11,7 +11,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import type { PlaybackRate } from "@/types";
+import type { PlaybackRate, SkipBoundary, SkipTier } from "@/types";
 import { RATE_OPTIONS } from "@/player/constants";
 import { formatPlayerClock } from "@/shared/time";
 
@@ -61,12 +61,16 @@ const props = withDefaults(
     skipZone?: "intro" | "credits" | null;
     /** 跳过目标（片头结束时刻 / 片尾长度，秒） */
     skipTargetSec?: number;
+    /** P1 三态：决定胶囊怎么说（已确认 / 沿用 / 疑似·点击采用）；null = 按已确认处理 */
+    skipTier?: SkipTier | null;
     /** A-03：进度条胶片预览的缩略图（下标即格号，null = 未就绪） */
     film?: (string | null)[] | null;
-    /** B-06：片头/片尾区间标记（秒） */
+    /** B-06：片头/片尾区间标记（秒）；P1 起带上两侧来历，进度条据此画实线或虚线 */
     marks?: {
       introEndSec: number | null;
       creditsStartSec: number | null;
+      intro?: SkipBoundary | null;
+      credits?: SkipBoundary | null;
     } | null;
     /** G-A03：进度条磁吸强度 0~100（0 = 关闭，与升级前一致） */
     seekDetent?: number;
@@ -89,6 +93,7 @@ const props = withDefaults(
     locked: false,
     skipZone: null,
     skipTargetSec: 0,
+    skipTier: null,
     film: null,
     marks: null,
     seekDetent: 0,
@@ -156,9 +161,24 @@ const remainingSec = computed(() =>
 const remainingText = computed(() =>
   props.duration > 0 ? `剩余 ${formatPlayerClock(remainingSec.value)}` : "总时长未知",
 );
-const skipLabel = computed(() =>
-  props.skipZone === "credits" ? "跳过片尾" : "跳过片头",
-);
+/**
+ * P1 三态文案：低置信沿用要说清「这不是本集标过的」，疑似档改口「点击采用」——
+ * 那一档宿主不给自动跳，措辞必须让用户明白是按下去才生效。
+ */
+const SKIP_LABEL: Record<'intro' | 'credits', string> = {
+  intro: "跳过片头",
+  credits: "跳过片尾",
+};
+const SKIP_SUSPECT_LABEL: Record<'intro' | 'credits', string> = {
+  intro: "疑似片头 · 点击采用",
+  credits: "疑似片尾 · 点击采用",
+};
+
+const skipLabel = computed(() => {
+  const zone = props.skipZone ?? "intro";
+  if (props.skipTier === "suspect") return SKIP_SUSPECT_LABEL[zone];
+  return props.skipTier === "inherited" ? `${SKIP_LABEL[zone]}（沿用）` : SKIP_LABEL[zone];
+});
 const miniProgress = computed(() =>
   props.duration > 0
     ? Math.min(100, Math.max(0, (props.currentTime / props.duration) * 100))
@@ -386,9 +406,10 @@ onBeforeUnmount(() => {
     <footer class="pl-bottom">
       <!-- 进度簇：跳过条（条件出现） → 时间行 → 轨道 -->
       <div class="pl-timeline">
-        <div v-if="skipZone" class="pl-skip">
+        <div v-if="skipZone" class="pl-skip" :class="{ 'pl-skip--suspect': skipTier === 'suspect' }">
           <button class="pl-skip__btn" type="button" @click="emit('skip')">
             <span>{{ skipLabel }}</span>
+            <!-- 就是宿主「跳过」会去的地方：疑似片尾那档给的是正片结尾，与点击采用后的落点一致 -->
             <span class="num">{{ formatPlayerClock(skipTargetSec) }}</span>
           </button>
           <button

@@ -86,7 +86,7 @@ import {
   type TraceValue,
 } from "@/services/playTraceService";
 import { playUrlLifetimeService } from "@/services/playUrlLifetimeService";
-import { skipMarkService } from "@/services/skipMarkService";
+import { skipMarkService, type SkipMarkTarget } from "@/services/skipMarkService";
 import { useBackButton } from "@/composables/useBackButton";
 import { useBusyRetryGate } from "@/composables/useBusyRetryGate";
 import { useDebounce } from "@/composables/useDebounce";
@@ -1164,9 +1164,26 @@ const skipMarkOpen = ref(false);
 const playingEpisodeId = computed(
   () => playingIdentity.value?.episodeId ?? episodeIdParam.value ?? "",
 );
+/**
+ * 标记归属：作品身份由标题解析（换源/换线路的同季条目共享一份标记），集号解析不出时
+ * 退到「整季通用」。标题取条目原名——本地起播时它是下载时存下的那份快照。
+ */
+const skipTarget = computed<SkipMarkTarget>(() => {
+  const it = item.value;
+  const line = lines.value.find((l) => l.id === currentLineId.value);
+  return {
+    mediaId: mediaId.value,
+    episodeNumber: playingIdentity.value?.episodeNumber ?? null,
+    // 详情还没加载完（本地优先起播）就用下载任务里存的那份标题快照
+    title: item.value?.title ?? playingLocalTask.value?.title ?? null,
+    // P2：同指纹版本按原秒直传；偏置键复用线路健康那套口径，学到的经验只作用于这一条线路
+    contentDigest: playingLocalTask.value?.contentDigest ?? null,
+    biasKey: it && line ? lineKey(it.sourceId, it.sourceItemId, line.name) : null,
+  };
+});
 
 const skipIntro = useSkipIntro({
-  mediaId,
+  target: skipTarget,
   episodeId: playingEpisodeId,
   currentTime: computed(() => player.currentTime),
   duration: computed(() => player.duration),
@@ -1177,6 +1194,7 @@ const skipIntro = useSkipIntro({
 const skipMarks = skipIntro.marks;
 const skipZone = skipIntro.zone;
 const skipAuto = skipIntro.auto;
+const skipTier = skipIntro.tier;
 
 /**
  * 手动标记一次。
@@ -1190,18 +1208,42 @@ async function onSkipMark(
   const label = side === "intro" ? "片头结束于" : "片尾开始于";
   const ok =
     side === "intro"
-      ? await skipMarkService.markIntroEnd(mediaId.value, sec, player.duration)
+      ? await skipMarkService.markIntroEnd(skipTarget.value, sec, player.duration)
       : await skipMarkService.markCreditsStart(
-          mediaId.value,
+          skipTarget.value,
           sec,
           player.duration,
         );
-  if (ok) toast.success(`${label} ${formatPlayerClock(sec)}，整季生效`);
+  if (ok) toast.success(`${label} ${formatPlayerClock(sec)}，同季各版本按尾部锚点自动对齐`);
   else toast.error("这个位置离片头/片尾太近，标了也不会跳");
 }
 
 async function onSkipClear(side: "intro" | "credits"): Promise<void> {
-  await skipMarkService.clearSide(mediaId.value, side);
+  await skipMarkService.clearSide(skipTarget.value, side, player.duration);
+}
+
+/**
+ * P1 人工校正三件套（微调 / 套用整季 / 锁定）。写库口径全在 skipMarkService 里，
+ * 面板只发意图；失败只给一条 toast，不弹错误页——标记面板不该打断播放。
+ */
+async function onSkipNudge(side: "intro" | "credits", deltaSec: number): Promise<void> {
+  const ok = await skipMarkService.nudgeSide(skipTarget.value, side, deltaSec, player.duration);
+  if (!ok) toast.error("这一侧还没有标记，先点「此刻」标一个位置");
+}
+
+async function onSkipApplySeason(): Promise<void> {
+  const ok = await skipMarkService.applyToSeason(skipTarget.value, player.duration);
+  if (ok) toast.success("已把当前边界设为整季默认，同季各集按时长各自对齐");
+  else toast.error("还没有可套用的边界");
+}
+
+async function onSkipLock(on: boolean): Promise<void> {
+  const ok = await skipMarkService.setLock(skipTarget.value, on, player.duration);
+  if (ok) {
+    toast.success(on ? "已锁定：本集边界不再被自动校准覆盖" : "已解锁：自动校准可覆盖本集边界");
+  } else {
+    toast.error("还没有可锁定的边界");
+  }
 }
 
 function onAutoSkipChange(value: boolean): void {
@@ -4603,6 +4645,7 @@ onBeforeUnmount(() => {
               :locked="screenLocked"
               :skip-zone="pipActive || countdown !== null ? null : skipZone"
               :skip-target-sec="skipTargetSec"
+              :skip-tier="skipTier"
               :film="seekFilm"
               :marks="skipMarks"
               :seek-detent="seekDetent"
@@ -5453,6 +5496,9 @@ onBeforeUnmount(() => {
       :auto-skip="skipAuto"
       @mark="onSkipMark"
       @clear="onSkipClear"
+      @nudge="onSkipNudge"
+      @apply-season="onSkipApplySeason"
+      @lock="onSkipLock"
       @update:auto-skip="onAutoSkipChange"
     />
     <PostcardSheet

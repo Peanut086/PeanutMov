@@ -23,6 +23,7 @@ import type {
   PlayLine,
   ReminderDeliveryTier,
   ReminderState,
+  SkipMarkRecord,
   Source,
   SourceType,
   Subscription,
@@ -51,6 +52,8 @@ export const STORE_NAMES = {
   reminders: 'reminders',
   /** v7（P1-2）：订阅实体（导入的那份订阅本身，区别于由它派生出的源） */
   subscriptions: 'subscriptions',
+  /** v8（B-06 改版）：片头/片尾标记（按作品身份 + 季集号存，不再按 mediaId） */
+  skipMarks: 'skipMarks',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -190,6 +193,19 @@ export interface CinemaDB extends DBSchema {
   subscriptions: {
     key: string;
     value: Subscription;
+  };
+  /**
+   * v8（B-06 改版）：片头/片尾标记。主键 `skipMarkIdOf(showKey, episodeNumber)`；
+   * `by-show` 供「先取本集记录、取不到再退整季通用（集号 -1）」的按侧解析，
+   * `by-updated` 供管理页倒序。条数量级是「标过的季集」，几十到几百条。
+   */
+  skipMarks: {
+    key: string;
+    value: SkipMarkRecord;
+    indexes: {
+      'by-show': [string, number];
+      'by-updated': number;
+    };
   };
 }
 

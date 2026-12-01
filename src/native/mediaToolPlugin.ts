@@ -148,12 +148,20 @@ export async function applyNativeSpeedLimit(bytesPerSec: number): Promise<boolea
 }
 
 /**
+ * 原生单次抽帧的点数上限，对齐 `MediaToolPlugin.MAX_FRAMES`。
+ *
+ * 超过它原生直接 `E_INVALID_INPUT: timesMs exceeds 24` 拒绝（不是截断），调用方必须自己分片。
+ */
+export const MAX_FRAMES_PER_CALL = 24;
+
+/**
  * A-03：抽一批进度条预览帧。
  *
  * 返回 `null` 表示"这条源没有预览帧"（Web / 旧 APK / 插件报错 / 一帧都没取到），
  * 调用方据此退回纯时间气泡；返回数组时下标与 `timesMs` 对齐，缺帧为 `null`。
  *
  * 这里不排队：同一时刻只允许一路抽帧在跑，由调用方（`useSeekThumbnails`）负责合并请求。
+ * 点数上限按原生闸门来，需要更多采样点的调用方（如片头片尾校准）自行切片串行请求。
  */
 export async function extractSeekFrames(
   path: string,

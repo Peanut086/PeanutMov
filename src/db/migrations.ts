@@ -26,6 +26,12 @@
  *   新表只用于「找回名称」，读不到时界面回退 `subscriptionLabel()` 的主机名。
  *   回滚方式：`git revert` 后旧客户端忽略多出的 store；该表是可重建的派生数据，
  *   不必清空也不影响任何链路（无外键约束、无唯一约束）。
+ * - v8（B-06 改版）：新增 `skipMarks` store（片头/片尾标记按「作品身份 + 季集号」存，
+ *   并带采集时的时长 `refDurationSec` 作投影分母）。既有数据一律不动：v7 的
+ *   `skipmark:<mediaId>` kv 行**原样保留**，由 `skipMarkService.migrateLegacyKvMarks()`
+ *   在启动时幂等搬进新表（只补不覆盖）。
+ *   回滚方式：`git revert` 后 v7 客户端忽略多出的 store，继续读它自己的 kv 行——
+ *   标记行为退回旧口径（整季一份绝对秒数），不会读到脏数据也不会报错。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -155,5 +161,13 @@ export function upgrade(
   // 由 `subscriptionLifecycleService.summarize()` 首次聚合时按 `Source.subscriptionId` 懒式补。
   if (oldVersion < 7) {
     db.createObjectStore('subscriptions', { keyPath: 'id' });
+  }
+  // v8（B-06 改版）：skipMarks。纯新增 store，不碰任何既有数据；
+  // 老的 `skipmark:<mediaId>` kv 行留在原处（降级仍读得到），搬表由启动迁移负责——
+  // versionchange 窗口里读不到业务数据（同 v7 的说明），也没有 media 标题可解析作品身份。
+  if (oldVersion < 8) {
+    const skipMarks = db.createObjectStore('skipMarks', { keyPath: 'id' });
+    skipMarks.createIndex('by-show', ['showKey', 'episodeNumber']);
+    skipMarks.createIndex('by-updated', 'updatedAt');
   }
 }

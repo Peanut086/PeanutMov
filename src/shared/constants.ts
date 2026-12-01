@@ -28,8 +28,11 @@ export const DB_NAME = 'cinema-db';
  * v5：history.by-media 索引（自愈按 mediaId 查历史，此前只能全表读 500 条含快照的记录）；
  * v6（OPT-10）：danmakuCache / epgCache 各加 by-fetched 索引（缓存 LRU 淘汰与过期清扫按时间扫，
  *    此前只能 getAll 全表读进内存再排序——单条弹幕缓存可达数 MB）
+ * v7（P1-2）：subscriptions store（订阅实体）；
+ * v8（B-06 改版）：skipMarks store——片头/片尾标记从「按 mediaId 存 kv 的绝对秒」改成
+ *    「按作品身份 + 季集号存记录，并带采集时的时长做投影分母」。
  */
-export const DB_VERSION = 7;
+export const DB_VERSION = 8;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -37,6 +40,21 @@ export const KV_KEY_SETTINGS = 'app-settings';
 export const KV_KEY_DEMO_SEEDED = 'demo-seeded';
 /** kv 表中存放订阅导入记录的 key */
 export const KV_KEY_IMPORT_RECORDS = 'import-records';
+/** kv 表中 v7 及以前存放片头/片尾标记的键前缀（`skipmark:<mediaId>`，v8 起由 skipMarks store 接管） */
+export const KV_KEY_SKIPMARK_PREFIX = 'skipmark:';
+/**
+ * kv 表中「线路系统性偏置」的键前缀（P2）：`skipbias:<作品键>|<线路键>`。
+ * 存的是用户反复在同一批线路上手动修正的样本，中位数才会被用起来。
+ */
+export const KV_KEY_SKIPBIAS_PREFIX = 'skipbias:';
+/**
+ * kv 表中「按产物指纹校准出的边界」的键前缀（P2）：`skipcal:<digest>`。
+ *
+ * 为什么单独一行而不写进 `skipMarks` 表：那张表一条记录 = 一个季集（跨版本共享的人工事实），
+ * 而校准量是"这一份素材上边界在第几秒"，天生按版本走。放进 kv 既不动 v8 的主键不变量，
+ * 也让机器算出来的东西随时可删可重算。
+ */
+export const KV_KEY_SKIPCAL_PREFIX = 'skipcal:';
 /** kv 表中存放「上次所在页面」会话快照的 key（G3 冷启动恢复，短 TTL、一次性消费） */
 export const KV_KEY_LAST_SESSION = 'last-session';
 /** kv 表中存放播放黑匣子快照的 key（BB-01：线路/集号/进度/倍速，退出播放页即清） */
