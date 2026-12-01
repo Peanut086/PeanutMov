@@ -362,10 +362,16 @@ const filteredEntries = computed(() => {
   return result;
 });
 
-const filteredCount = computed(() => filteredEntries.value.length);
-const { containerRef, win, padTop, padBottom, scrollToIndex, scrollToBottom } =
-  useVirtualRows(filteredCount, ROW_H, 10);
-const viewRows = computed(() => filteredEntries.value.slice(win.value.start, win.value.end));
+// 命中集合是唯一的数组源：行数、虚拟窗口、渲染切片全部由 useVirtualRows 从它派生（A7②）
+const {
+  containerRef,
+  count: filteredCount,
+  rows: viewRows,
+  padTop,
+  padBottom,
+  scrollToIndex,
+  scrollToBottom,
+} = useVirtualRows(filteredEntries, ROW_H, 10);
 
 const allTags = computed(() => extractTags(filteredEntries.value));
 const hasEntries = computed(() => entries.value.length > 0);

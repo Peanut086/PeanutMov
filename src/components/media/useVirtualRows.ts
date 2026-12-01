@@ -3,8 +3,11 @@
  *
  * 与 useVirtualGrid（网格、可变列数）不同：日志行等高（单行截断，全文看详情抽屉），
  * 所以窗口计算是纯乘除，不需要高度测量与前缀和。窗口数学抽成纯函数便于单测。
+ *
+ * A7②：入参从「行数」改成「行数组」，命中数与渲染切片必然同一个 computed 源；
+ * 容器挂在 `v-if` 下时随元素出现重挂监听并重测视口高，见 attach()。
  */
-import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 
 /** 由 scrollTop / 视口高 / 总行数算出可见行窗口（含上下 overscan） */
 export function computeWindow(
@@ -24,14 +27,17 @@ export function computeWindow(
   return { start, end };
 }
 
-export function useVirtualRows(count: Ref<number>, rowHeight = 22, overscan = 10) {
+export function useVirtualRows<T>(items: Ref<T[]>, rowHeight = 22, overscan = 10) {
   const containerRef = ref<HTMLElement | null>(null);
   const scrollTop = ref(0);
   const viewportH = ref(0);
 
+  const count = computed(() => items.value.length);
   const win = computed(() =>
     computeWindow(scrollTop.value, viewportH.value, count.value, rowHeight, overscan),
   );
+  /** 当前该渲染的行——与 `count` 同源，命中几条就在窗口里出现几条 */
+  const rows = computed(() => items.value.slice(win.value.start, win.value.end));
   const totalHeight = computed(() => count.value * rowHeight);
   const padTop = computed(() => win.value.start * rowHeight);
   const padBottom = computed(() => (count.value - win.value.end) * rowHeight);
@@ -46,21 +52,41 @@ export function useVirtualRows(count: Ref<number>, rowHeight = 22, overscan = 10
 
   let ro: ResizeObserver | null = null;
 
-  onMounted(() => {
-    measure();
-    containerRef.value?.addEventListener('scroll', onScroll, { passive: true });
-    if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
-      ro = new ResizeObserver(measure);
-      ro.observe(containerRef.value);
-    }
-  });
-
-  onUnmounted(() => {
-    containerRef.value?.removeEventListener('scroll', onScroll);
+  /**
+   * 容器换了元素就重挂监听并重测一次。
+   *
+   * 滚动容器常挂在 `v-if` 下（日志页无命中/在崩溃 tab 时它压根不存在）：只在 onMounted
+   * 测一次会拿到 null，`viewportH` 恒为 0，`computeWindow` 直接返回空窗口——有命中也
+   * 渲染不出行。flush: 'post' 保证测到的是已插入文档、已完成布局的元素。
+   */
+  function attach(el: HTMLElement | null, prev: HTMLElement | null): void {
+    prev?.removeEventListener('scroll', onScroll);
     ro?.disconnect();
     ro = null;
-  });
+    if (!el) {
+      scrollTop.value = 0;
+      viewportH.value = 0;
+      return;
+    }
+    el.addEventListener('scroll', onScroll, { passive: true });
+    // 元素可能是带着滚动位置插进来的，两个量都以 DOM 现状为准
+    scrollTop.value = el.scrollTop;
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+  }
 
+  watch(containerRef, attach, { flush: 'post' });
+
+  onMounted(() => attach(containerRef.value, null));
+  onUnmounted(() => attach(null, containerRef.value));
+
+  /**
+   * 以下三个方法直接读 DOM 的 scrollTop（不是 `scrollTop` ref）：赋值会触发 scroll 事件，
+   * 事件里再同步回 ref，窗口自然跟上。
+   */
   function scrollToIndex(index: number): void {
     if (!containerRef.value) return;
     containerRef.value.scrollTop = Math.max(0, index) * rowHeight;
@@ -85,6 +111,8 @@ export function useVirtualRows(count: Ref<number>, rowHeight = 22, overscan = 10
 
   return {
     containerRef,
+    count,
+    rows,
     win,
     totalHeight,
     padTop,

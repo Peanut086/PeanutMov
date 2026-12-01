@@ -73,32 +73,33 @@ export function getDb(): Promise<IDBPDatabase<CinemaDB>> {
   return dbPromise;
 }
 
-/** 是否开发期构建（用于事务诊断日志；生产构建不产生额外副作用） */
-function isDevBuild(): boolean {
-  try {
-    return Boolean(import.meta.env?.DEV);
-  } catch {
-    return false;
-  }
-}
-
 /**
- * 事务提前结束诊断（REV-01 / REV-02）。
+ * 事务提前结束诊断（REV-01 / REV-02 / A7①）。
  *
  * 回调里只要 await 了"非本事务"的 Promise（最典型：调用未传 `tx` 的 repository 方法，
  * 内部又自开了一个事务），浏览器会在 await 期间把本事务自动提交；此后本事务的写入
  * 会抛 `InvalidStateError`，且已写入的数据无法回滚。这里在**回调返回时**检查
- * `tx.done` 是否已经 settle，命中即记录错误日志（只在开发期输出，不抛异常影响功能）。
+ * `tx.done` 是否已经 settle，命中即记错误日志（不抛异常影响功能）。
+ *
+ * A7①：不再只在开发期输出——用户手上的发布包同样会踩这条链路，而日志页是唯一的取证入口。
+ * 代价是日志量，按「同签名倍增去抖」控制：同 `stores + mode + outcome` 的命中只在
+ * 第 1、2、4、8… 次落日志，死循环路径最多贡献 O(log n) 行，且 `hits` 字段仍反映真实频次。
  */
+const prematureHits = new Map<string, number>();
+
 function reportPrematureSettle(
   stores: StoreName[],
   mode: IDBTransactionMode,
   outcome: 'commit' | 'abort',
 ): void {
-  if (!isDevBuild()) return;
+  const key = `${[...stores].sort().join(',')}|${mode}|${outcome}`;
+  const hits = (prematureHits.get(key) ?? 0) + 1;
+  prematureHits.set(key, hits);
+  // 2 的幂次才输出（1、2、4、8…），非幂次说明是同一处代码在重复触发
+  if ((hits & (hits - 1)) !== 0) return;
   logger.error(
     'withTx 回调结束时事务已提前结束，原子性可能已丢失：请在回调内把 tx 传给 repository，避免嵌套自开事务',
-    { stores, mode, outcome },
+    { stores, mode, outcome, hits },
   );
 }
 
