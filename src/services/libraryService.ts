@@ -65,6 +65,7 @@ import type {
   SearchResult,
   Source,
   SourceAdapter,
+  SourceHealth,
 } from '@/types';
 
 export interface BrowseQuery {
@@ -999,6 +1000,9 @@ export const libraryService: LibraryService = {
 
     const failed: Array<{ sourceId: string; error: AppErrorShape }> = [];
     const remoteResults: Array<MediaItem[] | null> = [];
+    // A5：本轮攒下的确定性失败（按源去重，扇出结束后一并结算）与本轮真正拿到结果的源
+    const deterministicFails = new Map<string, { health: SourceHealth; error: AppErrorShape }>();
+    const aliveIds: string[] = [];
     let launched = 0;
 
     if (online) {
@@ -1028,6 +1032,7 @@ export const libraryService: LibraryService = {
           }
           // P0-3：搜索能返回（哪怕 0 条）就是「源活着」的强证据
           calibrateAlive(source.id);
+          aliveIds.push(source.id);
           const visible = hideDemo ? items.filter((item) => !item.isDemo) : items;
           remoteResults[index] = visible;
           done += 1;
@@ -1043,8 +1048,14 @@ export const libraryService: LibraryService = {
           done += 1;
           if (isCanceled(e)) return;
           // P0-1：搜索失败同样走可读化（E_UNKNOWN → 具体源侧原因），否则明细只有「操作失败，请重试」
-          const shape = readableSourceError(e).toShape();
+          const appError = readableSourceError(e);
+          const shape = appError.toShape();
           failed.push({ sourceId: source.id, error: shape });
+          // A5：只有改配置/凭据才能修的类别才攒着准备定罪；超时与网络类交给会话退避
+          const health = healthOfError(appError);
+          if (DETERMINISTIC_SEARCH_HEALTH.has(health)) {
+            deterministicFails.set(source.id, { health, error: shape });
+          }
           params.onPartial?.({ sourceId: source.id, items: [], error: shape, done, total });
         }
       };
@@ -1080,6 +1091,9 @@ export const libraryService: LibraryService = {
       }
       launched = enabled.length;
     }
+
+    // A5：先结算源健康再判全失败抛错——「所有源都挂了」正是最需要定罪的轮次
+    await settleSearchHealth(deterministicFails, aliveIds);
 
     const remote = remoteResults
       .filter((rows): rows is MediaItem[] => Array.isArray(rows))
@@ -1849,6 +1863,67 @@ async function markSourceFailed(sourceId: string, error: AppError): Promise<void
 export async function markSourceFailedByError(sourceId: string, error: unknown): Promise<void> {
   const appError = error instanceof AppError ? error : new AppError('E_SOURCE_UNAVAILABLE', undefined, { detail: String(error) });
   await markSourceFailed(sourceId, appError);
+}
+
+/* ---------- A5：搜索失败回写源健康 ---------- */
+
+/**
+ * 搜索扇出足以单独定罪的结论类别。
+ *
+ * `timeout` / `unreachable` 刻意不入列：断网一次就能把整包订阅上百源打成坏源，
+ * 而「退出候选」意味着用户再也搜不到它——误判代价远大于省下一轮扇出。这两类的
+ * 连击仍由 `libraryStore` 的会话退避（`recordTimeoutStreak`）承担，只跳过不落库。
+ */
+const DETERMINISTIC_SEARCH_HEALTH = new Set<SourceHealth>(['auth_failed', 'bad_config']);
+
+/** 连续两轮同类确定性失败才定罪：单轮的 401/解析失败可能只是源侧抖动 */
+const SEARCH_HEALTH_STREAK = 2;
+const KV_SEARCH_FAIL_STREAK = 'source-search-fail-streak';
+
+interface SearchFailMark {
+  health: SourceHealth;
+  count: number;
+}
+
+/**
+ * 一轮扇出结束后把证据结算进源健康（A5）。
+ *
+ * 结算放在扇出之后而不是 `settleOne` 内：连击表是一整张 kv 记录，逐源读写会把
+ * IndexedDB 写放大成「失败源数 × 2」，还得排在渐进上屏的 `onPartial` 前面拖慢首屏。
+ */
+async function settleSearchHealth(
+  deterministic: Map<string, { health: SourceHealth; error: AppErrorShape }>,
+  aliveIds: string[],
+): Promise<void> {
+  if (deterministic.size === 0 && aliveIds.length === 0) return;
+  try {
+    const marks = (await kvRepo.get<Record<string, SearchFailMark>>(KV_SEARCH_FAIL_STREAK)) ?? {};
+    // 真实链路成功是最强反证：本轮出结果的源把连击清零
+    for (const sourceId of aliveIds) delete marks[sourceId];
+    const crossed: Array<{ sourceId: string; health: SourceHealth; error: AppErrorShape }> = [];
+    for (const [sourceId, fail] of deterministic) {
+      const prev = marks[sourceId];
+      const count = prev && prev.health === fail.health ? prev.count + 1 : 1;
+      if (count >= SEARCH_HEALTH_STREAK) {
+        // 定罪即清计数：源此后已被 searchCandidate 排除，留着只会在 forceAll 时反复重算
+        delete marks[sourceId];
+        crossed.push({ sourceId, ...fail });
+      } else {
+        marks[sourceId] = { health: fail.health, count };
+      }
+    }
+    await kvRepo.set(KV_SEARCH_FAIL_STREAK, marks);
+    if (crossed.length === 0) return;
+    const { sourceService } = await import('@/services/sourceService');
+    for (const hit of crossed) {
+      await sourceService
+        .markHealth(hit.sourceId, hit.health, hit.error)
+        .catch((e: unknown) => logger.debug('搜索健康回写失败', { sourceId: hit.sourceId, error: toErrorShape(e) }));
+      logger.warn('连续确定性搜索失败，已回写源健康', { sourceId: hit.sourceId, health: hit.health });
+    }
+  } catch (e) {
+    logger.debug('搜索健康结算失败（忽略）', { error: toErrorShape(e) });
+  }
 }
 
 /** 空筛选常量（供 store 复用） */
