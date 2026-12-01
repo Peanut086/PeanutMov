@@ -13,7 +13,7 @@
  *
  * 本组件刻意不依赖 Pinia（触觉通过 `detent` 事件交给宿主），保持纯几何 + 纯呈现。
  */
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 import { formatPlayerClock } from "@/shared/time";
 import { CONFIDENCE_CONFIRMED } from "@/services/skipProjection";
@@ -71,6 +71,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "seek", sec: number): void;
   (e: "seeking", sec: number): void;
+  /** 手指按住/离开轨道。宿主用它让控制条在拖动期间常驻，别在用户选位置时收走 */
+  (e: "scrub", active: boolean): void;
   /**
    * G-A03：吸附/跨界反馈。触觉交给宿主做（本组件不碰 Pinia，现有几何单测因此不受影响）。
    * `tick` = 拖过一格刻度（位置不变）；`boundary` = 被吸到片头/片尾边界（位置已改）。
@@ -441,6 +443,12 @@ function onPointerUp(ev: PointerEvent): void {
 function onPointerLeave(): void {
   if (!dragging.value) hoverPercent.value = null;
 }
+
+/**
+ * `dragging` 是拖动状态唯一真值：抬起、`pointercancel`、中途被禁用这三条退出路径
+ * 都在此统一上报，宿主据此恢复隐藏计时，不必在每个指针分支里各写一遍。
+ */
+watch(dragging, (active) => emit("scrub", active));
 
 function onKeydown(ev: KeyboardEvent): void {
   if (seekDisabled.value) return;

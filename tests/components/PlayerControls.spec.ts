@@ -79,3 +79,41 @@ describe('PlayerControls 跳过胶囊三态（P1）', () => {
     expect(wrapper.find('.pl-skip').exists()).toBe(false);
   });
 });
+
+/**
+ * 拖动状态是宿主「控制条常驻」的唯一输入源：漏发会让进度条在用户手指下消失，
+ * 多停一次会让控制条永久挂在屏上。弹层并存那条是这次改动最容易踩的边角。
+ */
+describe('PlayerControls 拖动状态透传', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('起止原样交给宿主，不额外动隐藏计时', async () => {
+    const wrapper = mountControls();
+    const bar = wrapper.findComponent(SeekBar);
+
+    bar.vm.$emit('scrub', true);
+    bar.vm.$emit('scrub', false);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted('scrub')).toEqual([[true], [false]]);
+    expect(wrapper.emitted('pause-auto-hide')).toBeUndefined();
+  });
+
+  it('弹层开着时松手，补发一次停表', async () => {
+    const wrapper = mountControls();
+
+    // 只认 openPop 那两个就地弹层按钮（其余 aria-haspopup 走抽屉，不参与本契约）
+    wrapper.get('[aria-expanded]').trigger('click');
+    await wrapper.vm.$nextTick();
+    const bar = wrapper.findComponent(SeekBar);
+    bar.vm.$emit('scrub', true);
+    bar.vm.$emit('scrub', false);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted('scrub')).toEqual([[true], [false]]);
+    // 第一发来自弹层打开，第二发来自松手补发：宿主结束拖动时会重新计时，这里再停掉
+    expect(wrapper.emitted('pause-auto-hide')).toHaveLength(2);
+  });
+});

@@ -846,6 +846,7 @@ const {
   pauseAutoHide,
   nudgeControls,
   setControlsVisible,
+  setScrubbing,
 } = playerCtl;
 
 /**
@@ -4657,6 +4658,7 @@ onBeforeUnmount(() => {
               @next="goToNextEpisode"
               @seek="onSeekCommit"
               @seeking="onSeekPreview"
+              @scrub="setScrubbing"
               @set-rate="onSetRate"
               @set-volume="onSetVolume"
               @set-brightness="onSetBrightness"

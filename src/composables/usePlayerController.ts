@@ -132,6 +132,12 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
 
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
   let hudTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * 进度条正在被拖动。放在这里而不是让视图层在按下时清一次计时器：拖动过程中
+   * seek 会让引擎报 waiting/playing，`statechange` 跟着重新调度隐藏，视图层清掉的
+   * 那一发会被补回来，控制条照样在手指还按着的时候收走。
+   */
+  let scrubbing = false;
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
   let restoreRate: PlaybackRate | null = null;
   /** P1-5：记录暂停时刻，用于长时间暂停后回退 3 秒 */
@@ -161,7 +167,8 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       hideTimer = null;
       // 暂停/结束/错误时不自动隐藏，保证用户能找到按钮
       // 缓冲等待态不隐藏：控制条得一直够得着（暂停/下一集），恢复后再走隐藏计时
-      if (player.playing && !player.waiting) setControlsVisible(false);
+      // 拖动中不隐藏：进度条自己就在控制条里，收走等于把手指底下的东西撤掉
+      if (player.playing && !player.waiting && !scrubbing) setControlsVisible(false);
     }, CONTROLS_HIDE_DELAY_MS);
   }
 
@@ -190,6 +197,17 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       clearTimeout(hideTimer);
       hideTimer = null;
     }
+  }
+
+  /**
+   * 拖动进度条期间让控制条常驻，松手后重新计时。
+   * 判定与 `statechange` 一致：只有仍在播且不在缓冲时才登记隐藏。
+   */
+  function setScrubbing(active: boolean): void {
+    if (scrubbing === active) return;
+    scrubbing = active;
+    if (active) pauseAutoHide();
+    else if (player.playing && !player.waiting) scheduleHide();
   }
 
   /* ---------- 事件绑定 ---------- */
@@ -934,6 +952,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     setControlsVisible,
     nudgeControls,
     pauseAutoHide,
+    setScrubbing,
     onGesture,
     onGesturePointerDown,
     cancelAutoNext,

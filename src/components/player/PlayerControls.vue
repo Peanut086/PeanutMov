@@ -109,6 +109,8 @@ const emit = defineEmits<{
   (e: "next"): void;
   (e: "seek", sec: number): void;
   (e: "seeking", sec: number): void;
+  /** 透传 SeekBar 的拖动状态（控制条在此期间保持常驻） */
+  (e: "scrub", active: boolean): void;
   (e: "set-rate", rate: number): void;
   (e: "set-volume", value: number): void;
   (e: "set-brightness", value: number): void;
@@ -237,6 +239,15 @@ watch(openPop, (value) => {
   if (value) emit("pause-auto-hide");
   else emit("nudge");
 });
+
+/**
+ * 松手那一刻如果就地弹层还开着，紧接着再停一次计时：宿主结束拖动常驻时会重新
+ * 登记隐藏，而弹层要的恰好是「开着就别收」——先让宿主跑完，再把那一发清掉。
+ */
+function onScrub(active: boolean): void {
+  emit("scrub", active);
+  if (!active && openPop.value !== null) emit("pause-auto-hide");
+}
 watch(
   () => props.visible,
   (value) => {
@@ -445,6 +456,7 @@ onBeforeUnmount(() => {
           :rhythm="rhythm"
           @seek="emit('seek', $event)"
           @seeking="emit('seeking', $event)"
+          @scrub="onScrub"
           @detent="onSeekDetent"
         />
       </div>

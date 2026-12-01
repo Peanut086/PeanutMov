@@ -313,3 +313,30 @@ describe('SeekBar · 已确认实线与未确认虚线（P1）', () => {
     expect(wrapper.find('.seekbar__zone-edge').exists()).toBe(false);
   });
 });
+
+describe('拖动状态上报 · 宿主据此让控制条常驻', () => {
+  it('按下报 true，移动不重复上报，抬起报 false', async () => {
+    const wrapper = mountBar();
+
+    await drag(wrapper, 120);
+    expect(wrapper.emitted('scrub')).toEqual([[true]]);
+
+    await wrapper.get('.seekbar__hit').trigger('pointermove', { clientX: 180 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted('scrub')).toEqual([[true]]);
+
+    await wrapper.get('.seekbar__hit').trigger('pointerup', { clientX: 180 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted('scrub')?.at(-1)).toEqual([false]);
+  });
+
+  it('pointercancel 同样报 false：漏发一次控制条就再也不自动收起', async () => {
+    const wrapper = mountBar();
+
+    await drag(wrapper, 120);
+    await wrapper.get('.seekbar__hit').trigger('pointercancel');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted('scrub')?.at(-1)).toEqual([false]);
+  });
+});
