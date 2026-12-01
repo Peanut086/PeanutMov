@@ -34,6 +34,12 @@ import { AppError, toAppError } from '@/shared/errors';
 import { isNative } from '@/shared/platform';
 import { logger } from '@/shared/logger';
 import {
+  isSameVerdict,
+  judgeArtifactBytes,
+  markOf,
+  siblingBytesOf,
+} from '@/shared/downloadIntegrity';
+import {
   downloadRateLimiter,
   isValidSpeedLimit,
   type RateStats,
@@ -52,7 +58,7 @@ import {
 import { downloadPreflight, type PreflightOptions, type PreflightResult } from '@/services/downloadPreflight';
 import { assertEnqueueHeadroom } from '@/services/storageHeadroom';
 import { ensureStoragePersisted } from '@/services/storagePersistence';
-import { markOfflineFileInUse } from '@/services/offlineRemuxMigration';
+import { isOfflineFileInUse, markOfflineFileInUse } from '@/services/offlineRemuxMigration';
 import { scheduleSkipCalibration } from '@/services/skipRecalibrate';
 import { buildLocalHlsManifest, isCompleteLocalHlsIndex, localHlsIndexPathOf } from '@/services/localHlsIndex';
 import { repairLocalTsIndex, type LocalTsRepairResult } from '@/services/localTsRepair';
@@ -82,6 +88,13 @@ export type DownloadEvent = {
   task: DownloadTask;
   previous: DownloadStatus;
 } | {
+  /**
+   * B5：字节自检只改 `integrity` 标记，不改 `status`。单列一类事件让列表立刻拿到新行，
+   * 又不必假装发生了一次状态迁移（`previous` 无从填起，完成仪式按 id 去重也经不起糊弄）。
+   */
+  type: 'integrity';
+  task: DownloadTask;
+} | {
   type: 'queue';
   summary: DownloadSummary;
 } | {
@@ -104,6 +117,21 @@ export interface LocalPlayResult {
   /** 视频成品字节数；HLS 清单播放时仍是合并 TS 的大小。 */
   size: number;
   revoke(): void;
+}
+
+/** B5：一轮产物字节自检的计数（判定口径见 `@/shared/downloadIntegrity`） */
+export interface ArtifactScanReport {
+  /** 参与本轮扫描的已完成任务数 */
+  scanned: number;
+  /** 新判为「疑似不完整」的条数 */
+  detected: number;
+  /** 之前被标记、本轮量着没问题因而清除标记的条数 */
+  cleared: number;
+  /** 没有可比基准 / 产物正被占用而跳过的条数 */
+  skipped: number;
+  /** 单条记录抛错（权限、配额、坏数据）被吞掉的条数 */
+  errored: number;
+  elapsedMs: number;
 }
 
 /** 存储占用（AC-79 / P2-3）：只算落盘字节，`partialBytes` 是其中未完成的残片 */
@@ -689,6 +717,41 @@ async function localSubtitlesOf(task: DownloadTask): Promise<SubtitleTrack[]> {
 /** 任务最终产物路径（优先实际 filePath，转封装后 basename 才是 .mp4） */
 export function finalFilePathOf(task: DownloadTask): string {
   return task.filePath ?? nativeFilePathOf(task);
+}
+
+/**
+ * B5：量产物实际字节。返回值三态，「量不到」与「不存在」必须分开：
+ * - `number`：量到了；
+ * - `null`：记录指向的产物确实不在（判定为「疑似不完整 · 文件丢失」）；
+ * - `undefined`：这条记录没有可量的句柄（Web 侧文件 sink、缺 `filePath`/`blobKey`），
+ *   或 `stat` 因配额/权限抛错——这些一律跳过，不许洗成「文件丢失」。
+ *
+ * 转封装交付会把 `filePath` 回写成 `.mp4`；但 `remux.mp4Path` 记的是那份可能尚未被
+ * 引用的成品，所以 `filePath` 查不到时再试一次它，避免把「已换容器」误报成「文件丢了」。
+ */
+async function measureArtifact(task: DownloadTask): Promise<number | null | undefined> {
+  if (task.sink !== 'filesystem') {
+    if (!task.blobKey) return undefined;
+    const record = await blobRepo.get(task.blobKey);
+    return record ? record.size : null;
+  }
+  if (!isNative()) return undefined;
+  const candidates = [task.filePath, task.remux?.mp4Path ?? null].filter((p): p is string => Boolean(p));
+  if (candidates.length === 0) return undefined;
+  let missing = false;
+  for (const path of candidates) {
+    const info = await stat(path);
+    if (info.exists) return info.size;
+    missing = true;
+  }
+  return missing ? null : undefined;
+}
+
+/** 自检快照之后产物路径是否已被改写（转封装交付 / 候选晋升都会回写） */
+async function isPathMovedSince(task: DownloadTask): Promise<boolean> {
+  const fresh = await downloadRepo.get(task.id);
+  if (!fresh) return true;
+  return fresh.filePath !== task.filePath || (fresh.remux?.mp4Path ?? null) !== (task.remux?.mp4Path ?? null);
 }
 
 /**
@@ -1928,6 +1991,86 @@ export const downloadService = {
     if (repaired > 0) {
       logger.info(`共修复 ${repaired} 个假完成 HLS 任务`);
     }
+  },
+
+  /**
+   * B5：产物字节自检（把 FIX-D8 的假完成检出面扩到全量已完成任务）。
+   *
+   * `checkCorruptedHlsTasks` 只在 `hlsTotalSegments` 存在时按分片索引判定，D8 之前完成的
+   * HLS 记录没有该字段，直链任务更是完全不在扫描范围内；而 AC-78 的 `localMissingTaskOf`
+   * 是播放时才做的惰性检查。这里补一轮「量产物字节 → 与记录字节 / 同作品兄弟中位数比」。
+   * 判定口径与常量在 `@/shared/downloadIntegrity`，理由写在那里。
+   *
+   * **只写 `integrity` 标记**：不改 `status`、不动文件、不自动重下。误报的代价是多一个徽标，
+   * 自动回退的代价是用户的完成态被悄悄改掉——后者不可接受（§B5 风险行同口径）。
+   */
+  async checkArtifactBytes(): Promise<ArtifactScanReport> {
+    const startedAt = Date.now();
+    const [completed, inFlight] = await Promise.all([
+      downloadRepo.listByStatus(['completed']),
+      downloadRepo.listByStatus(['queued', 'downloading', 'paused', 'failed']),
+    ]);
+    // 在飞的安全重下候选把旧产物当基线、离线优化正在占用某条产物 → 这一轮不判它们，
+    // 否则「正在被改写的文件」会被量成半截产物。
+    const reserved = new Set(inFlight.map((task) => task.replacesTaskId).filter((id): id is string => Boolean(id)));
+    let detected = 0;
+    let cleared = 0;
+    let skipped = 0;
+    let errored = 0;
+    for (const task of completed) {
+      if (reserved.has(task.id) || isOfflineFileInUse(task.id) || isInTrackedPostProcess(task.id, startedAt)) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        const artifactBytes = await measureArtifact(task);
+        if (artifactBytes === undefined) {
+          skipped += 1;
+          continue;
+        }
+        // 「量不到文件」这条结论最容易是竞态伪造的：转封装交付会在写完 .mp4 后删掉 .ts
+        // 并回写 filePath。自检拿的是本轮开始时的快照，若此刻路径已经变了，说明产物正在
+        // 换容器，判「文件丢失」是假报 → 让给下一轮启动。
+        if (artifactBytes === null && (await isPathMovedSince(task))) {
+          skipped += 1;
+          continue;
+        }
+        const mark = markOf(judgeArtifactBytes(task, artifactBytes, siblingBytesOf(task, completed)), startedAt);
+        if (isSameVerdict(task.integrity, mark)) continue;
+        // 重读再写：自检跑在启动链路上，中途用户可能已经动了这条记录
+        const fresh = await downloadRepo.get(task.id);
+        if (!fresh) continue;
+        const next: DownloadTask = { ...fresh, integrity: mark, updatedAt: Date.now() };
+        await persist(next);
+        emitDownload({ type: 'integrity', task: next });
+        if (mark.state === 'suspect') {
+          detected += 1;
+          logger.warn('下载字节自检', {
+            taskId: task.id,
+            reason: mark.reason,
+            artifactBytes: mark.artifactBytes,
+            expectedBytes: mark.expectedBytes,
+            ratio: mark.ratio,
+          });
+        } else {
+          cleared += 1;
+        }
+      } catch (e) {
+        // 逐条 try/catch：与 `checkCorruptedHlsTasks` 同理由——抛出去会截断启动链路后续步骤
+        errored += 1;
+        logger.warn('下载字节自检跳过任务', { taskId: task.id, error: toAppError(e).message });
+      }
+    }
+    const report: ArtifactScanReport = {
+      scanned: completed.length,
+      detected,
+      cleared,
+      skipped,
+      errored,
+      elapsedMs: Date.now() - startedAt,
+    };
+    logger.info('下载字节自检', { ...report });
+    return report;
   },
 
   /**

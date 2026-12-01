@@ -44,6 +44,7 @@ import { downloadService } from '@/services/downloadService';
 import { appEvents, type OfflineOptimizeSnapshot } from '@/services/events';
 import { getOfflineOptimizeState } from '@/services/offlineRemuxMigration';
 import { isRepairableTsTask } from '@/services/localTsRepair';
+import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
 import { useDebounce } from '@/composables/useDebounce';
 
 const router = useRouter();
@@ -53,7 +54,7 @@ const ui = useUiStore();
 const { isOffline } = useOnlineStatus();
 const { haptic } = useHaptic();
 
-const filter = ref<'all' | 'active' | 'completed' | 'failed'>('all');
+const filter = ref<DownloadRecordFilter>('all');
 const searchQuery = ref('');
 const sortMode = ref<'recent' | 'title'>('recent');
 const expandedMedia = ref<Set<string>>(new Set());
@@ -82,6 +83,9 @@ function remuxDetailText(remux: NonNullable<DownloadTask['remux']>): string {
 
 const detailRemuxText = computed(() => (detailTask.value?.remux ? remuxDetailText(detailTask.value.remux) : ''));
 const detailRepairable = computed(() => (detailTask.value ? isRepairableTsTask(detailTask.value) : false));
+/** B5：详情弹层里的自检结论行 + 「重下入口」是否出现 */
+const detailIntegrityNote = computed(() => (detailTask.value ? integrityLabelOf(detailTask.value.integrity) : ''));
+const detailSuspect = computed(() => (detailTask.value ? isSuspectTask(detailTask.value) : false));
 const detailRepairBusy = ref(false);
 const detailRedownloadBusy = ref(false);
 const detailBusy = computed(() => detailRepairBusy.value || detailRedownloadBusy.value);
@@ -104,7 +108,7 @@ const DOWNLOAD_STATUS_LABELS: Record<DownloadTask['status'], string> = {
 };
 const detailStatusLabel = computed(() => (detailTask.value ? DOWNLOAD_STATUS_LABELS[detailTask.value.status] : ''));
 
-const FILTER_OPTIONS: Array<{ value: DownloadRecordFilter; label: string }> = [
+const FILTER_OPTIONS_BASE: Array<{ value: DownloadRecordFilter; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'active', label: '下载中' },
   { value: 'completed', label: '已完成' },
@@ -179,6 +183,15 @@ const filtered = computed(() => mediaGroups.value.flatMap((group) => [
 const activeDownloading = computed(() => downloads.tasks.some((t) => t.status === 'downloading'));
 const hasPaused = computed(() => downloads.tasks.some((t) => t.status === 'paused'));
 const hasFailed = computed(() => downloads.tasks.some((t) => t.status === 'failed'));
+/** B5：自检标了「疑似不完整」的任务存在时才亮出对应筛选页签（否则点了是空列表） */
+const hasSuspect = computed(() => downloads.tasks.some(isSuspectTask));
+const FILTER_OPTIONS = computed(() =>
+  hasSuspect.value ? [...FILTER_OPTIONS_BASE, { value: 'suspect' as const, label: '不完整' }] : FILTER_OPTIONS_BASE,
+);
+/** 可疑记录被删掉/重下完就没了页签，停在上面只剩空列表 → 退回「全部」 */
+watch(hasSuspect, (on) => {
+  if (!on && filter.value === 'suspect') filter.value = 'all';
+});
 
 function isMediaExpanded(group: DownloadRecordGroup): boolean {
   if (hasQuery.value) return !searchCollapsedMedia.value.has(group.key);
@@ -645,6 +658,34 @@ async function onSafeRedownload(): Promise<void> {
 }
 
 /**
+ * B5：产物被自检判为「疑似不完整」的直链/非 TS 任务没有可修复的本地索引，走安全候选没有意义
+ * （`safeRedownload` 依赖旧产物做基线）。这里直接复用 `redownload` 清空进度重新入队，
+ * 旧产物按 `redownload` 既有语义清理；用户主动发起，不受自检「不自动删」约束。
+ */
+async function onIntegrityRedownload(): Promise<void> {
+  const task = detailTask.value;
+  if (!task || !isSuspectTask(task) || detailBusy.value) return;
+  const ok = await ui.confirm({
+    title: '重新下载这一集？',
+    message: `${integrityLabelOf(task.integrity)}。将清空进度并重新下载，原文件会被覆盖。`,
+    confirmText: '重新下载',
+  });
+  if (!ok) return;
+  detailRedownloadBusy.value = true;
+  try {
+    await downloadService.redownload(task.id);
+    detailOpen.value = false;
+    detailTask.value = null;
+    toast.success('已重新加入下载队列');
+    await downloads.load();
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    detailRedownloadBusy.value = false;
+  }
+}
+
+/**
  * P3-1：置顶。
  *
  * 提示只承诺「下一个空出的下载位」——并发上限 2 时正在跑的两路不会因为置顶提前结束，
@@ -1094,6 +1135,9 @@ function goLibrary(): void {
         <p v-if="detailRepairable" class="task-detail__line">
           修复拖动索引会只读扫描原文件；时间轴不可靠时不会改写文件。
         </p>
+        <p v-if="detailIntegrityNote" class="task-detail__line task-detail__line--warn" data-test="integrity-line">
+          {{ detailIntegrityNote }}
+        </p>
         <p v-if="detailTask.errorMessage" class="task-detail__line task-detail__line--error">
           {{ detailTask.errorMessage }}
         </p>
@@ -1139,6 +1183,18 @@ function goLibrary(): void {
             @click="onSafeRedownload"
           >
             {{ detailRedownloadBusy ? '正在创建候选任务…' : '安全重新下载' }}
+          </button>
+        </li>
+        <!-- 非 TS 的疑似不完整任务没有可修复索引，安全候选又依赖旧产物，这里给直接重下入口 -->
+        <li v-if="detailSuspect && !detailRepairable">
+          <button
+            class="sheet-list__item"
+            type="button"
+            :disabled="detailBusy"
+            data-test="integrity-redownload"
+            @click="onIntegrityRedownload"
+          >
+            {{ detailRedownloadBusy ? '正在重新排队…' : '重新下载（产物疑似不完整）' }}
           </button>
         </li>
         <li>
@@ -1361,7 +1417,8 @@ function goLibrary(): void {
 
 .filter-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* B5 的「不完整」页签只在有标记时出现（4 ↔ 5 个），auto-fit 让两种数量都等分 */
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: var(--space-1);
   height: 50px;
   margin-top: var(--space-3);
@@ -1742,6 +1799,10 @@ function goLibrary(): void {
 
 .task-detail__line--error {
   color: var(--color-danger);
+}
+
+.task-detail__line--warn {
+  color: var(--color-warning);
 }
 
 /* 功能扩展-10：批量模式按钮 */

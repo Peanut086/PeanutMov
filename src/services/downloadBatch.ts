@@ -11,6 +11,7 @@
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { DOWNLOAD_BATCH_MAX, DOWNLOAD_QUEUE_MAX } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
+import { isSuspectTask } from '@/shared/downloadIntegrity';
 // P3-3：作品身份口径与搜索归组（P1-7）共用同一套根标题/季号判定
 import { showIdentityOf } from '@/services/searchAggregate';
 import type { DownloadSettings, DownloadTask } from '@/types';
@@ -118,7 +119,7 @@ export interface CompletedMediaGroup {
   tasks: DownloadTask[];
 }
 
-export type DownloadRecordFilter = 'all' | 'active' | 'completed' | 'failed';
+export type DownloadRecordFilter = 'all' | 'active' | 'completed' | 'failed' | 'suspect';
 export type DownloadRecordSort = 'recent' | 'title';
 
 export interface DownloadRecordBatch {
@@ -253,6 +254,7 @@ function normalizeRecordQuery(value: string): string {
 function matchesRecordStatus(task: DownloadTask, filter: DownloadRecordFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'active') return task.status === 'downloading' || task.status === 'queued' || task.status === 'paused';
+  if (filter === 'suspect') return isSuspectTask(task);
   return task.status === filter;
 }
 

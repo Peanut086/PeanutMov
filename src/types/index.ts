@@ -699,9 +699,30 @@ export interface DownloadTask {
   /** P1：本地 m3u8 sidecar 路径；与 hlsIndex 同时落库。 */
   hlsIndexPath?: string | null;
   errorMessage: string | null;
+  /**
+   * B5：启动字节自检的结论。缺字段（`undefined`）= 这条记录还没被扫过，
+   * 与 `state: 'ok'` 是两种状态——后者是「扫过且产物字节对得上」。
+   * 只做标记：自检不改 `status`、不删文件，用户自己决定要不要重下。
+   */
+  integrity?: DownloadIntegrityMark | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   completedAt: Timestamp | null;
+}
+
+export type DownloadIntegrityReason = 'artifact-missing' | 'artifact-short' | 'peer-outlier';
+
+export interface DownloadIntegrityMark {
+  state: 'ok' | 'suspect';
+  /** 仅 `state: 'suspect'` 有值 */
+  reason?: DownloadIntegrityReason;
+  /** 检出时量到的产物字节；`artifact-missing` 为 0 */
+  artifactBytes?: number;
+  /** 比对基准：记录自称的字节，或同作品兄弟任务的中位字节 */
+  expectedBytes?: number;
+  /** `artifactBytes / expectedBytes`，保留两位 */
+  ratio?: number;
+  checkedAt: Timestamp;
 }
 
 export interface CreateDownloadInput {

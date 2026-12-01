@@ -79,6 +79,8 @@ export async function createSafeReplacement(taskId: string): Promise<DownloadTas
     batchId: null,
     errorCode: null,
     errorMessage: null,
+    // B5：自检结论描述的是旧产物，候选还没落盘，留着会让新任务一上来就挂「疑似不完整」
+    integrity: null,
     completedAt: null,
     priority: now,
     linkResolvedAt: old.format === 'hls' ? 0 : now,
@@ -234,6 +236,8 @@ export async function promoteReplacement(candidateId: string): Promise<void> {
       filePath: finalPath,
       artifactPath: null,
       replacesTaskId: null,
+      // B5：晋升后产物已是候选那份，旧结论不再适用，等下一轮自检重新判
+      integrity: null,
       blobKey: null,
       downloadedBytes: candidate.downloadedBytes,
       totalBytes: candidate.totalBytes,

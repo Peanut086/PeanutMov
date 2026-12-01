@@ -6,6 +6,7 @@ import type { DownloadTask } from '@/types';
 import { burstSparks } from '@/services/sparkField';
 import { formatBytes, formatEta, formatSpeed, toPercent } from '@/components/common/format';
 import { downloadTaskQuality } from '@/services/downloadBatch';
+import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
 import IconPlay from '@/components/icons/IconPlay.vue';
 import IconPause from '@/components/icons/IconPause.vue';
 import IconRefresh from '@/components/icons/IconRefresh.vue';
@@ -48,6 +49,8 @@ const sizeText = computed(() => {
 });
 
 const quality = computed(() => downloadTaskQuality(props.task));
+const integrityNote = computed(() => integrityLabelOf(props.task.integrity));
+const isSuspect = computed(() => isSuspectTask(props.task));
 const remuxing = computed(() => props.postprocess?.stage === 'remux'
   && props.postprocess.state === 'start'
   && (props.task.status === 'downloading' || props.task.status === 'queued'));
@@ -202,6 +205,12 @@ function runAction(): void {
         </span>
         <span class="download-item__meta">
           <span class="status-chip" :class="`status-chip--${statusTone}`">{{ statusLabel }}</span>
+          <span
+            v-if="isSuspect"
+            class="integrity-chip"
+            :title="integrityNote"
+            data-test="integrity-chip"
+          >疑似不完整</span>
           <span>{{ sizeText }}</span>
           <span v-if="quality !== '—'" class="download-item__quality">{{ quality }}</span>
           <span class="download-item__batch">{{ batchLabel || '单独下载' }}</span>
@@ -433,6 +442,27 @@ function runAction(): void {
 .status-chip--warning {
   background-color: var(--color-warning-soft);
   color: var(--color-warning);
+}
+
+.integrity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: 9px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.55;
+}
+
+.integrity-chip::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: currentColor;
 }
 
 .download-item__quality {

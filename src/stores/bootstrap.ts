@@ -99,6 +99,11 @@ export async function initDownloads(): Promise<void> {
     await downloadService.checkZombieTasks();
     await downloadService.checkCorruptedHlsTasks();
     await downloadService.bootstrap();
+    // B5：字节自检要逐条 stat/idb 取产物字节（几百次桥调用），不进启动关键路径；
+    // 跑完自己落一条「下载字节自检」日志，UI 靠 integrity 事件刷新徽标。
+    void downloadService.checkArtifactBytes().catch((e: unknown) => {
+      logger.warn('下载产物字节自检失败（不阻塞启动）', toAppError(e).message);
+    });
     // P0-1：存量 .ts 离线文件的后台转封装（内部延迟 + 等队列空闲，不阻塞启动）
     void runOfflineRemuxMigration();
   } catch (e) {
