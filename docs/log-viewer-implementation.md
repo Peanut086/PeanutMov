@@ -44,7 +44,7 @@
 
 **功能特性：**
 - 包装 `console.*`，捕获所有 JS 日志（含 `logger.*` 和裸 `console.*`）
-- 捕获 `window.onerror` 和 `unhandledrejection`
+- 捕获 `window.onerror`、`unhandledrejection` 和 `securitypolicyviolation`（后者按「指令 + 被拦地址 + 页面」指数去重，tag 固定 `csp`）
 - 环形缓冲（2000 条）
 - 批量转发到原生层（500ms 或 32 条一批）
 - 脱敏处理（URL token/password、对象 key）
