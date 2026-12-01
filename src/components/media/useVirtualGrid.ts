@@ -7,8 +7,12 @@
  * 关键取舍：
  * - **只在条目足够多时启用**（默认 >40 行）。少量条目下虚拟化反而会引入
  *   滚动位置抖动与首屏占位计算，收益为负。
- * - 行高用 CSS 变量推导而非写死，与 `--layout-grid-columns` /
- *   `--layout-poster-ratio` 的响应式保持一致（手机 2 列 / 平板 3 列 / 桌面 4 列）。
+ * - 列数只认**渲染出来的网格轨道数**（解析 `grid-template-columns` 的计算值），
+ *   行数、切片、`startIndex` 全用这一个量。曾按 `--layout-grid-columns` 取列数，
+ *   而调用方传的 `columns` 写死 2：`:root` 的 token 在 ≥600px 是 3、≥900px 是 4，
+ *   于是行数按 2 列算、切片按 3/4 列切，两套坐标在平板/横屏/TV 上直接错位
+ *   （滚到后半段切片越界 → 空白）。轨道数是布局真值，海报墙的 token 列数与
+ *   直播列表写死的 2 列都能各自量对。
  * - 视口容器是网格自身的 `scrollParent`：由调用方保证它是可滚动祖先
  *   （媒体库的 `.library-body`、首页的分区容器）。容器不可滚动时退化为全量渲染。
  *
@@ -29,7 +33,7 @@ const ROW_EXTRA_BARE_PX = 22;
 
 export interface VirtualGridOptions<T> {
   items: () => T[];
-  /** 每行列数（响应式 token 的实际值） */
+  /** 兜底列数：量不到真实网格轨道数时用它（非网格容器、无布局环境） */
   columns: () => number;
   /** 网格水平内边距（左右合计，用于算列宽） */
   paddingX: () => number;
@@ -72,7 +76,16 @@ export function useVirtualGrid<T>(
   options: VirtualGridOptions<T>,
 ): VirtualGridState<T> {
   const enabled = options.enabled ?? (() => true);
-  const rowCount = computed(() => Math.ceil(options.items().length / Math.max(1, options.columns())));
+
+  /**
+   * 当前列数——本 composable 里唯一的列数来源。
+   *
+   * 初值取调用方给的兜底，`measureColumns()` 一量到真实网格轨道数就覆盖它；
+   * 行数与切片必须共用它，否则两套坐标会在响应式断点上错开。
+   */
+  const initialColumns = Math.round(options.columns());
+  const columns = ref(Number.isFinite(initialColumns) && initialColumns > 0 ? initialColumns : 1);
+  const rowCount = computed(() => Math.ceil(options.items().length / columns.value));
   const shouldVirtualize = computed(
     () => enabled() && rowCount.value > VIRTUALIZE_MIN_ROWS,
   );
@@ -87,13 +100,21 @@ export function useVirtualGrid<T>(
   /** 最近一次算出的行步长，`scrollToIndex` 靠它把条目下标换算成行下标 */
   let lastStride = 0;
 
-  /** 读取当前列数（CSS 变量由媒体查询决定） */
-  function currentColumns(): number {
+  /**
+   * 量一次真实列数。
+   *
+   * 浏览器把 `grid-template-columns` 算成逐轨道的解析值（如
+   * `"229.328px 229.328px 229.328px"`），数轨道就行，不必知道 `--layout-grid-columns`
+   * 此刻是几，也天然适配写死列数的网格（直播频道是 `repeat(2, 1fr)`）。
+   * 非网格容器给出 `none`、无布局环境给出空串——都不作数，沿用上一次量到的值。
+   */
+  function measureColumns(): void {
     const el = gridEl();
-    if (!el) return options.columns();
-    const raw = getComputedStyle(el).getPropertyValue('--layout-grid-columns').trim();
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : Math.max(1, options.columns());
+    if (!el) return;
+    const tracks = String(getComputedStyle(el).gridTemplateColumns ?? '').trim();
+    if (tracks.length === 0 || tracks === 'none') return;
+    const count = tracks.split(/\s+/).filter((track) => track.length > 0).length;
+    if (count > 0 && count !== columns.value) columns.value = count;
   }
 
   /** 计算一行的高度：调用方给的行步长优先，否则列宽 * 海报比例 + 标题区 + 行间距 */
@@ -106,10 +127,10 @@ export function useVirtualGrid<T>(
     }
     const containerWidth = el.clientWidth;
     if (containerWidth <= 0) return 0;
-    const columns = currentColumns();
+    const colCount = columns.value;
     const gap = readPxVar(el, '--layout-grid-gap') ?? 12;
     // 容器宽度已含自身 padding，这里用 content-box 之外的净宽推导列宽
-    const columnWidth = (containerWidth - gap * (columns - 1)) / columns;
+    const columnWidth = (containerWidth - gap * (colCount - 1)) / colCount;
     if (columnWidth <= 0) return 0;
     const extra = options.showMeta() ? ROW_EXTRA_META_PX : ROW_EXTRA_BARE_PX;
     // 行间距计入行步长：padTop/padBottom 按步长累加，漏算 gap 会逐行累积漂移
@@ -171,6 +192,8 @@ export function useVirtualGrid<T>(
   function recompute(): void {
     const el = gridEl();
     if (!el) return;
+    // 先量列数：shouldVirtualize 与下面的窗口计算都得用同一个列数
+    measureColumns();
     if (!shouldVirtualize.value) {
       active.value = false;
       padTop.value = 0;
@@ -227,7 +250,7 @@ export function useVirtualGrid<T>(
     padTop.value = clampedFirst * height;
     padBottom.value = Math.max(0, (rowCount.value - clampedLast) * height);
     active.value = clampedLast > clampedFirst;
-    startIndex.value = clampedFirst * Math.max(1, currentColumns());
+    startIndex.value = clampedFirst * columns.value;
   }
 
   /**
@@ -256,8 +279,9 @@ export function useVirtualGrid<T>(
 
   async function scrollToIndex(itemIndex: number): Promise<void> {
     if (!active.value || lastStride <= 0) return;
-    const columns = Math.max(1, currentColumns());
-    const target = Math.floor(Math.min(Math.max(0, itemIndex), Math.max(0, options.items().length - 1)) / columns);
+    const target = Math.floor(
+      Math.min(Math.max(0, itemIndex), Math.max(0, options.items().length - 1)) / columns.value,
+    );
     const span = Math.max(1, endRow.value - startRow.value);
     const half = Math.floor(span / 2);
     // 把目标行放到窗口中部：上下都留出缓冲，接着的 scrollIntoView 才有的可滚
@@ -337,9 +361,8 @@ export function useVirtualGrid<T>(
 
   const visibleItems = computed(() => {
     if (!active.value) return options.items();
-    const columns = Math.max(1, currentColumns());
-    const from = startRow.value * columns;
-    const to = endRow.value * columns;
+    const from = startRow.value * columns.value;
+    const to = endRow.value * columns.value;
     return options.items().slice(from, to);
   });
 
