@@ -61,7 +61,34 @@ jobs:
         run: npm run test:run
 
       - name: Build web assets
+        env:
+          PEANUT_SOURCEMAPS: '1'
         run: npm run build
+
+      - name: Archive sourcemaps
+        run: |
+          # 必须在 cap sync 之前：webDir 是整个 dist 拷进 android assets，
+          # .map 留着就会随 APK 出厂（hidden 只是不写 sourceMappingURL 注释，文件仍在）。
+          MAP_COUNT="$(find dist -name '*.map' | wc -l)"
+          if [ "$MAP_COUNT" -eq 0 ]; then
+            echo "PEANUT_SOURCEMAPS=1 但 dist 里没有 .map，sourcemap 开关或构建链路断了" >&2
+            exit 1
+          fi
+          # 用文件清单而不是 `zip -r dist -include '*.map'`：后者的 * 不跨目录分隔符，
+          # 对 dist/assets/*.map 一条都收不进来，本地实测产出空包且不报错。
+          find dist -name '*.map' > sourcemaps.list
+          zip -q "sourcemaps-${GITHUB_REF_NAME}.zip" -@ < sourcemaps.list
+          ZIPPED="$(unzip -Z1 "sourcemaps-${GITHUB_REF_NAME}.zip" | grep -c '\.map$' || true)"
+          if [ "$ZIPPED" -ne "$MAP_COUNT" ]; then
+            echo "归档只收进 $ZIPPED 个 map，dist 里有 $MAP_COUNT 个" >&2
+            exit 1
+          fi
+          find dist -name '*.map' -delete
+          if [ "$(find dist -name '*.map' | wc -l)" -ne 0 ]; then
+            echo "dist 里仍残留 .map，会进 APK" >&2
+            exit 1
+          fi
+          echo "归档 $MAP_COUNT 个 sourcemap 文件（$(du -h "sourcemaps-${GITHUB_REF_NAME}.zip" | cut -f1)）"
 
       - name: Sync Android project
         run: npx cap sync android
@@ -155,6 +182,7 @@ jobs:
             PeanutMov-*-release.apk
             update.json
             SHA256SUMS
+            sourcemaps-*.zip
           if-no-files-found: error
 
       - name: Create draft release
@@ -168,3 +196,4 @@ jobs:
             PeanutMov-*-release.apk
             update.json
             SHA256SUMS
+            sourcemaps-*.zip

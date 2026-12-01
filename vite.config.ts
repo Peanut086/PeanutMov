@@ -21,7 +21,9 @@ export default defineConfig({
   build: {
     target: 'es2020',
     cssCodeSplit: true,
-    sourcemap: false,
+    // A9：只有发布构建出 map，且用 `hidden`（产物里没有 sourceMappingURL 注释，运行时拿不到）。
+    // 默认关闭，本地 `npm run build` 与 CI 的 `build:only` 因此逐字节不变。
+    sourcemap: process.env.PEANUT_SOURCEMAPS === '1' ? 'hidden' : false,
     chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {
