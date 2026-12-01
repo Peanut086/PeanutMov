@@ -1653,14 +1653,21 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
  * 由调用方回落到常规（网络）链路。
  */
 async function tryPlayLocalFirst(episodeId: string): Promise<boolean> {
-  const requestedEpisode = episodes.value.find((ep) => ep.id === episodeId);
+  /*
+   * 本地导航目录已按集号标好「是否已下载」：控制器切过去的 `next` 可能来自详情里
+   * 另一条线路的条目 id（与下载任务 id 不同），按 id 精确匹配会漏，于是先按导航条目取任务。
+   */
+  const navTask = localNavigation.value
+    ?.find((entry) => entry.episode.episodeId === episodeId)?.localTask ?? null;
+  const requestedEpisode = navigationEpisodes.value.find((ep) => ep.id === episodeId)
+    ?? episodes.value.find((ep) => ep.id === episodeId);
   const requestedNumber = requestedEpisode?.number
     ?? history.items.find(
       (record) => record.mediaId === mediaId.value && record.episodeId === episodeId,
     )?.episodeNumber
     ?? null;
   // 与 resolvePlay 同一套匹配口径（P0-2）：宁可不起播，也不播成别的集
-  const localTask = selectCompletedTask(completedLocalTasks.value, {
+  const localTask = navTask ?? selectCompletedTask(completedLocalTasks.value, {
     episodeId,
     episodeNumber: requestedNumber,
     // 同集号兜底时优先当初解析到的那条线路，避免换上另一条线路的文件
