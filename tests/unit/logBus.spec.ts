@@ -117,4 +117,78 @@ describe('logBus', () => {
     expect(getBuffer().at(-1)!.level).toBe('E');
     expect(getBuffer().at(-1)!.tag).toBe('player');
   });
+
+  describe('CSP 违规（B7①）', () => {
+    /** happy-dom 没有 SecurityPolicyViolationEvent，用普通 Event 手动补齐字段 */
+    function fireViolation(
+      fields: { directive?: string; blocked?: string; document?: string } = {},
+    ): void {
+      const event = new Event('securitypolicyviolation');
+      Object.assign(event, {
+        effectiveDirective: fields.directive ?? 'script-src',
+        violatedDirective: fields.directive ?? 'script-src',
+        blockedURI: fields.blocked ?? 'https://cdn.example.com/app.js',
+        documentURI: fields.document ?? 'capacitor://localhost/index.html',
+        sourceFile: '',
+        sample: '',
+        disposition: 'blocked',
+      });
+      window.dispatchEvent(event);
+    }
+
+    it('违规写成一条 W 并归到 csp tag（不进 console，只能靠这个监听器）', () => {
+      fireViolation();
+      const last = getBuffer().at(-1);
+      expect(last?.level).toBe('W');
+      expect(last?.tag).toBe('csp');
+      expect(last?.message).toContain('script-src');
+      expect(last?.message).toContain('https://cdn.example.com/app.js');
+      expect(last?.message).toContain('capacitor://localhost/index.html');
+    });
+
+    it('被拦地址里的 token 走同一套脱敏', () => {
+      fireViolation({ blocked: 'https://api.example.com/pull?token=abc123' });
+      const last = getBuffer().at(-1);
+      expect(last?.message).toContain('token=***');
+      expect(last?.message).not.toContain('abc123');
+    });
+
+    it('同一指纹指数去重：1、2、4 次各记一条，第 3 次静默', () => {
+      fireViolation();
+      expect(getBuffer()).toHaveLength(1);
+      fireViolation();
+      expect(getBuffer()).toHaveLength(2);
+      fireViolation();
+      expect(getBuffer()).toHaveLength(2);
+      expect(getBuffer().at(-1)?.message).toContain('第 2 次命中');
+      fireViolation();
+      expect(getBuffer()).toHaveLength(3);
+      expect(getBuffer().at(-1)?.message).toContain('第 4 次命中');
+    });
+
+    it('指令 / 地址 / 页面任一不同就各算一路，互不吞并', () => {
+      fireViolation();
+      fireViolation({ directive: 'connect-src' });
+      fireViolation({ blocked: 'https://other.example.com/x.js' });
+      fireViolation({ document: 'https://a.example.com/' });
+      expect(getBuffer()).toHaveLength(4);
+      expect(new Set(getBuffer().map((e) => e.message)).size).toBe(4);
+    });
+
+    it('clearBuffer 后计数归零：下一次命中重新按第 1 次记', () => {
+      for (let i = 0; i < 4; i++) fireViolation();
+      expect(getBuffer()).toHaveLength(3);
+      clearBuffer();
+      fireViolation();
+      expect(getBuffer()).toHaveLength(1);
+      expect(getBuffer().at(0)?.message).toContain('第 1 次命中');
+    });
+
+    it('installConsoleCapture 重复调用不会挂出多个监听器', () => {
+      installConsoleCapture();
+      installConsoleCapture();
+      fireViolation();
+      expect(getBuffer()).toHaveLength(1);
+    });
+  });
 });

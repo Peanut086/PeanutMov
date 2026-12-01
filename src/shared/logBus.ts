@@ -3,7 +3,7 @@
  *
  * 职责：
  * 1. 包装 console.*，捕获所有 JS 日志（含 logger.* 和裸 console.*）
- * 2. 捕获 window.onerror / unhandledrejection
+ * 2. 捕获 window.onerror / unhandledrejection / securitypolicyviolation（B7①）
  * 3. 环形缓冲（2000 条），供 Web 环境直接查看
  * 4. 批量转发到原生 SpiderLogStore（500ms / 32 条一批）
  * 5. 脱敏（URL token/password、对象 key）
@@ -75,6 +75,7 @@ export function installConsoleCapture(): void {
       const msg = event.reason?.stack || String(event.reason) || 'Unhandled rejection';
       capture('E', ['JS:rejection', msg], true);
     });
+    installCspCapture();
   }
 }
 
@@ -90,6 +91,32 @@ function isBridgeMirror(args: unknown[]): boolean {
   }
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+/** B7①：监听器只装一次（`installConsoleCapture` 在测试里会被反复调用） */
+let cspListenerInstalled = false;
+/** 「指令 + 被拦地址 + 页面地址」→ 累计命中次数，供指数去重用 */
+const cspHits = new Map<string, number>();
+
+/**
+ * CSP 违规进日志总线。`securitypolicyviolation` 不进 console（浏览器只写自己的 DevTools），
+ * 不挂这里就没有任何入口；② 下发真实策略后代码不用再动。
+ */
+function installCspCapture(): void {
+  if (cspListenerInstalled) return;
+  cspListenerInstalled = true;
+  window.addEventListener('securitypolicyviolation', (event) => {
+    const blocked = redactUrl(event.blockedURI || '(unknown)');
+    // 页面地址进消息：同一指令 + 同一被拦地址可能来自不同页面，不带页面就会打出两条文案相同的记录
+    const page = redactUrl(event.documentURI || '(unknown)');
+    const directive = event.effectiveDirective || 'unknown';
+    const key = `${directive}|${blocked}|${page}`;
+    const hits = (cspHits.get(key) ?? 0) + 1;
+    cspHits.set(key, hits);
+    // 只在第 1 / 2 / 4 / 8 … 次记一条：逐条记会让一次页面加载刷满缓冲，反而看不出模式
+    if ((hits & (hits - 1)) !== 0) return;
+    capture('W', [`CSP ${directive} 拦截 ${blocked} @ ${page}（第 ${hits} 次命中）`], false, 'csp');
+  });
 }
 
 /**
@@ -216,9 +243,10 @@ export function getBuffer(): LogBusEntry[] {
 }
 
 /**
- * 清空缓冲
+ * 清空缓冲（CSP 命中计数一并归零，否则导完一次日志后续命中全被指数吃掉）
  */
 export function clearBuffer(): void {
   buffer = [];
   batchQueue = [];
+  cspHits.clear();
 }
