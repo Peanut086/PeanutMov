@@ -115,6 +115,39 @@ describe('replayService.plan（模板来源与开关）', () => {
     expect(plan.supported).toBe(false);
   });
 
+  /**
+   * P2-07：文案写的是「启用**源级**回看」，所以 `enabled` 只能约束源级模板。
+   * 修复前 `supported = Boolean(template) && enabled` 里的 `template` 可能来自频道级
+   * `catchup-source`，关掉源级开关会连带禁用所有自带回看地址的频道。
+   */
+  it('P2-07：源级开关关闭不影响频道自带 catchup-source', async () => {
+    await liveRepo.save(
+      liveRecord({
+        catchup: { enabled: false, template: 'https://a.example.com/{date}', days: 4 },
+      }),
+    );
+    const plan = await replayService.plan({
+      liveSourceId: 'live-a',
+      channel: CHANNEL,
+      extrasTemplate: 'https://b.example.com/catchup/{tvgId}/{utc}-{utcend}.m3u8',
+      extrasDays: 2,
+    });
+    expect(plan).toMatchObject({ supported: true, templateSource: 'channel' });
+    expect(plan.template).toContain('b.example.com');
+    // 窗口天数取「源声明 4 天」与「频道声明 2 天」的较大值：保留期是 CDN 侧属性，
+    // 与"源级模板开关是否打开"无关（见 REV-07 口径），这里显式钉住该取舍。
+    expect(plan.days).toBe(4);
+  });
+
+  it('P2-07 反向：关闭源级开关后，频道若无 catchup-source 仍然不支持', async () => {
+    await liveRepo.save(
+      liveRecord({ catchup: { enabled: false, template: 'https://a.example.com/{date}', days: 4 } }),
+    );
+    const plan = await replayService.plan({ liveSourceId: 'live-a', channel: CHANNEL });
+    expect(plan.supported).toBe(false);
+    expect(plan.template).toBeNull();
+  });
+
   it('直播源不存在时返回不支持（不抛错）', async () => {
     const plan = await replayService.plan({ liveSourceId: 'live_missing', channel: CHANNEL });
     expect(plan.supported).toBe(false);

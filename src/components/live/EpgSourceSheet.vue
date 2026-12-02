@@ -5,17 +5,18 @@
  * - 列出全部源（按优先级升序）：名称 / 地址 / 协议 / 匹配模式 / 最近错误
  * - 启用开关（启用数 ≤ limits.maxEnabled）、优先级上移下移、编辑、删除
  * - 新增：先探测（epgSourceService.add 内部探测后才落库），失败不落库（AC-156）
+ * - P2-06：探测期显式给出最长等待时间，可中断（AbortController 透传至 httpClient）
  * - 内置源不可删除（按钮禁用 + 说明，AC-156）
  * - 空/加载/错误/超限四态齐备（AC-155 上限提示）
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import type { EpgMatchMode, EpgProtocol, EpgSource, EpgSourceLimits } from '@/types';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
-import { EPG_SOURCE_ENABLED_MAX, EPG_SOURCE_MAX } from '@/shared/constants';
-import { toErrorShape } from '@/shared/errors';
+import { EPG_PROBE_TIMEOUT_MS, EPG_SOURCE_ENABLED_MAX, EPG_SOURCE_MAX } from '@/shared/constants';
+import { isCanceled, toErrorShape } from '@/shared/errors';
 import { epgSourceService } from '@/services/epgSourceService';
 
 const props = defineProps<{
@@ -61,6 +62,14 @@ const formProtocol = ref<EpgProtocol>('auto');
 const formMatchMode = ref<EpgMatchMode>('auto');
 const probing = ref(false);
 const probeText = ref<string | null>(null);
+/** P2-06：探测中的中断入口；`null` 表示当前没有进行中的请求 */
+let probeAbort: AbortController | null = null;
+/** 探测按钮文案带上最坏等待时间，弱网下用户知道还要等多久（而非无限转圈） */
+const probingLabel = `正在探测（最长 ${Math.round(EPG_PROBE_TIMEOUT_MS / 1000)} 秒）`;
+
+function cancelProbe(): void {
+  probeAbort?.abort();
+}
 
 // 编辑
 const editingId = ref<string | null>(null);
@@ -163,13 +172,17 @@ async function submitForm(): Promise<void> {
   probing.value = true;
   probeText.value = null;
   errorText.value = null;
+  probeAbort = new AbortController();
   try {
-    const created = await epgSourceService.add({
-      name: formName.value,
-      endpoint: formEndpoint.value,
-      protocol: formProtocol.value,
-      matchMode: formMatchMode.value,
-    });
+    const created = await epgSourceService.add(
+      {
+        name: formName.value,
+        endpoint: formEndpoint.value,
+        protocol: formProtocol.value,
+        matchMode: formMatchMode.value,
+      },
+      { signal: probeAbort.signal },
+    );
     formOpen.value = false;
     // REV-30：resetForm() 会清掉 probeText，必须先把表单收干净再写成功提示，
     // 否则「探测通过」在同一次同步流程里被立刻清空，用户看不到任何反馈。
@@ -179,8 +192,10 @@ async function submitForm(): Promise<void> {
     emit('changed');
   } catch (e) {
     probeText.value = null;
-    errorText.value = toErrorShape(e).message;
+    // P2-06：主动取消不是错误，静默回到表单，不写红色错误态
+    errorText.value = isCanceled(e) ? null : toErrorShape(e).message;
   } finally {
+    probeAbort = null;
     probing.value = false;
   }
 }
@@ -188,6 +203,8 @@ async function submitForm(): Promise<void> {
 watch(
   () => props.modelValue,
   (open) => {
+    // P2-06：弹层开合都别把探测留在后台跑——关窗时中断，开窗时清掉上一次的残留
+    cancelProbe();
     if (open) {
       errorText.value = null;
       probeText.value = null;
@@ -201,6 +218,10 @@ watch(
 
 onMounted(() => {
   if (props.modelValue) void load();
+});
+
+onBeforeUnmount(() => {
+  cancelProbe();
 });
 </script>
 
@@ -357,13 +378,25 @@ onMounted(() => {
             @click="submitForm"
           >
             <LoadingSpinner v-if="probing" :size="14" />
-            {{ probing ? '正在探测…' : '探测并保存' }}
+            {{ probing ? probingLabel : '探测并保存' }}
           </button>
-          <button class="btn btn--ghost btn--sm" type="button" :disabled="probing" @click="formOpen = false">
+          <!-- P2-06：探测中这个位置就是「取消探测」，不必干等满 8 秒 -->
+          <button
+            v-if="probing"
+            class="btn btn--ghost btn--sm epg-src__cancel"
+            type="button"
+            @click="cancelProbe"
+          >
+            取消探测
+          </button>
+          <button v-else class="btn btn--ghost btn--sm" type="button" @click="formOpen = false">
             取消
           </button>
         </div>
-        <p class="epg-src__hint">保存前会先探测地址；探测失败不会写入（可用其他源兜底）。</p>
+        <p class="epg-src__hint">
+          保存前会先探测地址；探测失败不会写入（可用其他源兜底）。最长等待
+          {{ Math.round(EPG_PROBE_TIMEOUT_MS / 1000) }} 秒，期间可随时取消。
+        </p>
       </div>
     </div>
   </BottomSheet>

@@ -263,7 +263,8 @@ async function loadReplayContext(): Promise<void> {
     const records = await liveService.list();
     const record = records.find((item) => item.id === sourceId) ?? null;
     if (!record) return;
-    const data = await liveService.channelsWithExtrasOf(record);    const channel =
+    const data = await liveService.channelsWithExtrasOf(record);
+    const channel =
       data.channels.find((item) => item.name === channelName.value) ??
       data.channels.find(
         (item) =>
@@ -744,7 +745,7 @@ function formatDuration(startSec: number, endSec: number): string {
         <!-- 命中来源 / 缓存降级提示 -->
         <p class="epg-source-line">
           <span v-if="result?.matchedSource" class="epg-source-line__name">
-            来源：{{ result.matchedSource.name }}（L{{ result.matchedSource.matchLevel }}）
+            节目单来源：{{ result.matchedSource.name }}（L{{ result.matchedSource.matchLevel }}）
           </span>
           <span v-else-if="result" class="epg-source-line__none">未匹配到节目单源</span>
           <span v-if="result?.stale" class="epg-source-line__stale">缓存数据</span>
@@ -860,6 +861,7 @@ function formatDuration(startSec: number, endSec: number): string {
 
 .epg-date-btn {
   flex: 0 0 auto;
+  position: relative;
   min-height: 36px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-md);
@@ -869,6 +871,19 @@ function formatDuration(startSec: number, endSec: number): string {
   font: var(--text-caption);
   cursor: pointer;
   transition: background-color var(--duration-fast);
+}
+
+/* P2-09：36px 视觉高度不足 44，用伪元素扩命中区（同 .btn--sm 口径，§12.1） */
+.epg-date-btn::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+.epg-date-btn:focus-visible {
+  outline: none;
+  border-color: var(--color-brand);
+  box-shadow: var(--shadow-focus);
 }
 
 .epg-date-btn:active:not(:disabled) {
@@ -882,6 +897,7 @@ function formatDuration(startSec: number, endSec: number): string {
 
 .epg-date-label {
   flex: 1 1 auto;
+  position: relative;
   min-height: 36px;
   padding: 0 var(--space-2);
   border: 0;
@@ -892,6 +908,18 @@ function formatDuration(startSec: number, endSec: number): string {
   color: var(--color-text-primary);
   cursor: pointer;
   transition: background-color var(--duration-fast);
+}
+
+/* P2-09：同 .epg-date-btn，扩到 44×44 命中区并补键盘焦点态 */
+.epg-date-label::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+.epg-date-label:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
 }
 
 .epg-date-label:active {

@@ -90,6 +90,28 @@ describe('renderCatchupUrl（12 token 渲染）', () => {
     expect(new URL(url).protocol).toBe('https:');
   });
 
+  /**
+   * AC-161 的字面口径此前**没有长期自动化落点**：验收报告 §1.4 是用一次性 `npx vite-node`
+   * 脚本复核（结果 `MATCH: true`），脚本按只读约束跑完即删。这里把它固化成断言——
+   * 需求逐字给出的地址必须逐字相等，否则任何 token 口径改动都会在验收时重新变成人工活。
+   */
+  it('AC-161：昨日 20:00–21:00 渲染出与需求逐字一致的回看地址', () => {
+    const startAt = new Date(2026, 10, 5, 20, 0, 0).getTime();
+    const endAt = new Date(2026, 10, 5, 21, 0, 0).getTime();
+
+    const { url } = renderCatchupUrl(
+      'https://cdn.example.com/{channelId}/{date}/{start}-{end}.m3u8',
+      {
+        channel: { ...CHANNEL, tvgId: 'cctv1' },
+        programme: { startAt, endAt },
+      },
+    );
+
+    expect(url).toBe(
+      'https://cdn.example.com/cctv1/20261105/20261105200000-20261105210000.m3u8',
+    );
+  });
+
   it('{startSec} 为相对节目起点的偏移秒（P1-03）', () => {
     const template = '{base}/{channelId}?begin={startSec}';
 

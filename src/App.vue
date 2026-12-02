@@ -117,19 +117,39 @@ router.afterEach((to, from) => {
 /** REV-10：提醒自动对账的清理函数（卸载时调用，避免监听泄漏） */
 let stopReminderAutoReconcile: (() => void) | null = null;
 
+/**
+ * P2-11：同一条提醒可能被回调两次——`reconcile` 到点判定与原生 `localNotificationReceived`
+ * 互不知晓（系统通知已由 P1-04 撤销，剩下的只是页内提示视觉重复）。按提醒身份去重，
+ * 60s 窗口后释放，避免长跑进程里 Map 无限增长。
+ */
+const firedToastKeys = new Map<string, number>();
+const FIRED_TOAST_DEDUPE_MS = 60_000;
+
 /** 到点提醒的页内提示（Web/前台降级路径） */
 function showReminderToasts(reminders: Reminder[]): void {
   if (reminders.length === 0) return;
-  if (reminders.length === 1) {
-    const item = reminders[0]!;
+  const now = Date.now();
+  for (const [key, at] of firedToastKeys) {
+    if (now - at > FIRED_TOAST_DEDUPE_MS) firedToastKeys.delete(key);
+  }
+  const fresh = reminders.filter((item) => {
+    // 历史记录可能没有 nativeId，退回提醒 id 作去重键
+    const key = String(item.nativeId || item.id);
+    if (firedToastKeys.has(key)) return false;
+    firedToastKeys.set(key, now);
+    return true;
+  });
+  if (fresh.length === 0) return;
+  if (fresh.length === 1) {
+    const item = fresh[0]!;
     toast.info(`${item.channelName} · ${item.programmeTitle} 即将开始`);
     return;
   }
-  const head = reminders
+  const head = fresh
     .slice(0, 2)
     .map((item) => `${item.channelName} · ${item.programmeTitle}`)
     .join('；');
-  toast.info(`${reminders.length} 个节目即将开始：${head}${reminders.length > 2 ? ' 等' : ''}`);
+  toast.info(`${fresh.length} 个节目即将开始：${head}${fresh.length > 2 ? ' 等' : ''}`);
 }
 
 onMounted(async () => {
@@ -200,6 +220,7 @@ onMounted(async () => {
 onUnmounted(() => {
   stopReminderAutoReconcile?.();
   stopReminderAutoReconcile = null;
+  firedToastKeys.clear();
 });
 
 watch(

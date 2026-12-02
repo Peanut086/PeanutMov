@@ -377,7 +377,11 @@ describe('EpgView 能力探测（REV-04 / AC-162）', () => {
 describe('EpgView 节目单来源（REV-05）', () => {
   it('命中来源显示名称与命中级别', async () => {
     const wrapper = await mountView();
-    expect(wrapper.find('.epg-source-line').text()).toContain('来源：示例 EPG 源（L3）');
+    // P2-01 / AC-157 逐字口径：字段名是「节目单来源」，不是简写的「来源」。
+    // 旧断言只查 `来源：…（L3）`，改文案前后都成立，等于没锁住需求。
+    const line = wrapper.find('.epg-source-line').text();
+    expect(line).toContain('节目单来源：示例 EPG 源（L3）');
+    expect(line).not.toMatch(/(^|[^单])来源：/);
   });
 
   it('L1 命中同样带级别标记', async () => {
@@ -385,7 +389,7 @@ describe('EpgView 节目单来源（REV-05）', () => {
       epgResult(programmes.all, { id: 'epg-2', name: '精确源', matchLevel: 1 }),
     );
     const wrapper = await mountView();
-    expect(wrapper.find('.epg-source-line').text()).toContain('来源：精确源（L1）');
+    expect(wrapper.find('.epg-source-line').text()).toContain('节目单来源：精确源（L1）');
   });
 
   it('未命中来源时提示「未匹配到节目单源」', async () => {

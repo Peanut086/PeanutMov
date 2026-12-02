@@ -502,6 +502,89 @@ describe('LiveView 源级回看设置（P1-01 / FR-68）', () => {
     expect(wrapper.text()).toContain('回看模板不能为空');
     expect(toastMocks.success).not.toHaveBeenCalled();
   });
+
+  /**
+   * P2-08：徽标要说真话。`enabled === false` 时 `replayService.plan().supported` 已经是 false，
+   * 管理列表却还在写「回看 N 天」，用户会以为源可用回看。
+   */
+  it('徽标跟随源级开关：关闭态显示「回看已关闭」，不再谎报天数', async () => {
+    vi.mocked(liveService.list).mockResolvedValue([
+      { ...record(), catchup: { enabled: false, template: TEMPLATE, days: 3 } },
+    ]);
+    const wrapper = await mountView();
+    await wrapper.find('.live-add').trigger('click');
+    await settle();
+
+    const row = wrapper.find('.live-manage__row');
+    expect(row.text()).toContain('· 回看已关闭');
+    expect(row.text()).not.toContain('回看 3 天');
+    wrapper.unmount();
+  });
+
+  it('徽标在开启态仍显示天数（不被 P2-08 判定误伤）', async () => {
+    vi.mocked(liveService.list).mockResolvedValue([
+      { ...record(), catchup: { enabled: true, template: TEMPLATE, days: 3 } },
+    ]);
+    const wrapper = await mountView();
+    await wrapper.find('.live-add').trigger('click');
+    await settle();
+
+    expect(wrapper.find('.live-manage__row').text()).toContain('· 回看 3 天');
+    expect(wrapper.find('.live-manage__row').text()).not.toContain('已关闭');
+    wrapper.unmount();
+  });
+
+  /**
+   * P2-10：`v-model.number` 把清空后的 `''` 变成空值，服务层 `clampCatchupDays` 会静默夹到 1。
+   * 现在要求：输入过程中就标红并说明范围，点保存不写库——否则用户以为存了「不限制」。
+   */
+  it('清空回看天数 → 行内提示范围且拒绝保存（不静默回落 1 天）', async () => {
+    const wrapper = await mountView();
+    await openCatchupSheet(wrapper);
+
+    await wrapper.find('#catchup-template').setValue(TEMPLATE);
+    await wrapper.find('#catchup-days').setValue('');
+    await settle();
+
+    const daysInput = wrapper.find('#catchup-days');
+    expect(daysInput.attributes('aria-invalid')).toBe('true');
+    expect(daysInput.classes()).toContain('field__input--error');
+    expect(wrapper.find('#catchup-days-error').text()).toContain('回看天数需为 1~7');
+
+    await wrapper.find('.live-catchup__actions .btn--primary').trigger('click');
+    await settle();
+    expect(vi.mocked(liveService.updateCatchup)).not.toHaveBeenCalled();
+  });
+
+  it('天数越界（0 / 99）同样拦住，改回合法值即可保存', async () => {
+    vi.mocked(liveService.updateCatchup).mockResolvedValue({
+      ...record(),
+      catchup: { enabled: true, template: TEMPLATE, days: 7 },
+    });
+    const wrapper = await mountView();
+    await openCatchupSheet(wrapper);
+    await wrapper.find('#catchup-template').setValue(TEMPLATE);
+
+    for (const bad of ['0', '99']) {
+      await wrapper.find('#catchup-days').setValue(bad);
+      await settle();
+      expect(wrapper.find('#catchup-days-error').exists(), `天数 ${bad} 应给出行内提示`).toBe(true);
+      await wrapper.find('.live-catchup__actions .btn--primary').trigger('click');
+      await settle();
+    }
+    expect(vi.mocked(liveService.updateCatchup)).not.toHaveBeenCalled();
+
+    await wrapper.find('#catchup-days').setValue('7');
+    await settle();
+    expect(wrapper.find('#catchup-days-error').exists()).toBe(false);
+    await wrapper.find('.live-catchup__actions .btn--primary').trigger('click');
+    await settle();
+    expect(vi.mocked(liveService.updateCatchup)).toHaveBeenCalledWith(SOURCE_ID, {
+      enabled: true,
+      template: TEMPLATE,
+      days: 7,
+    });
+  });
 });
 
 /**

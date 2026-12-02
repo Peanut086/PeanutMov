@@ -268,6 +268,10 @@ describe('P1-04 / AC-168：前台不重复弹系统通知', () => {
 
     expect(schedulerMock.cancel).not.toHaveBeenCalled();
     expect(routes[0]).toContain('/live?source=live-a');
+    // P2-02：深链带上 channelKey，同一直播源内的同名频道才能精确锚定
+    expect(routes[0]).toContain(`channelKey=${encodeURIComponent(CHANNEL_KEY)}`);
+    // 空格按 %20 编码（不是 URLSearchParams 的 `+`），否则 LiveView 读回的频道名带字面加号
+    expect(routes[0]).toContain('channel=CCTV-1%20');
     off();
   });
 });

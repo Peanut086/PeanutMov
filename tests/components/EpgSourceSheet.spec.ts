@@ -5,6 +5,7 @@
  *   （旧实现硬编码 maxEnabled=3，与 EPG_SOURCE_ENABLED_MAX=5 不一致，
  *   服务端 limits 回来前文案与实际上限互相打架）
  * - REV-30：探测成功的提示不能被 `resetForm()` 立刻清空
+ * - P2-06：探测期显示最长等待秒数，且可取消（AbortController 透传至服务层）
  *
  * 服务层全部 mock：本文件只验证弹层的初值与反馈时序，不触网、不读写 IndexedDB。
  */
@@ -26,7 +27,12 @@ vi.mock('@/services/epgSourceService', () => ({
 
 import EpgSourceSheet from '@/components/live/EpgSourceSheet.vue';
 import { epgSourceService } from '@/services/epgSourceService';
-import { EPG_SOURCE_ENABLED_MAX, EPG_SOURCE_MAX } from '@/shared/constants';
+import { AppError } from '@/shared/errors';
+import {
+  EPG_PROBE_TIMEOUT_MS,
+  EPG_SOURCE_ENABLED_MAX,
+  EPG_SOURCE_MAX,
+} from '@/shared/constants';
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -173,5 +179,104 @@ describe('REV-30：探测成功提示不被 resetForm 清空', () => {
 
     expect(wrapper.find('.epg-src__ok').exists()).toBe(false);
     expect(wrapper.find('.epg-src__error').exists()).toBe(true);
+  });
+});
+
+describe('P2-06：探测期可取消', () => {
+  /** 打开新增表单并填好必填项，返回已挂载的弹层 */
+  async function openFilledForm(label: string, endpoint: string): Promise<VueWrapper> {
+    const wrapper = mountSheet();
+    await settle();
+    await wrapper.find('.epg-src__add').trigger('click');
+    await wrapper.find('#epg-src-name').setValue(label);
+    await wrapper.find('#epg-src-url').setValue(endpoint);
+    return wrapper;
+  }
+
+  it('探测按钮写出最长等待秒数，且「取消」变成可点的「取消探测」', async () => {
+    vi.mocked(epgSourceService.list).mockResolvedValue([]);
+    vi.mocked(epgSourceService.limits).mockResolvedValue({
+      maxSources: EPG_SOURCE_MAX,
+      maxEnabled: EPG_SOURCE_ENABLED_MAX,
+    });
+    // 悬挂中的探测：模拟弱网「一直不返回」，这正是 P2-06 要解决的场景
+    vi.mocked(epgSourceService.add).mockReturnValue(new Promise(() => undefined));
+
+    const wrapper = await openFilledForm('慢源', 'https://epg.example.com/slow.php');
+    await wrapper.find('.epg-src__form .btn--primary').trigger('click');
+    await settle();
+
+    const primary = wrapper.find('.epg-src__form .btn--primary');
+    // 秒数取自 EPG_PROBE_TIMEOUT_MS，不是硬编码文案
+    expect(primary.text()).toContain(`正在探测（最长 ${EPG_PROBE_TIMEOUT_MS / 1000} 秒）`);
+    expect(primary.attributes('disabled')).toBeDefined();
+
+    const cancel = wrapper.find('.epg-src__cancel');
+    expect(cancel.exists()).toBe(true);
+    expect(cancel.text()).toBe('取消探测');
+    expect(cancel.attributes('disabled')).toBeUndefined();
+    // 旧的关表单「取消」按钮在探测中不存在（否则会误关表单、留下挂起的请求）
+    expect(wrapper.findAll('.epg-src__form .btn--ghost')).toHaveLength(1);
+  });
+
+  it('点「取消探测」中断传给服务层的 signal，且不落错误态', async () => {
+    vi.mocked(epgSourceService.list).mockResolvedValue([]);
+    vi.mocked(epgSourceService.limits).mockResolvedValue({
+      maxSources: EPG_SOURCE_MAX,
+      maxEnabled: EPG_SOURCE_ENABLED_MAX,
+    });
+    let captured: AbortSignal | undefined;
+    vi.mocked(epgSourceService.add).mockImplementation((_input, opts) => {
+      captured = opts?.signal;
+      return new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener(
+          'abort',
+          () => reject(new AppError('E_ABORTED', '探测已取消')),
+          { once: true },
+        );
+      });
+    });
+
+    const wrapper = await openFilledForm('慢源', 'https://epg.example.com/slow.php');
+    await wrapper.find('.epg-src__form .btn--primary').trigger('click');
+    await settle();
+
+    expect(captured).toBeInstanceOf(AbortSignal);
+    expect(captured?.aborted).toBe(false);
+
+    await wrapper.find('.epg-src__cancel').trigger('click');
+    await settle();
+
+    expect(captured?.aborted).toBe(true);
+    // 主动取消是静默路径：既不报红也不报成功，表单留在原地可改
+    expect(wrapper.find('.epg-src__error').exists()).toBe(false);
+    expect(wrapper.find('.epg-src__ok').exists()).toBe(false);
+    expect(wrapper.find('.epg-src__form').exists()).toBe(true);
+    // 复位忙碌态：取消按钮回到「取消（关表单）」，提交按钮重新可点
+    expect(wrapper.find('.epg-src__cancel').exists()).toBe(false);
+    expect(wrapper.find('.epg-src__form .btn--ghost').text()).toBe('取消');
+    expect(wrapper.find('.epg-src__form .btn--primary').attributes('disabled')).toBeUndefined();
+  });
+
+  it('探测中关掉弹层会中断请求，卸载时同样中断', async () => {
+    vi.mocked(epgSourceService.list).mockResolvedValue([]);
+    vi.mocked(epgSourceService.limits).mockResolvedValue({
+      maxSources: EPG_SOURCE_MAX,
+      maxEnabled: EPG_SOURCE_ENABLED_MAX,
+    });
+    let captured: AbortSignal | undefined;
+    vi.mocked(epgSourceService.add).mockImplementation((_input, opts) => {
+      captured = opts?.signal;
+      return new Promise(() => undefined);
+    });
+
+    const wrapper = await openFilledForm('慢源', 'https://epg.example.com/slow.php');
+    await wrapper.find('.epg-src__form .btn--primary').trigger('click');
+    await settle();
+    expect(captured?.aborted).toBe(false);
+
+    await wrapper.setProps({ modelValue: false });
+    await settle();
+    expect(captured?.aborted).toBe(true);
   });
 });

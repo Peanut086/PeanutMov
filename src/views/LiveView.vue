@@ -365,8 +365,10 @@ async function reload(): Promise<void> {
     /*
      * REV-11：优先按 `?source=` 选中记录；缺省时用 `?channel=` 反查所属源。
      * focusName 一路透传到 selectRecord，走「只定位不播放」分支。
+     * P2-02：提醒深链另带 `?channelKey=`，同名多路频道靠它精确锚定，缺省才回落名称匹配。
      */
     const focusName = queryChannelName();
+    const focusKey = queryChannelKey();
     const preferred =
       querySourceId() ??
       (focusName ? liveService.findSourceIdByChannelName(focusName) : null);
@@ -374,7 +376,7 @@ async function reload(): Promise<void> {
       records.value.find((r) => r.id === preferred) ??
       records.value.find((r) => r.id === activeId.value) ??
       records.value[0];
-    if (next) await selectRecord(next.id, focusName);
+    if (next) await selectRecord(next.id, focusName, focusKey);
   } catch (e) {
     error.value = describeSourceError(e);
   } finally {
@@ -569,6 +571,16 @@ function queryChannelName(): string | null {
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
 }
 
+/**
+ * P2-02：查询参数里的频道身份键（`/live?channelKey=<key>`）。
+ * 同一直播源内允许出现同名频道，只按名称匹配会锚到第一条；提醒深链带上 key 才能精确定位。
+ * 旧链接没有这个参数，缺省即回落到名称匹配。
+ */
+function queryChannelKey(): string | null {
+  const raw = route.query.channelKey;
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
 /** 查询参数里的直播源 id（`/live?source=<id>`） */
 function querySourceId(): string | null {
   const raw = route.query.source;
@@ -590,8 +602,9 @@ function clearFocusTimer(): void {
 /**
  * 滚动并高亮指定频道行。
  * 只在「全部」作用域里找（REV-11：进入时 activeScope 固定为 all），不改变播放状态。
+ * P2-02：`key` 命中优先按频道身份键精确匹配，名称匹配（含前缀）退为兜底路径。
  */
-async function focusChannel(name: string): Promise<void> {
+async function focusChannel(name: string, key?: string | null): Promise<void> {
   const token = ++focusToken;
   activeScope.value = 'all';
   // 搜索态的列表是过滤后的子集，下标对不上要定位的那一行
@@ -599,10 +612,14 @@ async function focusChannel(name: string): Promise<void> {
   await nextTick();
   if (token !== focusToken) return;
   const list = visibleChannels.value;
-  const index = Math.max(
-    list.findIndex((channel) => channel.name === name),
-    list.findIndex((channel) => channel.name.startsWith(name)),
-  );
+  const byKey = key ? list.findIndex((channel) => keyOf(channel) === key) : -1;
+  const index =
+    byKey >= 0
+      ? byKey
+      : Math.max(
+          list.findIndex((channel) => channel.name === name),
+          list.findIndex((channel) => channel.name.startsWith(name)),
+        );
   if (index < 0) return;
   const target = list[index]!;
   focusUrl.value = target.url;
@@ -652,7 +669,11 @@ function prefetchEpg(): void {
  */
 let sourceToken = 0;
 
-async function selectRecord(id: string, focusName: string | null = null): Promise<void> {
+async function selectRecord(
+  id: string,
+  focusName: string | null = null,
+  focusKey: string | null = null,
+): Promise<void> {
   const record = records.value.find((r) => r.id === id);
   if (!record) return;
   const token = ++sourceToken;
@@ -690,7 +711,7 @@ async function selectRecord(id: string, focusName: string | null = null): Promis
     if (token === sourceToken) channelsLoading.value = false;
   }
   if (token !== sourceToken) return;
-  if (focusName) await focusChannel(focusName);
+  if (focusName) await focusChannel(focusName, focusKey);
   prefetchEpg();
 }
 
@@ -945,6 +966,18 @@ const catchupTemplateError = computed(() => {
   return text ? validateCatchupTemplate(text) : null;
 });
 
+/**
+ * P2-10：天数清空后 `v-model.number` 会把 `''` 原样留下，而 `clampCatchupDays('')` 静默夹到 1，
+ * 用户以为存了空值却实际改了天数。这里在输入过程中就明说，保存时一并拦下。
+ * 走 `unknown` 取值：运行时可能是 `''`/`NaN`，静态类型只有 `number`。
+ */
+const catchupDaysError = computed<string | null>(() => {
+  const raw = catchupDays.value as unknown;
+  const value = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  const invalid = !Number.isFinite(value) || value < 1 || value > catchupDaysMax;
+  return invalid ? `回看天数需为 1~${catchupDaysMax} 的整数` : null;
+});
+
 function openCatchup(record: LiveRecord): void {
   catchupTarget.value = record;
   const settings = record.catchup;
@@ -965,13 +998,19 @@ async function saveCatchup(): Promise<void> {
     catchupError.value = invalid;
     return;
   }
+  // P2-10：天数非法时先给行内提示，不进服务层被 clamp 静默吞掉
+  const daysInvalid = catchupDaysError.value;
+  if (daysInvalid) {
+    catchupError.value = daysInvalid;
+    return;
+  }
   catchupSaving.value = true;
   catchupError.value = null;
   try {
     const updated = await liveService.updateCatchup(record.id, {
       enabled: catchupEnabled.value,
       template: catchupTemplate.value,
-      days: catchupDays.value,
+      days: Number(catchupDays.value),
     });
     records.value = records.value.map((item) => (item.id === updated.id ? updated : item));
     catchupTarget.value = updated;
@@ -1252,7 +1291,9 @@ async function clearCatchup(): Promise<void> {
               <span class="live-manage__name truncate-1">
                 {{ record.name }}
                 <span class="live-manage__count">{{ record.channelCount ?? '?' }} 频道</span>
-                <span v-if="record.catchup?.template" class="live-manage__count">· 回看 {{ record.catchup.days }} 天</span>
+                <!-- P2-08：徽标跟随源级开关实际生效状态；关闭态明说「已关闭」，不再谎报天数 -->
+                <span v-if="record.catchup?.template && record.catchup.enabled !== false" class="live-manage__count">· 回看 {{ record.catchup.days }} 天</span>
+                <span v-else-if="record.catchup?.template" class="live-manage__count">· 回看已关闭</span>
               </span>
               <span class="live-manage__actions">
                 <button
@@ -1308,14 +1349,21 @@ async function clearCatchup(): Promise<void> {
           id="catchup-days"
           v-model.number="catchupDays"
           class="field__input"
+          :class="{ 'field__input--error': Boolean(catchupDaysError) }"
           type="number"
           inputmode="numeric"
           :min="1"
           :max="catchupDaysMax"
+          :aria-invalid="Boolean(catchupDaysError)"
+          aria-describedby="catchup-days-error"
         />
 
         <p v-if="catchupTemplateError" class="field__error" role="alert">
           {{ catchupTemplateError }}
+        </p>
+        <!-- P2-10：清空/越界即时提示，不再静默回落 1 -->
+        <p v-if="catchupDaysError" id="catchup-days-error" class="field__error" role="alert">
+          {{ catchupDaysError }}
         </p>
         <p v-if="catchupError" class="field__error" role="alert">{{ catchupError }}</p>
 

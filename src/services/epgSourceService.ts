@@ -111,11 +111,13 @@ export const epgSourceService = {
   /**
    * 探测（供「新增/测试连接」）：单请求 8s，解析出 ≥1 条节目才算成功。
    * 失败抛 `E_PARSE`/`E_TIMEOUT`/`E_NETWORK`/`E_NOT_FOUND`（不落库）。
+   * P2-06：`signal` 透传到 `httpClient`，UI 侧可在探测期间取消（抛 `E_ABORTED`）。
    */
   async probe(input: {
     endpoint: string;
     protocol?: EpgProtocol;
     sampleChannel?: { name: string; tvgId?: string | null };
+    signal?: AbortSignal;
   }): Promise<EpgProbeResult> {
     const endpoint = validateEndpoint(input.endpoint);
     const protocol = input.protocol ?? 'auto';
@@ -129,6 +131,7 @@ export const epgSourceService = {
         responseType: 'text',
         timeoutMs: EPG_PROBE_TIMEOUT_MS,
         retries: 0,
+        signal: input.signal,
         headers: { Accept: 'application/json, text/xml, */*' },
       });
     } catch (error) {
@@ -164,8 +167,12 @@ export const epgSourceService = {
    * 上限校验全部在探测**之前**完成，避免无谓网络请求：
    * - 用户源数 ≥ `limits.maxSources` → 拒绝（AC-155「第 11 个用户源被拒绝」）；
    * - 启用源数 ≥ `limits.maxEnabled` → 拒绝（AC-155「第 6 个启用源被拒绝」，不静默降为停用）。
+   * P2-06：`opts.signal` 给「探测中取消」用，取消时抛 `E_ABORTED` 且不落库。
    */
-  async add(input: EpgSourceInput): Promise<EpgSource> {
+  async add(
+    input: EpgSourceInput,
+    opts?: { signal?: AbortSignal },
+  ): Promise<EpgSource> {
     const name = validateName(input.name);
     const endpoint = validateEndpoint(input.endpoint);
     const all = await epgSourceRepo.list();
@@ -188,7 +195,12 @@ export const epgSourceService = {
 
     const protocol: EpgProtocol = input.protocol ?? 'auto';
     const matchMode: EpgMatchMode = input.matchMode ?? 'auto';
-    await epgSourceService.probe({ endpoint, protocol, sampleChannel: input.sampleChannel });
+    await epgSourceService.probe({
+      endpoint,
+      protocol,
+      sampleChannel: input.sampleChannel,
+      signal: opts?.signal,
+    });
 
     const maxPriority = all.reduce((max, source) => Math.max(max, source.priority), 0);
     const now = Date.now();

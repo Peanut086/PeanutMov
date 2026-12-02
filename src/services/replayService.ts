@@ -184,9 +184,11 @@ export const replayService = {
     const catchup = record?.catchup ?? null;
     const channelTemplate = (input.extrasTemplate ?? '').trim();
     const sourceTemplate = (catchup?.template ?? '').trim();
-    const template = channelTemplate || sourceTemplate;
-    const templateSource: 'channel' | 'source' = channelTemplate ? 'channel' : 'source';
     const enabled = catchup?.enabled !== false;
+    // P2-07：「启用源级回看」只约束源级模板。频道自带 m3u `catchup-source` 是频道级能力，
+    // 关掉源级开关不该连带禁用它——否则开关语义越出「源级」字面范围。
+    const template = channelTemplate || (enabled ? sourceTemplate : '');
+    const templateSource: 'channel' | 'source' = channelTemplate ? 'channel' : 'source';
     // FR-68：回看天数取「源级设置」与「频道级 catchup-days」中较大者（上限 7 天），
     // 而不是频道级简单覆盖源级——否则源声明 5 天、频道声明 2 天时窗口会被错误收窄（REV-07）。
     const days = Math.max(
@@ -194,7 +196,7 @@ export const replayService = {
       clampCatchupDays(catchup?.days ?? 1),
     );
     return {
-      supported: Boolean(template) && enabled,
+      supported: Boolean(template),
       template: template || null,
       templateSource,
       days,

@@ -71,6 +71,22 @@ export function nativeIdOf(reminderId: string): number {
   return value === 0 ? 1 : value;
 }
 
+/**
+ * P2-02：提醒深链。`channel` 保留（旧链接与人工可读），`channelKey` 供 `LiveView.focusChannel`
+ * 精确定位；`LiveView` 无 key 时回落名称匹配，因此新增参数不破坏既有跳转。
+ * 手工拼接而非 `URLSearchParams`：后者把空格编成 `+`，而 Vue Router 的 query 解析不还原 `+`，
+ * 带空格的频道名会被读成字面 `+`。
+ */
+function reminderRouteOf(
+  reminder: Pick<Reminder, 'liveSourceId' | 'channelName' | 'channelKey'>,
+): string {
+  return (
+    `/live?source=${encodeURIComponent(reminder.liveSourceId)}` +
+    `&channel=${encodeURIComponent(reminder.channelName)}` +
+    `&channelKey=${encodeURIComponent(reminder.channelKey)}`
+  );
+}
+
 const TERMINAL_STATES: ReminderState[] = ['fired', 'missed', 'cancelled'];
 
 function isTerminal(state: ReminderState): boolean {
@@ -270,8 +286,10 @@ async function scheduleNative(
       body: text.body,
       at: reminder.notifyAt,
       extra: {
-        route: `/live?source=${reminder.liveSourceId}&channel=${encodeURIComponent(reminder.channelName)}`,
+        // P2-02：同名频道在同一直播源内可并存，只带频道名会锚到第一条，故同时带 channelKey
+        route: reminderRouteOf(reminder),
         reminderId: reminder.id,
+        channelKey: reminder.channelKey,
       },
     });
     return { permission, error: null, delivery: assessReminderDelivery(permission, state) };
@@ -575,7 +593,7 @@ export const reminderService = {
           await reminderRepo.save({ ...found, state: nextState, updatedAt: Date.now() });
         }
         if (kind === 'action') {
-          route = `/live?source=${found.liveSourceId}&channel=${encodeURIComponent(found.channelName)}`;
+          route = reminderRouteOf(found);
         } else {
           // AC-168：前台收到系统通知 → 立刻撤销该通知（页内提示已是唯一提醒渠道）
           await dismissNativeQuietly([found]);
