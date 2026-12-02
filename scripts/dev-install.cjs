@@ -56,12 +56,14 @@ function run(cmd, args, cwd = ROOT) {
 }
 
 /** adb 是真实可执行文件，不过 shell，避免路径里的空格被二次拆分 */
-function adb(args, { allowFail = false } = {}) {
+function adb(args, { allowFail = false, combine = false } = {}) {
   const result = spawnSync('adb', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (result.error) throw new Error(`找不到 adb，请把 platform-tools 加进 PATH：${result.error.message}`);
   if (result.status !== 0 && !allowFail) {
     throw new Error(`adb ${args.join(' ')} 失败：${(result.stderr || result.stdout || '').trim()}`);
   }
+  // 厂商 ROM 的 shell 报错走 stderr，只读 stdout 会把「命令不存在」看成「空输出」
+  if (combine) return `${result.stdout || ''}\n${result.stderr || ''}`.trim();
   return (result.stdout || '').trim();
 }
 
@@ -93,9 +95,22 @@ function ensureDevice(opts) {
   return ['-s', serial];
 }
 
+/**
+ * 裸 `appops` 在部分厂商 ROM 上不在 shell 的 PATH 里（本机 Honor / Android 12 实测报
+ * `appops: inaccessible or not found`），只有 `cmd appops` 可用。失败时换一条重试——
+ * 否则 `--grant` 会「执行成功但什么都没授」，复核又读成 unknown，看不出是没生效。
+ */
+function appopsArgs(serialArgs, args) {
+  const first = adb([...serialArgs, 'shell', 'appops', ...args], { allowFail: true, combine: true });
+  if (!/inaccessible or not found|command not found|No shell command implementation/.test(first)) {
+    return first;
+  }
+  return adb([...serialArgs, 'shell', 'cmd', 'appops', ...args], { allowFail: true, combine: true });
+}
+
 /** appops 未显式设置时输出 "No operations." + "Default mode: xxx"，两行都要认 */
 function readAppop(serialArgs, op) {
-  const out = adb([...serialArgs, 'shell', 'appops', 'get', APP_ID, op], { allowFail: true });
+  const out = appopsArgs(serialArgs, ['get', APP_ID, op]);
   const explicit = new RegExp(`${op}:\\s*(\\w+)`).exec(out);
   if (explicit) return explicit[1];
   const fallback = /Default mode:\s*(\w+)/.exec(out);
@@ -119,8 +134,8 @@ function checkPermissions(serialArgs, grant) {
   const sdk = sdkLevel(serialArgs);
   if (grant) {
     // 这三项是 B1 媒体通知 / B3 精确闹钟 / 网盘 cookie 公共目录读写的前置条件
-    adb([...serialArgs, 'shell', 'appops', 'set', APP_ID, 'MANAGE_EXTERNAL_STORAGE', 'allow'], { allowFail: true });
-    adb([...serialArgs, 'shell', 'appops', 'set', APP_ID, 'SCHEDULE_EXACT_ALARM', 'allow'], { allowFail: true });
+    appopsArgs(serialArgs, ['set', APP_ID, 'MANAGE_EXTERNAL_STORAGE', 'allow']);
+    appopsArgs(serialArgs, ['set', APP_ID, 'SCHEDULE_EXACT_ALARM', 'allow']);
     if (sdk >= 33) {
       adb([...serialArgs, 'shell', 'pm', 'grant', APP_ID, 'android.permission.POST_NOTIFICATIONS'], { allowFail: true });
     }
