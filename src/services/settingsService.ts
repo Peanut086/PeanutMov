@@ -135,6 +135,8 @@ export function defaultSettings(now: number = Date.now()): AppSettings {
       attachSubtitles: 'preferred',
       hlsQuality: 'max',
       maxQueueTasks: 200,
+      /* B6：看完自动清理默认关——删文件这种事不默认替用户做 */
+      autoCleanupAfterDays: 0,
     },
     searchHistory: [],
     /* v1.7 增量（CHG-22/24/21） */
@@ -295,6 +297,12 @@ function sanitize(input: AppSettings): AppSettings {
   )
     ? download.maxQueueTasks
     : 200;
+  // B6：越界值一律退回「关」而不是某个天数——手改备份塞进来一个 1 也不能让它开始删文件
+  download.autoCleanupAfterDays = ([0, 3, 7, 30] as const).includes(
+    download.autoCleanupAfterDays as 0 | 3 | 7 | 30,
+  )
+    ? download.autoCleanupAfterDays
+    : 0;
 
   const danmakuPatch = input.danmaku as Partial<DanmakuSettings> | undefined;
   const danmaku: DanmakuSettings = { ...defaults.danmaku!, ...(danmakuPatch ?? {}) };

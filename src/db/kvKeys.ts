@@ -51,7 +51,7 @@ import type { BlackboxSnapshot } from '@/services/blackboxService';
 import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
 import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycleService';
 import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
-import type { AppSettings, BackupRecord, SkipCalibration } from '@/types';
+import type { AppSettings, BackupRecord, CleanupUndoEntry, SkipCalibration } from '@/types';
 
 /* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
 export {
@@ -103,6 +103,11 @@ export const KV_KEY_BACKUP_INDEX = 'backup-index';
 export const KV_KEY_BACKUP_ENCRYPTION_KEY = 'backup-encryption-key';
 /** 导入前的库快照（原 `BACKUP_PRE_IMPORT_KV_KEY`；`collectBackup(false)` 产出，不含明文凭据） */
 export const KV_KEY_BACKUP_PRE_IMPORT = 'backup-pre-import';
+/**
+ * B6：「看完自动清理」的撤销记录数组（保留 7 天）。
+ * 刻意不进备份白名单：它记的是本机产物被删的时间点，搬到另一台机器既无对应文件也无意义。
+ */
+export const KV_KEY_AUTO_CLEANUP_UNDO = 'auto-cleanup-undo';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 
@@ -142,6 +147,7 @@ export interface KvSchema {
   'backup-index': BackupRecord[];
   'backup-encryption-key': string;
   'backup-pre-import': PreImportSnapshot;
+  'auto-cleanup-undo': CleanupUndoEntry[];
   [key: `danmakuLikes:${string}`]: LikeBook;
   [key: `palette:v1:${string}`]: CachedSeed;
   [key: `skipmark:${string}`]: LegacySkipMarks;
@@ -179,6 +185,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_BACKUP_INDEX,
   KV_KEY_BACKUP_ENCRYPTION_KEY,
   KV_KEY_BACKUP_PRE_IMPORT,
+  KV_KEY_AUTO_CLEANUP_UNDO,
 ];
 
 /** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */

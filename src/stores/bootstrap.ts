@@ -19,6 +19,7 @@ import { settingsService } from '@/services/settingsService';
 import { bindSessionRestore } from '@/services/sessionRestoreService';
 import { seedService } from '@/services/seedService';
 import { downloadService } from '@/services/downloadService';
+import { AUTO_CLEANUP_FIRST_RUN_DELAY_MS, runAutoCleanup } from '@/services/autoCleanupService';
 import { runOfflineRemuxMigration } from '@/services/offlineRemuxMigration';
 import { appEvents } from '@/services/events';
 import { lineHealthService } from '@/services/lineHealthService';
@@ -114,6 +115,23 @@ export async function initDownloads(): Promise<void> {
 /** 恢复演示源（重新启用并补齐条目，不重复插入）；供源管理页「恢复演示源」使用 */
 export function restoreDemoSource(): Promise<Source> {
   return seedService.restoreDemo();
+}
+
+/**
+ * B6：看完自动清理（设置里选了天数才动文件，默认关）。
+ *
+ * 排在下载初始化之后、且再等一轮：它要读全量历史与全部已完成任务、逐条删产物，
+ * 而启动窗口里首屏、队列恢复、B5 字节自检都在抢 IDB 与原生桥。删完会发 `cleanup:auto`
+ * 事件让下载页刷新列表与撤销入口。
+ * 失败只记日志——清理没跑成，最坏是磁盘多留几个文件，比启动链路上抛错好。
+ */
+export async function initAutoCleanup(): Promise<void> {
+  try {
+    await new Promise((resolve) => setTimeout(resolve, AUTO_CLEANUP_FIRST_RUN_DELAY_MS));
+    await runAutoCleanup();
+  } catch (e) {
+    logger.warn('看完自动清理失败（不阻塞启动）', toAppError(e).message);
+  }
 }
 
 /**

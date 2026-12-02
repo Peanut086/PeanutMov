@@ -13,6 +13,7 @@ import {
   bindAppToasts,
   complianceGate,
   ensureDemoData,
+  initAutoCleanup,
   initCacheSweep,
   initDoubanRuntime,
   initDownloads,
@@ -74,6 +75,10 @@ async function bootstrap(): Promise<void> {
   // 注意 initDownloads 内部仍保持「清洗 → 僵尸 → 完整性 → bootstrap」原序，顺序颠倒会让
   // 坏任务被 autoResume 重新入队（见 downloadService.repairLocalArtifactTasks 注释）。
   void initDownloads();
+
+  // B6：看完自动清理。设置里选了天数才会动文件（默认关），内部还要再等 20s 让首屏、
+  // 队列恢复和字节自检先跑完，所以不 await；删完发 `cleanup:auto`，下载页据此刷新与挂撤销入口。
+  void initAutoCleanup();
 
   // 豆瓣源跨源播放：让「仅片单」的豆瓣源能借 CMS 源的播放地址
   initDoubanRuntime();

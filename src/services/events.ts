@@ -28,6 +28,8 @@ export type AppEventMap = {
   'play:stage': { stage: 'resolving' | 'preparing' | 'connecting' | 'buffering' | 'retrying' | 'done'; detail?: string };
   /** P0-1：离线 `.ts` → `.mp4` 后台优化进度（仅优化期出现，结束后 active=false） */
   'offline:optimize': OfflineOptimizeSnapshot;
+  /** B6 看完自动清理跑完一轮：UI 据此刷新列表与撤销入口 */
+  'cleanup:auto': { removed: number; freedBytes: number };
 };
 
 export type AppEventName = keyof AppEventMap;

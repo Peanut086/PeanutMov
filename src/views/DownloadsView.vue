@@ -8,7 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import type { DownloadTask } from '@/types';
+import type { CleanupUndoEntry, DownloadTask } from '@/types';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
 import SafeArea from '@/components/layout/SafeArea.vue';
@@ -43,6 +43,8 @@ import type { StorageUsage } from '@/services/downloadService';
 import { downloadService } from '@/services/downloadService';
 import { appEvents, type OfflineOptimizeSnapshot } from '@/services/events';
 import { getOfflineOptimizeState } from '@/services/offlineRemuxMigration';
+import { listCleanedEntries, restoreCleaned } from '@/services/autoCleanupService';
+import { formatRelativeTime } from '@/shared/time';
 import { isRepairableTsTask } from '@/services/localTsRepair';
 import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
 import { useDebounce } from '@/composables/useDebounce';
@@ -343,6 +345,49 @@ const offOptimize = appEvents.on('offline:optimize', (state) => {
     void loadStorageUsage();
   }
 });
+
+/**
+ * B6：自动清理的撤销入口。
+ *
+ * 清理跑在启动后 20s，用户多半不在本页，所以不做 toast，改用这条能挂 7 天的横幅——
+ * 回来时仍能看到"删了什么、什么时候删的"并提供撤销。记录过期后 `listCleanedEntries`
+ * 就不再返回，横幅随之消失。
+ */
+const cleanedEntries = ref<CleanupUndoEntry[]>([]);
+const cleanupSheetOpen = ref(false);
+const cleanupBusyId = ref<string | null>(null);
+const cleanedFreedBytes = computed(() => cleanedEntries.value.reduce((sum, e) => sum + e.freedBytes, 0));
+
+async function loadCleanedEntries(): Promise<void> {
+  try {
+    cleanedEntries.value = await listCleanedEntries();
+  } catch {
+    // 读台账失败不影响下载列表本身，最坏是这一轮不显示撤销入口
+    cleanedEntries.value = [];
+  }
+}
+
+/** 撤销 = 用快照重新入队（`create()` 会重新校验源与空间，失败原样抛给 toast 说话） */
+async function restoreCleanedTask(taskId: string): Promise<void> {
+  cleanupBusyId.value = taskId;
+  try {
+    await restoreCleaned(taskId);
+    await loadCleanedEntries();
+    await downloads.load();
+    void loadStorageUsage();
+    toast.success('已重新加入下载队列');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    cleanupBusyId.value = null;
+  }
+}
+
+const offCleanup = appEvents.on('cleanup:auto', () => {
+  void loadCleanedEntries();
+  void downloads.load().catch(() => undefined);
+  void loadStorageUsage();
+});
 /**
  * P2-3：占用数字要跟着队列动。旧实现只在进页面时算一次，删完 8 个集数字还挂在屏幕上，
  * 看起来就是「删除没生效」。一次批量操作会连发多条队列事件，防抖 400ms 合并成一次查库。
@@ -352,6 +397,7 @@ const offUsageDirty = appEvents.on('downloads:changed', () => reloadUsage());
 onBeforeUnmount(() => {
   offOptimize();
   offUsageDirty();
+  offCleanup();
   // 火花画布是模块级单例：切走页面必须交还，否则 rAF 循环会留在后台空转
   attachSparkCanvas(null);
 });
@@ -364,6 +410,8 @@ onMounted(async () => {
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
+  // B6：清理多半发生在用户离开本页之后，进页面时把可撤销台账捞出来
+  void loadCleanedEntries();
 });
 
 /** 功能扩展-10：加载存储占用 */
@@ -836,6 +884,14 @@ function goLibrary(): void {
           <span class="optimizing-hint__text">{{ optimizingText }}</span>
         </div>
 
+        <!-- B6：本轮/近期被自动清理的记录，7 天内可撤销 -->
+        <div v-if="cleanedEntries.length > 0" class="cleanup-hint" role="status">
+          <span class="cleanup-hint__text">
+            已清理 {{ cleanedEntries.length }} 集看完的离线文件（约 {{ formatBytes(cleanedFreedBytes) }}）
+          </span>
+          <button class="btn btn--secondary btn--sm" type="button" @click="cleanupSheetOpen = true">查看</button>
+        </div>
+
         <div class="search-row">
           <label class="search-box" for="downloadSearch">
             <IconSearch :size="17" />
@@ -1208,6 +1264,32 @@ function goLibrary(): void {
           </button>
         </li>
       </ul>
+    </BottomSheet>
+
+    <!-- B6：自动清理台账与撤销 -->
+    <BottomSheet v-model="cleanupSheetOpen" title="自动清理记录">
+      <ul class="cleanup-list">
+        <li v-for="entry in cleanedEntries" :key="entry.taskId" class="cleanup-item">
+          <div class="cleanup-item__info">
+            <p class="cleanup-item__title">{{ entry.title }}</p>
+            <p class="cleanup-item__meta">
+              {{ entry.episodeTitle || `第 ${entry.input.episodeNumber ?? '?'} 集` }}
+              · 看完于 {{ formatRelativeTime(entry.finishedAt) }}
+              · 清理于 {{ formatRelativeTime(entry.removedAt) }}
+            </p>
+            <p v-if="!entry.fileDeleted" class="cleanup-item__warn">文件未能删除，仅清理了任务记录</p>
+          </div>
+          <button
+            class="btn btn--secondary btn--sm"
+            type="button"
+            :disabled="cleanupBusyId !== null"
+            @click="restoreCleanedTask(entry.taskId)"
+          >
+            {{ cleanupBusyId === entry.taskId ? '入队中…' : '撤销' }}
+          </button>
+        </li>
+      </ul>
+      <p class="sheet-hint">撤销是把这一集重新加入下载队列（会再次消耗流量）。记录保留 7 天，过期后需自行重新下载；观看进度从未删除。</p>
     </BottomSheet>
 
     <!-- 功能扩展-10：批量操作栏 -->
@@ -1856,6 +1938,69 @@ function goLibrary(): void {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* B6：自动清理提示与撤销台账 */
+.cleanup-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+  border-radius: var(--radius-md);
+  background-color: var(--color-info-soft);
+}
+
+.cleanup-hint__text {
+  flex: 1 1 auto;
+  font: var(--text-label);
+  color: var(--color-text-primary);
+}
+
+.cleanup-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.cleanup-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+}
+
+.cleanup-item__info {
+  min-width: 0;
+}
+
+.cleanup-item__title {
+  margin: 0;
+  font: var(--text-label-strong);
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-item__meta {
+  margin: 2px 0 0;
+  font: var(--text-caption);
+  color: var(--color-text-secondary);
+}
+
+.cleanup-item__warn {
+  margin: 2px 0 0;
+  font: var(--text-caption);
+  color: var(--color-danger);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -4,6 +4,8 @@
  * 规则：
  * - `durationSec > 0` 才写入；`positionSec` 收敛到 [0, duration]；
  * - `progress >= 0.95` → `finished = true`，`positionSec` 归零（下次从头）；
+ * - B6：判完播的那一刻把「集号 → 时刻」写进 `finishedEpisodes` 逐集台账（整剧一条记录盖不住
+ *   每集的完播状态，而「看完自动清理」要的是逐集判定）；
  * - 同一 `sourceId:mediaId` 只保留一条（主键覆盖，`createdAt` 保持不变）；
  * - 上限 500 条，超出按 `updatedAt` 淘汰；
  * - 不节流（节流由 PlayerController 负责）。
@@ -40,6 +42,23 @@ export interface HistoryService {
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * B6：把本次完播的那一集并进逐集台账，时间戳取**最近一次**看完。
+ *
+ * 重看要刷新：N 天倒计时按「最后一次看完」算才符合「看完 N 天后删除」的直觉——用第一次
+ * 的时间戳会导致刚看完就被删（40 天前看过、今天重看到 95%，下一轮清扫就动手）。
+ * 集号为 null 的记录不参与：没有能与下载记录对齐的键，宁可不删也不按整剧推断。
+ */
+function mergeFinishedEpisodes(
+  previous: Record<number, number> | undefined,
+  episodeNumber: number | null,
+  finished: boolean,
+  at: number,
+): Record<number, number> | undefined {
+  if (!finished || episodeNumber === null || !Number.isFinite(episodeNumber)) return previous;
+  return { ...(previous ?? {}), [episodeNumber]: at };
 }
 
 /**
@@ -128,6 +147,13 @@ export const historyService: HistoryService = {
       updatedAt: now,
       // REV-24：媒体快照
       mediaSnapshot: input.mediaSnapshot,
+      // B6：逐集完播台账（未完播时原样带过旧值，不产生空对象）
+      finishedEpisodes: mergeFinishedEpisodes(
+        existing?.finishedEpisodes,
+        input.episodeNumber,
+        finished,
+        now,
+      ),
     };
 
     await historyRepo.save(record);

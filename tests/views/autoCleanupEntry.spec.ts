@@ -1,0 +1,336 @@
+import { flushPromises, shallowMount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { CleanupUndoEntry } from '@/types';
+import DownloadsView from '@/views/DownloadsView.vue';
+import SettingsView from '@/views/SettingsView.vue';
+import SettingsRow from '@/components/settings/SettingsRow.vue';
+import { AppError } from '@/shared/errors';
+import { useSettingsStore } from '@/stores/settingsStore';
+
+const h = vi.hoisted(() => ({
+  entries: [] as unknown[],
+  listCleaned: vi.fn(),
+  restore: vi.fn(),
+  handlers: {} as Record<string, (payload: never) => void>,
+  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
+  load: vi.fn(async (): Promise<void> => undefined),
+  tasks: null as unknown,
+}));
+
+vi.mock('@/services/autoCleanupService', () => ({
+  listCleanedEntries: () => h.listCleaned(),
+  restoreCleaned: (taskId: string) => h.restore(taskId),
+}));
+vi.mock('@/services/events', () => ({
+  appEvents: {
+    on: vi.fn((name: string, cb: (payload: never) => void) => {
+      h.handlers[name] = cb;
+      return () => {
+        delete h.handlers[name];
+      };
+    }),
+  },
+}));
+vi.mock('@/services/sparkField', () => ({ attachSparkCanvas: vi.fn() }));
+vi.mock('@/services/offlineRemuxMigration', () => ({
+  getOfflineOptimizeState: () => ({ active: false, done: 0, total: 0, percent: 0, title: null }),
+}));
+vi.mock('@/services/downloadService', () => ({
+  downloadService: {
+    getSpeedLimit: () => ({ limit: 'unlimited' }),
+    getCurrentSpeed: () => ({ totalBps: 0 }),
+    bringToFront: vi.fn(),
+    retryBatch: vi.fn(),
+    redownload: vi.fn(),
+  },
+}));
+vi.mock('@/services/storageHeadroom', () => ({
+  readHeadroom: () => Promise.resolve({ measured: false, freeBytes: 0, minFreeBytes: 0, enough: true, checkedAt: 0 }),
+}));
+vi.mock('@/services/storagePersistence', () => ({
+  peekStoragePersistence: () => null,
+  readStoragePersistence: () => Promise.resolve(null),
+  requestStoragePersistence: () => Promise.resolve(null),
+}));
+vi.mock('@/native/logs', () => ({
+  logApi: {
+    getStatus: vi.fn(async () => ({ enabled: false, sizeBytes: 0, lines: 0 })),
+    setEnabled: vi.fn(async () => undefined),
+    clean: vi.fn(async () => ({ removed: 0 })),
+    export: vi.fn(async () => ({ path: null })),
+  },
+}));
+vi.mock('@capacitor/share', () => ({ Share: { share: vi.fn(async () => ({})) } }));
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  useRoute: () => ({ query: {} }),
+}));
+vi.mock('@/composables/useToast', () => ({ useToast: () => h.toast }));
+vi.mock('@/composables/useOnlineStatus', () => ({ useOnlineStatus: () => ({ isOffline: false }) }));
+vi.mock('@/composables/useHaptic', () => ({ useHaptic: () => ({ haptic: vi.fn() }) }));
+vi.mock('@/composables/useCompletionCeremony', () => ({
+  useCompletionCeremony: () => ({ celebrateId: null, celebrateSummary: false, observe: vi.fn(() => ({ fresh: [] })) }),
+}));
+vi.mock('@/composables/useDebounce', () => ({
+  useDebounce: (fn: () => void) => Object.assign(fn, { flush: vi.fn(), cancel: vi.fn() }),
+}));
+vi.mock('@/stores/downloadStore', async () => {
+  const { ref } = await import('vue');
+  const tasks = ref<Array<Record<string, unknown>>>([]);
+  h.tasks = tasks;
+  return {
+    useDownloadStore: () => ({
+      state: 'ready',
+      get tasks() {
+        return tasks.value;
+      },
+      summary: {},
+      error: null,
+      postprocess: {},
+      load: h.load,
+      calculateStorageUsage: vi.fn(async () => ({ totalBytes: 0, fileCount: 0, partialBytes: 0 })),
+      removeMany: vi.fn(),
+      remove: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      retry: vi.fn(),
+      pauseAll: vi.fn(),
+      resumeAll: vi.fn(),
+      clearFailed: vi.fn(),
+      clearCompleted: vi.fn(),
+    }),
+  };
+});
+
+/**
+ * B6 的两个界面落点。
+ *
+ * 清理发生在启动后 20 秒，用户基本不在页面上，所以这里刻意不用 toast 报"我删了东西"——
+ * 界面上要的是一条能挂满 7 天撤销期的入口：告诉你删了几集、腾了多少，以及怎么找回来。
+ * 设置侧反过来：开关本身要能把「按集判定 / 进度保留 / 可撤销」讲清楚，否则用户不敢开。
+ */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MB = 1024 * 1024;
+
+function entry(overrides: Partial<CleanupUndoEntry> = {}): CleanupUndoEntry {
+  return {
+    taskId: 'task-1',
+    input: {
+      sourceId: 'demo',
+      mediaId: 'demo:m1',
+      episodeId: 'demo:m1:e1',
+      episodeNumber: 1,
+      title: '士兵突击',
+      url: 'https://cdn.example.com/a.mp4',
+    } as CleanupUndoEntry['input'],
+    title: '士兵突击',
+    episodeTitle: '第 1 集',
+    posterUrl: null,
+    finishedAt: Date.now() - 3 * DAY_MS,
+    removedAt: Date.now() - 60_000,
+    freedBytes: 12 * MB,
+    fileDeleted: true,
+    ...overrides,
+  };
+}
+
+function mountDownloads() {
+  return shallowMount(DownloadsView, {
+    global: {
+      renderStubDefaultSlot: true,
+      stubs: {
+        SafeArea: { template: '<div><slot /></div>' },
+        AppHeader: { template: '<header><slot name="actions" /></header>' },
+        PullToRefresh: { template: '<div><slot /></div>' },
+        BottomSheet: { props: ['title', 'modelValue'], template: '<div class="sheet" :data-title="title"><slot /></div>' },
+        DownloadItem: { props: ['task'], template: '<article />' },
+        DownloadSummary: { template: '<div />' },
+        EmptyState: { template: '<div>empty</div>' },
+      },
+    },
+  });
+}
+
+describe('DownloadsView B6 自动清理撤销入口', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    h.entries = [];
+    // 列表非空才走成功分支（空列表会整页换成 EmptyState，横幅所在区块根本不渲染）
+    (h.tasks as { value: Array<Record<string, unknown>> }).value = [
+      { id: 'keep-1', status: 'completed', title: '仍然在库的一集', episodeNumber: 5, episodeTitle: '第 5 集' },
+    ];
+    h.load.mockResolvedValue(undefined);
+    h.listCleaned.mockImplementation(() => Promise.resolve([...h.entries]));
+    h.restore.mockResolvedValue(undefined);
+    h.toast.success.mockReset();
+    h.toast.error.mockReset();
+  });
+
+  it('没有清理记录时不出现横幅', async () => {
+    const wrapper = mountDownloads();
+    await flushPromises();
+
+    expect(wrapper.find('.cleanup-hint').exists()).toBe(false);
+  });
+
+  it('有记录时给条数与释放体积，并显示每条的剧名与「看完于」', async () => {
+    h.entries = [entry(), entry({ taskId: 'task-2', episodeTitle: '第 2 集', freedBytes: 4 * MB })];
+    const wrapper = mountDownloads();
+    await flushPromises();
+
+    const hint = wrapper.get('.cleanup-hint').text();
+    expect(hint).toContain('已清理 2 集');
+    expect(hint).toContain('16.0 MB');
+
+    const sheet = wrapper.get('[data-title="自动清理记录"]').text();
+    expect(sheet).toContain('士兵突击');
+    expect(sheet).toContain('第 2 集');
+    expect(sheet).toContain('看完于 3 天前');
+  });
+
+  it('文件没删掉的条目单独说明：只清了记录', async () => {
+    h.entries = [entry({ fileDeleted: false })];
+    const wrapper = mountDownloads();
+    await flushPromises();
+
+    expect(wrapper.get('.cleanup-item__warn').text()).toContain('文件未能删除');
+  });
+
+  it('撤销按 taskId 调服务，成功后刷新台账与列表', async () => {
+    h.entries = [entry()];
+    const wrapper = mountDownloads();
+    await flushPromises();
+    h.listCleaned.mockResolvedValue([]);
+
+    wrapper.get('.cleanup-item button').trigger('click');
+    await flushPromises();
+
+    expect(h.restore).toHaveBeenCalledWith('task-1');
+    expect(h.listCleaned).toHaveBeenCalledTimes(2);
+    expect(h.load).toHaveBeenCalledTimes(2);
+    expect(h.toast.success).toHaveBeenCalledWith('已重新加入下载队列');
+  });
+
+  it('撤销失败（源已下线）把原因说出来，不假装成功', async () => {
+    h.entries = [entry()];
+    const wrapper = mountDownloads();
+    await flushPromises();
+    // 真实服务在台账过期 / 重建被拒时抛的就是带 code 的 AppError，界面原话转述
+    h.restore.mockRejectedValueOnce(new AppError('E_NOT_FOUND', '该清理记录已过期'));
+
+    wrapper.get('.cleanup-item button').trigger('click');
+    await flushPromises();
+
+    expect(h.toast.error).toHaveBeenCalledWith('该清理记录已过期');
+    expect(h.toast.success).not.toHaveBeenCalled();
+  });
+
+  it('cleanup:auto 到账时重捞台账并刷新列表', async () => {
+    const wrapper = mountDownloads();
+    await flushPromises();
+    expect(wrapper.find('.cleanup-hint').exists()).toBe(false);
+
+    h.entries = [entry()];
+    h.handlers['cleanup:auto']({ removed: 1, freedBytes: 12 * MB } as never);
+    await flushPromises();
+
+    expect(wrapper.get('.cleanup-hint').text()).toContain('已清理 1 集');
+    expect(h.load).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe('SettingsView B6 看完自动清理开关', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.load();
+    vi.spyOn(settings, 'update').mockResolvedValue(undefined as never);
+  });
+
+  function mountSettings() {
+    return shallowMount(SettingsView, {
+      global: {
+        renderStubDefaultSlot: true,
+        stubs: {
+          SafeArea: { template: '<div><slot /></div>' },
+          AppHeader: { template: '<header><slot name="actions" /></header>' },
+          BottomSheet: {
+            props: ['title', 'modelValue'],
+            template: '<div class="sheet" :data-title="title"><slot /></div>',
+          },
+          SettingsRow: {
+            props: ['label', 'value', 'description', 'chevron', 'danger', 'switchValue'],
+            emits: ['click', 'update:switchValue'],
+            template: '<button class="row" type="button" @click="$emit(\'click\')"></button>',
+          },
+          SettingsGroup: { props: ['title'], template: '<section><slot /></section>' },
+          SourceManageSection: { template: '<div />' },
+          DanmakuSettingsSheet: { template: '<div />' },
+          ErrorState: { template: '<div>error</div>' },
+          LoadingSpinner: { template: '<div />' },
+        },
+      },
+    });
+  }
+
+  /** 行本身是 stub，按组件 props 定位才不依赖 DOM 顺序与文案 */
+  function cleanupRow(wrapper: ReturnType<typeof mountSettings>) {
+    return wrapper.findAllComponents(SettingsRow).find((row) => row.props('label') === '看完自动清理');
+  }
+
+  it('默认关闭，并写明「进度保留」', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    const row = cleanupRow(wrapper);
+    expect(row?.props('value')).toBe('关闭');
+    expect(row?.props('description')).toContain('进度保留');
+  });
+
+  it('面板给 4 档，选择后按离散天数写设置并说明可撤销', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    cleanupRow(wrapper)?.trigger('click');
+    await flushPromises();
+
+    const sheet = wrapper.get('[data-title="看完自动清理"]');
+    expect(sheet.findAll('.sheet-list__item').map((b) => b.text().trim().split(' ')[0])).toEqual([
+      '关闭',
+      '看完',
+      '看完',
+      '看完',
+    ]);
+    const seven = sheet.findAll('button').find((b) => b.text().includes('看完 7 天后'));
+    seven?.trigger('click');
+    await flushPromises();
+
+    expect(useSettingsStore().update).toHaveBeenCalledWith({ download: { autoCleanupAfterDays: 7 } });
+    expect(h.toast.success.mock.calls.map(([text]) => text).join('|')).toContain('7 天内可撤销');
+  });
+
+  it('写设置失败不谎报已开启', async () => {
+    const settings = useSettingsStore();
+    vi.mocked(settings.update).mockRejectedValueOnce(
+      new AppError('E_STORAGE_QUOTA', '存储空间不足，设置未能保存'),
+    );
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    cleanupRow(wrapper)?.trigger('click');
+    await flushPromises();
+    const seven = wrapper
+      .get('[data-title="看完自动清理"]')
+      .findAll('button')
+      .find((b) => b.text().includes('看完 7 天后'));
+    seven?.trigger('click');
+    await flushPromises();
+
+    expect(h.toast.success).not.toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('存储空间不足，设置未能保存');
+  });
+});

@@ -472,6 +472,19 @@ export interface HistoryRecord {
   updatedAt: Timestamp;
   /** REV-24：媒体快照，缓存清理后用于自愈（旧记录无此字段） */
   mediaSnapshot?: MediaSnapshot;
+  /**
+   * B6：逐集完播时刻（集号 → 毫秒），`historyService.saveProgress` 判 `finished` 时写入。
+   *
+   * 为什么必须另存一份：本表每剧只有一条记录（`id = sourceId:mediaId`），`progress` /
+   * `finished` 描述的是**最后看的那集**，看第 8 集会盖掉第 7 集的进度——所以「这一集看
+   * 完了」在旧数据里根本推不出来，而「看完自动清理」要的正是逐集判定。用集号而非
+   * `episodeId` 作键：`episodeId` 含线路（`episodeIdOf(mediaId, lineId, number)`），换线路
+   * 即变，跟下载记录对不上；集号是两边唯一稳定可对齐的标识。
+   *
+   * 老记录没有该字段：`autoCleanupService` 对这类行按「`finished` 为真 ⇒ 当前那一集看完过，
+   * 时刻取 `updatedAt`」兜底，所以每条旧记录只补得出最后看完结的那一集，更早的无从得知。
+   */
+  finishedEpisodes?: Record<number, number>;
 }
 
 export interface SaveProgressInput {
@@ -749,6 +762,34 @@ export interface CreateDownloadInput {
   batchId?: string;
 }
 
+/**
+ * B6：一条「看完自动清理」的撤销记录（整体存在 kv 单键下的数组里，保留 7 天）。
+ *
+ * 撤销语义是**重新下载**，不是把文件找回来——`downloadService.remove()` 会连任务记录一起
+ * 删掉，`redownload()` 就再也拿不到原行，所以这里存的是「能否重建」而非「原行快照」：
+ * `input` 就是当初 `create()` 的那份入参，撤销时原样再调一次 `create()`。
+ */
+export interface CleanupUndoEntry {
+  /** 被清理任务的原 id，同时是本条记录的主键（一条任务对应一条撤销记录） */
+  taskId: string;
+  /** 重建任务所需的全部入参，原样快照 */
+  input: CreateDownloadInput;
+  title: string;
+  episodeTitle: string | null;
+  posterUrl: string | null;
+  /** 该集完播时刻（毫秒），用于向用户说明「为什么删了它」 */
+  finishedAt: number;
+  /** 产物被删的时刻（毫秒），7 天保留期从这一刻起算 */
+  removedAt: number;
+  /** 释放的字节数（仅展示；删前量不到则为 0） */
+  freedBytes: number;
+  /**
+   * 产物文件是否真的删掉了。`false` = 记录已消失但盘上留了个够不着的孤儿文件
+   * （只读目录、权限被撤），清理日志要把它说出来。
+   */
+  fileDeleted: boolean;
+}
+
 export interface DownloadSummary {
   total: number;
   queued: number;
@@ -981,6 +1022,13 @@ export interface DownloadSettings {
   hlsQuality?: HlsQuality;
   /** EXT-04/FR-61：队列非终态任务上限（默认 200） */
   maxQueueTasks?: 50 | 100 | 200 | 500;
+  /**
+   * B6：看完 N 天后自动删除离线产物。`0`（默认）= 关闭。
+   *
+   * 只删产物与任务记录，不删观看进度；每次清理写一条可撤销记录（保留 7 天）。
+   * 判定是逐集的，依据 `HistoryRecord.finishedEpisodes`，因此本版本之前看完结的集不会被回收。
+   */
+  autoCleanupAfterDays?: 0 | 3 | 7 | 30;
 }
 
 export interface AppSettings {

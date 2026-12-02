@@ -82,6 +82,8 @@ const hlsQualityOpen = ref(false);
 const maxQueueOpen = ref(false);
 const concurrencyOpen = ref(false);
 const segmentConcurrencyOpen = ref(false);
+// B6：看完自动清理的天数档位
+const autoCleanupOpen = ref(false);
 
 // v1.8: 调试日志管理
 const debugLogEnabled = ref(false);
@@ -211,6 +213,11 @@ const hlsQualityLabel = computed(() => {
     default:
       return '最高可用';
   }
+});
+
+const autoCleanupLabel = computed(() => {
+  const days = settings.settings?.download.autoCleanupAfterDays ?? 0;
+  return days === 0 ? '关闭' : `${days} 天后`;
 });
 
 onMounted(async () => {
@@ -355,6 +362,18 @@ async function setMaxQueueTasks(max: 50 | 100 | 200 | 500): Promise<void> {
 
 async function setRemuxToMp4(value: boolean): Promise<void> {
   await update({ download: { remuxToMp4: value } }, value ? '已开启转封装为 MP4' : '已关闭转封装');
+}
+
+/**
+ * B6：这一项会真的删本机文件，所以只接受离散档位（0/3/7/30），不做自由输入，
+ * 且开的时候把「保留进度 + 7 天可撤销」讲在 toast 里，让用户知道删错了还能找回。
+ */
+async function setAutoCleanup(days: 0 | 3 | 7 | 30): Promise<void> {
+  autoCleanupOpen.value = false;
+  await update(
+    { download: { autoCleanupAfterDays: days } },
+    days === 0 ? '已关闭看完自动清理' : `已开启：看完 ${days} 天后删除离线文件（进度保留，7 天内可撤销）`,
+  );
 }
 
 /** 同时下载的任务数（后端 downloadQueue 已实现，此前无入口） */
@@ -795,6 +814,13 @@ async function exportLogs(): Promise<void> {
             :switch-value="settings.settings?.download.remuxToMp4 ?? true"
             @update:switch-value="setRemuxToMp4"
           />
+          <SettingsRow
+            label="看完自动清理"
+            description="删除看完且到期的离线文件，进度保留"
+            :value="autoCleanupLabel"
+            chevron
+            @click="autoCleanupOpen = true"
+          />
         </SettingsGroup>
 
         <SettingsGroup title="外观">
@@ -1233,6 +1259,33 @@ async function exportLogs(): Promise<void> {
         </li>
       </ul>
       <p class="sheet-hint">仅对 HLS 分片下载生效。线程过多可能被源站限流，反而更慢。</p>
+    </BottomSheet>
+
+    <BottomSheet v-model="autoCleanupOpen" title="看完自动清理">
+      <ul class="sheet-list">
+        <li v-for="opt in [
+          { v: 0 as const, l: '关闭', d: '默认，离线文件一直保留' },
+          { v: 3 as const, l: '看完 3 天后', d: '回收得快，适合只看一遍的剧' },
+          { v: 7 as const, l: '看完 7 天后', d: '一周内还能回看' },
+          { v: 30 as const, l: '看完 30 天后', d: '更保守，只清很久没碰的' },
+        ]" :key="opt.v">
+          <button
+            class="sheet-list__item"
+            :class="{ 'sheet-list__item--active': (settings.settings?.download.autoCleanupAfterDays ?? 0) === opt.v }"
+            type="button"
+            @click="setAutoCleanup(opt.v)"
+          >
+            {{ opt.l }}
+            <span class="sheet-list__desc">{{ opt.d }}</span>
+            <span v-if="(settings.settings?.download.autoCleanupAfterDays ?? 0) === opt.v" class="sheet-list__check">当前</span>
+          </button>
+        </li>
+      </ul>
+      <p class="sheet-hint">
+        按集判定：只有某一集看到 95% 以上且距看完已满所选天数才会删它，同一部剧没看完的集不受影响。
+        只删离线文件，观看进度与收藏保留；删除后 7 天内可在「下载」页撤销（撤销是重新下载，需要流量）。
+        正在播放、正在转封装，以及无法重建下载任务的记录都会被跳过。
+      </p>
     </BottomSheet>
   </SafeArea>
 </template>
