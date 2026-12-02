@@ -87,7 +87,7 @@ import { redactExt, redactHeaders, stripSensitiveQuery } from '@/shared/redact';
 import { formatDateStamp } from '@/shared/time';
 import { Share } from '@capacitor/share';
 import { isNative } from '@/shared/platform';
-import { deleteFile, readTextFile, writeTextFile } from '@/native/fs';
+import { deleteFile, readTextFile, toShareUrl, writeTextFile } from '@/native/fs';
 import type {
   AppSettings,
   BackupDiff,
@@ -1179,10 +1179,7 @@ export const backupService: BackupService = {
     const path = `backup/${fileName}`;
     try {
       await writeTextFile(path, text);
-      const { Capacitor } = await import('@capacitor/core');
-      const { Filesystem, Directory } = await import('@capacitor/filesystem');
-      const uri = await Filesystem.getUri({ path, directory: Directory.Data });
-      await Share.share({ title: 'PeanutMov 备份', url: Capacitor.convertFileSrc(uri.uri) });
+      await Share.share({ title: 'PeanutMov 备份', url: await toShareUrl(path) });
       return { path, fileName };
     } catch (e) {
       logger.warn('备份导出到文件失败', e);

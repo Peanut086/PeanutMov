@@ -68,7 +68,8 @@ export function usePlayerKeyWheel(deps: PlayerKeyWheelDeps): PlayerKeyWheel {
   let volumeBeforeMute = 0;
 
   function onKeydown(ev: KeyboardEvent): void {
-    if (shouldIgnoreShortcut(ev.target)) return;
+    // 带上 key：抽屉打开时焦点在面板内，一般按键要让位，但 Escape 必须能关抽屉/退全屏
+    if (shouldIgnoreShortcut(ev.target, ev.key)) return;
     const action = resolveKeyAction(ev, {
       seekStep: deps.seekStepSec(),
       locked: deps.screenLocked.value,

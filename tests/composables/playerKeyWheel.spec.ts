@@ -184,6 +184,44 @@ describe('usePlayerKeyWheel · 监听生命周期', () => {
     expect(h.key({ key: ' ' })).toBe(false);
     expect(h.deps.togglePlay).toHaveBeenCalledTimes(1);
   });
+
+  /**
+   * 真机 12-02 翻出的缺陷：`PlayerDrawer` 是常驻 DOM 的非模态面板（`aria-modal="false"`），
+   * 打开时焦点被移进它自己的关闭按钮，于是旧口径把 Escape 一起吞了——抽屉关不掉、全屏也退不出。
+   */
+  it('非模态抽屉内：空格让位给面板，Escape 仍能关抽屉', () => {
+    const h = setup();
+    h.drawerOpen.value = true;
+    const drawer = document.createElement('aside');
+    drawer.setAttribute('role', 'dialog');
+    drawer.setAttribute('aria-modal', 'false');
+    const closeBtn = document.createElement('button');
+    drawer.append(closeBtn);
+    document.body.append(drawer);
+
+    const press = (key: string): void => {
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true }));
+    };
+    press(' ');
+    expect(h.deps.togglePlay).not.toHaveBeenCalled();
+
+    press('Escape');
+    expect(h.drawerOpen.value).toBe(false);
+  });
+
+  it('模态弹层内的 Escape 仍让位（弹层自带捕获层，不该顺手把抽屉也关掉）', () => {
+    const h = setup();
+    h.drawerOpen.value = true;
+    const sheet = document.createElement('section');
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    document.body.append(sheet);
+
+    sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true }));
+    expect(h.drawerOpen.value).toBe(true);
+    expect(h.deps.exitFullscreen).not.toHaveBeenCalled();
+    expect(h.deps.nudgeControls).not.toHaveBeenCalled();
+  });
 });
 
 describe('usePlayerKeyWheel · 闸门顺序', () => {

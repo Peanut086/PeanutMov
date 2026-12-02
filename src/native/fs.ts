@@ -255,6 +255,23 @@ export async function toPlayableUrl(path: string): Promise<string> {
   return Capacitor.convertFileSrc(uri.uri);
 }
 
+/**
+ * 把本地文件转成**能交给系统分享**的 URL（`file://` 绝对地址）。
+ *
+ * 不能用 {@link toPlayableUrl} 的产物：`convertFileSrc` 出来的是 `https://localhost/_capacitor_file_/…`，
+ * 那是只属于本应用 WebView 的虚拟主机，对端 App 取不到。`@capacitor/share` 只把 `file:` 开头的 url
+ * 送进 `FileProvider`（SharePlugin.java:108 → shareFiles），`http` 开头的会走进 `EXTRA_TEXT`
+ * 当成一段纯文本链接（同文件 105 行）。真机读数：备份分享出去后系统面板报「没有任何推荐的分享对象」。
+ *
+ * 取 `getUri().uri` 而不是手拼 `'file://' + path`：私有目录在外部卷时前缀是
+ * `/storage/emulated/0/Android/data/…`，且 `getUri` 已按 URI 规则编好空格与中文，
+ * 插件侧 `new File(Uri.parse(file).getPath())` 才能还原出正确路径。
+ */
+export async function toShareUrl(path: string): Promise<string> {
+  const uri = await Filesystem.getUri({ path: normalizeFsPath(path), directory: Directory.Data });
+  return uri.uri;
+}
+
 /** 本地文件的 MIME（按扩展名） */
 export function mimeOfPath(path: string): string {
   const lower = path.toLowerCase();

@@ -19,7 +19,7 @@ import { danmakuService } from '@/services/danmakuService';
 import { DownloadQueue, transition } from '@/services/downloadQueue';
 import { createDownloadEngine, setDownloadEngine } from '@/services/downloadEngine';
 import { isDownloadPhaseSettled, nativeFilePathOf, nativePartPathOf, readBlob } from '@/services/downloadSink';
-import { deleteFile, readTextFile, stat, toPlayableUrl } from '@/native/fs';
+import { deleteFile, readTextFile, stat, toPlayableUrl, toShareUrl } from '@/native/fs';
 import { currentNetworkType, isOnline, onNetworkChange, primeNetworkStatus } from '@/native/network';
 import { onAppStateChange, type AppLifecycleState } from '@/native/appLifecycle';
 import { applyNativeSpeedLimit } from '@/native/mediaToolPlugin';
@@ -1604,7 +1604,7 @@ export const downloadService = {
         throw new AppError('E_FILE_MISSING');
       }
       const { Share } = await import('@capacitor/share');
-      const uri = await toPlayableUrl(path);
+      const uri = await toShareUrl(path);
       await Share.share({
         title: '分享视频',
         text: task.title,

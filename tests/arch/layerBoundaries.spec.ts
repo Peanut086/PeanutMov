@@ -13,6 +13,10 @@
  *    纯类型 import 允许：它编译期擦除，不产生运行时耦合。
  * 4. 备份 kv 白名单必须与迁移前的字面快照逐键等集——这是安全约束：白名单一旦放宽，
  *    导入侧就变成「任意键写入通道」，手改的备份能盖掉 `backup-encryption-key`。
+ * 5. `Share.share` 的入参不许吃 `convertFileSrc` / `toPlayableUrl` 的产物。真机 12-02 实测：
+ *    备份分享出去的 `https://localhost/_capacitor_file_/…` 是只属于本应用 WebView 的虚拟主机，
+ *    `@capacitor/share` 只把 `file:` 开头的 url 送进 FileProvider，http 形态会被当成一段纯文本链接，
+ *    系统面板回「没有任何推荐的分享对象」。分享必须走 `toShareUrl` 或手拼 `file://`。
  *
  * 关于「会不会误伤」：每条规则都配了一条**正控制**（同一段代码里必须能抓到人造违规），
  * 防止正则退化成永真断言。扫描口径见 `srcOf`/`literalsOf`：字符串字面量按 token 取，
@@ -126,6 +130,28 @@ const KV_CALL_ARG = /kvRepo\s*\.\s*(?:get|set|delete|has)\s*(?:<[\s\S]*?>\s*)?\(
  *  `import './x.css';` 这类无 `from` 的副作用 import 和下一条语句粘成一句。 */
 const IMPORT_STMT = /\bimport\s+([^;]*?)\s*from\s*['"]([^'"]+)['"]/g;
 
+/**
+ * 取 `Share.share(` 之后到配对右括号的整段实参（按括号深度走，不用非贪婪正则：
+ * `url: await toShareUrl(path)` 里的内层括号会把 `[^)]*\)` 截断在违规词之前）。
+ */
+function callBlock(code: string, openParen: number): string {
+  let depth = 0;
+  for (let i = openParen; i < code.length; i += 1) {
+    const c = code[i];
+    if (c === '(') depth += 1;
+    else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) return code.slice(openParen, i + 1);
+    }
+  }
+  return code.slice(openParen);
+}
+
+/** 分享面入口：`Share.share(...)`（动态 import 后的调用形态一致） */
+const SHARE_CALL = /Share\s*\.\s*share\s*\(/g;
+/** 分享实参里禁止出现的形态：WebView 虚拟主机地址 */
+const SHARE_VIRTUAL_URL_CALL = /\b(convertFileSrc|toPlayableUrl)\b/;
+
 function isTypeOnly(clause: string): boolean {
   const text = clause.trim();
   if (text.startsWith('type ')) return true;
@@ -238,6 +264,32 @@ describe('B10② 分层边界守卫', () => {
     for (const forbidden of ['backup-encryption-key', 'backup-index', 'backup-file:z', 'app-settings']) {
       expect(isBackupKvKey(forbidden), forbidden).toBe(false);
     }
+  });
+
+  it('Share.share 的实参不吃 convertFileSrc / toPlayableUrl 的产物', () => {
+    const hits: string[] = [];
+    for (const rel of files) {
+      const code = srcOf(rel);
+      for (const m of code.matchAll(SHARE_CALL)) {
+        const block = callBlock(code, m.index + m[0].length - 1);
+        if (SHARE_VIRTUAL_URL_CALL.test(block)) hits.push(`${rel}:${lineAt(code, m.index)}`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it('正控制：把虚拟主机 URL 交给分享面板会被抓到，file:// 形态不误报', () => {
+    const fake = [
+      "await Share.share({ title: 'x', url: await toPlayableUrl(path) });",
+      'await Share.share({ url: Capacitor.convertFileSrc(uri.uri) });',
+      "Share.share({ url: 'file://' + result.path });",
+    ];
+    const flagged = fake.filter((line) => {
+      const m = SHARE_CALL.exec(line);
+      SHARE_CALL.lastIndex = 0;
+      return m !== null && SHARE_VIRTUAL_URL_CALL.test(callBlock(line, m.index + m[0].length - 1));
+    });
+    expect(flagged).toHaveLength(2);
   });
 });
 
