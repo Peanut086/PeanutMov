@@ -205,18 +205,30 @@ export function projectCreditsSec(
  *
  * 通用条排在最后是有意的：v7 迁移来的记录没有分母（只能直取绝对秒），
  * 而任何一条带 `refDurationSec` 的本集/它集标记都能做尾部锚定投影，证据更硬。
+ *
+ * `lineKey` 只用来打破「更新时间同毫秒」这一档并列：同源线路量出来的锚点已经含这条线的
+ * 系统性偏移，跨线路那条还要再叠一次偏置。同毫秒时按集号升序会让跨线路那条胜出，等于
+ * 把边界继承到错误的集上并且重复计费偏置——`updatedAt` 是毫秒精度，两次连续写完全撞得进来。
  */
-export function sortAnchors(records: SkipMarkRecord[], episodeNumber: number): SkipMarkRecord[] {
+export function sortAnchors(
+  records: SkipMarkRecord[],
+  episodeNumber: number,
+  lineKey?: string | null,
+): SkipMarkRecord[] {
   const rank = (record: SkipMarkRecord): number => {
     if (record.episodeNumber === episodeNumber) return 0;
     if (record.episodeNumber === EPISODE_ANY) return 2;
     return 1;
   };
+  const sameLine = (record: SkipMarkRecord): number =>
+    !!lineKey && record.originLine === lineKey ? 0 : 1;
   return [...records].sort((a, b) => {
     const byRank = rank(a) - rank(b);
     if (byRank !== 0) return byRank;
     if (a.verified !== b.verified) return a.verified ? -1 : 1;
     if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+    const byLine = sameLine(a) - sameLine(b);
+    if (byLine !== 0) return byLine;
     return a.episodeNumber - b.episodeNumber;
   });
 }
@@ -356,7 +368,7 @@ export function resolveMarksFor(
   options: ResolveOptions = {},
 ): SkipMarks | null {
   const digest = options.digest ?? null;
-  const sorted = sortAnchors(records, episodeNumber);
+  const sorted = sortAnchors(records, episodeNumber, options.lineKey ?? null);
   const exact = sorted.find((record) => record.episodeNumber === episodeNumber) ?? null;
   const pool = exact ? [exact] : sorted;
   type Picked = { sec: number; anchor: SkipMarkRecord; biasSec: number };

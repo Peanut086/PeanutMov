@@ -202,6 +202,23 @@ describe('skipProjection · 候选排序', () => {
     ]);
   });
 
+  it('更新时间撞同一毫秒时优先同源线路的锚点，跨线路那条还要再叠偏置', () => {
+    const lineA = 'src1|item-a|资源线路A';
+    const lineB = 'src1|item-a|备用线路B';
+    const rows = [
+      record({ episodeNumber: 1, updatedAt: 7, originLine: lineB }),
+      record({ episodeNumber: 2, updatedAt: 7, originLine: lineA }),
+    ];
+    // 两次连续写完全可能落在同一毫秒：只按集号升序会把跨线路那条顶到前面，
+    // 于是边界继承到错误的集上，学到的线路偏置还被重复计一次
+    expect(sortAnchors(rows, 3, lineA).map((r) => r.episodeNumber)).toEqual([2, 1]);
+    // 没有线路键（本地文件、解析不出线路）就没有同源可言，退回原来的集号口径
+    expect(sortAnchors(rows, 3, null).map((r) => r.episodeNumber)).toEqual([1, 2]);
+    // 只打破并列，不越过时间：更新的跨线路锚点仍然赢
+    const newer = record({ episodeNumber: 1, updatedAt: 8, originLine: lineB });
+    expect(sortAnchors([rows[1], newer], 3, lineA)[0].episodeNumber).toBe(1);
+  });
+
   it('pickSide 取第一条能投影出数值的候选，全不可用返回 null', () => {
     const rows = [record({ introEndSec: 2 }), record({ introEndSec: 80 })];
     const picked = pickSide(rows, 600, projectIntroSec);
