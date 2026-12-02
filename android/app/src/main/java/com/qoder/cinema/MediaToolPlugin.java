@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 /**
  * MediaTool 原生插件（API-17：`remuxMp4` / `cancelRemux`；A-03：`extractFrames`）
@@ -912,11 +913,26 @@ public class MediaToolPlugin extends Plugin {
     // ========== 路径安全 / 清理 ==========
 
     /**
+     * 应用数据根前缀（`getFilesDir()`）的多形态写法：`/data/user/<n>/<pkg>/files/`、
+     * `/data/data/<pkg>/files/`，`file://` 形态同样命中。
+     */
+    private static final Pattern DATA_ROOT_PREFIX =
+            Pattern.compile("^(?:file://)?/data/(?:user/[^/]+|data)/[^/]+/files/");
+
+    /**
      * 把 `Directory.Data` 相对路径解析为 File，并拒绝越界：空串、绝对路径、
      * `..` 段、规范化后跳出数据目录的路径（§8.3.7）。
+     *
+     * 先削数据根前缀再判绝对：原生下载桥（`RangeDownloader.buildFilePath`）回传的是
+     * `getFilesDir()` 下的**绝对**路径并直接进 `task.filePath`，那份值会被喂回这里做抽帧 /
+     * 复检 / TS 扫描 —— 不削就等于「选集胶片墙、进度条预览、续播帧、存量转封装」对直链任务
+     * 一律抛 absolute-path。削完仍是绝对路径（外接存储、盘符）照旧拒绝，`..` 与 canonical
+     * 越界检查也照旧生效。
      */
-    private File resolveInData(File root, String relativePath) {
+    static File resolveInData(File root, String relativePath) {
         String value = relativePath.trim();
+        if (value.isEmpty()) throw new IllegalArgumentException("empty-path");
+        value = DATA_ROOT_PREFIX.matcher(value).replaceFirst("").trim();
         if (value.isEmpty()) throw new IllegalArgumentException("empty-path");
         if (value.startsWith("/") || value.startsWith("\\") || value.matches("^[A-Za-z]:.*")) {
             throw new IllegalArgumentException("absolute-path");

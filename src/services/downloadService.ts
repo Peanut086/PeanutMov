@@ -1396,6 +1396,27 @@ export const downloadService = {
           await deleteFile(`${task.hlsIndexPath}.part`).catch(() => undefined);
         }
         await deleteFile(nativePartPathOf(task)).catch(() => undefined);
+        /**
+         * 字幕 / 封面边车与产物同生命周期：它们不在 `filePath` 里，删掉任务就成了
+         * 永远看不见的残留（真机上一份 862 B 的 `.cover.jpg` 两轮删除都在）。
+         * 记在 `task.subtitlePaths` / `task.coverPath` 上的值就是当初写盘用的那份，
+         * 不必按 basename 猜——猜就会漏掉非默认语言的那几个。
+         */
+        for (const side of task.subtitlePaths ?? []) {
+          if (!side.path) continue;
+          const ok = await deleteFile(side.path).then(() => true).catch(() => false);
+          fileLeftBehind = fileLeftBehind || !ok;
+        }
+        if (task.coverPath) {
+          const ok = await deleteFile(task.coverPath).then(() => true).catch(() => false);
+          fileLeftBehind = fileLeftBehind || !ok;
+        }
+      } else {
+        // Web 侧同一批字段存的是 blob 键（`downloadSubtitle` / `downloadCover` 的 else 分支）
+        for (const side of task.subtitlePaths ?? []) {
+          if (side.path) await blobRepo.delete(side.path).catch(() => undefined);
+        }
+        if (task.coverPath) await blobRepo.delete(task.coverPath).catch(() => undefined);
       }
     }
     await downloadRepo.remove(id);

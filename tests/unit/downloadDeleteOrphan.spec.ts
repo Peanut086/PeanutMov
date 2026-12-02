@@ -15,9 +15,12 @@ import type { DownloadTask } from '@/types';
 
 import { resetAll } from './helpers';
 
+/** 边车（字幕 / 封面）落盘形态按 `isNative()` 分流，用例需要两侧都跑 */
+const platform = vi.hoisted(() => ({ native: true }));
+
 vi.mock('@/shared/platform', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@/shared/platform')>();
-  return { ...mod, isNative: () => true };
+  return { ...mod, isNative: () => platform.native };
 });
 
 vi.mock('@/native/fs', async (importOriginal) => {
@@ -70,6 +73,7 @@ async function seed(task: DownloadTask): Promise<DownloadTask> {
 
 beforeEach(async () => {
   await resetAll();
+  platform.native = true;
   vi.mocked(deleteFile).mockReset();
   vi.mocked(deleteFile).mockResolvedValue(undefined);
 });
@@ -157,5 +161,65 @@ describe('downloadService.remove 文件删除结果（批次 24）', () => {
 
     const result = await downloadService.clearFailed();
     expect(result).toEqual({ removed: 2, filesLeftBehind: 1 });
+  });
+});
+
+/**
+ * §B12 顺带修的第二条：字幕 / 封面边车不在 `filePath` 里，删任务时从不回收。
+ * 真机现场是一份 862 B 的 `downloads/demo/x.cover.jpg` 在两轮删除后仍在盘上。
+ */
+describe('downloadService.remove 边车回收（§B12）', () => {
+  const withSidecars = (id: string) => makeTask({
+    id,
+    filePath: `downloads/${id}.mp4`,
+    subtitlePaths: [
+      { path: `downloads/${id}.zh.vtt`, lang: 'zh', format: 'vtt' },
+      { path: `downloads/${id}.en.srt`, lang: 'en', format: 'srt' },
+    ],
+    coverPath: `downloads/${id}.cover.jpg`,
+  });
+
+  it('原生：两条字幕与封面随产物一起删，不算留孤儿', async () => {
+    await seed(withSidecars('side-ok'));
+
+    const result = await downloadService.remove('side-ok');
+
+    expect(result).toEqual({ fileLeftBehind: false });
+    expect(deleteFile).toHaveBeenCalledWith('downloads/side-ok.zh.vtt');
+    expect(deleteFile).toHaveBeenCalledWith('downloads/side-ok.en.srt');
+    expect(deleteFile).toHaveBeenCalledWith('downloads/side-ok.cover.jpg');
+  });
+
+  it('原生：只有封面删不掉也要报 fileLeftBehind（记录照删，残留得有人说）', async () => {
+    await seed(withSidecars('side-bad'));
+    vi.mocked(deleteFile).mockImplementation(async (path: string) => {
+      if (path.endsWith('.cover.jpg')) throw new Error('EPERM');
+    });
+
+    const result = await downloadService.remove('side-bad');
+
+    expect(result).toEqual({ fileLeftBehind: true });
+    expect(await downloadRepo.get('side-bad')).toBeNull();
+  });
+
+  it('Web：同一批字段是 blob 键，走 blobRepo 而不是文件系统', async () => {
+    platform.native = false;
+    await seed(makeTask({
+      id: 'web-side',
+      sink: 'idb-blob',
+      filePath: null,
+      blobKey: 'web-side.blob',
+      subtitlePaths: [{ path: 'web-side.subtitle.zh', lang: 'zh', format: 'vtt' }],
+      coverPath: 'web-side.cover',
+    }));
+    const del = vi.spyOn(blobRepo, 'delete');
+
+    const result = await downloadService.remove('web-side');
+
+    expect(result).toEqual({ fileLeftBehind: false });
+    expect(del.mock.calls.map(([key]) => key).sort())
+      .toEqual(['web-side.blob', 'web-side.cover', 'web-side.subtitle.zh']);
+    expect(deleteFile).not.toHaveBeenCalled();
+    del.mockRestore();
   });
 });
