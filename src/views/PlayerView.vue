@@ -16,7 +16,6 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
-  shallowRef,
   watch,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -32,7 +31,7 @@ import type {
   ResizeMode,
   SubtitleSettings,
 } from "@/types";
-import type { DrawerTab, PlayerLoadOptions } from "@/player/types";
+import type { PlayerLoadOptions } from "@/player/types";
 import {
   emptyEmbeddedTracks,
   type EmbeddedTrackState,
@@ -78,7 +77,7 @@ import { useSourceStore } from "@/stores/sourceStore";
 import { castService } from "@/services/castService";
 import { lineHealthService, lineKey } from "@/services/lineHealthService";
 import { rankLines } from "@/services/lineRanking";
-import { playTraceService, type TraceValue } from "@/services/playTraceService";
+import { playTraceService } from "@/services/playTraceService";
 import { playUrlLifetimeService } from "@/services/playUrlLifetimeService";
 import { skipMarkService, type SkipMarkTarget } from "@/services/skipMarkService";
 import { useBackButton } from "@/composables/useBackButton";
@@ -90,13 +89,11 @@ import {
 } from "@/composables/usePlayerDiagnostics";
 import { usePlaybackSession } from "@/composables/usePlaybackSession";
 import { usePlayerController } from "@/composables/usePlayerController";
-import { useSeekThumbnails } from "@/composables/useSeekThumbnails";
 import { playEpisodeLeader } from "@/composables/useEpisodeLeader";
 import { usePinchResize } from "@/composables/usePinchResize";
 import { useSkipIntro } from "@/composables/useSkipIntro";
-import { useDanmakuPick } from "@/composables/useDanmakuPick";
-import { useDanmakuContrast } from "@/composables/useDanmakuContrast";
-import { useCutRhythm } from "@/composables/useCutRhythm";
+import { useDanmakuPanel } from "@/composables/useDanmakuPanel";
+import { usePlayerChrome } from "@/composables/usePlayerChrome";
 import { prefersReducedMotion } from "@/composables/useSpring";
 import type { AmbilightBlockReason } from "@/composables/useAmbilight";
 import {
@@ -105,30 +102,14 @@ import {
   resolvePlaybackLineId,
   resolveTargetEpisode,
 } from "@/player/episodeFallback";
-import { DanmakuOverlay } from "@/player/DanmakuOverlay";
 import {
   buildEpisodeNavigation,
   dedupeEpisodesByNumber,
   type EpisodeNavSource,
 } from "@/player/localEpisodeCatalog";
 import { buildLocalPlaybackOptions } from "@/player/localPlayback";
-import {
-  isSameDanmakuIdentity,
-  resolveDanmakuIdentity,
-  type DanmakuPlaybackIdentity,
-} from "@/player/danmakuIdentity";
+import { resolveDanmakuIdentity } from "@/player/danmakuIdentity";
 import type { GestureIntent } from "@/player/GestureRecognizer";
-import {
-  canShowGestureHelp,
-  markGestureHelpShown,
-} from "@/player/gestureHelpPolicy";
-import {
-  DANMAKU_CHIP_MISS,
-  DANMAKU_MISS_GUIDANCE,
-  danmakuService,
-  type DanmakuMatchResult,
-  type DanmakuMissReason,
-} from "@/services/danmakuService";
 import DanmakuSettingsSheet from "@/components/player/DanmakuSettingsSheet.vue";
 import DanmakuStylePanel from "@/components/player/DanmakuStylePanel.vue";
 import DanmakuActions from "@/components/player/DanmakuActions.vue";
@@ -942,166 +923,51 @@ function cancelSleep(): void {
   ui.toast("已关闭睡眠定时", "info", 1500);
 }
 
-/* ---------- 面板 ---------- */
-const speedOpen = ref(false);
-const subtitleOpen = ref(false);
-// EXT-07：内嵌字幕轨 / 音轨菜单（与原「字幕」面板相互独立）
-const subtitleTrackOpen = ref(false);
-const audioTrackOpen = ref(false);
-const qualityOpen = ref(false);
-const displayModeOpen = ref(false);
-/**
- * ⑤' 播放面板抽屉：选集 / 线路 / 音画 / 更多四页签共用一个容器，
- * 取代原来四个各开各的 BottomSheet（关闭路径与遮罩只剩一份）。
- */
-const drawerOpen = ref(false);
-const drawerTab = ref<DrawerTab>("ep");
-/** 同一页签再点一次即收起（顶栏 chip、底栏按钮与 fold 磁贴都走这里） */
-function openDrawer(tab: DrawerTab): void {
-  // 错误层(37)压在抽屉(30)上面，此时打开等于摆一个点不动的面板（连它的关闭键都在遮罩下）
-  if (chromeState.value === "error") return;
-  if (drawerOpen.value && drawerTab.value === tab) {
-    drawerOpen.value = false;
-    return;
-  }
-  drawerTab.value = tab;
-  drawerOpen.value = true;
-}
-const sleepOpen = ref(false);
-const pickerOpen = ref(false);
+/* ---------- HUD 外壳（B3 第二批② 拆到 composable）：面板登记 / 手势帮助 / 屏幕锁 / 胶片预览 ---------- */
+
+const {
+  speedOpen,
+  subtitleOpen,
+  subtitleTrackOpen,
+  audioTrackOpen,
+  qualityOpen,
+  displayModeOpen,
+  drawerOpen,
+  drawerTab,
+  openDrawer,
+  sleepOpen,
+  pickerOpen,
+  gestureHelpVisible,
+  gestureHelpEnabled,
+  maybeShowGestureHelp,
+  showGestureHelp,
+  closeGestureHelp,
+  immersive,
+  chromeState,
+  screenLocked,
+  toggleScreenLock,
+  chromeVisible,
+  seekPreviewUrl,
+  seekFilm,
+  seekCells,
+  clearSeekPreview,
+  onSeekPreview,
+  onSeekCommit,
+} = usePlayerChrome({
+  loadError: () => loadError.value,
+  pageLoading: () => pageLoading.value,
+  playback: () => currentPlayback.value,
+  seek: (sec) => void seek(sec),
+  pauseAutoHide,
+  controlsVisible: () => controlsVisible.value,
+  setControlsVisible,
+});
+
 const downloading = ref(false);
-// OPT-10：手势帮助浮层
-const gestureHelpVisible = ref(false);
-
-/**
- * 长按升级成帮助的资格：播放中的长按归倍速手势，只有非播放态才允许按住不动呼出帮助。
- * 是否真的弹出还要过 `gestureHelpPolicy` 的会话/冷却判定（见 `maybeShowGestureHelp`）。
- */
-const gestureHelpEnabled = computed(() => !player.playing);
-
-/** 长按自动触发：受策略约束，同一个会话内不重复弹。 */
-function maybeShowGestureHelp(): void {
-  if (!canShowGestureHelp()) return;
-  markGestureHelpShown();
-  gestureHelpVisible.value = true;
-}
-
-/** 主动触发（「更多 → 手势说明」）：用户要找它，就不设门槛。 */
-function showGestureHelp(): void {
-  gestureHelpVisible.value = true;
-}
-
-function closeGestureHelp(): void {
-  gestureHelpVisible.value = false;
-}
-
-/** P1-3：任一面板打开时暂停控制条自动隐藏 */
-watch(
-  () => [
-    speedOpen.value,
-    subtitleOpen.value,
-    subtitleTrackOpen.value,
-    audioTrackOpen.value,
-    qualityOpen.value,
-    displayModeOpen.value,
-    drawerOpen.value,
-    pickerOpen.value,
-    gestureHelpVisible.value,
-  ],
-  (states) => {
-    if (states.some(Boolean)) {
-      pauseAutoHide();
-    }
-  },
-);
-
-// 退出全屏时收起沉浸态轨道菜单，避免面板残留到竖屏
-watch(
-  () => player.fullscreen,
-  (fullscreen) => {
-    if (!fullscreen) {
-      audioTrackOpen.value = false;
-      subtitleTrackOpen.value = false;
-    }
-  },
-);
 
 const castSupported = ref<boolean | null>(null);
 /** 最近一次解析出的播放源（投屏/分享用，避免再次解析触发网络请求） */
 const currentPlayback = ref<PlaybackSource | null>(null);
-
-/* ---------- A-03 进度条胶片预览 ---------- */
-
-/**
- * 松手后主画面预览的最长保持时间。
- *
- * 引擎定位通常远快于这个值，到位即撤（见下方 watch）；上限只是兜底——
- * 万一 seek 失败或被更长的加载挡住，不能让一张静态帧永远盖在画面上。
- */
-const SEEK_PREVIEW_MAX_HOLD_MS = 1200;
-
-const seekThumbs = useSeekThumbnails(
-  () => currentPlayback.value,
-  () => player.duration,
-);
-
-/** 叠在主画面上的目标画面：拖动中跟随手指，松手后留到引擎真的到位再撤 */
-const seekPreviewUrl = ref<string | null>(null);
-/** 进度条上的胶片（模板里直接用，顶层 ref 会自动解包） */
-const seekFilm = seekThumbs.slots;
-/**
- * G-A03：刻度格数就用胶片格数——同一套分段，画出来的齿和胶片对得上。
- * 在线源一帧都取不到，格数给 0 就是不画假刻度，只保留片头/片尾吸附。
- */
-const seekCells = computed(() =>
-  seekThumbs.enabled.value ? seekThumbs.count : 0,
-);
-/** 松手后的收口锚点：null 表示当前还在拖，不做到位判断 */
-let previewHoldSec: number | null = null;
-let previewHoldTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearSeekPreview(): void {
-  if (previewHoldTimer !== null) {
-    clearTimeout(previewHoldTimer);
-    previewHoldTimer = null;
-  }
-  previewHoldSec = null;
-  seekPreviewUrl.value = null;
-}
-
-/** 拖动过程中：整条胶片后台补齐，主画面切到手指所在格 */
-function onSeekPreview(sec: number): void {
-  seekThumbs.prepare();
-  player.patch({ currentTime: sec });
-  const url = seekThumbs.frameAt(sec);
-  // 取不到就不动：留旧帧只是稍晚一点，撤掉图层会直接露出正在定位的黑画面
-  if (url !== null) {
-    if (previewHoldTimer !== null) {
-      clearTimeout(previewHoldTimer);
-      previewHoldTimer = null;
-    }
-    previewHoldSec = null;
-    seekPreviewUrl.value = url;
-  }
-}
-
-/** 松手提交：真正 seek，并把预览层多留一会儿，避免"闪一下黑" */
-function onSeekCommit(sec: number): void {
-  void seek(sec);
-  if (seekPreviewUrl.value === null) return;
-  previewHoldSec = sec;
-  if (previewHoldTimer !== null) clearTimeout(previewHoldTimer);
-  previewHoldTimer = setTimeout(clearSeekPreview, SEEK_PREVIEW_MAX_HOLD_MS);
-}
-
-watch(
-  () => player.currentTime,
-  (sec) => {
-    if (previewHoldSec === null) return;
-    // 引擎报回的位置进入目标 ±2s，说明画面已经对了
-    if (Math.abs(sec - previewHoldSec) <= 2) clearSeekPreview();
-  },
-);
 
 /* ---------- G-C04 一帧明信片 ---------- */
 
@@ -1375,16 +1241,6 @@ async function runLocalFileScan(): Promise<void> {
 }
 
 /* ---------- OPT-26（P2-⑬）：一次播放决策链的一键导出诊断包（B3② 拆到 composable） ---------- */
-
-function describeDanmakuOutcome(outcome: DanmakuLoadOutcome): Record<string, TraceValue> {
-  if (outcome.kind === "shown") return { count: outcome.count };
-  if (outcome.kind === "miss")
-    return {
-      reason: outcome.reason,
-      guidance: DANMAKU_MISS_GUIDANCE[outcome.reason].text,
-    };
-  return {};
-}
 
 const {
   exporting: playTraceExporting,
@@ -2602,344 +2458,47 @@ function onBackgroundExit(): void {
   goBack();
 }
 
-/* ---------- v1.7/CHG-22：弹幕（只读展示） ---------- */
+/**
+ * 引擎是否为原生。必须声明在 `useDanmakuPanel` 之前：那条链里的 `useDanmakuContrast`
+ * 带 `immediate: true` 的 watch 会在 setup 期就把它求值一次，晚一行声明就是 TDZ 崩整页。
+ */
+const engineIsNative = computed(() => player.engineKind === "native");
 
-const danmakuOpen = ref(false);
-const danmakuStylePanelOpen = ref(false);
-const danmakuOverlay = shallowRef<DanmakuOverlay | null>(null);
+/* ---------- v1.7/CHG-22：弹幕（只读展示）（B3 第二批① 拆到 composable） ---------- */
 
-/** P1-3：弹幕设置面板打开时也暂停自动隐藏 */
-watch(danmakuOpen, (open) => {
-  if (open) pauseAutoHide();
+const {
+  danmakuOpen,
+  danmakuStylePanelOpen,
+  danmakuSettings,
+  danmakuChipReading,
+  canIgnoreDanmakuYear,
+  danmakuContrastBlocked,
+  rhythmBandData,
+  danmakuPick,
+  danmakuPicked,
+  danmakuLiked,
+  danmakuLikeCount,
+  toggleDanmaku,
+  rematchDanmaku,
+  rematchDanmakuIgnoringYear,
+  importLocalDanmaku,
+  onDanmakuLike,
+} = useDanmakuPanel({
+  identity: () => danmakuIdentity.value,
+  pageLoading: () => pageLoading.value,
+  stageOf: () => stageRef.value,
+  currentTime: () => player.currentTime,
+  duration: () => player.duration,
+  playing: () => player.playing,
+  waiting: () => player.waiting,
+  rate: () => player.rate,
+  engineIsNative: () => engineIsNative.value,
+  resizeMode: () => currentResizeMode.value,
+  mediaId: () => mediaId.value,
+  titleOf: () => item.value?.title ?? null,
+  seek: (sec) => void seek(sec),
+  pauseAutoHide,
 });
-watch(danmakuStylePanelOpen, (open) => {
-  if (open) pauseAutoHide();
-});
-
-const danmakuSettings = computed(
-  () =>
-    settings.settings?.danmaku ?? {
-      enabled: false,
-      fontSize: 16,
-      opacity: 0.8,
-      speed: 1,
-      areaPercent: 50,
-      merge: true,
-      safeBottomPercent: 15,
-      bold: false,
-      strokeStyle: "shadow" as const,
-      density: "normal" as const,
-      filterTop: false,
-      filterBottom: false,
-      interactive: true,
-      autoContrast: true,
-    },
-);
-
-/** 弹幕可用性：设置开启 + 正在播放 + 有当前集号 */
-const danmakuReady = computed(
-  () =>
-    danmakuSettings.value.enabled &&
-    danmakuIdentity.value !== null &&
-    !pageLoading.value,
-);
-
-/**
- * 弹幕加载结局。
- *
- * OPT-26（P0-①-2）：这里原来返回 boolean，于是「弹幕不显示」的四种互不相干的原因
- * （没有任何可用源 / 源都没答上来 / 拦下了疑似串片 / 渲染层还没挂上）只能念同一句
- * 「当前集没有匹配到弹幕」；`miss.reason` 直接取自 `danmakuService` 的主因口径，
- * 提示语只在这一处拼，别再在模板里写第二套。
- */
-type DanmakuLoadOutcome =
-  | { kind: "shown"; count: number }
-  | { kind: "skipped" }
-  | { kind: "not-mounted" }
-  | { kind: "error" }
-  | { kind: "miss"; reason: DanmakuMissReason };
-
-/** 自动链路（挂载/切集）的提示：一次进入本页只说一次，切集不再刷屏 */
-const danmakuAutoHintShown = ref(false);
-
-/**
- * 把结局念出来（提示语来自 `DANMAKU_MISS_GUIDANCE`，与主因词表同源）。
- *
- * `manual`（弹幕开关、导入本地 xml）每次都答——用户刚点了东西，没有回应比坏消息更糟；
- * 自动路径只在第一次未命中时说一次。
- */
-function announceDanmaku(outcome: DanmakuLoadOutcome, manual: boolean): void {
-  if (outcome.kind === "shown" || outcome.kind === "skipped") return;
-  if (!manual) {
-    if (danmakuAutoHintShown.value) return;
-    danmakuAutoHintShown.value = true;
-  }
-  if (outcome.kind === "not-mounted") {
-    toast.info("画面还没就绪，重进本集后弹幕才会显示", 2800);
-    return;
-  }
-  if (outcome.kind === "error") {
-    toast.info("弹幕加载出错了，可在弹幕设置里重试", 2800);
-    return;
-  }
-  const hint = DANMAKU_MISS_GUIDANCE[outcome.reason];
-  if (hint.openSettings) {
-    toast.action(
-      `${hint.text}，可在这里配置聚合弹幕源或导入本地 XML`,
-      {
-        label: "弹幕设置",
-        onClick: () => {
-          danmakuOpen.value = true;
-        },
-      },
-      "info",
-      5200,
-    );
-    return;
-  }
-  toast.info(hint.text, 3200);
-}
-
-/**
- * 挂载弹幕渲染层（幂等）。
- *
- * 以前只有 `watch(danmakuReady)` 会新建它：本集先就绪、画面区域后出现时，那一跳里
- * `stageRef` 还是 null，之后再没人补挂——弹幕永远不显示且毫无提示（P0-①-3 的挂载竞态）。
- * 现在「加载」与「挂载」都经过这里，`stageRef` 到位后自动补上。
- */
-function ensureDanmakuOverlay(): DanmakuOverlay | null {
-  if (!danmakuReady.value || stageRef.value === null) return null;
-  if (danmakuOverlay.value !== null) return danmakuOverlay.value;
-  const overlay = new DanmakuOverlay({
-    settings: danmakuSettings.value,
-    getTime: () => player.currentTime,
-    // 原生引擎 1s 才轮询一次进度：帧内按播放状态/倍速在锚点上插值
-    isPlaying: () => player.playing,
-    getRate: () => player.rate,
-  });
-  overlay.attach(stageRef.value);
-  danmakuOverlay.value = overlay;
-  return overlay;
-}
-
-function releaseDanmakuOverlay(): void {
-  const overlay = danmakuOverlay.value;
-  if (overlay === null) return;
-  overlay.detach();
-  danmakuOverlay.value = null;
-}
-
-/**
- * 同一集只跑一条匹配链路。
- *
- * 挂载那一跳（`danmakuReady`/`stageRef` 到位）和切集那一跳可能先后触发同一个集号；
- * 未命中不会写缓存，于是两条链把整条回退打两遍——对正在限流的源等于白烧一倍请求。
- */
-const danmakuInFlight = new Map<string, Promise<DanmakuLoadOutcome>>();
-
-/** 本集弹幕的最新结局，顶栏那一格读数由它来（P1-①-4：命中要看得见条数） */
-const danmakuOutcome = ref<DanmakuLoadOutcome | null>(null);
-
-/** 顶栏弹幕格的读数：开着但还不知道结果时保持原来的「开」，不猜 */
-const danmakuChipReading = computed(() => {
-  if (!danmakuSettings.value.enabled) return "关";
-  const outcome = danmakuOutcome.value;
-  if (outcome === null) return "开";
-  if (outcome.kind === "shown") return `${outcome.count} 条`;
-  if (outcome.kind === "miss") return DANMAKU_CHIP_MISS[outcome.reason];
-  if (outcome.kind === "error") return "出错";
-  if (outcome.kind === "not-mounted") return "没挂上";
-  return "开";
-});
-
-const canIgnoreDanmakuYear = computed(() => {
-  const year = danmakuIdentity.value?.year;
-  const outcome = danmakuOutcome.value;
-  return (
-    year !== null &&
-    year !== undefined &&
-    outcome?.kind === "miss" &&
-    outcome.reason === "no_result"
-  );
-});
-
-/**
- * 加载本集弹幕（缓存命中离线可用；关闭开关不发请求）。
- * 交回 `DanmakuLoadOutcome`：调用方据此决定念哪句提示，而不是「点了没反应」。
- *
- * `fetcher` 供「重新匹配本集弹幕」换用清缓存的那条链（P1-①-6）；默认的 `match` 会命中缓存。
- */
-function loadDanmaku(
-  fetcher: (
-    title: string,
-    year: number | null,
-    episode: number,
-  ) => Promise<DanmakuMatchResult> = (title, year, episode) =>
-    danmakuService.match(title, year, episode),
-): Promise<DanmakuLoadOutcome> {
-  const identity = danmakuIdentity.value;
-  if (!identity || !danmakuSettings.value.enabled) {
-    danmakuOverlay.value?.clear();
-    return Promise.resolve({ kind: "skipped" });
-  }
-  const key = `${identity.episodeId}|${identity.matchKey}`;
-  const running = danmakuInFlight.get(key);
-  if (running !== undefined) return running;
-  // 新一轮判定开始：先收回上一集的读数，别让「2096 条」顶着正在加载的这一集
-  danmakuOutcome.value = null;
-  const promise = fetchDanmaku(identity, fetcher)
-    .then((outcome) => {
-      // 只报当前这一集的结局：切集之后上一集的判定不该顶着这一集的读数
-      if (isSameDanmakuIdentity(danmakuIdentity.value, identity)) {
-        danmakuOutcome.value = outcome;
-        playTraceService.note("danmaku", `弹幕结局：${outcome.kind}`, describeDanmakuOutcome(outcome));
-      }
-      return outcome;
-    })
-    .finally(() => {
-      // 只清自己：导入本地 xml 会把这一集的在途链路作废（见 `importLocalDanmaku`）
-      if (danmakuInFlight.get(key) === promise) danmakuInFlight.delete(key);
-    });
-  danmakuInFlight.set(key, promise);
-  return promise;
-}
-
-async function fetchDanmaku(
-  identity: DanmakuPlaybackIdentity,
-  fetcher: (
-    title: string,
-    year: number | null,
-    episode: number,
-  ) => Promise<DanmakuMatchResult>,
-): Promise<DanmakuLoadOutcome> {
-  const { title, year, episodeNumber: episode } = identity;
-  const overlay = ensureDanmakuOverlay();
-  if (overlay === null) {
-    // 渲染层挂不上就谈不上「显示”：以前这里照样返回 true，界面念「弹幕已开启」而画面是空的
-    logger.warn("弹幕渲染层未就绪，本集弹幕未加载", { title, episode });
-    return { kind: "not-mounted" };
-  }
-  try {
-    const { match, missReason } = await fetcher(title, year, episode);
-    if (!isSameDanmakuIdentity(danmakuIdentity.value, identity)) return { kind: "skipped" };
-    if (match === null || match.comments.length === 0) {
-      // 上一集的弹幕不能留在这一集画面上：未命中先清空，界面才不会念「有弹幕」而飘着别集的字
-      overlay.clear();
-      return {
-        kind: "miss",
-        reason: missReason ?? (match === null ? "no_result" : "below_threshold"),
-      };
-    }
-    const base = danmakuSettings.value.merge
-      ? danmakuService.dedupe(match.comments)
-      : match.comments;
-    // 弹弹play 的 `shift`：缓存里存原始时间轴，偏移只在渲染时叠加（换源/重进不回写缓存）
-    const offset = Number.isFinite(match.offsetSec) ? match.offsetSec : 0;
-    overlay.load(
-      offset === 0
-        ? base
-        : base.map((comment) => ({
-            ...comment,
-            time: Math.max(0, comment.time + offset),
-          })),
-    );
-    return { kind: "shown", count: base.length };
-  } catch (e) {
-    /* 弹幕异常不打扰播放，但必须留痕：否则「弹幕不显示」在日志里是一片空白 */
-    logger.warn('弹幕加载异常（不影响播放）', { title, episode }, e);
-    return { kind: "error" };
-  }
-}
-
-/**
- * 「弹幕设置 → 导入本地弹幕 XML」的落点：解析成功后直接写本集缓存再重载。
- * 导入即代表用户想用这份文件，所以顺带打开弹幕总开关（否则缓存写了也看不见）。
- */
-async function importLocalDanmaku(file: File): Promise<void> {
-  const identity = danmakuIdentity.value;
-  if (!identity) return;
-  let count = 0;
-  try {
-    count = await danmakuService.importLocalXml(
-      identity.title,
-      identity.year,
-      identity.episodeNumber,
-      file,
-    );
-  } catch (e) {
-    logger.warn("本地弹幕文件读取失败", { title: identity.title, episode: identity.episodeNumber, name: file.name }, e);
-    toast.info("本地弹幕文件读取失败", 2400);
-    return;
-  }
-  if (count === 0) {
-    toast.info("这个文件没有解析出弹幕（需要 B 站格式 xml）", 2800);
-    return;
-  }
-  if (!danmakuSettings.value.enabled) {
-    await settings.update({
-      danmaku: { ...danmakuSettings.value, enabled: true },
-    });
-  }
-  // 这一集可能正有一条链在途（它是导入前发起的，看不到刚写进缓存的 xml）：作废它，重新拉一次
-  danmakuInFlight.clear();
-  const outcome = await loadDanmaku();
-  toast.info(
-    outcome.kind === "shown" ? `已导入本地弹幕 ${count} 条` : "导入成功，重进本集后生效",
-    outcome.kind === "shown" ? 1800 : 2600,
-  );
-}
-
-/**
- * 「弹幕设置 → 重新匹配本集弹幕」（P1-①-6）：先作废本集缓存，再走一遍完整链路。
- *
- * 没有这个入口时，用户唯一的重试手段是退出重进（而缓存 30 天有效，退出重进也只会把同一条再端
- * 回来）；「命中了串片」「当时源正在限流」这两种情况在界面上就都没有第二次机会。
- */
-async function runDanmakuRematch(ignoreYear: boolean): Promise<void> {
-  const identity = danmakuIdentity.value;
-  if (!identity) {
-    logger.warn("重新匹配弹幕时当前集不存在", { title: item.value?.title ?? null });
-    return;
-  }
-  if (!danmakuSettings.value.enabled) {
-    await settings.update({ danmaku: { ...danmakuSettings.value, enabled: true } });
-  }
-  toast.info(ignoreYear ? "正在忽略年份重新匹配本集弹幕…" : "正在重新匹配本集弹幕…", 1600);
-  // 上一轮可能还在途（它用的仍是旧缓存）：作废后按「清缓存 + 重跑」那条链再来一次
-  danmakuInFlight.clear();
-  const outcome = await loadDanmaku((title, year, episode) =>
-    ignoreYear
-      ? danmakuService.rematch(title, year, episode, { ignoreYear: true })
-      : danmakuService.rematch(title, year, episode),
-  );
-  announceDanmaku(outcome, true);
-}
-
-async function rematchDanmaku(): Promise<void> {
-  await runDanmakuRematch(false);
-}
-
-async function rematchDanmakuIgnoringYear(): Promise<void> {
-  await runDanmakuRematch(true);
-}
-
-async function toggleDanmaku(): Promise<void> {
-  const next = !danmakuSettings.value.enabled;
-  await settings.update({
-    danmaku: { ...danmakuSettings.value, enabled: next },
-  });
-  if (!next) {
-    danmakuOverlay.value?.clear();
-    toast.info("弹幕已关闭");
-    return;
-  }
-  const outcome = await loadDanmaku();
-  if (outcome.kind === "shown") {
-    toast.info(`弹幕已开启（${outcome.count} 条）`, 1800);
-    return;
-  }
-  announceDanmaku(outcome, true);
-}
 
 /** v1.8 修复：原生引擎 surface 移到 WebView 之下，DOM 层（弹幕/字幕）可见，无需互斥 */
 
@@ -2961,7 +2520,6 @@ const tracksError = ref<string | null>(null);
 let trackPrefsAppliedFor: string | null = null;
 let detachTrackSubscription: (() => void) | null = null;
 
-const engineIsNative = computed(() => player.engineKind === "native");
 /** 字幕是否生效：原生引擎看内嵌轨选中项，WebView 引擎看外挂字幕 id */
 const subtitleOn = computed(() =>
   engineIsNative.value
@@ -3147,127 +2705,6 @@ function openSubtitlePanel(): void {
 }
 
 /**
- * 设置开启/关闭 → 挂载或卸载渲染层。
- *
- * `stageRef` 也在依赖里：本集就绪早于画面区域出现时，只盯 `danmakuReady` 的那一跳会看到
- * `stageRef === null` 然后不再回来（P0-①-3）；这里等画面到位后补挂并补拉一次弹幕。
- */
-watch(
-  [danmakuReady, stageRef],
-  () => {
-    if (danmakuReady.value) {
-      const alreadyMounted = danmakuOverlay.value !== null;
-      if (ensureDanmakuOverlay() === null) return;
-      if (!alreadyMounted) void loadDanmaku().then((o) => announceDanmaku(o, false));
-      return;
-    }
-    releaseDanmakuOverlay();
-  },
-  { immediate: true, flush: "post" },
-);
-
-// 设置变化（字号/速度等）即时生效
-watch(danmakuSettings, (next) => danmakuOverlay.value?.setSettings(next), {
-  deep: true,
-});
-
-/** 智能配色（11-17）：缺省开——老设置里没有这个键 */
-const danmakuAutoContrast = computed(
-  () => danmakuSettings.value.autoContrast !== false,
-);
-
-/** G-C05：节奏带的记账层（数据由下面 useDanmakuContrast 的 onField 递进来） */
-const cutRhythm = useCutRhythm();
-
-const { blocked: danmakuContrastBlocked } = useDanmakuContrast({
-  overlay: danmakuOverlay,
-  stage: stageRef,
-  enabled: computed(() => danmakuReady.value && danmakuAutoContrast.value),
-  native: engineIsNative,
-  resizeMode: currentResizeMode,
-  // 暂停时画面不会自己变，不必白取帧
-  isPlaying: () => player.playing || player.waiting,
-  // G-C05：节奏带蹭这一条取样路（自己再开一条等于给播放加一份过桥抓帧的负担）
-  onField: (field) => cutRhythm.sample(field, player.currentTime, player.duration),
-});
-
-/**
- * G-C05：镜头节奏带。
- *
- * 原料是智能配色那张亮度场，所以取样路一关就必须连数据一起收掉——留着上一段的格子
- * 给这一集画一张"很平"的节奏，比不画更误导。
- */
-const rhythmBandOn = computed(
-  () => danmakuAutoContrast.value && danmakuSettings.value.rhythmBand !== false,
-);
-const rhythmBandData = computed(() => (rhythmBandOn.value ? cutRhythm.band.value : null));
-
-watch(rhythmBandOn, (on) => {
-  if (!on) cutRhythm.reset();
-});
-
-// 播放进度驱动弹幕时间轴（store.currentTime 由 timeupdate 事件更新）
-// 用 rAF 合并：多次 currentTime 变化合并为一帧 tick，避免高频 watch 开销
-let danmakuRafId = 0;
-watch(
-  () => player.currentTime,
-  (t) => {
-    if (danmakuRafId) return; // 已有 pending rAF，跳过
-    danmakuRafId = requestAnimationFrame(() => {
-      danmakuRafId = 0;
-      danmakuOverlay.value?.tick(t);
-    });
-  },
-);
-
-// 切集重新匹配弹幕
-watch(
-  () => {
-    const identity = danmakuIdentity.value;
-    return identity ? `${identity.episodeId}|${identity.matchKey}` : null;
-  },
-  () => {
-    // 节奏属于这一集：不换集会拿上一集的格子给这一集画一条假曲线
-    cutRhythm.reset();
-    if (!danmakuReady.value) return;
-    void loadDanmaku().then((outcome) => announceDanmaku(outcome, false));
-  },
-);
-
-/* ---------- B-04：点中弹幕 → 冻结它 + 头顶出操作条 ---------- */
-
-const danmakuInteractive = computed(
-  () => danmakuSettings.value.enabled && danmakuSettings.value.interactive,
-);
-
-const danmakuPick = useDanmakuPick({
-  overlay: danmakuOverlay,
-  enabled: danmakuInteractive,
-  mediaId,
-  episodeNumber: computed(() => danmakuIdentity.value?.episodeNumber ?? null),
-  seek: (sec) => void seek(sec),
-  copy: (text) => void copyDanmakuText(text),
-});
-
-// 模板只自动解包顶层 ref，嵌套在对象里的要摊平出来
-const danmakuPicked = danmakuPick.pick;
-const danmakuLiked = danmakuPick.liked;
-const danmakuLikeCount = danmakuPick.likeCount;
-
-async function copyDanmakuText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard?.writeText(text);
-    toast.success("已复制弹幕");
-  } catch {
-    toast.info(text);
-  }
-}
-
-function onDanmakuLike(): void {
-  void danmakuPick.toggleLike();
-}
-
-/**
  * 单击先问弹幕：点中了就吞掉这次单击（不再开关控制条，否则 HUD 会盖在操作条上），
  * 没点中则一切照旧——互动开关关掉时 `tapAt` 直接返回 false，链路与升级前完全一致。
  */
@@ -3281,15 +2718,6 @@ function onStageIntent(intent: GestureIntent): void {
     return;
   onGesture(intent);
 }
-
-onBeforeUnmount(() => {
-  if (danmakuRafId) {
-    cancelAnimationFrame(danmakuRafId);
-    danmakuRafId = 0;
-  }
-  danmakuOverlay.value?.detach();
-  danmakuOverlay.value = null;
-});
 
 /* ---------- 监听 route 集号变化（选集/切集后重新加载） ---------- */
 watch(episodeIdParam, async (next, prev) => {
@@ -3341,69 +2769,6 @@ watch(mediaId, async (next, prev) => {
   if (!pageAlive) return;
   await resolveAndLoad();
 });
-
-/* ---------- 沉浸态 ---------- */
-const immersive = computed(() => player.fullscreen);
-
-/* ---------- 非常态层的单一开关（设计规范 ⑦） ----------
- * 加载 / 缓冲 / 错误三层的显隐只看这一枚属性，各层不再自带背景与 z-index。
- * 判定顺序与原挂载条件保持一致，避免出现「面板挂着但压暗没铺上」的双口径。 */
-const chromeState = computed<
-  "idle" | "loading" | "buffering" | "playing" | "paused" | "error"
->(() => {
-  if (player.error && !pageLoading.value) return "error";
-  if (loadError.value) return "error";
-  if (pageLoading.value) return "loading";
-  if (player.loading || player.waiting) return "buffering";
-  if (player.playing) return "playing";
-  return "paused";
-});
-
-/* 进错误态先收掉抽屉：错误层挂在壳层且压在抽屉上面（37 > 30），留着抽屉就等于留一块
-   看得见、点不动的死面板。与 toggleScreenLock 里那句「锁屏必须关抽屉」同理。 */
-watch(
-  () => chromeState.value === "error",
-  (showing) => {
-    if (showing) drawerOpen.value = false;
-  },
-);
-
-/* ---------- B4：横屏屏幕锁（防误触） ---------- */
-const screenLocked = ref(false);
-
-function toggleScreenLock(): void {
-  screenLocked.value = !screenLocked.value;
-  if (screenLocked.value) {
-    // 锁屏会吃掉画面上的所有交互层，浮层必须真关掉而不是被隐藏，否则解锁后它又冒出来
-    closeGestureHelp();
-    // 抽屉在层级上高于锁屏层（30 > 20），不关掉就等于「锁了但还能换集换线路」
-    drawerOpen.value = false;
-    setControlsVisible(false);
-    // inert 只挡后续聚焦，已经落在信息区里的焦点要主动撤掉
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active.closest(".pl-fold"))
-      active.blur();
-    ui.toast("已锁定屏幕，轻点画面显示解锁键", "info", 2600);
-  } else {
-    setControlsVisible(true);
-  }
-}
-
-// 退出全屏必须自动解锁，否则竖屏下控件全被吃掉，页面等于废了
-watch(immersive, (on) => {
-  if (!on && screenLocked.value) {
-    screenLocked.value = false;
-    setControlsVisible(true);
-  }
-});
-
-/**
- * 控制条的唯一可见口径：`data-chrome` 与 `PlayerControls :visible` 都只认它。
- * 只看 `controlsVisible` 会漏——播完/被远端暂停时自动隐藏不生效，锁屏下控制条又冒出来。
- */
-const chromeVisible = computed(
-  () => controlsVisible.value && !screenLocked.value,
-);
 
 /* ---------- 键盘与滚轮（设计规范 ⑨：14 档按键 + Shift 组合 + 数字键） ---------- */
 const pictureRef = ref<HTMLElement | null>(null);
