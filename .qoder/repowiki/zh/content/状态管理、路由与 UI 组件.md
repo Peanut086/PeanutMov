@@ -14,6 +14,10 @@
 - [src/stores/historyStore.ts](file://src/stores/historyStore.ts)
 - [src/stores/favoriteStore.ts](file://src/stores/favoriteStore.ts)
 - [src/stores/settingsStore.ts](file://src/stores/settingsStore.ts)
+- [src/components/media/useVirtualGrid.ts](file://src/components/media/useVirtualGrid.ts)
+- [tests/components/virtualGridColumns.spec.ts](file://tests/components/virtualGridColumns.spec.ts)
+- [src/shared/logBus.ts](file://src/shared/logBus.ts)
+- [tests/unit/logBus.spec.ts](file://tests/unit/logBus.spec.ts)
 </cite>
 
 ## 目录
@@ -24,11 +28,13 @@
 5. [路由与会话恢复](#路由与会话恢复)
 6. [App.vue 全局主题、Toast、TabBar 与导航元信息](#appvue-全局主题toasttabbar-与导航元信息)
 7. [事件总线模式](#事件总线模式)
-8. [依赖关系分析](#依赖关系分析)
-9. [最佳实践：新增路由、Store 与通用组件](#最佳实践新增路由store-与通用组件)
-10. [性能与可观测性](#性能与可观测性)
-11. [故障排查](#故障排查)
-12. [结论](#结论)
+8. [虚拟网格列数单一来源](#虚拟网格列数单一来源)
+9. [JS 日志总线 logBus](#js-日志总线-logbus)
+10. [依赖关系分析](#依赖关系分析)
+11. [最佳实践：新增路由、Store 与通用组件](#最佳实践新增路由store-与通用组件)
+12. [性能与可观测性](#性能与可观测性)
+13. [故障排查](#故障排查)
+14. [结论](#结论)
 
 ## 引言
 本文聚焦前端应用的状态管理、路由与 UI 组织方式，说明：
@@ -38,6 +44,8 @@
 - `vue-router` 的合规守卫、`meta` 语义、全屏/沉浸式页面控制、方向感知过渡动画。
 - `App.vue` 的全局 theme、Toast、TabBar、左边缘手势返回和错误边界。
 - 全局事件总线 `services/events.ts` 的使用约束。
+- `useVirtualGrid` 的列数单一来源设计：不再以 CSS 变量作为切分依据，统一由渲染后的网格轨道数决定列数。
+- `shared/logBus.ts` 提供的 JS 日志总线能力：统一包装 `console.*`、全局错误/CSP 事件采集、环形缓冲、批量写入原生 SpiderLogStore 以及 URL/token/password 脱敏。
 - 如何安全地添加新 route、新 store、新通用组件，并规避循环依赖。
 
 ## 项目结构
@@ -45,7 +53,8 @@
 
 ```mermaid
 graph TB
-    A["src/main.ts<br/>应用入口与启动顺序"] --> B["src/stores/bootstrap.ts<br/>装配与初始化门面"]
+    A["src/main.ts<br/>应用入口与日志采集"] --> B["src/stores/bootstrap.ts<br/>装配与初始化门面"]
+    A --> J["src/shared/logBus.ts<br/>JS 日志总线"]
     B --> C["src/services/*<br/>下载、设置、库、源、健康等服务"]
     B --> D["src/db/*<br/>缓存、数据表仓库"]
     A --> E["src/router/index.ts<br/>路由表、合规门禁、守卫"]
@@ -53,26 +62,26 @@ graph TB
     F --> G["src/components/*<br/>UI 组件"]
     G --> H["src/layout/<br/>AppTabBar 等布局组件"]
     G --> I["src/common/<br/>ToastHost、ConfirmDialog 等通用组件"]
-    G --> J["src/player/<br/>播放器相关组件"]
+    G --> K["components/media/<br/>useVirtualGrid 等媒体交互"]
+    G --> L["player/<br/>播放器相关组件"]
+    F --> M["views/LogsView.vue<br/>Web 环境查看缓冲日志"]
 ```
 
-- **`src/main.ts`**：创建 Vue App、Pinia、注册 router，并按严格顺序调用 `bootstrap.ts` 暴露的初始化函数；不直接 import 业务 service。
+- **`src/main.ts`**：创建 Vue App、Pinia、注册 router，并按严格顺序调用 `bootstrap.ts` 暴露的初始化函数；同时在应用最早阶段调用 `installConsoleCapture()` 开启全仓日志采集。
 - **`src/stores/bootstrap.ts`**：集中暴露“只读入口”——合规门禁、设置预热、演示数据种子、下载队列、会话恢复、订阅自动刷新、爬虫预热、缓存清扫、豆瓣运行时、Toast 桥接。
 - **`src/router/index.ts`**：定义所有 `RouteRecordRaw`，并通过 `ComplianceGateLike` 接口隔离对 settings 实现的直接引用。
 - **`src/App.vue`**：根组件挂载全局交互能力，如主题、网络状态、左边缘返回、错误边界、分享封面共享元素、提醒通知。
 - **`src/services/events.ts`**：类型化的轻量事件总线，由服务和 store 在写操作后发出，页面或 store 订阅变化。
-
-**图表来源**
-- [src/main.ts:1-96](file://src/main.ts#L1-L96)
-- [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
-- [src/router/index.ts:1-200](file://src/router/index.ts#L1-L200)
-- [src/App.vue:1-200](file://src/App.vue#L1-L200)
+- **`src/shared/logBus.ts`**：P1 级 JS 日志总线，负责 console 日志聚合、全局错误与 CSP 事件采集、2000 条环形缓冲、按 `scheduleBatch` 批量转存原生日志、URL 与敏感字段脱敏。
+- **`src/components/media/useVirtualGrid.ts`**：虚拟网格 composable，负责海报墙与直播列表中的虚拟化滚动、可视条目切片、占位高度与按索引跳转。
 
 **章节来源**
 - [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 - [src/router/index.ts:1-200](file://src/router/index.ts#L1-L200)
 - [src/App.vue:1-200](file://src/App.vue#L1-L200)
+- [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
+- [src/components/media/useVirtualGrid.ts:1-60](file://src/components/media/useVirtualGrid.ts#L1-L60)
 
 ## 启动装配层 bootstrap
 ### 角色定位
@@ -94,7 +103,8 @@ graph TB
 
 ```mermaid
 flowchart TD
-    Start(["应用启动"]) --> CreateApp["创建 Vue App 与 Pinia"]
+    Start(["应用启动"]) --> InstallLog["installConsoleCapture<br/>捕获 console.* / error / rejection / CSP"]
+    InstallLog --> CreateApp["创建 Vue App 与 Pinia"]
     CreateApp --> Gate["注入合规门禁"]
     Gate --> ToastBridge["绑定 Toast 桥接"]
     ToastBridge --> Settings["预热设置"]
@@ -110,8 +120,9 @@ flowchart TD
 ```
 
 **图表来源**
-- [src/main.ts:24-96](file://src/main.ts#L24-L96)
+- [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:17-197](file://src/stores/bootstrap.ts#L17-L197)
+- [src/shared/logBus.ts:13-27](file://src/shared/logBus.ts#L13-L27)
 
 ### 关键设计原则
 1. **SCF 入口不直连 Service**：`main.ts` 只 import `bootstrap.ts` 中的纯函数，避免突破 UI 包导入白名单。
@@ -119,9 +130,10 @@ flowchart TD
 3. **会话恢复必须在 `app.use(router)` 之前完成**：否则首次替换路由会先挂载 Home，再跳转到播放页，用户可见闪烁跳转。
 4. **下载链路的“清洗顺序不可变”**：本地坏任务修复、僵尸任务检测、HLS 完整性检查、bootstrap、离线转封装迁移，每一步的顺序都被注释明确约束。
 5. **事件桥接必须复用 `uiStore.toast`**：服务层不需要知道 Toast，只需通过 `appEvents` 派发 `{ text, type }`。
+6. **日志采集在最外层尽早执行**：`main.ts` 在创建 Vue App 之前就调用 `installConsoleCapture()`，使启动早期的 logger 与裸 `console` 都不会因 logBus 内部异常而中断正常流程。
 
 **章节来源**
-- [src/main.ts:24-96](file://src/main.ts#L24-L96)
+- [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 
 ## 核心 Store 职责边界
@@ -233,7 +245,7 @@ classDiagram
 | 数据来源 | `historyService.listWithContinueWatching`、`saveProgress`、`remove`、`clear` |
 | 事件参与 | 订阅 `history:changed`；通过 `running` + `rerunRequested` 折叠风暴事件 |
 | 防抖设计 | 如果写操作期间已有轮次在跑，直接等那一次读取；若写后又收到事件，则补读一轮，宁可多查也不漏掉事务快照后的写入 |
-| 辅助方法 | `progressOf`、`resolveProgress`、`resolveLatestProgress`、`$dispose` |
+| 辅助方法 | `progressOf`、`resolveProgress`、`resolveLatestProgress`、$dispose |
 
 ```mermaid
 flowchart TD
@@ -349,7 +361,7 @@ sequenceDiagram
 本节涉及的主要文件：
 - `playerStore` 保留播放键位。
 - `App.vue` 处理沉浸式页面的边缘手势屏蔽。
-- 浏览器全屏与原生播放器能力由 `player/FullscreenController.ts` 等原生扩展承担。
+- 浏览器全屏与原生播放器能力由播放器控制模块承担。
 
 **章节来源**
 - [src/stores/playerStore.ts:1-60](file://src/stores/playerStore.ts#L1-L60)
@@ -463,27 +475,347 @@ graph LR
 **章节来源**
 - [src/services/events.ts:1-83](file://src/services/events.ts#L1-L83)
 
+## 虚拟网格列数单一来源
+
+`useVirtualGrid` 是一个面向大量卡片列表的虚拟化 composable，主要被海报墙和直播列表使用：
+
+| 输入 | 含义 |
+|---|---|
+| `items` | 条目数据，返回数组 |
+| `columns` | 兜底列数，只在量不到渲染网格轨道时使用 |
+| `paddingX` | 网格左右合计水平内边距 |
+| `showMeta` | 控制行高公式中的标题区高度 |
+| `enabled` | 用于测试或降级，关闭虚拟化 |
+| `rowStride` | 可选行步长；没有时按“列宽×3/2+标题区”推导 |
+
+输出包含 `visibleItems`、`active`、`padTop`、`padBottom`、`startIndex`、`refresh`、`scrollToIndex`，其中 `visibleItems` 与 `startIndex` 是虚拟化坐标的关键。
+
+### 列数来源变更
+此前实现中，行数、切片和 `startIndex` 分别参考 `options.columns()` 和 CSS 变量 `--layout-grid-columns`：
+
+- 调用方 PosterGrid/LiveView 传给 columns 的值写死成 2。
+- 网页在 ≥600px 时 `--layout-grid-columns` 为 3，≥900px 时为 4。
+- 结果是行数按 2 列算，切片却按 3 或 4 列切，平板、横屏和 TV 上后半段直接错位。
+
+当前实现改为：
+
+1. **列数唯一来源是 `ref(columns)`**。
+2. 初始值来自 `Math.round(options.columns())`。
+3. 挂载或尺寸变化后调用 `measureColumns()` 读取网格元素 `grid-template-columns` 的计算值。
+4. 如果解析出大于 0 的轨道数，就用这个值覆盖 `columns.value`。
+5. 若非网格容器、布局环境缺失、计算值为空或 `none`，保留上一次测量得到的列数。
+6. 如果仍量不到有效轨道，再退回调用方的 `options.columns()` 兜底。
+7. 行数、`rowCount`、`visibleItems`、`startIndex`、`scrollToIndex` 全部只读同一个 `columns` ref。
+
+```mermaid
+flowchart TD
+    Options["接收 options.columns()<br/>作为兜底"] --> Init["设置 columns.ref 初始值"]
+    Init --> Measure["measureColumns(): 读取 gridTemplateColumns"]
+    Measure --> Valid{"能解析出轨道数？"}
+    Valid -->|是| UseTracks["用实际轨道数覆盖 columns"]
+    Valid -->|否| Fallback{"还能读到有效值吗？"}
+    Fallback -->|否| KeepLast["保持上次列数"]
+    KeepLast --> MaybeCallFallback["必要时退回调用方 columns()"]
+    UseTracks --> ComputeRows["计算 rowCount"]
+    MaybeCallFallback --> ComputeRows
+    ComputeRows --> Slice["计算 visibleItems / startIndex"]
+    Slice --> Scroll["scrollToIndex 用同一 rowStride 换算下标"]
+```
+
+**图表来源**
+- [src/components/media/useVirtualGrid.ts:25-60](file://src/components/media/useVirtualGrid.ts#L25-L60)
+- [src/components/media/useVirtualGrid.ts:61-120](file://src/components/media/useVirtualGrid.ts#L61-L120)
+
+### 为什么不再读 --layout-grid-columns
+`grid-template-columns` 的浏览器计算值是已经按当前 CSS、媒体查询和布局环境解析好的具体轨道列表，例如三列时可能形如：
+
+```
+"229.328px 229.328px 229.328px"
+```
+
+因此实现只需分割空白项并计数轨道，不需要知道 token 叫 `--layout-grid-columns`，也不必重新解释断点规则。这对两种调用场景都有利：
+
+| 调用方 | DOM 特点 | 列数行为 |
+|---|---|---|
+| 海报墙 PosterGrid | 用 `--layout-grid-columns` token 控制响应式列 | 通过测量最终 `grid-template-columns` 得到真正 3 列或更多 |
+| 直播列表 LiveView | 模板写死 `repeat(2, 1fr)` | 测量出 2 列轨道 |
+
+### 行高与 rowStride
+如果调用方提供了 `rowStride`，说明这不是标准海报比例卡片（例如直播频道是单行文本），直接使用该固定行高。否则使用海报公式：
+
+- 列宽从容器宽度减去 `--layout-grid-gap` 后除以列数。
+- 图片按 2:3 → 行图区高度等于列宽的 1.5 倍。
+- 加上标题或副标题区高度。
+- 再加上 `rowGap`。
+
+`padTop` 和 `padBottom` 以行步长为粒度累加，避免只算每行内容高度而漏掉行间距造成的逐行漂移。
+
+### scrollToIndex 的安全性
+虚拟化后目标行不在 DOM 中时，直接按 `getElementById` 滚动会失败。`scrollToIndex` 通过以下方式保证稳定：
+
+1. 将 item 下标转为当前最后一次记录的 `lastStride` 对应的行号。
+2. 滚动视口使该行进入可见区域。
+3. 等下一帧 DOM 落地后再确认。
+4. 同时更新 `startIndex`，避免后续渲染继续用偏移过老的窗口基准。
+
+### 回归测试覆盖点
+`tests/components/virtualGridColumns.spec.ts` 是针对该行为的正式测试，重点验证：
+
+| 场景 | 期望 |
+|---|---|
+| 海报墙真实 3 列 | 滚动到底仍有可视条目，末尾不留下虚假可滚区域 |
+| 占位总高度 | 占位 + 已渲染行 ≈ 真实内容高度，误差仅限末尾 gap |
+| 直播形状：DOM 写死 2 列 + rowStride | 起始行、可视第一个条目、startIndex 都与 2 列自洽 |
+| 直播滚到底 | 最后一个条目是 m199 |
+| 量不到轨道 | 退回调用方 `columns()`，行为仍一致 |
+| 断点从 2 列切换到 3 列 | startIndex、第一张卡片与行数都能跟着变化 |
+
+**章节来源**
+- [src/components/media/useVirtualGrid.ts:1-200](file://src/components/media/useVirtualGrid.ts#L1-L200)
+- [tests/components/virtualGridColumns.spec.ts:1-217](file://tests/components/virtualGridColumns.spec.ts#L1-L217)
+
+## JS 日志总线 logBus
+
+`logBus.ts` 是 P1 级前端日志总线，属于 shared 能力，与某个业务 module 无紧耦合关系。它的目标是让整个应用的所有 JavaScript 日志、控制台输出、全局异常、未处理 Promise 拒绝以及未来可能的 CSP 违规集中在一个可观察、可脱敏、可批量持久化的通道中，既供 Web 环境的 Logs 页面查看，也供原生 SpiderLogStore 归档。
+
+### 职责边界
+
+| 责任 | 行为 |
+|---|---|
+| 包装 `console.*` | 接管 `debug`、`info`、`warn`、`error`，先把消息写进缓冲区，再调用原始 console 输出 |
+| 捕获全局异常 | 监听 `window.onerror`、`window.unhandledrejection`，写入 E 级日志 |
+| 采集 CSP 事件 | 监听 `securitypolicyviolation`，把指令、被拦地址、文档地址纳入指纹并指数去重 |
+| 环形缓冲 | 固定容量 2000 条，超出尾部直接截断；支持 `clearBuffer()` 清空 |
+| 批量转存 | 达到 32 条或 500ms 批次阈值时写入原生日志；Web 环境不做网络写入，仅维护缓冲 |
+| 脱敏 | URL/token/password/pwd/authorization/cookie/api_key 等字段与值都隐藏为 `***` |
+| 防递归 | 内部捕获过程中如果再次产生日志，不再调用 logger，避免 logBus 自身的崩溃引发死循环 |
+| 桥回执降级 | 单个裸普通对象的 `console.error` 被视为 Capacitor native-bridge 的失败镜像，压到 W 级并以 `bridge` 为 tag，避免重复污染错误计数 |
+
+```mermaid
+flowchart TD
+    Console["console.* / logger.*"] --> Capture["capture()"]
+    Error["window.onerror"] --> Capture
+    Rejection["window.unhandledrejection"] --> Capture
+    Csp["window.securitypolicyviolation"] --> CspFingerprint["effectiveDirective + blockedURI + documentURI"]
+    CspFingerprint --> Exponent{"命中次数为 1、2、4、8…？"}
+    Exponent -->|是| Capture
+    Capture --> Serialize["serialize() 脱敏"]
+    Serialize --> Buffer["buffer[] 环形缓冲 ≤2000"]
+    Buffer --> BatchQueue["batchQueue[] 待批量持久化"]
+    BatchQueue --> Flush{"满 32 条 或 500ms？"}
+    Flush -->|是| LogApi["isNative(): logApi.appendLogs()"]
+    Flush -->|否| Wait["window.setTimeout(flushBatch)"]
+```
+
+**图表来源**
+- [src/shared/logBus.ts:13-42](file://src/shared/logBus.ts#L13-L42)
+- [src/shared/logBus.ts:44-94](file://src/shared/logBus.ts#L44-L94)
+- [src/shared/logBus.ts:96-126](file://src/shared/logBus.ts#L96-L126)
+- [src/shared/logBus.ts:128-252](file://src/shared/logBus.ts#L128-L252)
+
+### installConsoleCapture：B7① 扩展与全局错误采集
+`installConsoleCapture()` 在应用早期调用一次即可生效。当前主入口在 `src/main.ts` 第 5 行直接调用；测试中则通过 `beforeEach` 重复调用并配合 `clearBuffer()` 重置状态。
+
+它完成以下工作：
+
+1. **重写 `console.debug/info/warn/error`**：先调用内部 `capture()` 收集日志，再交由 `originalConsole.*` 原样输出，不改变原有开发控制台体验。
+2. **桥回执镜像识别**：若 `console.error` 只有一个参数，且该参数是裸 `Object.prototype` 或 null prototype 普通对象（非 Error、非 Array、非标实例），则判定为原生端失败回执的镜像，降为 `W` 级并设置 `tag='bridge'`。
+3. **全局 `error` 事件**：取 `event.error.stack || event.message || 'Unknown error'`，以 `['JS:error', message]` 形式记录。
+4. **全局 `unhandledrejection` 事件**：取 `event.reason.stack || String(event.reason)`，以 `['JS:rejection', message]` 形式记录。
+5. **CSP 采集**：调用 `installCspCapture()`。该监听器只装一次，即使测试多次调用 `installConsoleCapture()` 也不会重复挂载。
+
+测试用例 `tests/unit/logBus.spec.ts` 对这些路径进行了覆盖：
+
+- `console.debug` 结果为 D 级。
+- `console.info` 结果为 I 级。
+- `console.warn` 结果为 W 级。
+- 普通字符串 `console.error` 结果为 E 级。
+- `[scope]` 前缀解析为 tag，且仍按 `console.error` 的 level 记为 E。
+- Error 对象序列化时输出堆栈与消息。
+- 单个裸普通对象 `console.error({ message })` 降级为 bridge/W，并保留原始消息内容。
+
+```mermaid
+sequenceDiagram
+    participant Dev as "开发者控制台"
+    participant Bridge as "native-bridge"
+    participant LogBus as "logBus.capture"
+    participant Buffer as "buffer[]"
+    participant Native as "SpiderLogStore"
+
+    Dev->>LogBus: console.debug/info/warn
+    LogBus->>Buffer: push LogBusEntry
+    Note right of LogBus: 仍然调用 originalConsole 保持控制台输出
+
+    Bridge->>LogBus: console.error({ JSON 失败回执 })
+    LogBus->>LogBus: isBridgeMirror()
+    alt 是桥镜像
+        LogBus->>Buffer: tag=bridge, level=W
+    else 普通异常
+        LogBus->>Buffer: tag=error, level=E
+    end
+
+    LogBus->>Native: scheduleBatch()
+    Native-->>Dev: Web 环境不写；Native 环境 appendLogs
+```
+
+**图表来源**
+- [src/shared/logBus.ts:44-94](file://src/shared/logBus.ts#L44-L94)
+- [tests/unit/logBus.spec.ts:14-88](file://tests/unit/logBus.spec.ts#L14-L88)
+
+### CSP 事件指数去重（B7①）
+B7① 要求 `installConsoleCapture()` 同时监听 `securitypolicyviolation`。当前实现按 `effectiveDirective`、`blockedURI`、`documentURI` 三者拼接为指纹，并用 `cspHits` Map 累计同指纹命中次数。
+
+CSP 日志采用**指数去重**：
+
+| 命中次序 | 行为 |
+|---|---|
+| 第 1 次 | 记一条，tag=`csp`，level=`W` |
+| 第 2 次 | 记一条 |
+| 第 3 次 | 静默，不写日志 |
+| 第 4 次 | 记一条 |
+| 第 5–7 次 | 静默 |
+| 第 8 次 | 记一条 |
+| … | 每次 `hits & (hits - 1) === 0` 时才记录 |
+
+这样可以避免同一条 CSP 违规在一次页面加载中被 2000 条缓冲打满，同时也保留了随次数增长的频率线索；每条消息都带上“第 N 次命中”字样，方便区分不同指纹。
+
+指纹组成：
+
+| 字段 | 取值 | 脱敏 |
+|---|---|---|
+| directive | `event.effectiveDirective || 'unknown'` | 直接使用 |
+| blocked | `event.blockedURI || '(unknown)'` | 经 `redactUrl` |
+| page | `event.documentURI || '(unknown)'` | 经 `redactUrl` |
+
+当前仓库没有 CSP `<meta http-equiv="Content-Security-Policy">` 也没有相关响应头，因此在目前部署下 CSP 监听器暂时不会产生数据。B7① 的实现重点是**采集管线与去重模型就绪**，真正下发 CSP 策略后，才能进入 2 周观察窗进行有效性评估。
+
+测试覆盖重点：
+
+1. 触发 `securitypolicyviolation` 后，缓冲中出现 level=W、tag=csp、包含指令与被拦地址的消息。
+2. 被拦地址通过 `redactUrl` 完成 token 脱敏。
+3. 相同指纹的第 1、2、4 次命中会产生 3 条日志，第 3 次不被计入。
+4. effectiveDirective、blockedURI、documentURI 任一不同都会形成新指纹。
+5. `clearBuffer()` 不仅清空缓冲，还会清空 `cspHits`，使下一次命中重新算第 1 次。
+6. `installConsoleCapture()` 多次调用不会挂载多个监听器。
+
+**章节来源**
+- [src/shared/logBus.ts:96-126](file://src/shared/logBus.ts#L96-L126)
+- [tests/unit/logBus.spec.ts:122-193](file://tests/unit/logBus.spec.ts#L122-L193)
+
+### 缓冲、批处理与脱敏
+#### 环形缓冲
+`buffer` 类型为 `LogBusEntry[]`，新增 ID 递增，最大长度 `MAX_BUFFER=2000`。超过时截取最后 2000 条。测试通过循环写 2500 条确认不会无限增长。
+
+`getBuffer()` 返回副本，供 LogsView 等在 Web 环境直接读取当前缓冲。
+
+#### 批量持久化
+新增条目还追加到 `batchQueue[]`，由 `scheduleBatch()` 调度：
+
+- 如果已有定时器，不重复创建。
+- 如果 `batchQueue.length >= 32`，立即 `flushBatch()`。
+- 否则用 `window.setTimeout(flushBatch, 500ms)` 合并写入。
+- `flushBatch()` 每次取前 32 条，如果是 Native 环境调用 `logApi.appendLogs(batch, 'JS')`。
+- 仍有剩余时继续调度下一次 flush。
+- 写入失败的 promise 用 `originalConsole.warn` 记录，不抛到上层。
+
+```mermaid
+flowchart TD
+    Append["capture() push buffer 与 batchQueue"] --> CheckSize{"batchQueue ≥ 32？"}
+    CheckSize -->|是| Flush["flushBatch() 取前 32 条"]
+    CheckSize -->|否| Timer["setTimeout(flushBatch, 500ms)"]
+    Flush --> Native{"isNative()？"}
+    Native -->|是| CallApi["logApi.appendLogs(batch, 'JS')"]
+    Native -->|否| DropWeb["Web 环境：不调原生，只清批队"]
+    CallApi --> Remain{"还有剩余？"}
+    DropWeb --> Remain
+    Remain -->|是| Schedule["再调度"]
+    Remain -->|否| End["完成"]
+```
+
+**图表来源**
+- [src/shared/logBus.ts:201-240](file://src/shared/logBus.ts#L201-L240)
+
+#### 参数解析与 tag
+`parseArgs()` 把一组 console 参数转换为 `{ tag, message }`：
+
+- 首个参数匹配 `[xxx]` 形式的字符串时，提取中间部分作为 tag。
+- 由全局 `error` 或 `unhandledrejection` 产生的日志 tag 为 `error`。
+- 其它普通日志 tag 为 `app`。
+- tagOverride 可用于特殊场景，如桥镜像强制为 `bridge`、CSP 强制为 `csp`。
+- message 是所有参数的序列化结果，上限 4096 字符。
+
+#### 脱敏规则
+`serialize()` 按深度最多递归 4 层；对 string、number、boolean、null、undefined、Array、Error 与普通 Object 分别处理：
+
+| 类型 | 行为 |
+|---|---|
+| string | 经 `redactUrl` 隐藏 URL token |
+| Error | 输出 stack 或 `Name: message` |
+| Array | 逐项序列化 |
+| Object | 遍历 key/value，若 key 匹配 `token|password|pwd|authorization|cookie|api_?key`，value 写为 `***` |
+| 其他 | toString |
+
+这覆盖了 URL 查询串中的 token 与对象字面量中的密码/凭据，同时不会误删错误对象本身的 name/message 结构。
+
+### 使用位置
+- `src/main.ts` 在应用启动之初调用 `installConsoleCapture()`，使其捕获后续所有 JS 日志。
+- `src/views/LogsView.vue` 通过 `getBuffer()` 在 Web 环境展示累积日志，并自行按 id 去重。
+- `src/services/playTraceService.ts` 使用缓冲中的已脱敏日志作为播放决策链的可观测证据之一。
+- `src/shared/logBus.ts` 对外仅导出必要的 API：`installConsoleCapture()`、`getBuffer()`、`clearBuffer()` 与 `LogBusEntry` 类型。
+
+### 测试依据要点
+`tests/unit/logBus.spec.ts` 是当前实现状态的契约证据，主要断言包括：
+
+| 场景 | 断言结论 |
+|---|---|
+| 四类 console 级别 | debug→D，info→I，warn→W，error→E |
+| `[scope]` 解析 | tag 取 scope，message 保留第二参 |
+| URL token 脱敏 | 原文不出现，出现 `token=***` |
+| 对象 password 脱敏 | 不出现明文，保留字段名与星号 |
+| 环形缓冲上限 | 写 2500 次不超过 2000 |
+| clearBuffer | 调用后长度归零 |
+| Error 序列化 | 消息与堆栈都保留 |
+| 桥镜像 | 单个裸对象降到 bridge/W，其余仍是 E |
+| CSP 事件 | tag=csp，level=W，message 含指令与被拦地址 |
+| CSP 脱敏 | blockedURI 中的 token 同样隐藏 |
+| CSP 指数去重 | 1、2、4 次命中，不记录第 3 次 |
+| CSP 指纹区分 | directive、blocked、document 任一不同即独立计数 |
+| clearBuffer 归零 | 清空缓冲后下一次命中重新从“第 1 次”开始 |
+| 重复安装不重复监听 | 多次安装也只有一条 CSP 日志 |
+
+**章节来源**
+- [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
+- [tests/unit/logBus.spec.ts:1-194](file://tests/unit/logBus.spec.ts#L1-L194)
+
 ## 依赖关系分析
 
 ### 依赖方向
 ```mermaid
 graph TB
     Views["views/*<br/>页面"] --> Stores["stores/*<br/>业务 store"]
+    Views --> LogBus["shared/logBus"]
     Stores --> Services["services/*<br/>领域服务"]
     Stores --> Events["services/events.ts"]
     Stores --> Shared["shared/*<br/>日志/错误/ID/常量"]
     Stores --> Types["types/*<br/>类型定义"]
+    Components["components/*<br/>UI 组件"] --> Stores
+    Components --> Events
     Bootstrap["stores/bootstrap.ts"] --> Main["main.ts"]
-    Bootstrap --> Services
     Bootstrap --> Router["router/index.ts"]
     AppVue["App.vue"] --> Stores
     AppVue --> Layout["components/layout/*"]
     AppVue --> Common["components/common/*"]
+    VirtualGrid["components/media/useVirtualGrid.ts"] --> AppVue
+    Main --> LogBus
+    LogsView["views/LogsView.vue"] --> LogBus
+    PlayTrace["services/playTraceService.ts"] --> LogBus
 ```
 
 - **单向依赖**：UI → store → service → shared/types/native。
+- **日志总线属于 shared 基础设施**：main、Views 与 services 可按需访问其公开能力，不应反过来把业务 store 塞进日志格式化逻辑中。
 - **循环依赖风险区**：store 之间互相引用要谨慎；当前主要协作方式是 events，而不是互相 import store。
 - **bootstrap.ts 的特殊地位**：它是唯一允许同时面向 store 和 service 的装配层，但不是运行时高频代码，不应被当成通用业务模块引入。
+- **useVirtualGrid** 属于 UI 交互层 composable；它与 store/service 解耦，由页面传入 `items`、`columns` 等描述符后自行管理可视化滚动坐标。
 
 ### 循环依赖规避建议
 1. 不要把另一个 store 当作 state 的来源来 import；改发事件或抽取共用 service。
@@ -491,11 +823,15 @@ graph TB
 3. 不在 service 内部 import UI 组件；如需弹窗，返回 error shape，由 UI 呈现。
 4. 不把 store 实例作为全局变量导出；Pinia use function 是唯一合法入口。
 5. `bootstrap.ts` 只装配和暴露门面，不负责业务读写细节。
+6. 不要通过 DOM token 隐式耦合列数和切片逻辑；对网格类渲染，优先以“渲染后的网格轨道”或明确的业务列数作为来源，并在测试里覆盖多列断点和 fallback 情况。
+7. 不要把业务错误格式化成日志字符串后反向依赖 store；logBus 只关心可序列化的 tag、message、level，以及 URL/密钥等敏感字段脱敏。
 
 **章节来源**
 - [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 - [src/services/events.ts:1-83](file://src/services/events.ts#L1-L83)
+- [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
+- [src/components/media/useVirtualGrid.ts:1-60](file://src/components/media/useVirtualGrid.ts#L1-L60)
 
 ## 最佳实践：新增路由、Store 与通用组件
 
@@ -535,13 +871,28 @@ graph TB
 推荐做法：
 1. 若属全局布局框架：放入 `components/layout`。
 2. 若为可跨页面复用的基础控件：放入 `components/common`。
-3. 若强关联某业务模块：放入对应 feature 目录，例如 `components/player`、`components/download`。
+3. 若强关联某业务模块：放入对应 feature 目录，例如 `components/player`、`components/download`、`components/media`。
 4. 组件应避免直接操作第三方 service；输入输出尽量以 props 和 emit 为主。
 5. 需要全局提示时使用 `useToast()`，需要弹窗时使用 store 提供的 confirm；不要 new 新的全局宿主。
 6. 若需访问用户设置，通过对应的 store getters，如 `useSettingsStore().settings.theme`，不要直接读 localStorage。
+7. 对受网格布局或 CSS token 影响的渲染，优先测量最终渲染结果或在 composable 内部确定列数/步长，不要让页面和 composable 各自解释同一份样式。
 
 **章节来源**
 - [src/App.vue:1-60](file://src/App.vue#L1-L60)
+
+### 添加日志相关能力
+如果使用 logBus 的新特性：
+
+1. 新增日志时优先使用项目 logger，让它经 `console.*` → `logBus` 路径自然沉淀；不要再自行写一份全局异常记录。
+2. 如果需要在测试中模拟日志，优先使用 `clearBuffer()` + `installConsoleCapture()`，确保每个 test 从干净缓冲开始。
+3. 不要依赖 `buffer` 顺序表示严格启动时序；id 递增只在同一个进程上下文有效，不适合当作外部审计主键。
+4. 新增 CSP 监控时，不要假设当前仓库一定存在 CSP；应先以 tests/unit/logBus.spec.ts 的 CSP 用例作为契约，确认指令、地址与页面三个维度都能独立计数。
+5. 不要直接调用内部 `capture`、`scheduleBatch` 或 `flushBatch`；只使用对外导出的 `installConsoleCapture`、`getBuffer`、`clearBuffer`。
+6. 如果新增敏感字段，请同步更新 `serialize()` 的字段匹配规则，不要只在特定分支硬编码星号。
+
+**章节来源**
+- [src/shared/logBus.ts:44-126](file://src/shared/logBus.ts#L44-L126)
+- [tests/unit/logBus.spec.ts:1-194](file://tests/unit/logBus.spec.ts#L1-L194)
 
 ## 性能与可观测性
 
@@ -557,12 +908,28 @@ graph TB
 - `initDownloads()` fire-and-forget，把最重的全表扫描、本地文件 stat 移到后台；下载页有自己的 `load()`。
 - 爬虫预热 `libraryService.warmupSources()` 并发 ≤4，已有搜索在途时让路。
 
+### 虚拟网格渲染性能
+- 小列表少于 `VIRTUALIZE_MIN_ROWS` 行时直接使用全量渲染，避免少量条目的虚拟化抖动。
+- 只有在容器可读、轨道数可解析、启用了虚拟化时才激活窗口化。
+- 行高计算复用 `clientWidth`、CSS gap 和行间距，不依赖未知真实 DOM 的高开销测量；只有直播模式接受外部精确 `rowStride`。
+- 滚动来源候选最近的可滚动祖先与 `documentElement`，两者取实际滚动量更大的事实来源，避免因中间容器滚动状态不稳定导致切片偏差。
+
+### logBus 可观测性性能
+- **缓冲不阻塞**：`capture()` 只做数组 push、可能截尾和一次 `scheduleBatch()`。
+- **缓冲上限固定**：超过 2000 条直接 `slice(-2000)`，不扩容。
+- **批量收敛**：达到 32 条立即刷盘；未满时用单次 setTimeout 500ms 合并写入，避免每个日志都发一次 I/O。
+- **防递归保护**：`inCapture` 在捕获块开始时置真，结束后 finally 清零，内部错误仅用原始 `console.error` 写出。
+- **CSP 去重避免刷屏**：指数采样避免同一条 CSP 策略在短时间内填满 2000 条缓冲。
+- **Web 环境零网络开销**：Native 以外不调 `logApi`，仅维护内存缓冲。
+
 **章节来源**
 - [src/stores/playerStore.ts:1-178](file://src/stores/playerStore.ts#L1-L178)
 - [src/stores/historyStore.ts:40-120](file://src/stores/historyStore.ts#L40-L120)
 - [src/stores/sourceStore.ts:1-100](file://src/stores/sourceStore.ts#L1-L100)
 - [src/stores/libraryStore.ts:120-220](file://src/stores/libraryStore.ts#L120-L220)
 - [src/main.ts:52-80](file://src/main.ts#L52-L80)
+- [src/components/media/useVirtualGrid.ts:1-120](file://src/components/media/useVirtualGrid.ts#L1-L120)
+- [src/shared/logBus.ts:128-252](file://src/shared/logBus.ts#L128-L252)
 
 ## 故障排查
 
@@ -576,6 +943,15 @@ graph TB
 | 全局 Toast 不出现 | `bindAppToasts` 在 Pinia 之前 | main 初始化顺序 | 必须先创建 Pinia，再调用桥接 |
 | 合规页死循环重定向 | 合规自由访问路由未包含在白名单 | `COMPLIANCE_FREE_ROUTES` | 将欢迎页与合规页设为自由访问 |
 | 左边缘返回无效 | 当前路由 `meta.immersive=true` 或无历史 | `route.meta.immersive`、`canGoBack` | 播放器页禁止边缘返回是预期行为 |
+| 海报墙底部出现空白区域 | 列数来源不一致或网格轨道量不到 | `useVirtualGrid.columns`、`grid-template-columns` | 检查测量结果；若无布局回退到调用方 columns |
+| 直播列表滚动错位 | 模板列数与实际切片列数不一致 | `repeat(...)`、rowStride、`startIndex` | 用 2 列测试覆盖，并确保 startIndex 和 visibleItems 同列数 |
+| 断点切换后可视化切片错乱 | rows 和 slice 没有读同一 columns | `measureColumns()` 与窗口计算 | 确认 measureColumns 在 recompute 中被调用 |
+| 日志过多且看不出 CSP 趋势 | CSP 事件指数去重导致很多命中被静默 | `cspHits` Map 与指纹规则 | 以 1、2、4、8… 次日志为准；不要期望每条违规都记录 |
+| 原生日志看不到 JS 日志 | 处于 Web 环境，logBus 不写 `logApi` | `isNative()` | 通过 Web LogsView 查看缓冲；检查 Android 原生日志渠道 |
+| bridge 错误被记为 W 级 | 是 Capacitor native-bridge 的 JSON 失败镜像 | `isBridgeMirror` | 这是预期；真实 Error 或多个参数仍记为 E |
+| 测试中 CSP 命中全部被当作第 1 次 | `clearBuffer()` 清空了 `cspHits` | test beforeEach/afterEach | 这是设计；如需连续计数，应在测试中显式绕过 `clearBuffer` |
+| 日志脱敏后仍看到密码 | serialize 匹配字段不包含该 key | key 正则 `token|password|pwd|authorization|cookie|api_?key` | 在 `serialize()` 中补充字段名，并增加单元测试 |
+| 日志页面不更新 | 缓冲只追加不覆盖；Web View 没有刷新逻辑 | `LogsView` 读取 `getBuffer()` 的方式 | 按 id 去重后增量追加，或对缓冲整体刷新 |
 
 **章节来源**
 - [src/stores/bootstrap.ts:65-95](file://src/stores/bootstrap.ts#L65-L95)
@@ -584,6 +960,11 @@ graph TB
 - [src/stores/historyStore.ts:60-140](file://src/stores/historyStore.ts#L60-L140)
 - [src/router/index.ts:25-80](file://src/router/index.ts#L25-L80)
 - [src/App.vue:70-160](file://src/App.vue#L70-L160)
+- [src/components/media/useVirtualGrid.ts:61-200](file://src/components/media/useVirtualGrid.ts#L61-L200)
+- [tests/components/virtualGridColumns.spec.ts:120-217](file://tests/components/virtualGridColumns.spec.ts#L120-L217)
+- [src/shared/logBus.ts:96-126](file://src/shared/logBus.ts#L96-L126)
+- [src/shared/logBus.ts:201-252](file://src/shared/logBus.ts#L201-L252)
+- [tests/unit/logBus.spec.ts:1-194](file://tests/unit/logBus.spec.ts#L1-L194)
 
 ## 结论
 这个前端子系统遵循清晰的分层：
@@ -592,5 +973,7 @@ graph TB
 - **状态层**：Pinia store 持有最小必要状态，所有持久化与远程 IO 委托给 service。
 - **数据层**：service 编排仓库、网络、缓存、原生插件；写完后通过 `appEvents` 广播事实。
 - **装配层**：`bootstrap.ts` 与 `main.ts` 组合启动流程，保证健壮性和可测试性。
+- **可视化层**：`useVirtualGrid` 用网格轨道作为列数的唯一来源，把行数、切片与滚动偏移统一到同一个计算路径上，避免旧实现中 CSS token 与调用方兜底列数之间的坐标错位。
+- **可观测层**：`logBus.ts` 把 console、全局异常、未处理 Promise 拒绝和未来 CSP 策略违规收拢到同一条缓冲与脱敏管道中；桥镜像降为 W 级，CSP 采用指令+被拦地址+页面地址指纹的指数去重，避免诊断数据自我放大。
 
-维护这条边界的核心价值是：store 是“可读、可观察、可测试”的数据契约；service 是“编排外部系统”的可控单元；UI 只消费前者，不直接耦合后者；事件总线在不增加紧耦合的前提下，支撑起跨模块状态同步。按照本文的新增路由、新 store、新组件规范与循环依赖规避建议，可以在现有架构下安全扩展下载、搜索、播放器、设置、健康和源管理等能力。
+维护这条边界的核心价值是：store 是“可读、可观察、可测试”的数据契约；service 是“编排外部系统”的可控单元；UI 只消费前者，不直接耦合后者；事件总线在不增加紧耦合的前提下，支撑起跨模块状态同步；logBus 在保证日志可用性的同时克制地写入原生后端、限制缓冲规模并进行脱敏；虚拟化网格则通过单一可信来源减少跨端断点下的滚动错位问题。按照本文的新增路由、新 store、新组件规范以及日志采集契约，可以在现有架构下安全扩展下载、搜索、播放器、设置、健康和源管理等能力。

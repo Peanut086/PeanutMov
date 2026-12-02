@@ -4,6 +4,7 @@
 **本文引用的文件**
 - [settingsStore.ts](file://src/stores/settingsStore.ts)
 - [settingsService.ts](file://src/services/settingsService.ts)
+- uiStore.ts（file://src/stores/uiStore.ts）
 - [useTheme.ts](file://src/composables/useTheme.ts)
 - [useBackButton.ts](file://src/composables/useBackButton.ts)
 - [useEdgeBackSwipe.ts](file://src/composables/useEdgeBackSwipe.ts)
@@ -15,6 +16,14 @@
 - [network.ts](file://src/native/network.ts)
 - [notificationScheduler.ts](file://src/native/notificationScheduler.ts)
 - [updatePlugin.ts](file://src/native/updatePlugin.ts)
+- [CrashPane.vue](file://src/components/log/CrashPane.vue)
+- [LogsView.vue](file://src/views/LogsView.vue)
+- [redact.ts](file://src/shared/redact.ts)
+- [kvKeys.ts](file://src/db/kvKeys.ts)
+- [aliasService.ts](file://src/services/aliasService.ts)
+- [channelPrefsService.ts](file://src/services/channelPrefsService.ts)
+- [backupService.ts](file://src/services/backupService.ts)
+- [layerBoundaries.spec.ts](file://tests/arch/layerBoundaries.spec.ts)
 - [capacitor.config.ts](file://capacitor.config.ts)
 </cite>
 
@@ -22,47 +31,241 @@
 
 1. [引言](#引言)
 2. [项目结构定位](#项目结构定位)
-3. [设置持久化层：settingsStore 与 settingsService](#设置持久化层settingsstore-与-settingservice)
-4. [主题系统：useTheme](#主题系统usetheme)
-5. [移动端交互 Composable](#移动端交互-composable)
-6. [Capacitor 原生封装与桥接](#capacitor-原生封装与桥接)
-7. [WebView、Android 能力与安全边界](#webviewandroid-能力与安全边界)
-8. [配置示例与排障清单](#配置示例与排障清单)
-9. [性能与健壮性说明](#性能与健壮性说明)
-10. [总结](#总结)
+3. [KV 键登记集中化：B10 分层守卫](#kv-键登记集中化b10-分层守卫)
+4. [设置持久化层：settingsStore 与 settingsService](#设置持久化层settingsstore-与-settingservice)
+5. [主题系统：useTheme](#主题系统usetheme)
+6. [移动端交互 Composable](#移动端交互-composable)
+7. [日志与崩溃记录](#日志与崩溃记录)
+8. [Capacitor 原生封装与桥接](#capacitor-原生封装与桥接)
+9. [WebView、Android 能力与安全边界](#webviewandroid-能力与安全边界)
+10. [配置示例与排障清单](#配置示例与排障清单)
+11. [性能与健壮性说明](#性能与健壮性说明)
+12. [总结](#总结)
 
 ## 引言
 
-本文件聚焦 PeanutMov 的 Android 原生集成面，围绕三个核心职责展开：
+本文件聚焦 PeanutMov 的 Android 原生集成面，围绕六个职责展开：
 
 | 维度 | 责任 |
 | --- | --- |
-| 设置持久化 | 播放、下载、弹幕、网盘、备份、通用偏好通过 `settingsStore` + `settingsService` 写回数据库。 |
-| 主题与可访问性 | `useTheme` 支持深色、浅色、跟随系统，并处理主题切换闪烁和系统主题监听。 |
-| 原生桥接 | 返回键、应用生命周期、网络状态、投屏、ExoPlayer、通知排期、自动更新等由 Web 逻辑通过 Capacitor 插件调用原生实现。 |
+| KV 键集中化管理 | `src/db/kvKeys.ts` 作为本地 KV 字面量的唯一来源，并通过 `BACKUP_KV_EXACT_KEYS` / `BACKUP_KV_PREFIXES` 派生备份白名单；`tests/arch/layerBoundaries.spec.ts` 用扫描规则把读写限制在登记表和 `@/shared/constants`。 |
+| 设置持久化 | 播放、下载、弹幕、网盘、备份、通用偏好通过 `settingsStore` + `settingsService` 写回 `app-settings`，并由登记表把 schema 契约和迁移快照做集合级校验。 |
+| 主题与可访问性 | `useTheme` 支持深色、浅色、跟随系统主题，并处理切换闪烁与系统主题监听。 |
+| 移动端交互 | `useBackButton`、`useEdgeBackSwipe`、`useToast`、`useOnlineStatus` 统一返回键、侧滑、提示和在线状态体验。 |
+| 日志与崩溃 | `LogsView` 提供运行日志查看与导出；`CrashPane` 以脱敏日志分享崩溃证据。 |
+| 原生桥接 | 应用生命周期、网络状态、投屏、ExoPlayer、通知排期、自动更新等由 Web 逻辑通过 Capacitor 插件调用原生实现。 |
 
 ## 项目结构定位
 
-需要关注的代码分布在四层：
+需要关注的代码分布在五层，其中数据层通过 `src/db/kvKeys.ts` 被表现层和服务层统一依赖：
 
 ```mermaid
 graph TB
-    UI["界面组件<br/>SettingsView / PlayerView"] --> Stores["Pinia Store<br/>settingsStore.ts"]
-    Stores --> Services["业务服务层<br/>settingsService.ts / events.ts"]
-    Services --> Composables["组合式函数<br/>useTheme / useBackButton / useEdgeBackSwipe"]
+    UI["界面组件<br/>SettingsView / PlayerView / LogsView / CrashPane"] --> Stores["Pinia Store<br/>settingsStore / uiStore"]
+    Stores --> Services["业务服务层<br/>settingsService / aliasService / channelPrefsService / backupService"]
+    Services --> KVReg["KV 键登记集中层<br/>db/kvKeys.ts"]
+    Services --> Composables["组合式函数<br/>useTheme / useBackButton / useEdgeBackSwipe / useToast"]
     Composables --> NativeBridge["原生桥接层<br/>appLifecycle / castPlugin / exoPlayerPlugin"]
     NativeBridge --> Capacitor["@capacitor/* 插件"]
     NativeBridge --> Android["Android 自定义插件<br/>CastShare / Reminder / AppUpdate / ExoPlayer"]
+    TestGuard["分层边界守卫<br/>layerBoundaries.spec.ts"] --> KVReg
+    TestGuard --> KVCall["kvRepo 键位与视图 import"]
 ```
 
 **图表来源**
 - [settingsStore.ts:1-159](file://src/stores/settingsStore.ts#L1-L159)
 - [settingsService.ts:1-100](file://src/services/settingsService.ts#L1-L100)
-- [useTheme.ts:1-97](file://src/composables/useTheme.ts#L1-L97)
-- [appLifecycle.ts:1-175](file://src/native/appLifecycle.ts#L1-L175)
+- [kvKeys.ts:1-60](file://src/db/kvKeys.ts#L1-L60)
+- [channelPrefsService.ts:1-35](file://src/services/channelPrefsService.ts#L1-L35)
+- [aliasService.ts:1-40](file://src/services/aliasService.ts#L1-L40)
+- [backupService.ts:1-80](file://src/services/backupService.ts#L1-L80)
+- [layerBoundaries.spec.ts:1-45](file://tests/arch/layerBoundaries.spec.ts#L1-L45)
+
+## KV 键登记集中化：B10 分层守卫
+
+### 设计目标与现状
+
+`src/db/kvKeys.ts` 是 B10 的主要产物，定位为“KV 键登记表”：所有本地键的字面量只在此页出现一次，已迁移到登记表，或由 `@/shared/constants` 中的 10 个历史键经 re-export 收口。
+
+它同时承担三类角色：
+
+| 角色 | 符号 | 用途 |
+| --- | --- | --- |
+| 常量登记 | `KV_KEY_*`、`KV_PREFIX_*` | 替换原先散落在各服务和视图里的裸字符串键名。 |
+| 类型契约 | `KvSchema` | key → 落库形状；用于类型化查阅，而不是编译期闸门。 |
+| 备份边界 | `BACKUP_KV_EXACT_KEYS`、`BACKUP_KV_PREFIXES`、`isBackupKvKey()` | 随用户导出的精确键与前缀族；凭据和备份自身元数据一律拒收。 |
+
+登记表注释明确声明：
+
+- 键字面量只在本页和冻结层出现；
+- 备份白名单从登记表派生，且必须与迁移前的字面快照逐键等集；
+- `KvSchema` 不是编译器闸门，防御式读取仍应 `kvRepo.get<unknown>(key)` 再 normalize；
+- 本页对服务层只有 `import type` 依赖，构建期擦除。
+
+### 键分类结构
+
+当前登记表包含 **21 个精确键**和 **6 个前缀族**。
+
+**21 个精确键**
+
+| 类别 | 键名 | 数据来源 |
+| --- | --- | --- |
+| 通用与会话 | `app-settings`、`last-session`、`demo-seeded` | `settingsService`、`prewarmState` |
+| 搜索与别名 | `search-aliases`、`live-catchup-probes` | `aliasService`、library catchup 探测 |
+| 直播与频道 | `live-channel-favorites` | `channelPrefsService.listFavorites` / `setFavorites` |
+| 健康指标 | `line-health-v1`、`source-search-fail-streak`、`source-empty-streak`、`source-health-streak`、`health-center-trend` | 线路健康、搜索失败统计、频道体检 |
+| 直链时长 | `play-url-lifetime-v1` | 直链时效服务 |
+| 成就与扩展 | `achievement-badges`、`spider_load_failures` | 成就徽章、爬虫加载失败台账 |
+| 订阅生命周期 | `subscription-refresh-state`、`subscription-refresh-outcomes` | 订阅后台刷新状态与结果台账 |
+| 导入与备份索引 | `import-records`、`backup-index`、`backup-pre-import` | 导入记录、云备份索引、导入前快照 |
+| 凭据与密钥 | `backup-encryption-key` | 云备份加密 PBKDF2 派生密钥 |
+
+**6 个前缀族**
+
+| 前缀族 | 示例键 | 含义 |
+| --- | --- | --- |
+| `danmakuLikes:` | `danmakuLikes:{mediaId}#{episodeNumber}` | 弹幕点赞分桶；由 `danmakuLikeKeyOf(mediaId, episodeNumber)` 构造。 |
+| `palette:v1:` | `palette:v1:{posterKey}` | 海报取色缓存种子。 |
+| `backup-file:` | `backup-file:{recordId}` | Web 端备份正文片段。 |
+| `skipmark:` | `skipmark:{itemId}` | v7 及更早版本的片头/片尾标记原行。 |
+| `skipbias:` | `skipbias:{mediaId}` | 片头/片尾偏置行。 |
+| `skipcal:` | `skipcal:{mediaId}:{timestamp}` | 片头/片尾校准矩阵条目。 |
+
+`KvSchema` 还声明了以上三组历史前缀的类型映射（`skipmark` / `skipbias` / `skipcal`），以及三个动态前缀类型项（`danmakuLikes:*`、`palette:v1:*`、`backup-file:*`）。因此完整前缀空间共 6 个登记项，但实际参与用户备份的前缀族只有 2 个。
+
+### 对 kvRepo 的直接使用方式
+
+登记表本身不持有实例：它只导出常量、构造函数和 `KvSchema` 类型。服务层和数据层的直接调用关系如下：
+
+```mermaid
+flowchart TD
+    AliasLayer["aliasService.ts"] --> KVSet["kvRepo.set(KV_KEY_SEARCH_ALIASES, table)"]
+    AliasLayer --> KVGet["kvRepo.get<unknown>(KV_KEY_SEARCH_ALIASES)"]
+    ChannelPrefs["channelPrefsService.ts"] --> KVDel["kvRepo.delete(KV_KEY_LIVE_CHANNEL_FAVORITES)"]
+    BackupLayer["backupService.ts"] --> Check["isBackupKvKey(key)"]
+    BackupLayer --> Index["backup-index"]
+    BackupLayer --> PreImport["backup-pre-import"]
+    GuardTest["layerBoundaries.spec.ts"] --> Scan["扫描所有 src 源码"]
+    Scan --> NoLiteral["拒绝 kvRepo.get/set/delete/has 后的裸字面量"]
+    Scan --> NoDbImport["拒绝 views/components import '@/db/**'"]
+    Scan --> WhiteListSnapshot["要求 BACKUP_KV_EXACT_KEYS 与字面快照等集"]
+```
+
+**图表来源**
+- [aliasService.ts:20-24](file://src/services/aliasService.ts#L20-L24)
+- [aliasService.ts:108-112](file://src/services/aliasService.ts#L108-L112)
+- [aliasService.ts:141-147](file://src/services/aliasService.ts#L141-L147)
+- [channelPrefsService.ts:17-18](file://src/services/channelPrefsService.ts#L17-L18)
+- [backupService.ts:31-41](file://src/services/backupService.ts#L31-L41)
+- [layerBoundaries.spec.ts:108-156](file://tests/arch/layerBoundaries.spec.ts#L108-L156)
+
+### KV_SCHEMA_KEYS / PREFIX_FAMILIES 与备份白名单的等集校验
+
+目前仓库暴露给外部的稳定名称是：
+
+| 名称 | 定义位置 | 语义 |
+| --- | --- | --- |
+| `KV_EXACT_KEYS` | `src/db/kvKeys.ts` | 登记表里的全部 21 个精确键。 |
+| `KV_PREFIX_KEYS` | `src/db/kvKeys.ts` | 登记表里的全部 6 个前缀族。 |
+| `BACKUP_KV_EXACT_KEYS` | `src/db/kvKeys.ts` | `['import-records']`，仅收录导入记录这一个用户数据精确键。 |
+| `BACKUP_KV_PREFIXES` | `src/db/kvKeys.ts` | `['danmakuLikes:', 'skipmark:']`，仅收录弹幕点赞与旧版 skip mark 两个前缀。 |
+| `isBackupKvKey(key)` | `src/db/kvKeys.ts` | 判断键是否允许进入用户备份。 |
+
+现有测试断言的是以下不变量：
+
+1. `KV_EXACT_KEYS` 与 `KV_PREFIX_KEYS` 拼接后无重复值。
+2. 除了登记表自身和 `@/shared/constants`，任意源码文件都不再出现这些字面量。
+3. `BACKUP_KV_EXACT_KEYS` 排序后等于迁移快照 `['import-records']`；`BACKUP_KV_PREFIXES` 排序后等于 `['danmakuLikes:', 'skipmark:']`。
+4. `isBackupKvKey('import-records')`、`isBackupKvKey('danmakuLikes:m1#1')`、`isBackupKvKey('skipmark:m1')` 为真；而 `backup-encryption-key`、`backup-index`、`backup-file:z`、`app-settings` 必须为假。
+
+因此，新增一个必须跨设备保留的用户键时，正确流程是：
+
+1. 先在 `KV_KEY_*` / `KV_PREFIX_*` 登记；
+2. 如果该键只能重算，只加进 `KvSchema` 和 `KV_EXACT_KEYS` / `KV_PREFIX_KEYS`；
+3. 如果确实要进入备份，才修改 `BACKUP_KV_EXACT_KEYS` 或 `BACKUP_KV_PREFIXES`，并由守卫测试锁定；
+4. 若白名单发生变化，应视为安全评审变更，因为它会把“恢复数据”变成新的写入通道。
+
+### backupService 中 BACKUP_KV_EXACT_KEYS 的来源
+
+`backupService.ts` 不再维护自己的白名单副本，而是从 `@/db/kvKeys` 直接导入：
+
+| 导入项 | 用途 |
+| --- | --- |
+| `isBackupKvKey` | 校验每个待备份 kv 条目。 |
+| `KV_KEY_BACKUP_ENCRYPTION_KEY` | 识别 PBKDF2 派生密钥，即使它是精确键也必须拒绝。 |
+| `KV_KEY_BACKUP_INDEX` | 识别云备份索引。 |
+| `KV_KEY_BACKUP_PRE_IMPORT` | 识别导入前快照，避免循环套入上一份备份。 |
+| `KV_PREFIX_BACKUP_FILE` | 识别备份正文片段前缀，防止备份文件里递归挂载自身。 |
+
+对应的导入限制可以归纳为四条：
+
+| KV 键 / 键族 | 是否进入备份 | 原因 |
+| --- | --- | --- |
+| `import-records` | 允许 | 手工录入记录，换机后无法可靠重算。 |
+| `danmakuLikes:*` | 允许 | 站侧没有点赞状态，换机后重丢即影响用户反馈。 |
+| `skipmark:*` | 允许 | v4 起真正主体进入 `skipMarks` 表；保留它是为了导入未升到 v8 的旧版本时仍能读片头/片尾标记。 |
+| `backup-encryption-key` | 一律拒收 | PBKDF2 派生密钥属于凭据，永远不得进入备份。 |
+| `backup-index` | 一律拒收 | 云备份元数据，不应随单次导出发出。 |
+| `backup-file:*` | 一律拒收 | 本地备份正文内容，照单全收会导致一份备份内再次装载自身的文件体。 |
+| `app-settings` | 一律拒收 | 全局设置不在 kv 白名单内；设置恢复走数据库表和 `SETTINGS_RESTORE_KEYS`，而非这一条 KV 入口。 |
+
+这种“白名单 + 凭据绝对拒绝”的组合，比黑名单更安全：未来新增任何 `backup-*` 前缀键，只要没显式放进 `BACKUP_KV_EXACT_KEYS` 或 `BACKUP_KV_PREFIXES`，就默认不会随用户备份流动。
+
+### channelPrefsService 对 live-channel-favorites 的使用
+
+B10 之后，直播频道收藏不再由 `LiveView.vue` 直接操作 `kvRepo`，而是由 `channelPrefsService.ts` 统一管理：
+
+- 键名从 `@/db/kvKeys` 导入 `KV_KEY_LIVE_CHANNEL_FAVORITES`；
+- 视图改为通过 `listFavorites()` 与 `setFavorites()` 访问；
+- 分组归属、排序、归属分配等其他领域数据改存进 `channelPrefsRepo`。
+
+这消除了 B10 登记表抓到的第二类问题：之前频道收藏既在视图中引用键，又把数据层对象传入表现层，形成数据层到表现层的反向穿透。
+
+### aliasService 的已有契约
+
+`aliasService.ts` 已经在使用登记表提供的精确键 `KV_KEY_SEARCH_ALIASES`：
+
+- 学习一对搜索结果点击后写入整个别名表；
+- 查询、清理、清空均以同一键为中心；
+- 隐私开关 `pauseHistoryRecording` 打开时既不学也不读；
+- 写入失败仅降级为 debug 日志，不影响搜索主链路。
+
+它同时遵循 `readTable()` 的防御式读取：`kvRepo.get<unknown>` 拿到的旧数据必须校验类型后才能转换成 `AliasTable`，这与登记表“`KvSchema` 不是编译器闸门”的定位一致。
+
+```mermaid
+sequenceDiagram
+    participant User as "搜索结果页"
+    participant Alias as "aliasService"
+    participant Settings as "settingsService"
+    participant KV as "kvRepo"
+
+    User->>Alias: learnPair(query, clickedTitle)
+    Alias->>Settings: get()
+    alt 关闭历史记录
+        Settings-->>Alias: pauseHistoryRecording = true
+        Alias-->>User: false（静默跳过）
+    else 开启记录
+        Settings-->>Alias: 检查通过
+        Alias->>KV: get(SEARCH_ALIASES)
+        KV-->>Alias: undefined 或历史表
+        Alias->>Alias: normalize / 去重 / 剪枝
+        Alias->>KV: set(SEARCH_ALIASES, table)
+        Alias-->>User: true
+    end
+```
+
+**图表来源**
+- [aliasService.ts:68-112](file://src/services/aliasService.ts#L68-L112)
 
 **节来源**
-- [capacitor.config.ts:1-39](file://capacitor.config.ts#L1-L39)
+- [kvKeys.ts:1-60](file://src/db/kvKeys.ts#L1-L60)
+- [kvKeys.ts:61-120](file://src/db/kvKeys.ts#L61-L120)
+- [kvKeys.ts:201-218](file://src/db/kvKeys.ts#L201-L218)
+- [layerBoundaries.spec.ts:1-45](file://tests/arch/layerBoundaries.spec.ts#L1-L45)
+- [layerBoundaries.spec.ts:156-239](file://tests/arch/layerBoundaries.spec.ts#L156-L239)
+- [aliasService.ts:1-148](file://src/services/aliasService.ts#L1-L148)
+- [channelPrefsService.ts:1-50](file://src/services/channelPrefsService.ts#L1-L50)
+- [backupService.ts:1-80](file://src/services/backupService.ts#L1-L80)
 
 ## 设置持久化层：settingsStore 与 settingsService
 
@@ -125,7 +328,7 @@ sequenceDiagram
 
 | 字段 | 类型 / 范围 | 默认值 | 约束 |
 | --- | --- | --- | --- |
-| `scheduleMode` | `'off' | 'daily' | 'weekly'` | `'off'` | 非合法值降级为关闭。 |
+| `scheduleMode` | `'off' \| 'daily' \| 'weekly'` | `'off'` | 非合法值降级为关闭。 |
 | `scheduleHour` | 0–23 | `3` | 整数截断后取 `[0,23]`。 |
 | `scheduleWeekday` | 1–7 | `1` | 整数截断后取 `[1,7]`。 |
 | `retentionCount` | 1–20 | `5` | 超出最小/最大值会被夹紧。 |
@@ -313,6 +516,158 @@ flowchart TD
 
 **节来源**
 - [useOnlineStatus.ts:1-48](file://src/composables/useOnlineStatus.ts#L1-L48)
+
+## 日志与崩溃记录
+
+### 设计目标
+
+PeanutMov 将“崩溃事件”和“运行日志”拆成两个关联但独立的视图：
+
+- `LogsView`：运行日志查看页，双 Tab，包含崩溃入口；负责日志轮询、过滤、上下文、复制和全量导出。
+- `CrashPane`：崩溃事件卡片和详情面板，负责崩溃取证文件的生成和分享。
+- `redact`：JS 侧统一脱敏口径，对齐原生 `LogRedactor.java`，用于剪贴板等不经原生导出的路径。
+
+```mermaid
+flowchart TD
+    WebView["WebView 日志接口<br/>logApi"] --> LogsView["LogsView<br/>日志 + 崩溃 tab"]
+    WebView --> CrashPane["CrashPane<br/>崩溃事件详情"]
+    LogsView --> ExportScope["导出范围：<br/>全部 / 仅崩溃证据 / 今天 / 最近 1 小时"]
+    CrashPane --> ShareFile["分享崩溃取证文件<br/>Share.share(file://)"]
+    LogsView --> ShareFile
+    CopyPath["剪贴板/复制"] --> RedactText["redactLogText<br/>脱敏凭据文本"]
+    RedactText --> CopyPath
+```
+
+**图表来源**
+- [LogsView.vue:1-200](file://src/views/LogsView.vue#L1-L200)
+- [LogsView.vue:550-620](file://src/views/LogsView.vue#L550-L620)
+- [CrashPane.vue:1-110](file://src/components/log/CrashPane.vue#L1-L110)
+- [redact.ts:1-80](file://src/shared/redact.ts#L1-L80)
+
+### 运行日志查看：LogsView
+
+`LogsView` 承担以下职责：
+
+| 功能 | 实现要点 |
+| --- | --- |
+| 双 Tab | “崩溃”与“日志”；当有崩溃记录时默认激活崩溃 Tab。 |
+| 文件加载 | 原生环境下用 `readRange` 分段读取明文或 `.gz` 文件，再以固定行高进行虚拟滚动。 |
+| 实时轮询 | 仅在“日志 Tab + 最新明文文件 + 页面可见”时启动 1 秒间隔轮询；Web 环境直接从 `logBus` 缓冲读取。 |
+| 级别与标签过滤 | 全部、警告+、仅错误；动态提取标签集合，支持关键字匹配和命中跳转。 |
+| 上下文抽屉 | 任意日志项展示 ±50 行上下文，可复制单条或上下文。 |
+| 跟随交互 | 上滑自动解除跟随，浮出“N 条新日志”，点击回底恢复。 |
+| 导出 | 调用 `logApi.export(scope)`，得到文件系统路径后用 `Share.share({ url: 'file://' + result.path })` 打开系统分享。 |
+| 清空 | 调用 `logApi.clearAll()` 清理日志文件并刷新状态。 |
+
+导出范围包括：
+
+| 范围 | 含义 |
+| --- | --- |
+| `all` | 全部日志文件 + 崩溃证据。 |
+| `crash` | 仅崩溃证据，如 tombstone 和 Java 崩溃栈。 |
+| `today` | 今日日志文件 + 崩溃证据。 |
+| `recent1h` | 最近 1 小时的日志行 + 崩溃证据。 |
+
+`doExport` 会先禁用二次操作，然后调用 `logApi.export(exportScope.value)`；成功时用 `Share.share` 分享 `file://` 地址，取消或关闭分享面板不算报错。
+
+```mermaid
+sequenceDiagram
+    participant User as "用户"
+    participant LogsView as "LogsView"
+    participant LogApi as "native/logs.logApi"
+    participant Share as "@capacitor/share"
+
+    User->>LogsView: 点击导出
+    LogsView->>LogApi: export(scope)
+    LogApi-->>LogsView: { path }
+    LogsView->>Share: share({ url: 'file://' + path })
+    alt 用户取消
+        Share-->>LogsView: 抛出 cancel/dismiss
+        LogsView->>LogsView: 不显示错误
+    else 分享成功
+        Share-->>LogsView: 返回成功
+        LogsView->>LogsView: 显示已导出 Toast
+    end
+```
+
+**图表来源**
+- [LogsView.vue:550-620](file://src/views/LogsView.vue#L550-L620)
+
+**节来源**
+- [LogsView.vue:1-702](file://src/views/LogsView.vue#L1-L702)
+
+### 崩溃事件中心：CrashPane
+
+`CrashPane.vue` 作为日志页“崩溃”Tab，数据源来自 `Spider.getCrashEvents`——xCrash tombstones、Java 崩溃环形栈、ApplicationExitInfo 三路合并去重。
+
+核心流程：
+
+1. 初始化时调用 `logApi.getCrashEvents()` 加载事件列表；
+2. 点击事件时调用 `logApi.getCrashDetail(e.id)` 获取完整文本详情；
+3. 复制全文时使用 `redactLogText(detail.value.text)` 后再交给 `navigator.clipboard`；
+4. 分享事件时调用 `logApi.exportCrashEvent(id, 5)`，获得打包后的路径，再用 `Share.share({ url: 'file://' + result.path })` 发起系统分享。
+
+特别要注意：**崩溃导出文件已由原生 `RedactingWriter` 写出脱敏内容，但剪贴板走 JS 端直接复制原文，因此必须经 `redactLogText` 再次脱敏**；否则旧版未脱敏崩溃日志可能原样泄漏到反馈群中。
+
+分享崩溃记录时的注意事项：
+
+- 标题固定为“PeanutMov 崩溃取证”。
+- URL 必须是 `file://` 前缀拼接原生导出路径；`content://` 会被 Share 插件拒绝。
+- 取消和关闭分享面板属于正常交互，不应报告错误。
+- 正在分享时会禁用“分享此崩溃”按钮，并显示“打包中…”。
+
+```mermaid
+sequenceDiagram
+    participant User as "用户"
+    participant Pane as "CrashPane"
+    participant LogApi as "native/logs.logApi"
+    participant Redact as "redactLogText"
+    participant Clipboard as "Clipboard"
+    participant Share as "Share"
+
+    User->>Pane: 复制全文
+    Pane->>Redact: redactLogText(detail.text)
+    Redact-->>Pane: 脱敏文本
+    Pane->>Clipboard: writeText(...)
+    Clipboard-->>Pane: success/error
+
+    User->>Pane: 分享此崩溃
+    Pane->>LogApi: exportCrashEvent(id, 5)
+    LogApi-->>Pane: { path }
+    Pane->>Share: share({ url: 'file://' + path })
+    Share-->>Pane: 成功 / 取消 / 失败
+```
+
+**图表来源**
+- [CrashPane.vue:61-110](file://src/components/log/CrashPane.vue#L61-L110)
+
+**节来源**
+- [CrashPane.vue:1-200](file://src/components/log/CrashPane.vue#L1-L200)
+
+### 统一脱敏口径：redact
+
+`redact.ts` 是 JS 侧统一脱敏口径，注释明确说明其目标：让分享出去的日志与截图不再携带账号凭据，同时保留诊断能力。
+
+它对齐原生 `LogRedactor.java` 的四条判定：
+
+- 只替换值、不动键名与结构；
+- cookie 值区逐对处理且属性名保留；
+- 签名形状门控；
+- 诊断字段白名单豁免。
+
+能力分为两类：
+
+| 类别 | 能力 | 使用场景 |
+| --- | --- | --- |
+| 结构级 | `redactHeaders`、`redactExt`、`stripSensitiveQuery` | 备份导出、请求头、扩展位、URL 查询串。 |
+| 文本级 | `redactLogText`（及内部正则规则） | 日志复制、剪贴板输出、上游提示等。 |
+
+其中 `CREDENTIAL_KEY` 特意补齐了原生名单里 JS 侧缺失的一些锚点（例如 `__pus` 系列、夸克的 `X-Ku-*`、`pwd_id` 等），因为日志页复制到剪贴板的这条链路不经过原生日志文件写入路径；缺失一个键名就等于那个键的值原样进剪贴板。
+
+被刻意未移植到 JS 的 `mac`、`contact`、`_up_\w+` 等项是因为它们在 UA 与人话文案里易误伤，或由原生 `LogRedactor` 兜住导出文件。
+
+**节来源**
+- [redact.ts:1-160](file://src/shared/redact.ts#L1-L160)
 
 ## Capacitor 原生封装与桥接
 
@@ -529,11 +884,13 @@ graph TB
 | 应用退出 | `exitApp` 为 no-op。 |
 | 主题跟随 | 使用 `matchMedia` 模拟系统主题，不在 web server 外读写本机设置。 |
 | ExoPlayer | 插件未启用时不走原生播放链路。 |
+| 日志查看 | 非原生环境直接从 `logBus` 读取缓存条目，不进行文件系统轮询。 |
 
 **节来源**
 - [appLifecycle.ts:62-126](file://src/native/appLifecycle.ts#L62-L126)
 - [network.ts:26-97](file://src/native/network.ts#L26-L97)
 - [notificationScheduler.ts:90-148](file://src/native/notificationScheduler.ts#L90-L148)
+- [LogsView.vue:230-300](file://src/views/LogsView.vue#L230-L300)
 
 ### 权限与安全事项
 
@@ -545,11 +902,18 @@ graph TB
 | APK 安装 | 确认 `sha256` 已在服务端和下载流程中验证，避免签名篡改；安装前再次校验路径合法性。 |
 | 文件分享 | `shareFile` 使用应用私有目录相对路径；不应信任用户上传任意路径，需限制到受控根目录。 |
 | 混合内容与明文 | `allowMixedContent: true` 和 `cleartext: true` 适合开发/内部调试，生产应根据后端证书配置收紧。 |
+| 日志分享 | 使用 `Share.share(url: 'file://' + path)` 绕过 `content://` 不被 Share 插件接受的限制；不要拼接任意用户路径。 |
+| 崩溃复制 | 复制崩溃全文时必须经过 `redactLogText`；崩溃导出文件虽经原生脱敏，但剪贴板走 JS 路径，必须补强。 |
+| 脱敏口径一致性 | 新的凭据键名应首先更新 `redact.ts`，再对齐原生 `LogRedactor`，避免两边行为分裂。 |
+| KV 导入通道 | 不要把手改过的 `backup-*` 或 `app-settings` 当作备份导入；白名单之外的键一律由守卫测试拒绝。 |
 
 **节来源**
 - [notificationScheduler.ts:1-90](file://src/native/notificationScheduler.ts#L1-L90)
 - [updatePlugin.ts:1-21](file://src/native/updatePlugin.ts#L1-L21)
 - [capacitor.config.ts:1-39](file://capacitor.config.ts#L1-L39)
+- [CrashPane.vue:90-110](file://src/components/log/CrashPane.vue#L90-L110)
+- [LogsView.vue:570-620](file://src/views/LogsView.vue#L570-L620)
+- [redact.ts:1-60](file://src/shared/redact.ts#L1-L60)
 
 ## 配置示例与排障清单
 
@@ -604,10 +968,19 @@ graph TB
 **节来源**
 - [updatePlugin.ts:1-21](file://src/native/updatePlugin.ts#L1-L21)
 
-### 常见问题排查
+### 排查日志与崩溃分享问题
 
 | 现象 | 可能原因 | 排查步骤 |
 | --- | --- | --- |
+| 有崩溃但没有崩溃 Tab | 崩溃计数器加载失败；默认 Tab 仍留在日志。 | 查看 `loadCrashCount` 捕获的错误，确认 `logApi.getCrashEvents` 可用。 |
+| 日志导出后系统分享打不开 | Share 插件收到 `content://`；或者导出路径非法。 | 确认 URL 前缀是 `file://`；检查导出路径是否是应用可读路径。 |
+| 分享崩溃记录报 Unsupported url | Share 插件不接受非 file:// 协议。 | 不要直接把 `result.path` 传给 Share；必须先拼接 `file://`。 |
+| 用户取消分享却提示错误 | 分享面板关闭触发的 cancel/dismiss 被当成异常。 | 检查消息是否包含 `cancel` 或 `dismiss`，若是则静默返回。 |
+| 崩溃复制粘贴出来包含密钥 | 复制分支绕过了原生脱敏输出；或未使用 `redactLogText`。 | 确认 `copyDetail` 中对 `detail.value.text` 调用了脱敏函数。 |
+| 日志复制出来有 Cookie / token | JS 侧脱敏口径不一致，或日志模板未经过 redact。 | 更新 `redact.ts` 的 `CREDENTIAL_KEY` / `COOKIE_ATTRS` / `HINTS`，并与原生对齐。 |
+| Web 环境看不到日志滚动 | 没有 `logApi.readTail`，也不具备文件系统轮询。 | Web 环境应改用 `getBuffer()` 增量追加，并按 id 去重。 |
+| 日志页面一直轮询消耗电量 | 未在日志 Tab、最新明文文件或页面隐藏时停掉轮询。 | 检查 `activeTab === 'logs' && !isStaticFile && visibilityState === 'visible'`。 |
+| 日志文件跨天后不增长 | 文件滚动到另一个名字，而当前 `selectedFile` 还是旧文件。 | 提示用户点击“跟随最新”，或自动切换到最新文件名。 |
 | 设置改动立刻生效但未持久化 | 使用了 `void settings.update(...)` 并且底层写库失败。 | 查看 `settingsStore.error` 和 Toast；必要时改用同步更新逻辑观察返回值。 |
 | 侧滑返回无效 | 组件未绑定 surface 或 `enabled` 为 false；或触摸点在水平滚动容器中。 | 检查传入的 `surface` ref 和 `enabled` ref，排除表格、横向卡片。 |
 | 侧滑与列表手势冲突 | 边缘识别器没检测到拖拽，或手势被父容器抢占。 | 确认页面顶层容器未被拦截指针事件；降低手势灵敏度或缩小边缘宽度。 |
@@ -619,6 +992,24 @@ graph TB
 | 投屏失败 | 自定义插件未打包；URI 非法；系统没有可分享内容的应用。 | 先用 `isCastShareAvailable()` 探测，再打印原始错误原因供日志采集。 |
 | ExoPlayer 无法起播 | 原生插件不可用；播放列表为空；URL 或 headers 不符合 Media3 要求。 | 先查 `isSupported()`，再看 `exostate` 事件的 `errorCodeName` 和 `causeChain`。 |
 
+### 排查 KV 键与备份白名单问题
+
+| 现象 | 可能原因 | 排查步骤 |
+| --- | --- | --- |
+| 新增偏好丢失，换机后找不到 | 键未进入 `KvSchema` / `KV_EXACT_KEYS`，或未加入备份白名单。 | 先在 `kvKeys.ts` 登记；若要跨设备保留，再考虑进 `BACKUP_KV_EXACT_KEYS` 或 `BACKUP_KV_PREFIXES`。 |
+| `test/arch/layerBoundaries.spec.ts` 规则 1 红 | 某个 `kvRepo.get/set/delete/has` 的键仍是裸字符串。 | 改用 `@/db/kvKeys` 导出的常量，或由 `danmakuLikeKeyOf()` 等构造函数生成键。 |
+| 规则 2 红 | 视图/组件直接 `import '@/db/**'`。 | 改用 `channelPrefsService`、`aliasService`、`backupService` 等服务方法。 |
+| 规则 4 红 | `BACKUP_KV_EXACT_KEYS` 或 `BACKUP_KV_PREFIXES` 与字面快照不一致。 | 核对迁移前后的用户数据快照；放宽白名单需走安全评审。 |
+| 规则 5 红 | 登记表里的键字面量在视图或服务里再次出现。 | 删除重复字面量，统一指向 `kvKeys.ts`。 |
+| 导入备份后 `backup-encryption-key` 被覆盖 | 手动改动了备份，或导入逻辑未按拒绝规则拦截。 | 确认 `backup-encryption-key`、`backup-index`、`backup-file:*`、`app-settings` 全部返回 `isBackupKvKey() === false`。 |
+| 本地 `backup-*` 正文递归进入备份 | Web 端 `backup-file:*` 被纳入导出。 | 使用 `BACKUP_KV_PREFIXES` 中的白名单，不把 `backup-file:` 放进来。 |
+| `aliasService` 的学习/查询失败 | `pauseHistoryRecording` 被开启，或 `search-aliases` 结构损坏。 | 检查全局设置和历史记录开关；`readTable()` 应能容错旧结构。 |
+| 直播频道收藏未生效 | 视图仍直接调用 `kvRepo`，而不是 `channelPrefsService.listFavorites()`。 | 改由服务层写 `live-channel-favorites`。 |
+
+**节来源**
+- [kvKeys.ts:201-218](file://src/db/kvKeys.ts#L201-L218)
+- [layerBoundaries.spec.ts:156-239](file://tests/arch/layerBoundaries.spec.ts#L156-L239)
+
 ## 性能与健壮性说明
 
 - 设置加载采用单例模式，重复调用 `load()` 会直接返回已有状态；事件订阅也只建立一次，并在 `$dispose` 中清理。
@@ -626,21 +1017,34 @@ graph TB
 - 网络监听使用 Set 维护回调，并对每个监听器单独 try-catch，防止某个监听器抛错影响其余回调。
 - 通知调度使用惰性动态 import，避免 Web 首屏加载无用原生桥接代码。
 - 主题切换短暂添加 `theme-switching` 类，减少全屏过渡闪烁，并延迟移除该类以兼容较长动画。
+- 日志分页使用 readRange 分段拉取，最长循环 64 次，避免一次性加载巨大文件卡死。
+- Web 环境日志增量基于 `logBus.getBuffer()` 并按 entry id 去重，避免重复追加。
+- 分享崩溃和导出日志都会保护 busy 状态，防止重复提交多次 `Share.share`。
+- `redact.ts` 只在检测到敏感关键词提示后才跑完整规则集，避免每行都扫描长令牌。
+- 登记表只做常量和类型导出，对服务层仅 `import type`，避免在运行时建立 db → services 的反向依赖。
+- `KV_EXACT_KEYS` / `KV_PREFIX_KEYS` / `BACKUP_KV_*` 是守卫测试的稳定探针；修改它们会改变静态分析断言，不应当成普通常量批量替换。
 
 **节来源**
 - [settingsStore.ts:39-66](file://src/stores/settingsStore.ts#L39-L66)
 - [network.ts:21-43](file://src/native/network.ts#L21-L43)
 - [notificationScheduler.ts:72-89](file://src/native/notificationScheduler.ts#L72-L89)
 - [useTheme.ts:33-58](file://src/composables/useTheme.ts#L33-L58)
+- [LogsView.vue:200-300](file://src/views/LogsView.vue#L200-L300)
+- [redact.ts:120-180](file://src/shared/redact.ts#L120-L180)
+- [kvKeys.ts:1-30](file://src/db/kvKeys.ts#L1-L30)
 
 ## 总结
 
-PeanutMov 的设置与原生集成遵循明确的分层原则：界面通过 `settingsStore` 和 Composable 表达状态；`settingsService` 负责数据契约与持久化；Capacitor 插件与自定义 Android 插件共同桥接系统能力。
+PeanutMov 的设置、本地 KV 与原生集成遵循五条边界原则：
 
-开发时应始终牢记：
+1. 界面通过 `settingsStore` 和 Composable 表达状态；`settingsService` 负责数据契约与持久化；`src/db/kvKeys.ts` 负责本地键的唯一来源、schema 契约和备份白名单。
+2. 所有 `kvRepo` 调用点都已被守卫测试约束为登记常量或构造函数；视图/组件不允许直接 import 数据层或绕过服务层访问源适配层。
+3. 备份导出不收密码、密钥、应用设置、索引和本地备份正文；只有导入记录和弹幕点赞、旧版 skip mark 前缀可进入用户数据备份。放宽白名单属于安全评审，不能让“恢复数据”变成任意 KV 写入通道。
+4. 主题、导航、手势、网络、通知、直播频道收藏、搜索别名的本地状态和行为，在 Web 和原生两端都要有明确降级路径。
+5. 日志导出使用 Share 的 `file://` 路径；崩溃复制必须经 `redactLogText` 脱敏；新增凭据键应统一在 `redact.ts` 与原生两侧同步维护。
 
-1. 用户偏好的只读访问走 Pinia store；写操作要考虑到落盘失败并给用户反馈。
-2. 主题、导航、手势、网络、通知等行为在 Web 和原生两端都要有明确降级路径。
-3. 所有原生能力必须先探测可用性，不能假定 `registerPlugin` 一定成功。
-4. Android 15+ 的 edge-to-edge、通知权限、精确闹钟、电池优化和未知来源安装都必须作为可降级特性处理。
-5. 在移动端体验上，把“侧滑返回”“Toast”“在线提示”“返回键层级”统一到现有桥接链路，不要让各页面自行实现一套返回行为。
+开发与排障时，可以把问题归类到三个位置：
+
+- 界面交互异常：先看 `useBackButton`、`useEdgeBackSwipe`、`useToast`、`useOnlineStatus` 和 `LogsView`。
+- 数据持久化异常：先看 `settingsStore`、`settingsService` 和 `kvKeys.ts` 中对应键的登记与备份白名单。
+- 原生能力异常：先看插件 `isSupported()` / `isCastShareAvailable()` 等可用性与 `capacitor.config.ts` 的 WebView 配置。

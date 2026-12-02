@@ -2,12 +2,14 @@
 
 <cite>
 **本文引用的文件清单**   
-- [AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
-- [alist 类型定义](file://src/sources/alist/types.ts)
-- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
-- [JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 - [WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [xmlParser.ts](file://src/sources/webdav/xmlParser.ts)
+- [AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [Alist 类型定义](file://src/sources/alist/types.ts)
+- [localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
+- [localMetadata 测试](file://tests/sources/localMetadata.spec.ts)
+- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 - [webdavService.ts](file://src/services/webdavService.ts)
 - [sourceService.ts](file://src/services/sourceService.ts)
 - [SourceFormView.vue](file://src/views/SourceFormView.vue)
@@ -22,14 +24,17 @@
 6. [Alist 源](#alist-源)
 7. [WebDAV 源](#webdav-源)
 8. [Jellyfin 源](#jellyfin-源)
-9. [设置页添加与连接测试流程](#设置页添加与连接测试流程)
-10. [HTTP 错误码与跨域问题](#http-错误码与跨域问题)
-11. [适用场景与性能影响](#适用场景与性能影响)
-12. [调试指南](#调试指南)
-13. [结论](#结论)
+9. [v8 本地 NFO 元数据修正（B4）](#v8-本地-nfo-元数据修正b4)
+10. [设置页添加与连接测试流程](#设置页添加与连接测试流程)
+11. [HTTP 错误码与跨域问题](#http-错误码与跨域问题)
+12. [适用场景与性能影响](#适用场景与性能影响)
+13. [调试指南](#调试指南)
+14. [结论](#结论)
 
 ## 引言
 本文面向已经了解基础“媒体库来源”概念的用户和开发者，聚焦 Demo、Alist、WebDAV、Jellyfin 四个内置源的实现细节。每个源均从协议特点、配置键、认证方式、分类/列表/详情/播放解析逻辑出发，说明它们如何映射到 `BaseAdapter` 和 `SourceAdapter` 契约，并给出添加配置、常见问题排查、CORS 解决方案以及适用场景建议。
+
+自 v8 起，Alist 与 WebDAV 在列表阶段已支持读取本地 `tvshow.nfo` / `movie.nfo`，在命中候选名时补充片名、简介、年份、季集号和剧集标题，并对同名海报路径做绝对化修复。本节之后统一以 B4 作为该能力的章节标识。
 
 ## 项目结构定位
 本仓库的媒体来源能力位于 `src/sources`，四个目标源分别位于：
@@ -47,6 +52,8 @@ graph TB
     Registry --> Adapter["适配器实例<br/>Demo / Alist / WebDAV / Jellyfin"]
     Adapter --> HttpClient["底层 HTTP 客户端<br/>base/httpClient.ts"]
     Adapter --> Normalize["标题/类型格式化<br/>base/normalize.ts"]
+    AlistNfo["AList NFO/B4"] --> LocalMeta["本地 NFO 解析<br/>mapping/localMetadata.ts"]
+    WebDavNfo["WebDAV NFO/B4"] --> LocalMeta
     WebDAV["WebDAV 适配器"] --> Xml["PROPFIND XML 解析<br/>webdav/xmlParser.ts"]
 ```
 
@@ -54,12 +61,15 @@ graph TB
 - [SourceFormView.vue:1-260](file://src/views/SourceFormView.vue#L1-L260)
 - [sourceService.ts:1-200](file://src/services/sourceService.ts#L1-L200)
 - [WebDavAdapter.ts:1-120](file://src/sources/webdav/WebDavAdapter.ts#L1-L120)
+- [AlistAdapter.ts:1-80](file://src/sources/alist/AlistAdapter.ts#L1-L80)
+- [localMetadata.ts:1-30](file://src/sources/mapping/localMetadata.ts#L1-L30)
 - [xmlParser.ts:1-80](file://src/sources/webdav/xmlParser.ts#L1-L80)
 
 **章节来源**
 - [SourceFormView.vue:1-260](file://src/views/SourceFormView.vue#L1-L260)
 - [sourceService.ts:1-200](file://src/services/sourceService.ts#L1-L200)
 - [WebDavAdapter.ts:1-120](file://src/sources/webdav/WebDavAdapter.ts#L1-L120)
+- [AlistAdapter.ts:1-80](file://src/sources/alist/AlistAdapter.ts#L1-L80)
 - [xmlParser.ts:1-152](file://src/sources/webdav/xmlParser.ts#L1-L152)
 
 ## 通用契约与 SourceAdapter
@@ -186,8 +196,9 @@ Alist 适配器实现 AList v3 的典型访问路径：
 2. 若无 token，则尝试用户名密码登录；
 3. 将根目录下子目录作为分类；
 4. 视频文件和目录作为条目；同名图片作为海报；
-5. 通过 `raw_url` 或兼容字段 `url` 获取直链；
-6. 固定一条“AList 直链”线路。
+5. 通过 `/api/fs/get` 取 `raw_url` / `url` 直链；
+6. 固定一条“AList 直链”线路；
+7. B4：如果列表中存在候选 `tvshow.nfo` / `movie.nfo`，则在详情阶段最多发起一次 GET 读取并使用其中的标题、年份、简介和分集名修正剧集展示。
 
 适配器还维护一个进程内 token 缓存，避免频繁重复登录；根路径会规范化去除多余斜杠。
 
@@ -234,18 +245,8 @@ flowchart TD
 - 分类：根目录下所有目录按自然序排序；无目录时使用“全部”分类；
 - 浏览：过滤视频和目录，支持按类型过滤，按文件名自然排序，切片分页；
 - 搜索：递归扁平化目录（限制深度）后按文件名模糊匹配；
-- 详情：目录中的视频视为剧集集合，单文件视为单集；
-- 播放：返回直链，格式由文件名推断，无多线路。
-
-### 与 SourceAdapter 契约映射
-| 契约 | AlistAdapter 实现 |
-|---|---|
-| `probe` | 调用 `listDir(root)` 统计条目数 |
-| `listCategories` | 目录 → 分类；空分类回退“全部” |
-| `browse` | 目录视频/目录 → `MediaItem`，分页 |
-| `search` | 递归扫描并模糊匹配文件名 |
-| `getDetail` | 按源内路径解析视频集 |
-| `resolvePlayUrl` | 通过 AList get 接口取 `raw_url`/`url` |
+- 详情：目录中的视频视为剧集集合，单文件视为单集；B4 会从同名候选 nfo 补充标题、简介、年份；
+- 播放：通过 `/api/fs/get` 获得直链，格式由文件名推断，无多线路；同名 `.srt` / `.vtt` 字幕链接由 getDownloadUrl 单独获取。
 
 ```mermaid
 sequenceDiagram
@@ -273,12 +274,15 @@ sequenceDiagram
 - token 缓存减少重复登录开销；
 - 根目录较大时 `flatten` 会多次请求；搜索深度限制为 3；
 - 列表分页由前端控制，服务端总记录数用于判断是否还有下一页；
-- 视频直链由 AList 直接返回，不经过中转代理。
+- 视频直链由 AList `/api/fs/get` 返回，不经过中转代理；
+- B4 仅在列表存在候选 nfo 且小于 MAX_NFO_BYTES 时才发起一次 GET 读取，其他情况零额外网络请求；nfo 失败直接降级为无本地元数据。
 
 **章节来源**
-- [AlistAdapter.ts:1-200](file://src/sources/alist/AlistAdapter.ts#L1-L200)
+- [AlistAdapter.ts:1-503](file://src/sources/alist/AlistAdapter.ts#L1-L503)
 - [AlistAdapter.ts:200-452](file://src/sources/alist/AlistAdapter.ts#L200-L452)
+- [AlistAdapter.ts:400-503](file://src/sources/alist/AlistAdapter.ts#L400-L503)
 - [alist 类型定义:1-62](file://src/sources/alist/types.ts#L1-L62)
+- [localMetadata.ts:20-30](file://src/sources/mapping/localMetadata.ts#L20-L30)
 
 ## WebDAV 源
 
@@ -289,7 +293,8 @@ WebDAV 适配器采用标准 WebDAV：
 - 视频文件作为媒体条目，目录作为合集；
 - 播放地址即 WebDAV 文件直链；
 - 同名的 `.srt`、`.vtt` 会被识别为字幕轨道；
-- 认证使用 Basic Auth 或自定义 token。
+- 认证使用 Basic Auth 或自定义 token；
+- B4：目录详情阶段若列表命中候选 `tvshow.nfo` / `movie.nfo`，则最多再发起一次 GET 读取其元数据，并用季集号修正自然序与分集标题。
 
 XML 解析部分特别说明了对中文实体、CDATA、多层嵌套和混合命名空间的容错处理。
 
@@ -333,8 +338,8 @@ flowchart TD
 - 分类：根目录下非自身目录按自然序；
 - 浏览：过滤视频文件或目录，支持类型过滤；
 - 搜索：递归遍历多级目录，单个子目录失败不影响整体；
-- 详情：如果是视频文件，剧集只有一个；如果是目录，内部视频按文件名排序；
-- 播放：选择对应剧集号文件，自动匹配同名 `.srt`/`.vtt` 字幕。
+- 详情：如果是视频文件，剧集只有一个；如果是目录，内部视频按文件名排序，并通过 B4 的 nfo 和 poster 优先级补齐标题、年份、简介和封面；
+- 播放：选择对应剧集号文件，自动匹配同名 `.srt`/`.vtt` 字幕；详情与取址共用同一份 `orderVideoEntries`，保证集 ID 推导一致。
 
 ```mermaid
 flowchart TD
@@ -347,14 +352,19 @@ flowchart TD
     Detail["查看详情"] --> FileOrDir{"是文件还是目录"}
     FileOrDir -->|文件| Single["单文件单集"]
     FileOrDir -->|目录| Scan["扫描子项"]
-    Scan --> Poster["查找同名图片或首张图"]
-    Single --> Episodes["生成剧集列表"]
-    Poster --> Episodes
+    Scan --> NfoCheck["B4：命中候选 nfo？"]
+    NfoCheck -->|是| ReadNfo["最多 GET 一次 tvshow.nfo / movie.nfo"]
+    NfoCheck -->|否| PosterOnly["只选海报"]
+    ReadNfo --> PosterSelect["poster/folder/cover/banner/fanart → 第一张"]
+    PosterOnly --> PosterSelect
+    PosterSelect --> Episodes["生成剧集列表"]
 ```
 
 **图示来源**
 - [WebDavAdapter.ts:80-200](file://src/sources/webdav/WebDavAdapter.ts#L80-L200)
+- [WebDavAdapter.ts:281-357](file://src/sources/webdav/WebDavAdapter.ts#L281-L357)
 - [xmlParser.ts:1-152](file://src/sources/webdav/xmlParser.ts#L1-L152)
+- [localMetadata.ts:20-88](file://src/sources/mapping/localMetadata.ts#L20-L88)
 
 ### XML 解析健壮性
 `parseWebDavXml` 专门处理：
@@ -367,7 +377,7 @@ flowchart TD
 此外，备份功能的 WebDAV 客户端服务也实现了独立的正则解析逻辑，并针对命名空间前缀变化做了容错——这一点说明该项目对 WebDAV 实现的碎片化保持谨慎态度。
 
 **章节来源**
-- [WebDavAdapter.ts:1-357](file://src/sources/webdav/WebDavAdapter.ts#L1-L357)
+- [WebDavAdapter.ts:1-405](file://src/sources/webdav/WebDavAdapter.ts#L1-L405)
 - [xmlParser.ts:1-152](file://src/sources/webdav/xmlParser.ts#L1-L152)
 - [webdavService.ts:1-200](file://src/services/webdavService.ts#L1-L200)
 
@@ -469,6 +479,99 @@ classDiagram
 **章节来源**
 - [JellyfinAdapter.ts:1-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L428)
 
+## v8 本地 NFO 元数据修正（B4）
+
+新增的 B4 能力让 Alist 与 WebDAV 这两个“文件系统式媒体源”也能使用类似 Kodi/NasCenter 习惯的 `tvshow.nfo` / `movie.nfo`，在不改变原始文件名顺序的前提下修正剧集自然序、补齐详情字段、并改进同名海报选择。两个适配器共用 `@/sources/mapping/localMetadata.ts` 的纯函数：`parseLocalNfo`、`findNfoFileName`、`shouldReadNfo`、`orderVideoEntries`、`pickPosterEntry`、`episodeTitleFromMeta`。
+
+### 触发条件
+B4 不是在每次播放或 browse 时盲目下载 nfo，而是分两层判断：
+1. **候选名判断**：`findNfoFileName` 会在目录资源列表中忽略大小写寻找 `*.nfo`，如果不是 `tvshow.nfo` 或 `movie.nfo` 根名，直接跳过；
+2. **大小与权限判断**：`shouldReadNfo` 要求文件大小不大于 `MAX_NFO_BYTES`（256 KB），否则视为可能被改写为二进制的大文件；
+3. **只有两个条件都命中**，WebDAV 才会用 `httpClient.request` 对文件 url 发起一次 GET，AList 则调用 `/api/fs/raw?path=...`。
+
+这意味着如果当前目录没有候选 nfo，详情页不会额外产生一次 nfo 读取；如果 nfo 超出 256 KB、返回 404、权限不足或解析异常，都会被捕获并降级为“没有本地元数据”，原始文件名、目录名和直链行为保持不变。
+
+```mermaid
+flowchart TD
+    DirRes["目录资源列表"] --> FindNfo["findNfoFileName 匹配 tvshow.nfo / movie.nfo"]
+    FindNfo --> NoNfo{"找到候选？"}
+    NoNfo -->|否| Skip["零额外请求，使用目录名/文件名"]
+    NoNfo -->|是| SizeCheck{"size ≤ 256 KB？"}
+    SizeCheck -->|否| Skip
+    SizeCheck -->|是| FetchNfo["B4：最多发起 1 次 GET"]
+    FetchNfo --> NfoOk{"解析成功？"}
+    NfoOk -->|是| Meta["title/year/plot/episodeMeta 生效"]
+    NfoOk -->|否| Fallback["降级为无本地元数据"]
+    Meta --> Order["orderVideoEntries 修正自然序"]
+    Fallback --> Order
+    Order --> Title["episodeTitleFromMeta 匹配分集标题"]
+    Title --> Posters["pickPosterEntry：同名图 → poster/folder/cover/banner/fanart → 第一张"]
+    Posters --> Detail["填充 MediaDetail.title/description/year"]
+```
+
+**图示来源**
+- [WebDavAdapter.ts:320-357](file://src/sources/webdav/WebDavAdapter.ts#L320-L357)
+- [AlistAdapter.ts:280-360](file://src/sources/alist/AlistAdapter.ts#L280-L360)
+- [localMetadata.ts:20-88](file://src/sources/mapping/localMetadata.ts#L20-L88)
+- [localMetadata 测试:201-220](file://tests/sources/localMetadata.spec.ts#L201-L220)
+
+### 字段修正范围
+| 来源 | 写入的位置 | 行为 |
+|---|---|---|
+| `title` | `MediaDetail.item.title` | 如果解析成功，目录使用 nfo 片名；单视频使用归一化文件名 |
+| `year` | `MediaDetail.item.year` | 来自 nfo 的 `year`，失败时为 null |
+| `description` | `MediaDetail.item.description` | 来自 `tvshow.plot`，不存在则为 null |
+| 剧集标题 | `Episode[].title` | `episodeTitleFromMeta` 优先按文件名片段或文件名 key 匹配，其次按 position，否则回退文件名 |
+| 自然序 | `orderVideoEntries` 结果 | `SxxEyy`、`[SxExy]`、“第N集”等集中号优先，花絮如 `0.预告` 落到尾部 |
+| 海报 | `MediaDetail.item.posterUrl` | `pickPosterEntry` 从图片集合中选择同名图，再回退 `poster`/`folder`/`cover`/`banner`/`fanart`，最后取第一张 |
+
+### WebDAV 的实现要点
+- `readNfoMeta` 先从 propfind 返回列表中提取 `tvshow.nfo` / `movie.nfo`，不会重新做一次搜索；
+- 使用 `NFO_TIMEOUT_MS = 4000` 毫秒和 `retries: 0` 读取，避免因缓慢或无法 GET 的 NFO 阻塞详情页面；
+- 404 或异常 catch 后直接返回 `null`，详情照常返回，只是少一份元数据；
+- `getDetail` 与 `resolvePlayUrl` 都调用同一份 `orderVideoEntries`，并把 episodeId 表达为 `(mediaId, lineId, index+1)`，确保详情显示的集序号与播放路径对齐；
+- B4 只在 `getDetail` 中读取 nfo，`resolvePlayUrl` 不再重复读取；
+- 海报选择使用 `meta?.title ?? folderName ?? title` 作为候选名，再应用统一优先级；如果没有同名图片或备选图片，则使用 fallback。
+
+```mermaid
+sequenceDiagram
+    participant Client as "客户端"
+    participant WD as "WebDavAdapter.getDetail"
+    participant DA as "WebDAV server"
+
+    Client->>WD: "sourceItemId 为目录"
+    WD->>DA: "PROPFIND Depth:1"
+    DA-->>WD: "目录资源"
+    WD->>WD: "findNfoFileName + shouldReadNfo"
+    alt 有候选 nfo 且大小 ≤ 256 KB
+        WD->>DA: "GET 文件 url（4 s、重试 0）"
+        DA-->>WD: "NFO XML"
+        WD->>WD: "parseLocalNfo"
+    else 无候选/nfo 过大/不可读
+        WD->>WD: "meta = null"
+    end
+    WD->>WD: "orderVideoEntries / pickPosterEntry"
+    WD-->>Client: "MediaDetail"
+```
+
+**图示来源**
+- [WebDavAdapter.ts:210-280](file://src/sources/webdav/WebDavAdapter.ts#L210-L280)
+- [WebDavAdapter.ts:320-357](file://src/sources/webdav/WebDavAdapter.ts#L320-L357)
+
+### Alist 的实现要点
+- `resolvePathEntries` 是详情与取址共同调用的内部方法，先解析是否为视频路径或目录；目录视频集通过 `orderVideoEntries` 重排；
+- B4 的 `readNfoMeta` 只在列表里已有候选 nfo 且 `size ≤ MAX_NFO_BYTES` 时调用 `/api/fs/raw`；
+- 海报选择先把 `thumb` 非空的图片过滤出来，再用 `pickPosterEntry(images.filter(...), [meta.title|null, segment])`，把有效候选图排在前面，避免空缩略图挡住真实图；
+- AList 原 `thumb` 是站内相对路径（例如 `/p/TV/TV.jpg`），适配器用 `toAbsoluteUrl(base, thumb)` 或 `thumbnailOf` 转换为基础域名下的绝对地址，防止 App 中裂图；
+- 字幕获取不在详情阶段完成，而是在 `resolvePlayUrl` 中逐个调用 `/api/fs/get` 解析直链；字幕失败不阻断播放，符合 FR-19；
+- 测试用例确认了 `0.预告.mp4` 混入剧集时不会顶替真实 S01E01，以及 AList 目录海报在 `thumb` 为相对路径时被正确绝对化。
+
+**章节来源**
+- [AlistAdapter.ts:210-360](file://src/sources/alist/AlistAdapter.ts#L210-L360)
+- [AlistAdapter.ts:360-503](file://src/sources/alist/AlistAdapter.ts#L360-L503)
+- [localMetadata.ts:10-88](file://src/sources/mapping/localMetadata.ts#L10-L88)
+- [localMetadata 测试:201-479](file://tests/sources/localMetadata.spec.ts#L201-L479)
+
 ## 设置页添加与连接测试流程
 
 ### 新增源步骤
@@ -517,7 +620,7 @@ flowchart TD
 | 400 | 请求参数非法、API 参数缺失 | 检查 AList login/body、Jellyfin Query；确认 baseUrl 与 pathPrefix |
 | 401 | 认证失败 | AList token 过期；WebDAV Basic Auth 用户名密码错误；Jellyfin api_key 无效 |
 | 403 | 权限不足或禁止 IP | 检查 AList 目录权限、WebDAV 用户组、Jellyfin 用户角色 |
-| 404 | 地址错误、根路径不存在、媒体项不存在 | 核对 `ext.root`、Jellyfin `userId`、W e bDAV path |
+| 404 | 地址错误、根路径不存在、媒体项不存在 | 核对 `ext.root`、Jellyfin `userId`、WebDAV path |
 | 405 | 方法不允许，例如不支持 PROPFIND | WebDAV 服务端不支持 WebDAV；Nginx 反向代理未启用 |
 | 429 | 请求过于频繁 | 减少并发，清理 token 缓存后再测 |
 | 500 | 后端异常 | 查看服务端日志 |
@@ -562,27 +665,29 @@ flowchart TD
 | 源 | 适用场景 | 优势 | 局限性 |
 |---|---|---|---|
 | Demo | 离线演示、自动化测试、首次启动快速跑通完整体验 | 零依赖、稳定、秒级返回 | 无真实媒体内容 |
-| Alist | 挂载的网盘或 NAS 文件直链，配合 AList 统一管理 | 天然分目录即分类；支持多种后端驱动 | 依赖 AList 部署；大目录扫描较慢 |
-| WebDAV | 支持标准 WebDAV 的自建服务器、NAS 或云盘 | 标准协议、通用性强；可直接播放直链 | XML 兼容性差的服务端容易出问题；无媒体元数据语义 |
+| Alist | 挂载的网盘或 NAS 文件直链，配合 AList 统一管理 | 天然分目录即分类；支持多种后端驱动；B4 可补 nfo 元数据和海报 | 依赖 AList 部署；大目录扫描较慢；thumb 需绝对化后才能显示 |
+| WebDAV | 支持标准 WebDAV 的自建服务器、NAS 或云盘 | 标准协议、通用性强；可直接播放直链；B4 支持 nfo 集序修正 | XML 兼容性差的服务端容易出问题；无媒体元数据语义；NFO 不能大于 256 KB 且必须可 GET |
 | Jellyfin | 自建媒体库，需要剧集结构、封面、评分、转码能力 | 结构化媒体元数据、播放策略丰富 | 依赖 Jellyfin 服务；转码消耗 CPU；需配置 api_key 与 userId |
 
 ### 媒体库显示方式
 - Demo：每条种子可有多线路和多集，适合展示多种画质和播放引擎组合；
-- Alist：目录视为合集，目录内视频按名称排序组成剧集；单视频视为单集；
-- WebDAV：目录内的视频形成剧集；自动寻找同名字幕；
+- Alist：目录视为合集，目录内视频按名称排序组成剧集；单视频视为单集；B4 下可通过 nfo 修正标题、年份、简介和集标题，并把花絮移到最后；
+- WebDAV：目录内的视频形成剧集；自动寻找同名字幕；B4 下通过 nfo 和同级图片修正海报优先级；
 - Jellyfin：电影/视频为一集，电视剧按 `IndexNumber` 拆集；媒体信息更丰富。
 
 ### 性能影响
 - Demo：内存+本地数组，最轻量；
-- Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；
-- WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；
+- Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；B4 在详情阶段最多一次 `/api/fs/raw` 读 nfo，播放阶段不再重复读取；
+- WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；B4 在详情阶段最多一次 GET 读 nfo，且对失败 404 或无权限进行静默降级；
 - Jellyfin：详情可能需要两次网络请求；播放解析还可能触发流式回退逻辑。
 
 **章节来源**
 - [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
-- [AlistAdapter.ts:1-200](file://src/sources/alist/AlistAdapter.ts#L1-L200)
-- [WebDavAdapter.ts:1-357](file://src/sources/webdav/WebDavAdapter.ts#L1-L357)
+- [AlistAdapter.ts:1-503](file://src/sources/alist/AlistAdapter.ts#L1-L503)
+- [WebDavAdapter.ts:1-405](file://src/sources/webdav/WebDavAdapter.ts#L1-L405)
 - [JellyfinAdapter.ts:1-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L428)
+- [localMetadata.ts:10-30](file://src/sources/mapping/localMetadata.ts#L10-L30)
+- [localMetadata 测试:1-80](file://tests/sources/localMetadata.spec.ts#L1-L80)
 
 ## 调试指南
 
@@ -591,12 +696,14 @@ flowchart TD
 - Alist/WebDAV/Jellyfin 属于自建媒体服务类，探测窗口更长，以避免误判内网缓慢设备为不可用；
 - Demo 源不经过网络探测窗口，因为它不发送真实网络请求；
 - WebDAV 备份客户端和服务侧探测都会记录警告日志；
-- 失败时多数适配器抛出结构化应用错误，如“不存在”“无可播放地址”“缺少配置项”。
+- 失败时多数适配器抛出结构化应用错误，如“不存在”“无可播放地址”“缺少配置项”；
+- B4 的 nfo 读取失败是有意设计为降级而非中断流程：读不到 nfo 或 nfo 大于 256 KB 时，详情仍返回，只是标题、年份、描述和分集名回退到默认规则。
 
 关键参考：
 - 源服务探测窗口和并发限制；
 - WebDAV XML 解析失败的兜底行为；
-- Jellyfin 播放地址回退链。
+- Jellyfin 播放地址回退链；
+- AList/B4 nfo 通过 `MAX_NFO_BYTES` 和 `timeoutMs: 4000` 保护详情加载。
 
 ```mermaid
 flowchart TD
@@ -605,21 +712,27 @@ flowchart TD
     Type -->|认证| AuthLayer["token/basicAuth/apiKey"]
     Type -->|协议| ProtoLayer["JSON/XML/API 结构不符"]
     Type -->|业务| BizLayer["不存在/无播放地址/缺少配置"]
+    Type -->|B4| NfoLayer["nfo 未命中/超限/404/解析失败"]
     HttpLayer --> FixHttp["检查 CORS、DNS、代理、端口"]
     AuthLayer --> FixAuth["刷新 token/检查 BasicAuth 字段"]
     ProtoLayer --> FixProto["抓包查看真实响应体"]
     BizLayer --> FixBiz["核对 itemId/url/剧集编号"]
+    NfoLayer --> FixNfo["检查是否存在候选 nfo、size ≤ 256 KB、可读"]
 ```
 
 **图示来源**
 - [sourceService.ts:150-200](file://src/services/sourceService.ts#L150-L200)
 - [xmlParser.ts:1-80](file://src/sources/webdav/xmlParser.ts#L1-L80)
 - [webdavService.ts:120-200](file://src/services/webdavService.ts#L120-L200)
+- [localMetadata.ts:20-30](file://src/sources/mapping/localMetadata.ts#L20-L30)
 
 ### 抓包要点
 1. **连接测试阶段**：关注首次 `login`、`/fs/list`、`PROPFIND`、`/Users/{id}/Views` 等请求；
 2. **分类阶段**：确认根路径是否返回期望的子目录或媒体库；
-3. **详情页阶段**：Alist 的 `raw_url`/`url`、Jellyfin 的 `MediaSources`；
+3. **详情页阶段**：
+   - AList：`raw_url`/`url`、`/api/fs/raw` 的 nfo 读取；
+   - WebDAV：PROPFIND 结果、`tvshow.nfo` / `movie.nfo` 的 GET；
+   - Jellyfin：`MediaSources`；
 4. **播放阶段**：确认最终 URL 是否可达，Headers 是否携带鉴权；
 5. **错误响应体**：AList 返回 JSON，WebDAV 可能返回 HTML/CSS/JS 页面，Jellyfin 返回结构化 JSON；
 
@@ -627,7 +740,9 @@ flowchart TD
 - 是否为 `OPTIONS` 预检请求，以及响应是否允许后续 GET/HEAD 或 PROPFIND；
 - 响应体是 HTML 而非 JSON/XML，通常表示反向代理未正确路由；
 - WebDAV 返回的不是 `207 Multi-Status`，可能是 200 HTML 或 405/500；
-- Jellyfin 返回 `401 Unauthorized`，可能是 token 无效、userId 错误或不支持该用户。
+- Jellyfin 返回 `401 Unauthorized`，可能是 token 无效、userId 错误或不支持该用户；
+- 若 AList 海报裂图，重点检查 `thumb` 是否是 `/p/...` 形式的相对路径，应用层是否将其绝对化为 `{baseUrl}/p/...`；
+- 若 WebDAV 详情页标题、年份、简介为空，但目录仍可浏览，很可能 B4 的 nfo 未被命中，或被 256 KB 上限、404 或权限拒绝降级。
 
 ### 失败断言位置和恢复步骤
 
@@ -636,16 +751,21 @@ flowchart TD
 | 连接测试 | `BaseAdapter.assertEnabled` / `sourceService.probeWithinTimeout` | 禁用源、网络不可用、超时 | 开启源、切换网络、等待 NAS 或媒体服务唤醒 |
 | Alist 分类 | `AlistAdapter.listCategories` | token 失效、root 不存在 | 重新登录或更正 `ext.root` |
 | Alist 播放 | `AlistAdapter.resolvePlayUrl` | 获取不到直链字段 | 检查 AList 后端直链配置 |
+| Alist 海报裂图 | `thumbnailOf` | `thumb` 为相对路径 | 确认 `toAbsoluteUrl` 已应用；检查 baseUrl |
 | WebDAV 列表 | `WebDavAdapter.propfind` / `xmlParser.parseWebDavXml` | 不支持 WebDAV、XML 命名空间异常 | 确认服务支持 PROPFIND |
 | WebDAV 播放 | `WebDavAdapter.resolvePlayUrl` | 找不到对应剧集文件或字幕 | 检查文件名、排序和字幕名称 |
+| WebDAV nfo 未生效 | `WebDavAdapter.readNfoMeta` | 无候选 nfo、size > 256 KB、404、权限拒绝 | 上传正确的 `tvshow.nfo`，大小小于 256 KB，并允许 GET |
 | Jellyfin 详情 | `JellyfinAdapter.getDetail` | `userId` 或 `apiKey` 错误 | 重新获取 api_key 与 userId |
 | Jellyfin 播放 | `JellyfinAdapter.resolvePlayUrl` | 无 `MediaSources` | 检查转码/直连配置和用户权限 |
+| B4 集序混乱 | `orderVideoEntries` / `episodeTitleFromMeta` | 文件名未携带 SxxExy，或未提供 nfo | 规范文件名或使用 nfo 指定季集号 |
 
 **章节来源**
 - [AlistAdapter.ts:120-200](file://src/sources/alist/AlistAdapter.ts#L120-L200)
+- [AlistAdapter.ts:360-503](file://src/sources/alist/AlistAdapter.ts#L360-L503)
 - [WebDavAdapter.ts:180-357](file://src/sources/webdav/WebDavAdapter.ts#L180-L357)
 - [JellyfinAdapter.ts:200-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L200-L428)
 - [sourceService.ts:150-200](file://src/services/sourceService.ts#L150-L200)
+- [localMetadata.ts:20-88](file://src/sources/mapping/localMetadata.ts#L20-L88)
 
 ## 结论
 Demo、Alist、WebDAV、Jellyfin 四个内置源共同构建了从离线演示到真实媒体库的连续能力面：
@@ -654,4 +774,6 @@ Demo、Alist、WebDAV、Jellyfin 四个内置源共同构建了从离线演示�
 - WebDAV 适用于标准协议的文件目录浏览与直链播放；
 - Jellyfin 适用于已有元数据和剧集结构的自建媒体库。
 
-它们的共性是统一适配器契约与错误表达，差异体现在认证方式、远端协议和对媒体结构的假设上。实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层和业务层逐一排查。对于大型媒体库，合理理解分页、递归搜索和播放解析的回退逻辑，可以避免把慢服务器误判为不可用。
+它们的共性是统一适配器契约与错误表达，差异体现在认证方式、远端协议和对媒体结构的假设上。自 v8 起，Alist 与 WebDAV 通过 B4 把常见的本地 NFO 元数据纳入详情阶段：在列表里发现候选 `tvshow.nfo` / `movie.nfo` 时最多读取一次（≤ 256 KB、4 秒超时、失败降级），从而修正自然序、补全年份/简介、改善同名海报选择，并让 `0.预告` 之类的花絮不再挤占真实第 1 集的位置；Alist 的 `thumb` 也被统一绝对化，避免海报裂图。
+
+实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层和 B4 nfo 层逐一排查。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退和海报优先级，可以避免把慢服务器或可恢复失败误判为源不可用。
