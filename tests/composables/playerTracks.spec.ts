@@ -1,0 +1,445 @@
+/**
+ * B3 第三批①：`usePlayerTracks` 搬出来的音轨 / 字幕轨口径
+ *
+ * 拆出来必须自己站得住的四条：
+ * 1. **订阅只挂一次**：控制器在 `onMounted` 里才创建，`bindEmbeddedTracks` 会被起播链路重复
+ *    调用（本地一次、在线一次），靠 `detachTrackSubscription` 防重挂；卸载必须断开，否则回调
+ *    闭包把整页留着；
+ * 2. **偏好按集一次**：`trackPrefsAppliedFor` 是闸门，同一集内用户手动切完轨后，任何轨道回报
+ *    都不能再拿旧偏好把他打回去；换集（含换片）要重新应用；
+ * 3. **入口按引擎分流只有一份**：原生开内嵌轨菜单并顺带刷新，WebView 开外挂面板；
+ *    `toggleSubtitle` 的「没得切就打开面板」因此不必再判一次引擎；
+ * 4. **切轨失败不改偏好**：控制器抛错（旧安装包无此能力）只提示，不把失败的选择写进
+ *    settings / localStorage。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { defineComponent, h, ref, type Ref } from 'vue';
+
+const stub = vi.hoisted(() => ({ info: vi.fn() }));
+
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => ({ info: stub.info, success: vi.fn(), error: vi.fn(), action: vi.fn() }),
+}));
+
+import { usePlayerTracks, type PlayerTracks } from '@/composables/usePlayerTracks';
+import {
+  emptyEmbeddedTracks,
+  type EmbeddedAudioTrack,
+  type EmbeddedTextTrack,
+  type EmbeddedTrackState,
+  type PlayerController,
+} from '@/player/PlayerController';
+import { usePlayerStore } from '@/stores/playerStore';
+
+const AUDIO_KEY = 'peanutmov.player.audio-language';
+/** `toErrorShape(err, 'E_NOT_IMPLEMENTED').message` 的口径：抛的是登记文案，不是原始 message */
+const NOT_IMPLEMENTED = '该源不支持此操作';
+
+function text(id: number, label: string, language: string | null): EmbeddedTextTrack {
+  return { id, label, language, mimeType: null };
+}
+
+function audio(id: number, label: string, language: string | null): EmbeddedAudioTrack {
+  return { id, label, language, mimeType: null, channels: null };
+}
+
+function loadedText(): EmbeddedTrackState {
+  return { ...emptyEmbeddedTracks(), loaded: true, text: [text(1, '中文', 'zh')] };
+}
+
+interface Harness {
+  tracks: PlayerTracks;
+  ctl: {
+    getEmbeddedTracks: ReturnType<typeof vi.fn>;
+    onEmbeddedTracksChange: ReturnType<typeof vi.fn>;
+    refreshEmbeddedTracks: ReturnType<typeof vi.fn>;
+    setEmbeddedSubtitleTrack: ReturnType<typeof vi.fn>;
+    setAudioTrack: ReturnType<typeof vi.fn>;
+    detach: ReturnType<typeof vi.fn>;
+  };
+  engineIsNative: Ref<boolean>;
+  episodeId: Ref<string | null>;
+  preferredLang: Ref<string | null>;
+  setPref: ReturnType<typeof vi.fn>;
+  selectExternal: ReturnType<typeof vi.fn>;
+  subtitleOpen: Ref<boolean>;
+  subtitleTrackOpen: Ref<boolean>;
+  audioTrackOpen: Ref<boolean>;
+  /** 触发一次控制器回报（等价于 Java 侧 onTracksChanged） */
+  emit: (state: EmbeddedTrackState) => void;
+  unmount: () => void;
+}
+
+const mounted: ReturnType<typeof mount>[] = [];
+
+function setup(opts: { initial?: EmbeddedTrackState; withController?: boolean } = {}): Harness {
+  const initial = opts.initial ?? emptyEmbeddedTracks();
+  const ctl = {
+    getEmbeddedTracks: vi.fn(() => initial),
+    onEmbeddedTracksChange: vi.fn(),
+    refreshEmbeddedTracks: vi.fn(async () => undefined),
+    setEmbeddedSubtitleTrack: vi.fn(async () => undefined),
+    setAudioTrack: vi.fn(async () => undefined),
+    detach: vi.fn(),
+  };
+  let emitCb: ((state: EmbeddedTrackState) => void) | null = null;
+  ctl.onEmbeddedTracksChange.mockImplementation((cb: (state: EmbeddedTrackState) => void) => {
+    emitCb = cb;
+    return ctl.detach;
+  });
+  const engineIsNative = ref(true);
+  const episodeId = ref<string | null>('e1');
+  const preferredLang = ref<string | null>(null);
+  const setPref = vi.fn();
+  const selectExternal = vi.fn(async () => undefined);
+  const subtitleOpen = ref(false);
+  const subtitleTrackOpen = ref(false);
+  const audioTrackOpen = ref(false);
+  const hasController = opts.withController !== false;
+  let tracks!: PlayerTracks;
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        tracks = usePlayerTracks({
+          controller: () => (hasController ? (ctl as unknown as PlayerController) : null),
+          engineIsNative: () => engineIsNative.value,
+          mediaId: () => 'm1',
+          episodeId: () => episodeId.value,
+          subtitlePreferredLang: () => preferredLang.value,
+          setSubtitlePreferredLang: setPref,
+          selectExternalSubtitle: selectExternal,
+          subtitleOpen,
+          subtitleTrackOpen,
+          audioTrackOpen,
+        });
+        return () => h('div');
+      },
+    }),
+  );
+  mounted.push(wrapper);
+  return {
+    tracks,
+    ctl,
+    engineIsNative,
+    episodeId,
+    preferredLang,
+    setPref,
+    selectExternal,
+    subtitleOpen,
+    subtitleTrackOpen,
+    audioTrackOpen,
+    emit: (state) => emitCb?.(state),
+    unmount: () => wrapper.unmount(),
+  };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  stub.info.mockReset();
+  globalThis.localStorage.clear();
+});
+
+afterEach(() => {
+  while (mounted.length > 0) mounted.pop()?.unmount();
+});
+
+describe('usePlayerTracks · 订阅生命周期', () => {
+  it('控制器还没建好时不挂订阅（起播前的入口点击不能炸）', () => {
+    const h = setup({ withController: false });
+    h.tracks.bindEmbeddedTracks();
+    expect(h.ctl.onEmbeddedTracksChange).not.toHaveBeenCalled();
+    h.tracks.openSubtitlePanel();
+    h.tracks.openExternalSubtitleSheet();
+    expect(h.subtitleTrackOpen.value).toBe(true);
+  });
+
+  it('镜像当前状态并只订阅一次（重复绑定不会让两份回调来回写）', () => {
+    const state = loadedText();
+    const h = setup({ initial: state });
+    h.tracks.bindEmbeddedTracks();
+    h.tracks.bindEmbeddedTracks();
+    expect(h.ctl.onEmbeddedTracksChange).toHaveBeenCalledTimes(1);
+    expect(h.tracks.embeddedTracks.value.text).toHaveLength(1);
+    h.emit({ ...state, audio: [audio(9, '英语 2.0', 'en')] });
+    expect(h.tracks.embeddedTracks.value.audio).toHaveLength(1);
+  });
+
+  it('只有 loaded 的回报才解除加载态与错误态', () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.tracks.tracksLoading.value = true;
+    h.tracks.tracksError.value = NOT_IMPLEMENTED;
+    h.emit(emptyEmbeddedTracks());
+    expect(h.tracks.tracksLoading.value).toBe(true);
+    expect(h.tracks.tracksError.value).toBe(NOT_IMPLEMENTED);
+    h.emit({ ...emptyEmbeddedTracks(), loaded: true });
+    expect(h.tracks.tracksLoading.value).toBe(false);
+    expect(h.tracks.tracksError.value).toBeNull();
+  });
+
+  it('卸载时断开订阅', () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.unmount();
+    expect(h.ctl.detach).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('usePlayerTracks · 偏好按集应用', () => {
+  it('字幕偏好命中语言码时应用一次，同集后续回报不再覆盖用户手选', async () => {
+    const h = setup();
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledWith(1);
+    h.emit({ ...loadedText(), activeTextId: null, audio: [audio(2, '国语', 'zh')] });
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it('换集后重新应用一次偏好', async () => {
+    const h = setup();
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    await flushPromises();
+    h.emit(emptyEmbeddedTracks());
+    await flushPromises();
+    h.episodeId.value = 'e2';
+    h.emit(loadedText());
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(2);
+  });
+
+  it('引擎已经选中字幕轨时不抢用户的选择', async () => {
+    const h = setup();
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...loadedText(), activeTextId: 1 });
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+  });
+
+  it('WebView 引擎不应用内嵌轨偏好（内嵌轨是原生引擎能力）', async () => {
+    const h = setup();
+    h.engineIsNative.value = false;
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+  });
+
+  it('音轨偏好先按语言码命中，语言码缺失时按标签命中', async () => {
+    globalThis.localStorage.setItem(AUDIO_KEY, '粤语');
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(3, '普通话', 'zh'), audio(4, '粤语', null)],
+    });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledWith(4);
+  });
+
+  it('当前已经是那条音轨时不重复下发', async () => {
+    globalThis.localStorage.setItem(AUDIO_KEY, 'zh');
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(3, '普通话', 'zh')],
+      activeAudioId: 3,
+    });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).not.toHaveBeenCalled();
+  });
+
+  it('旧安装包无此能力时抛错只吞掉，不打断播放链路', async () => {
+    const h = setup();
+    h.ctl.setEmbeddedSubtitleTrack.mockRejectedValueOnce(new Error('not implemented'));
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+    expect(stub.info).not.toHaveBeenCalled();
+  });
+});
+
+describe('usePlayerTracks · 面板入口与刷新', () => {
+  it('原生开内嵌字幕菜单并刷新；WebView 开外挂面板且不刷新', async () => {
+    const h = setup();
+    h.tracks.openSubtitlePanel();
+    await flushPromises();
+    expect(h.subtitleTrackOpen.value).toBe(true);
+    expect(h.subtitleOpen.value).toBe(false);
+    expect(h.ctl.refreshEmbeddedTracks).toHaveBeenCalledTimes(1);
+    h.engineIsNative.value = false;
+    h.tracks.openSubtitlePanel();
+    expect(h.subtitleOpen.value).toBe(true);
+    expect(h.ctl.refreshEmbeddedTracks).toHaveBeenCalledTimes(1);
+  });
+
+  it('未 loaded 时打开音轨菜单会置加载态，刷新落定后清掉并以快照为准', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.ctl.getEmbeddedTracks.mockReturnValue(loadedText());
+    h.ctl.refreshEmbeddedTracks.mockImplementationOnce(async () => {
+      expect(h.tracks.tracksLoading.value).toBe(true);
+    });
+    await h.tracks.openEmbeddedAudioMenu();
+    expect(h.audioTrackOpen.value).toBe(true);
+    expect(h.tracks.tracksLoading.value).toBe(false);
+    expect(h.tracks.embeddedTracks.value.loaded).toBe(true);
+  });
+
+  it('刷新失败落 tracksError，成功后清空', async () => {
+    const h = setup();
+    h.ctl.refreshEmbeddedTracks.mockRejectedValueOnce(new Error('boom'));
+    await h.tracks.refreshEmbeddedTracks();
+    expect(h.tracks.tracksError.value).toBe(NOT_IMPLEMENTED);
+    expect(h.tracks.tracksLoading.value).toBe(false);
+    h.ctl.getEmbeddedTracks.mockReturnValue(loadedText());
+    await h.tracks.refreshEmbeddedTracks();
+    expect(h.tracks.tracksError.value).toBeNull();
+    expect(h.tracks.embeddedTracks.value.loaded).toBe(true);
+  });
+
+  it('控制器缺失时刷新只收加载态，不报错', async () => {
+    const h = setup({ withController: false });
+    h.tracks.tracksLoading.value = true;
+    await h.tracks.refreshEmbeddedTracks();
+    expect(h.tracks.tracksLoading.value).toBe(false);
+    expect(h.tracks.tracksError.value).toBeNull();
+  });
+
+  it('菜单底部的「外挂字幕」入口只开面板，不碰内嵌轨', () => {
+    const h = setup();
+    h.tracks.openExternalSubtitleSheet();
+    expect(h.subtitleOpen.value).toBe(true);
+    expect(h.subtitleTrackOpen.value).toBe(false);
+    expect(h.ctl.refreshEmbeddedTracks).not.toHaveBeenCalled();
+  });
+});
+
+describe('usePlayerTracks · 切轨落点', () => {
+  it('选中内嵌字幕轨写回语言偏好并提示；选「关闭」落 null', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    await h.tracks.onSelectEmbeddedSubtitle(1);
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledWith(1);
+    expect(h.setPref).toHaveBeenCalledWith('zh');
+    expect(stub.info).toHaveBeenLastCalledWith('已切换字幕：中文', 1500);
+    await h.tracks.onSelectEmbeddedSubtitle(null);
+    expect(h.setPref).toHaveBeenLastCalledWith(null);
+    expect(stub.info).toHaveBeenLastCalledWith('字幕已关闭', 1500);
+  });
+
+  it('切字幕轨失败时不改偏好', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    h.ctl.setEmbeddedSubtitleTrack.mockRejectedValueOnce(new Error('boom'));
+    await h.tracks.onSelectEmbeddedSubtitle(1);
+    expect(h.setPref).not.toHaveBeenCalled();
+    expect(stub.info).toHaveBeenCalledWith(NOT_IMPLEMENTED);
+  });
+
+  it('切音轨成功才记住偏好并提示；失败保持原偏好', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...emptyEmbeddedTracks(), loaded: true, audio: [audio(7, '国语 5.1', 'zh')] });
+    await h.tracks.onSelectAudioTrack(7);
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledWith(7);
+    expect(globalThis.localStorage.getItem(AUDIO_KEY)).toBe('zh');
+    expect(stub.info).toHaveBeenLastCalledWith('已切换音轨：国语 5.1', 1500);
+    h.ctl.setAudioTrack.mockRejectedValueOnce(new Error('boom'));
+    await h.tracks.onSelectAudioTrack(8);
+    expect(globalThis.localStorage.getItem(AUDIO_KEY)).toBe('zh');
+    expect(stub.info).toHaveBeenLastCalledWith(NOT_IMPLEMENTED);
+  });
+
+  it('语言码缺失的音轨按标签记偏好', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...emptyEmbeddedTracks(), loaded: true, audio: [audio(7, '导评', null)] });
+    await h.tracks.onSelectAudioTrack(7);
+    expect(globalThis.localStorage.getItem(AUDIO_KEY)).toBe('导评');
+  });
+});
+
+describe('usePlayerTracks · 生效态与 S 键', () => {
+  it('subtitleOn：原生看内嵌轨选中项，WebView 看外挂字幕 id', () => {
+    const h = setup();
+    const player = usePlayerStore();
+    h.tracks.bindEmbeddedTracks();
+    h.emit(loadedText());
+    expect(h.tracks.subtitleOn.value).toBe(false);
+    h.emit({ ...loadedText(), activeTextId: 1 });
+    expect(h.tracks.subtitleOn.value).toBe(true);
+    h.engineIsNative.value = false;
+    expect(h.tracks.subtitleOn.value).toBe(false);
+    player.activeSubtitleId = 'sub-1';
+    expect(h.tracks.subtitleOn.value).toBe(true);
+  });
+
+  it('audioChipLabel 只在有选中轨时带名称', () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    expect(h.tracks.audioChipLabel.value).toBe('音轨');
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(2, 'DTS 5.1', null)],
+      activeAudioId: 2,
+    });
+    expect(h.tracks.activeAudioTrack.value?.label).toBe('DTS 5.1');
+    expect(h.tracks.audioChipLabel.value).toBe('音轨 · DTS 5.1');
+  });
+
+  it('原生：字幕开着时 S 关掉，关着时切第一条轨', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...loadedText(), activeTextId: 1 });
+    await h.tracks.toggleSubtitle();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenLastCalledWith(null);
+    h.emit(loadedText());
+    await h.tracks.toggleSubtitle();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenLastCalledWith(1);
+  });
+
+  it('原生：一条内嵌轨都没有时 S 打开菜单而不是无声无息', async () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit(emptyEmbeddedTracks());
+    await h.tracks.toggleSubtitle();
+    expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+    expect(h.subtitleTrackOpen.value).toBe(true);
+  });
+
+  it('WebView：S 切外挂轨，没有外挂轨时打开外挂面板', async () => {
+    const h = setup();
+    const player = usePlayerStore();
+    h.engineIsNative.value = false;
+    await h.tracks.toggleSubtitle();
+    expect(h.selectExternal).not.toHaveBeenCalled();
+    expect(h.subtitleOpen.value).toBe(true);
+    player.subtitles = [
+      { id: 'sub-1', label: '中文', lang: 'zh', url: 'file:///zh.vtt', format: 'vtt', source: 'remote' },
+    ];
+    await h.tracks.toggleSubtitle();
+    expect(h.selectExternal).toHaveBeenLastCalledWith('sub-1');
+    player.activeSubtitleId = 'sub-1';
+    await h.tracks.toggleSubtitle();
+    expect(h.selectExternal).toHaveBeenLastCalledWith(null);
+  });
+});

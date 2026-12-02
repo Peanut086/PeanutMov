@@ -32,11 +32,6 @@ import type {
   SubtitleSettings,
 } from "@/types";
 import type { PlayerLoadOptions } from "@/player/types";
-import {
-  emptyEmbeddedTracks,
-  type EmbeddedTrackState,
-} from "@/player/PlayerController";
-import { shouldIgnoreShortcut } from "@/player/shortcutGuard";
 import { formatPlayerClock } from "@/shared/time";
 import { toErrorShape, isCanceled } from "@/shared/errors";
 import { logger } from "@/shared/logger";
@@ -94,6 +89,9 @@ import { usePinchResize } from "@/composables/usePinchResize";
 import { useSkipIntro } from "@/composables/useSkipIntro";
 import { useDanmakuPanel } from "@/composables/useDanmakuPanel";
 import { usePlayerChrome } from "@/composables/usePlayerChrome";
+import { usePlayerTracks } from "@/composables/usePlayerTracks";
+import { usePlayerKeyWheel } from "@/composables/usePlayerKeyWheel";
+import { usePlayerPip } from "@/composables/usePlayerPip";
 import { prefersReducedMotion } from "@/composables/useSpring";
 import type { AmbilightBlockReason } from "@/composables/useAmbilight";
 import {
@@ -122,14 +120,12 @@ import {
 import { useUiStore } from "@/stores/uiStore";
 import { QUALITY_AUTO } from "@/player/constants";
 import { BRIGHTNESS_MAX } from "@/player/brightness";
-import { WHEEL_VOLUME_STEP, resolveKeyAction } from "@/player/keyboardActions";
 import {
   cancelFailoverRound,
   failoverAttemptKey,
   hasPendingFailoverNavigation,
 } from "@/player/failoverSession";
 import { localProxyUrl } from "@/native/localProxy";
-import { pipService } from "@/native/pipService";
 import {
   describeMediaVerify,
   describeTsScan,
@@ -137,7 +133,6 @@ import {
   scanTsFile,
   verifyRemuxedMedia,
 } from "@/native/mediaToolPlugin";
-import { onAppStateChange } from "@/native/appLifecycle";
 import {
   notePlayback,
   peekBlackbox,
@@ -2502,207 +2497,40 @@ const {
 
 /** v1.8 修复：原生引擎 surface 移到 WebView 之下，DOM 层（弹幕/字幕）可见，无需互斥 */
 
-/* ---------- EXT-07：内嵌字幕 / 音轨（原生引擎） ---------- */
+/* ---------- EXT-07：内嵌字幕 / 音轨（B3 第三批① 拆到 composable） ---------- */
 
-/**
- * 音轨偏好的本地存储 key。
- *
- * `settings.player` 契约没有音频字段（不在本次可改范围），按仓库既有先例
- * （如 `shared/healthTier` 的排序偏好）先存 localStorage，并已在自测记录里
- * 列为「待协调：迁移到 settings schema」。字幕偏好走 settings 的 `preferredLang`。
- */
-const AUDIO_LANG_STORAGE_KEY = "peanutmov.player.audio-language";
-
-const embeddedTracks = ref<EmbeddedTrackState>(emptyEmbeddedTracks());
-const tracksLoading = ref(false);
-const tracksError = ref<string | null>(null);
-/** 本集是否已应用过偏好（同一集内不再覆盖用户的手动选择） */
-let trackPrefsAppliedFor: string | null = null;
-let detachTrackSubscription: (() => void) | null = null;
-
-/** 字幕是否生效：原生引擎看内嵌轨选中项，WebView 引擎看外挂字幕 id */
-const subtitleOn = computed(() =>
-  engineIsNative.value
-    ? embeddedTracks.value.activeTextId !== null
-    : player.activeSubtitleId !== null,
-);
-const activeAudioTrack = computed(
-  () =>
-    embeddedTracks.value.audio.find(
-      (t) => t.id === embeddedTracks.value.activeAudioId,
-    ) ?? null,
-);
-/** 沉浸态浮动音轨入口文案：有选中轨时带名称 */
-const audioChipLabel = computed(() =>
-  activeAudioTrack.value ? `音轨 · ${activeAudioTrack.value.label}` : "音轨",
-);
-
-/** 订阅控制器轨道状态（控制器在 onMounted 里创建，创建后调用一次） */
-function bindEmbeddedTracks(): void {
-  const c = playerCtl.controller.value;
-  if (!c || detachTrackSubscription) return;
-  embeddedTracks.value = c.getEmbeddedTracks();
-  detachTrackSubscription = c.onEmbeddedTracksChange((state) => {
-    embeddedTracks.value = state;
-    if (state.loaded) {
-      tracksLoading.value = false;
-      tracksError.value = null;
-    }
-  });
-}
-
-function readAudioLanguagePref(): string | null {
-  try {
-    return globalThis.localStorage?.getItem(AUDIO_LANG_STORAGE_KEY) ?? null;
-  } catch {
-    // localStorage 不可用（隐私模式/配额满）→ 无偏好
-    return null;
-  }
-}
-
-function writeAudioLanguagePref(value: string): void {
-  try {
-    globalThis.localStorage?.setItem(AUDIO_LANG_STORAGE_KEY, value);
-  } catch {
-    // 写失败不影响本次会话内已生效的切换
-  }
-}
-
-/** 偏好作用域：按集（同一影片切集也重新应用一次） */
-function trackPrefsKey(): string {
-  return `${mediaId.value}:${playingIdentity.value?.episodeId ?? ""}`;
-}
-
-/**
- * 起播后应用一次偏好：
- * - 字幕：`settings.player.subtitle.preferredLang`（语言码；null = 上次主动关闭）
- * - 音轨：localStorage 里的语言码（无语言码时按标签匹配）
- * 只在「本集尚未应用过」时执行，避免每次轨道回调都覆盖用户手动选择。
- */
-async function applyTrackPreferencesOnce(): Promise<void> {
-  const c = playerCtl.controller.value;
-  if (!c || !engineIsNative.value || !embeddedTracks.value.loaded) return;
-  const key = trackPrefsKey();
-  if (trackPrefsAppliedFor === key) return;
-  trackPrefsAppliedFor = key;
-
-  const textLang = subtitleSettings.value.preferredLang;
-  if (textLang && embeddedTracks.value.activeTextId === null) {
-    const hit = embeddedTracks.value.text.find((t) => t.language === textLang);
-    if (hit) {
-      try {
-        await c.setEmbeddedSubtitleTrack(hit.id);
-      } catch {
-        // 旧安装包无此能力：保持播放器默认字幕
-      }
-    }
-  }
-
-  const audioLang = readAudioLanguagePref();
-  if (audioLang && embeddedTracks.value.audio.length > 0) {
-    const hit =
-      embeddedTracks.value.audio.find((t) => t.language === audioLang) ??
-      embeddedTracks.value.audio.find((t) => t.label === audioLang);
-    if (hit && hit.id !== embeddedTracks.value.activeAudioId) {
-      try {
-        await c.setAudioTrack(hit.id);
-      } catch {
-        // 同上：失败不打断播放
-      }
-    }
-  }
-}
-
-watch(embeddedTracks, () => void applyTrackPreferencesOnce());
-
-async function refreshEmbeddedTracks(): Promise<void> {
-  const c = playerCtl.controller.value;
-  if (!c) {
-    tracksLoading.value = false;
-    return;
-  }
-  try {
-    await c.refreshEmbeddedTracks();
-    embeddedTracks.value = c.getEmbeddedTracks();
-    tracksError.value = null;
-  } catch (e) {
-    tracksError.value = toErrorShape(e, "E_NOT_IMPLEMENTED").message;
-  } finally {
-    tracksLoading.value = false;
-  }
-}
-
-async function openEmbeddedSubtitleMenu(): Promise<void> {
-  subtitleTrackOpen.value = true;
-  tracksError.value = null;
-  if (!embeddedTracks.value.loaded) tracksLoading.value = true;
-  await refreshEmbeddedTracks();
-}
-
-async function openEmbeddedAudioMenu(): Promise<void> {
-  audioTrackOpen.value = true;
-  tracksError.value = null;
-  if (!embeddedTracks.value.loaded) tracksLoading.value = true;
-  await refreshEmbeddedTracks();
-}
-
-async function onSelectEmbeddedSubtitle(id: number | null): Promise<void> {
-  const c = playerCtl.controller.value;
-  if (!c) return;
-  try {
-    await c.setEmbeddedSubtitleTrack(id);
-    const track =
-      id === null
-        ? null
-        : (embeddedTracks.value.text.find((t) => t.id === id) ?? null);
-    // 记住偏好：语言码；「关闭字幕」落 null，下次起播保持关闭
+const {
+  embeddedTracks,
+  tracksLoading,
+  tracksError,
+  subtitleOn,
+  audioChipLabel,
+  bindEmbeddedTracks,
+  refreshEmbeddedTracks,
+  openEmbeddedAudioMenu,
+  onSelectEmbeddedSubtitle,
+  onSelectAudioTrack,
+  openExternalSubtitleSheet,
+  openSubtitlePanel,
+  toggleSubtitle,
+} = usePlayerTracks({
+  controller: () => playerCtl.controller.value,
+  engineIsNative: () => engineIsNative.value,
+  mediaId: () => mediaId.value,
+  episodeId: () => playingIdentity.value?.episodeId ?? null,
+  subtitlePreferredLang: () => subtitleSettings.value.preferredLang,
+  setSubtitlePreferredLang: (lang) => {
     void settings
       .update({
-        player: {
-          subtitle: {
-            ...subtitleSettings.value,
-            preferredLang: track?.language ?? null,
-          },
-        },
+        player: { subtitle: { ...subtitleSettings.value, preferredLang: lang } },
       })
       .catch(() => undefined);
-    toast.info(track ? `已切换字幕：${track.label}` : "字幕已关闭", 1500);
-  } catch (e) {
-    toast.info(toErrorShape(e, "E_NOT_IMPLEMENTED").message);
-  }
-}
-
-async function onSelectAudioTrack(id: number): Promise<void> {
-  const c = playerCtl.controller.value;
-  if (!c) return;
-  const track = embeddedTracks.value.audio.find((t) => t.id === id) ?? null;
-  try {
-    await c.setAudioTrack(id);
-    if (track) {
-      writeAudioLanguagePref(track.language ?? track.label);
-      toast.info(`已切换音轨：${track.label}`, 1500);
-    }
-  } catch (e) {
-    toast.info(toErrorShape(e, "E_NOT_IMPLEMENTED").message);
-  }
-}
-
-function openExternalSubtitleSheet(): void {
-  subtitleOpen.value = true;
-}
-
-/**
- * 字幕入口（控制条图标）：
- * - 原生引擎：打开内嵌字幕轨菜单（菜单底部可跳转外挂字幕与样式）
- * - WebView 引擎：维持原有外挂字幕面板
- */
-function openSubtitlePanel(): void {
-  if (engineIsNative.value) {
-    void openEmbeddedSubtitleMenu();
-    return;
-  }
-  subtitleOpen.value = true;
-}
+  },
+  selectExternalSubtitle: (id) => selectSubtitle(id),
+  subtitleOpen,
+  subtitleTrackOpen,
+  audioTrackOpen,
+});
 
 /**
  * 单击先问弹幕：点中了就吞掉这次单击（不再开关控制条，否则 HUD 会盖在操作条上），
@@ -2770,338 +2598,49 @@ watch(mediaId, async (next, prev) => {
   await resolveAndLoad();
 });
 
-/* ---------- 键盘与滚轮（设计规范 ⑨：14 档按键 + Shift 组合 + 数字键） ---------- */
+/* ---------- 键盘与滚轮（B3 第三批② 拆到 composable：设计规范 ⑨ 14 档按键 + Shift + 数字键） ---------- */
+
 const pictureRef = ref<HTMLElement | null>(null);
-/**
- * 键盘驱动标记：置真时给进度条轨道补一层内描边焦点环（稿 `[data-keynav]`），
- * 鼠标点过画面后立刻收回去——键盘焦点环不该在触屏操作中常驻。
- */
-const keyNav = ref(false);
-/** `M` 静音前的音量档，再按一次用它还原（稿默认 60） */
-let volumeBeforeMute = 0;
 
-/**
- * 按键 → 动作的对照表在 `player/keyboardActions`（纯函数，可单测逐档覆盖），
- * 这里只负责把动作落到真实控制上；未命中的键不 preventDefault，还给浏览器与无障碍。
- */
-function onKeydown(ev: KeyboardEvent): void {
-  if (shouldIgnoreShortcut(ev.target)) return;
-  const action = resolveKeyAction(ev, {
-    seekStep: playerSettings.value.seekStepSec ?? 10,
-    locked: screenLocked.value,
-  });
-  if (!action) return;
-  keyNav.value = true;
-  ev.preventDefault();
-  // Escape 是锁屏时的唯一逃生口，且不接管自动隐藏计时，故先于其它动作返回
-  if (action.kind === "escape") {
-    if (gestureHelpVisible.value) closeGestureHelp();
-    else if (drawerOpen.value) drawerOpen.value = false;
-    else if (player.fullscreen) void exitFullscreen();
-    return;
-  }
-  nudgeControls();
-  switch (action.kind) {
-    case "play":
-      void togglePlay();
-      return;
-    case "seek":
-    case "frame":
-      // 方向键步长跟用户设置，j/l 是稿上固定的 10s，,/. 是一帧
-      seek(player.currentTime + action.delta);
-      return;
-    case "volume": {
-      // 与手势同一条落点（onGesture 统一处理 HUD、系统/应用音量、记忆）
-      const next = Math.min(100, Math.max(0, player.volume + action.delta));
-      onSetVolume(next);
-      return;
-    }
-    case "brightness":
-      onSetBrightness(
-        Math.min(BRIGHTNESS_MAX, Math.max(0, player.brightness + action.delta)),
-      );
-      return;
-    case "mute":
-      toggleMute();
-      return;
-    case "percent":
-      // 数字键 = 百分比定位（0→开头、9→九成处），比逐帧拖进度条快
-      if (player.seekable) seek(player.duration * (action.tenths / 10));
-      return;
-    case "fullscreen":
-      void toggleFullscreen();
-      return;
-    case "subtitle":
-      void toggleSubtitle();
-      return;
-    case "danmaku":
-      void toggleDanmaku();
-      return;
-    case "drawer":
-      if (drawerOpen.value) drawerOpen.value = false;
-      else openDrawer("ep");
-      return;
-    case "lock":
-      toggleScreenLock();
-      return;
-    case "help":
-      if (gestureHelpVisible.value) closeGestureHelp();
-      else showGestureHelp();
-      return;
-  }
-}
-
-/** `M`：音量归零但记住原档，再按一次还原；没有原档（本来就是 0）时给稿上的 60 */
-function toggleMute(): void {
-  if (player.volume > 0) {
-    volumeBeforeMute = player.volume;
-    onSetVolume(0);
-    return;
-  }
-  onSetVolume(volumeBeforeMute > 0 ? volumeBeforeMute : 60);
-}
-
-/**
- * `S`：有轨可切就直接切/关，一轨都没有时打开字幕面板——
- * 这键在没得切的情况下必须说句话，而不是什么都不发生。
- * 原生引擎切内嵌轨（id 是数字），WebView 引擎切外挂轨，与面板同一条落点；
- * `openSubtitlePanel()` 本身就按引擎分流（原生 = 内嵌字幕轨菜单），兜底不必再判一次。
- */
-async function toggleSubtitle(): Promise<void> {
-  if (engineIsNative.value) {
-    if (subtitleOn.value) {
-      await onSelectEmbeddedSubtitle(null);
-      return;
-    }
-    const first = embeddedTracks.value.text[0]?.id;
-    if (first === undefined) {
-      openSubtitlePanel();
-      return;
-    }
-    await onSelectEmbeddedSubtitle(first);
-    return;
-  }
-  if (subtitleOn.value) {
-    await selectSubtitle(null);
-    return;
-  }
-  const first = player.subtitles[0]?.id;
-  if (!first) {
-    openSubtitlePanel();
-    return;
-  }
-  await selectSubtitle(first);
-}
-
-/** 滚轮调音量（稿：画面上一格 ±4）；锁屏与 PiP 下不接，且必须非被动才能吃掉页面滚动 */
-function onWheel(ev: WheelEvent): void {
-  if (screenLocked.value || pipActive.value) return;
-  if (shouldIgnoreShortcut(ev.target)) return;
-  ev.preventDefault();
-  const delta = ev.deltaY < 0 ? WHEEL_VOLUME_STEP : -WHEEL_VOLUME_STEP;
-  onSetVolume(Math.min(100, Math.max(0, player.volume + delta)));
-  nudgeControls();
-}
-
-onMounted(() => {
-  window.addEventListener("keydown", onKeydown);
-  pictureRef.value?.addEventListener("wheel", onWheel, { passive: false });
+const { keyNav } = usePlayerKeyWheel({
+  stageEl: () => pictureRef.value,
+  seekStepSec: () => playerSettings.value.seekStepSec ?? 10,
+  screenLocked,
+  drawerOpen,
+  openDrawer,
+  toggleScreenLock,
+  gestureHelpVisible,
+  showGestureHelp,
+  closeGestureHelp,
+  nudgeControls,
+  togglePlay,
+  seek,
+  setVolume: onSetVolume,
+  setBrightness: onSetBrightness,
+  toggleFullscreen,
+  exitFullscreen,
+  toggleSubtitle,
+  toggleDanmaku,
+  pipActive: () => pipActive.value,
 });
 
+// 原生引擎的「画面挖洞」class 由控制器的 nativeattempt 事件加上（见 usePlayerController），
+// 离开页面时那次撤销回调可能还没跑；留着 html.native-underlay 会让整站背景透明。
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKeydown);
-  pictureRef.value?.removeEventListener("wheel", onWheel);
   document.documentElement.classList.remove("native-underlay");
 });
 
-/* ---------- OPT-06 / EXT-07：画中画（PiP） ---------- */
-const pipSupported = ref(false);
-const pipActive = ref(false);
-/** true = 原生 Activity PiP（ExoPlayer 引擎）；false = 浏览器 Web PiP（<video>） */
-const pipNative = ref(false);
-let pipCleanup: (() => void) | null = null;
-let pipPollTimer: ReturnType<typeof setInterval> | null = null;
-let detachAppState: (() => void) | null = null;
-/**
- * 原生 PiP 状态轮询间隔。
- *
- * Activity 进出 PiP 没有事件桥可监听（MainActivity 不在本次可改范围），
- * 只能轮询插件 `isPipActive()`；1.5s 足够跟上用户操作且开销可忽略。
- */
-const PIP_POLL_MS = 1500;
+/* ---------- OPT-06 / EXT-07：画中画（B3 第三批③ 拆到 composable） ---------- */
 
-function stopPipPolling(): void {
-  if (pipPollTimer !== null) clearInterval(pipPollTimer);
-  pipPollTimer = null;
-}
-
-/** 同步原生 PiP 激活态：进入隐藏 DOM UI，退出恢复 UI 并停止轮询 */
-function syncNativePipActive(active: boolean): void {
-  if (active === pipActive.value) return;
-  pipActive.value = active;
-  if (active) {
-    setControlsVisible(false);
-    return;
-  }
-  setControlsVisible(true);
-  stopPipPolling();
-}
-
-function startPipPolling(): void {
-  if (pipPollTimer !== null) return;
-  pipPollTimer = setInterval(() => {
-    void (async () => {
-      const active =
-        (await playerCtl.controller.value?.isNativePipActive()) ?? false;
-      syncNativePipActive(active);
-    })();
-  }, PIP_POLL_MS);
-}
-
-/** 探测 PiP 能力并注册事件监听（引擎切换后重新探测） */
-async function initPip(): Promise<void> {
-  // 引擎切换会重入：先拆上一轮监听/轮询
-  pipCleanup?.();
-  pipCleanup = null;
-  pipActive.value = false;
-  stopPipPolling();
-
-  if (player.engineKind === "native") {
-    pipNative.value = true;
-    try {
-      pipSupported.value =
-        (await playerCtl.controller.value?.isNativePipSupported()) ?? false;
-    } catch {
-      pipSupported.value = false;
-    }
-    return;
-  }
-
-  pipNative.value = false;
-  try {
-    pipSupported.value = await pipService.isSupported();
-  } catch {
-    pipSupported.value = false;
-  }
-  if (!pipSupported.value) return;
-  pipCleanup = pipService.listen({
-    onEnter: () => {
-      pipActive.value = true;
-      // 进入 PiP 时隐藏控制条，避免小窗内显示多余 UI
-      if (controlsVisible.value) controlsVisible.value = false;
-    },
-    onLeave: () => {
-      pipActive.value = false;
-      // 退出 PiP 时恢复控制条可见性（让用户能继续操作）
-      controlsVisible.value = true;
-    },
-    onError: () => {
-      pipActive.value = false;
-    },
-  });
-}
-
-// 引擎切换（含原生→WebView 回退）时重新判定 PiP 通道
-watch(
-  () => player.engineKind,
-  () => void initPip(),
-);
-
-/**
- * 原生 PiP 下 WebView 会收到 hidden → composable 会暂停播放并挂「回前台续播」提示。
- * 小窗里必须继续播：一旦发现「PiP 中 + 被后台暂停」立即恢复。
- */
-watch(backgroundPaused, (paused) => {
-  if (!paused || !pipActive.value) return;
-  resumeFromBackground();
-  void playerCtl.controller.value?.play();
-  setControlsVisible(false);
+const { pipSupported, pipActive, togglePip } = usePlayerPip({
+  controller: () => playerCtl.controller.value,
+  controlsVisible,
+  setControlsVisible,
+  backgroundPaused,
+  resumeFromBackground,
+  pipAutoEnter: () => settings.settings?.pipAutoEnter ?? false,
 });
 
-async function togglePip(): Promise<void> {
-  if (pipNative.value) {
-    if (pipActive.value) {
-      // Android 没有主动退出 PiP 的 API：引导用户操作小窗
-      toast.info("在画中画窗口里点关闭按钮或返回全屏即可退出", 2200);
-      return;
-    }
-    try {
-      await playerCtl.controller.value?.enterNativePip();
-      syncNativePipActive(true);
-      startPipPolling();
-    } catch (e) {
-      // PiP 失败不阻断播放，仅提示（部分 ROM/设置会拒绝）
-      toast.info(toErrorShape(e, "E_NOT_IMPLEMENTED").message);
-      syncNativePipActive(false);
-    }
-    return;
-  }
-
-  try {
-    if (pipActive.value) {
-      await pipService.exit();
-    } else {
-      await pipService.enter();
-    }
-  } catch (e) {
-    // PiP 失败不阻断播放，仅提示
-    toast.info(toErrorShape(e, "E_NOT_IMPLEMENTED").message);
-    pipActive.value = false;
-  }
-}
-
-/** OPT-06：页面可见性变化时自动进入 PiP（设置开启 + 正在播放 + 非全屏） */
-function onVisibilityChangeForPip(): void {
-  if (!pipSupported.value || !settings.settings?.pipAutoEnter) return;
-  if (document.visibilityState !== "hidden") return;
-  if (!player.playing) return;
-  if (player.fullscreen) return;
-  if (pipActive.value) return;
-  if (pipNative.value) {
-    void playerCtl.controller.value
-      ?.enterNativePip()
-      .then(() => {
-        syncNativePipActive(true);
-        startPipPolling();
-      })
-      .catch(() => undefined);
-    return;
-  }
-  void pipService.enter().catch(() => {
-    // 自动进入失败不打扰用户
-  });
-}
-
-onMounted(() => {
-  void initPip();
-  document.addEventListener("visibilitychange", onVisibilityChangeForPip);
-  // 回前台时补一次原生 PiP 状态（用户在小窗里点回 App 时退出 PiP）
-  detachAppState = onAppStateChange((state) => {
-    if (state !== "active" || !pipNative.value) return;
-    void (async () => {
-      const active =
-        (await playerCtl.controller.value?.isNativePipActive()) ?? false;
-      syncNativePipActive(active);
-      if (active) startPipPolling();
-    })();
-  });
-});
-
-onBeforeUnmount(() => {
-  document.removeEventListener("visibilitychange", onVisibilityChangeForPip);
-  detachAppState?.();
-  detachAppState = null;
-  stopPipPolling();
-  pipCleanup?.();
-  pipCleanup = null;
-  // EXT-07：解除轨道订阅（控制器销毁时也会清订阅表，这里显式断开避免闭包留着 View）
-  detachTrackSubscription?.();
-  detachTrackSubscription = null;
-  // 离开页面时退出 PiP（避免残留浮窗；原生 PiP 随 Activity 退出自动结束）
-  if (pipActive.value && !pipNative.value) {
-    void pipService.exit().catch(() => undefined);
-  }
-});
 </script>
 
 <template>
