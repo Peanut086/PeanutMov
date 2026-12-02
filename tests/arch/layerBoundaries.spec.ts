@@ -9,7 +9,7 @@
  *    改一侧键名会静默分裂成两份状态。
  * 2. 视图/组件不许 import `@/db/**`。原先 `LiveView.vue` 自己拿 `kvRepo` 读写频道收藏
  *    （B10③ 已把键与读写口径搬进 `channelPrefsService`）。
- * 3. 视图/组件不许**值**依赖 `@/sources/**`（表现层绕过服务层直接用源适配层）。
+ * 3. 表现层（视图 / 组件 / 组合式函数）不许**值**依赖 `@/sources/**`（绕过服务层直接用源适配层）。
  *    纯类型 import 允许：它编译期擦除，不产生运行时耦合。
  * 4. 备份 kv 白名单必须与迁移前的字面快照逐键等集——这是安全约束：白名单一旦放宽，
  *    导入侧就变成「任意键写入通道」，手改的备份能盖掉 `backup-encryption-key`。
@@ -43,16 +43,23 @@ const KEY_HOME_FILES = new Set([
 ]);
 
 /**
- * 视图/组件值依赖源适配层的存量基线（B10③ 只搬得动 `LiveView` 那条 db 穿透；
- * 这 4 处要么需要给服务层补一层薄封装，要么属于并行会话正在改的文件）。
+ * 表现层值依赖源适配层的存量基线（B10③ 只搬得动 `LiveView` 那条 db 穿透；
+ * 这 2 处要么需要给服务层补一层薄封装，要么属于并行会话正在改的文件）。
  * 口径：**只减不增**——新增一条即红；删掉一条时也红，逼着把清单同步缩回去。
+ *
+ * B3① 把兜底链从 `PlayerView.vue` 搬进 `usePlaybackSession.ts` 时这两条并没有消失，
+ * 只是换了宿主文件，所以扫描口径同时扩到 `src/composables/`：组合式函数同样是表现层，
+ * 搬文件不许变成绕过本规则的后门。
  */
 const SOURCES_IMPORT_BASELINE = [
   'src/components/live/LivePlayer.vue :: normalizeFormat',
   'src/components/live/ReplayPlayer.vue :: normalizeFormat',
-  'src/views/PlayerView.vue :: parseSeasonNumber',
-  'src/views/PlayerView.vue :: pickPlayCandidates',
+  'src/composables/usePlaybackSession.ts :: parseSeasonNumber',
+  'src/composables/usePlaybackSession.ts :: pickPlayCandidates',
 ];
+
+/** 表现层口径：视图、组件，以及 B3 之后承接业务逻辑的组合式函数 */
+const PRESENTATION_SCOPE = /^src\/(views|components|composables)\//;
 
 /** 备份白名单的字面快照（迁移前后必须一致；改动它属于安全评审） */
 const BACKUP_ALLOWLIST_SNAPSHOT = {
@@ -183,10 +190,10 @@ describe('B10② 分层边界守卫', () => {
     IMPORT_STMT.lastIndex = 0;
   });
 
-  it('视图/组件对 @/sources/** 的值依赖不超基线（只减不增）', () => {
+  it('表现层对 @/sources/** 的值依赖不超基线（只减不增）', () => {
     const hits: string[] = [];
     for (const rel of files) {
-      if (!/^src\/(views|components)\//.test(rel)) continue;
+      if (!PRESENTATION_SCOPE.test(rel)) continue;
       const code = srcOf(rel);
       for (const m of code.matchAll(IMPORT_STMT)) {
         if (!m[2].startsWith('@/sources/')) continue;
