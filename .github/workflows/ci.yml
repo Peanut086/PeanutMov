@@ -2,7 +2,10 @@ name: CI
 
 # A2：回归在合并前暴露。此前 `npm run test:run` 只在打 tag 的 release 流程里跑，
 # push 到 main 没有任何红绿信号——0.1.8 发布当天就是在 tag 上才第一次撞见并发假红。
-# 这里只跑前端三关（类型 / 单测 / 构建 + 体积预算），Android 构建仍归 release.yml。
+# frontend  job 跑前端四关（格式化卫生 / 类型 / 单测 / 构建 + 体积预算）；
+# android  job 跑原生 JVM 单测（`:app:testDebugUnitTest`，含 LogRedactor 脱敏 18 例——
+# A7③ 把它接进 CI，否则原生脱敏口径的回归只在单机上跑）。不打 APK、不签名：
+# Android 构建与签名产物仍归 release.yml。
 on:
   push:
     branches:
@@ -37,6 +40,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 格式化卫生门禁（EXT-06 P2-12 收口）：只拦「该换行没换行」这一类合并行缺陷，
+      # 空白类（行尾空格/缺末尾换行）只报告不拦红——本仓不做批量重排，口径见脚本头注释。
+      - name: Format hygiene
+        run: npm run format:check
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -62,3 +70,81 @@ jobs:
 
       - name: Bundle size budget
         run: node scripts/bundle-budget.mjs
+
+  android:
+    name: Android Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 原生工程依赖 node_modules 里的 capacitor 子工程（capacitor.settings.gradle 指向
+      # ../node_modules/@capacitor/*/android），所以这个 job 也要 npm ci，不能只装 JDK。
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # cap sync 会生成 android/capacitor-cordova-android-plugins（被 .gitignore 排除），
+      # 而 app/build.gradle 有 `implementation project(':capacitor-cordova-android-plugins')`——
+      # 缺这一步 Gradle 直接配不起来。cap sync 又要求 webDir 存在，所以先做一次 vite build：
+      # 这里只要目录可用，不需要类型产物，用 build:only。
+      - name: Build web assets
+        run: npm run build:only
+
+      - name: Sync Android project
+        run: npx cap sync android
+
+      # 与 release.yml 同一套 Gradle 口径（--no-daemon、仓库自带 wrapper）。缓存 ~/.gradle 是
+      # 为了让 AGP / androidx / media3 这些依赖不必每次重下；首跑无缓存时这一步约 4~6 分钟。
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit test
+        working-directory: android
+        run: |
+          set -o pipefail
+          # 日志落在 android/ 里：该目录的 .gitignore 已排除 *.log，不会污染工作区
+          bash ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee gradle-test.log
+          DIR=app/build/test-results/testDebugUnitTest
+          # Gradle 绿不等于真跑了用例：test 源目录被移走/过滤空了也会 SUCCESSFUL。
+          # 基线口径：android/app/src/test 下 13 个类共 94 例（含 LogRedactorTest 18 例）。
+          # 用下限而不是等号，加用例不必改这里；删用例则必须显式改这条断言。
+          TOTAL="$(grep -ho 'tests="[0-9]*"' "$DIR"/*.xml 2>/dev/null | sed 's/[^0-9]//g' \
+            | awk '{ s += $1 } END { print s + 0 }')"
+          if [ "$TOTAL" -lt 90 ]; then
+            echo "原生单测只收集到 $TOTAL 例（基线 94），不是通过，是没跑" >&2
+            tail -n 30 gradle-test.log >&2
+            exit 1
+          fi
+          echo "原生单测 $TOTAL 例全绿"
+
+      # 失败时这份报告是唯一的现场（Gradle 控制台只给类名不给断言详情），所以 always()。
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-test-report
+          path: |
+            android/app/build/reports/tests
+            android/app/build/test-results
+            android/gradle-test.log
+          if-no-files-found: warn

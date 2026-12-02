@@ -310,7 +310,7 @@ function removeFromGroup(): void {
       </button>
 
       <p class="groups__note">
-        删除分组不会删除频道，组内频道会回到「未分组」；分组仅保存在本机，不随备份同步。
+        删除分组不会删除频道，组内频道会回到「未分组」；分组与排序仅保存在本机，导出备份时会一并包含。
       </p>
 
       <LoadingSpinner v-if="busy" class="groups__spinner" :size="18" />

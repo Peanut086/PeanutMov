@@ -14,6 +14,8 @@
     "test:run": "vitest run",
     "test:related": "vitest related --run",
     "test:cov": "vitest run --coverage",
+    "format:check": "node scripts/format-check.mjs",
+    "format:fix": "node scripts/format-check.mjs --fix",
     "cap:sync": "cap sync android",
     "cap:android": "cap open android",
     "android:install": "node scripts/dev-install.cjs",

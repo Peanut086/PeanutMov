@@ -115,7 +115,8 @@ export const healthService = {
   },
 
   /** 健康状态 → 中文文案（源管理列表用） */
-  labelOf(health: SourceHealth): string {    switch (health) {
+  labelOf(health: SourceHealth): string {
+    switch (health) {
       case 'ok':
         return '正常';
       case 'auth_failed':

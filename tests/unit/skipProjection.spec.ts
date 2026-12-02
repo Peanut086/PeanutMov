@@ -402,7 +402,8 @@ describe('skipProjection · 线路偏置平移（P2 反馈闭环）', () => {
     expect(resolveMarksFor([anchor], 3, 600, { bias: { intro: 20 } })?.intro?.sec).toBe(110);
   });
 
-  it('0 与非法偏置等价于不平移，也不改动置信', () => {    const plain = resolveMarksFor([record({ episodeNumber: 3 })], 3, 600);
+  it('0 与非法偏置等价于不平移，也不改动置信', () => {
+    const plain = resolveMarksFor([record({ episodeNumber: 3 })], 3, 600);
     const zeroed = resolveMarksFor([record({ episodeNumber: 3 })], 3, 600, {
       bias: { intro: 0, credits: Number.NaN },
     });

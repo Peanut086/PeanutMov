@@ -373,7 +373,8 @@ export function __resetBackupKeyCache(): void {
 
 /* ---------- 存储读写（本地 / WebDAV） ---------- */
 
-function requireWebdavClient(settings: Awaited<ReturnType<typeof settingsService.get>>): WebDAVClient {  const webdav = settings.webdav;
+function requireWebdavClient(settings: Awaited<ReturnType<typeof settingsService.get>>): WebDAVClient {
+  const webdav = settings.webdav;
   if (!webdav || !webdav.serverUrl || !webdav.username || !webdav.password) {
     throw new AppError('E_INVALID_STATE', '尚未配置 WebDAV，无法使用云端备份');
   }
