@@ -35,6 +35,13 @@ export type SourceFailureKind =
   | 'rate_limited'
   | 'quota_exhausted'
   | 'no_play_url'
+  /**
+   * A8②（2026-12-02 真机）：线路给了 HTTP 200，正文却不是播放清单（HTML 页 / 只有 `#EXTM3U`）。
+   *
+   * 与 `no_play_url` 的区别是"内容到了但不对"，与 `player_capability` 的区别是**两个内核都播不了
+   * 它**——所以既不能说"本机解不动"，也不能说"源站下线"。处置只有换线路 / 换源。
+   */
+  | 'fake_content'
   | 'keyword_ignored'
   | 'unknown';
 
@@ -327,6 +334,10 @@ export function classifySourceFailure(error: AppErrorShape | null | undefined): 
   switch (error.code) {
     case 'E_NO_PLAY_URL':
       return 'no_play_url';
+    // A8②：下载侧的「分片高度重复」与播放侧的「正文不是清单」共用这一码，
+    // 都是"线路给的东西不对"，归一档，别再折回 unknown 让面板只说「播放失败」。
+    case 'E_FAKE_SOURCE_CONTENT':
+      return 'fake_content';
     case 'E_PARSE':
       // 解析失败但不像脚本异常：多为源站改版 / 返回结构变化
       return 'source_dead';
@@ -448,6 +459,11 @@ const GUIDANCE: Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>> =
     title: '该线路没有返回播放地址',
     hint: '源里能看到这一集，但线路没吐出可播地址（常见于线路失效或需要另一条解析）。换条线路通常立刻能播。',
     actions: ['switch-line', 'retry', 'switch-source'],
+  },
+  fake_content: {
+    title: '线路返回的不是可播内容',
+    hint: '地址是能取到的（HTTP 200），但回来的正文不是播放清单——常见是给了一个网页，或只有一行清单头。这不是本机解码能力问题，同一条线路重试还是那个结果；换一条线路或换个源。',
+    actions: ['switch-line', 'switch-source'],
   },
   keyword_ignored: {
     title: KEYWORD_IGNORED_MESSAGE,

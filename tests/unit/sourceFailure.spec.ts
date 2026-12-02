@@ -138,6 +138,23 @@ describe('classifySourceFailure（P0-1）', () => {
     expect(guidanceOf(shape('E_TIMEOUT', '源响应超时')).actions).not.toContain('retry-native');
   });
 
+  /*
+   * A8②：`E_FAKE_SOURCE_CONTENT` 此前不在任何档位里 ⇒ `unknown`，面板只会念一句「播放失败」，
+   * 而它其实是"线路给的东西不对"——处置动作与解码能力无关。播放侧（原生清单畸形）与
+   * 下载侧（分片高度重复）共用这一码，所以归同一档。
+   */
+  it('线路假内容自成一档：只给换线 / 换源，不给重试出口', () => {
+    expect(classifySourceFailure(shape('E_FAKE_SOURCE_CONTENT', '该线路返回的正文不是有效播放清单，请更换线路或源'))).toBe(
+      'fake_content',
+    );
+    const g = guidanceOf(shape('E_FAKE_SOURCE_CONTENT', '该线路返回的正文不是有效播放清单，请更换线路或源'));
+    expect(g.actions).toEqual(['switch-line', 'switch-source']);
+    expect(g.actions).not.toContain('retry-native');
+    expect(g.actions).not.toContain('external');
+    // 同一条线路再投一次还是那份假内容，不算瞬态可自动重试
+    expect(isTransientFailure('fake_content')).toBe(false);
+  });
+
   it('没有 reason 的格式错误不许提种子（真机「格式不支持 + 不做种子下载」的根因）', () => {
     const g = guidanceOf(shape('E_UNSUPPORTED_FORMAT', '格式不支持：MEDIA_ERR_SRC_NOT_SUPPORTED'));
     expect(g.kind).toBe('protocol_unsupported');

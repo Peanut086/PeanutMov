@@ -323,6 +323,47 @@ describe('引擎链日志（P0-②-2）', () => {
     await ctl.destroy();
   });
 
+  /**
+   * A8② 的真机现场合判（`/garbage.m3u8` 返回 HTML、`/empty.m3u8` 只有 `#EXTM3U`）：
+   * 原生说得出「清单正文畸形」这种确定性内容结论，内置那句 code 4 就只是下游症状。
+   * 同一轮内置的 `mediaError.message` 是**空串**——所以这里同时锁两件事：
+   * 归属按原生走，且内置那半句现场不许留成「格式不支持：」这种悬空冒号。
+   */
+  it('原生判定清单畸形时按内容归因：内置空 message 不再冒领结论', async () => {
+    const ctl = new PlayerController({ onProgress: () => {} });
+    mount(ctl);
+    const outcome = ctl.load(makeOptions()).catch((e: unknown) => e);
+    await waitForVideo();
+    setMediaError(video(), 4, '');
+    failVideo();
+    await vi.waitFor(() => expect(h.fakes.prepare).toHaveBeenCalled());
+    emitState({
+      state: 'error',
+      message: '',
+      errorCodeName: 'ERROR_CODE_PARSING_MANIFEST_MALFORMED',
+      causeChain: 'ParsingException: {contentIsMalformed=true, dataType=4}',
+      positionMs: 0,
+    });
+
+    const shape = toErrorShape(await outcome);
+    expect(shape.code).toBe('E_FAKE_SOURCE_CONTENT');
+    expect(shape.code).not.toBe('E_UNSUPPORTED_FORMAT');
+    expect(shape.message).toBe('该线路返回的正文不是有效播放清单，请更换线路或源');
+    expect(shape.retryable).toBe(false);
+    expect(String(shape.detail)).toContain('内置: 格式不支持：未给出原因');
+    expect(String(shape.detail)).not.toMatch(/：；/);
+    // 面板的可行动原因跟着换：这一档只给换线 / 换源，不给「用原生引擎重试」（本轮已走过原生）
+    const guidance = guidanceOf(shape);
+    expect(guidance.kind).toBe('fake_content');
+    expect(guidance.actions).toEqual(['switch-line', 'switch-source']);
+    expect(logPayload('播放引擎加载失败：原生降级也未通过', 'error')).toMatchObject({
+      code: 'E_FAKE_SOURCE_CONTENT',
+      attributedCode: 'E_FAKE_SOURCE_CONTENT',
+      webview: 'E_UNSUPPORTED_FORMAT',
+    });
+    await ctl.destroy();
+  });
+
   it('原生只有泛化 E_DECODE 时沿用内置结论：能力档不被编造成源站问题', async () => {
     h.fakes.prepare.mockRejectedValueOnce(new Error('ExoPlayer gave up'));
     const ctl = new PlayerController({ onProgress: () => {} });

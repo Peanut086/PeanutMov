@@ -87,21 +87,23 @@ export class VideoEngine implements PlayableEngine {
         this.cancelFrameCallback();
         // P1-2：按 MediaError.code 映射具体错误码，不再统一折叠为 E_DECODE
         const mediaError = this.video.error;
-        const msg = mediaError?.message ?? 'media error';
+        // A8② 真机：WebView 在 `code 4` 上给的是**空串**，`??` 只挡 null/undefined，
+        // 拼出来就是「格式不支持：」这种悬空冒号。空串也要退兜底词。
+        const reason = mediaError?.message?.trim() || '未给出原因';
         switch (mediaError?.code) {
           case MediaError.MEDIA_ERR_NETWORK:
-            reject(new AppError('E_NETWORK', `网络错误：${msg}`));
+            reject(new AppError('E_NETWORK', `网络错误：${reason}`));
             break;
           case MediaError.MEDIA_ERR_DECODE:
-            reject(new AppError('E_DECODE', `解码错误：${msg}`));
+            reject(new AppError('E_DECODE', `解码错误：${reason}`));
             break;
           case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
             // OPT-26（P0-②-1）：这一族的成因是「本机接不住」，不是种子——
             // 挂上子原因，界面才不会给出「本 App 不做种子下载」这种对不上号的话
-            reject(new AppError('E_UNSUPPORTED_FORMAT', `格式不支持：${msg}`, { reason: 'player_capability' }));
+            reject(new AppError('E_UNSUPPORTED_FORMAT', `格式不支持：${reason}`, { reason: 'player_capability' }));
             break;
           default:
-            reject(new AppError('E_DECODE', msg));
+            reject(new AppError('E_DECODE', `播放失败：${reason}`));
         }
       };
       const cleanup = (): void => {

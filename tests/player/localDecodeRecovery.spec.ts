@@ -134,6 +134,39 @@ describe('toPlayError 结构化归因（FIX-PLAY-C1）', () => {
     const d = toPlayError({ state: 'error', message: 'MediaCodecVideoRenderer error' });
     expect(d.code).toBe('E_DECODE');
   });
+
+  /**
+   * A8② 真机（PC 侧 mock 注入 `/garbage.m3u8` 与 `/empty.m3u8`）：HTTP 200 但正文不是清单。
+   * 原生这句是确定性的内容结论，不许折成 E_DECODE——折了就在 `DETERMINISTIC_NATIVE_CODES` 之外，
+   * 引擎链尾让内置那句 code 4 冒领结论，面板成了「格式不支持：」。
+   */
+  it('MANIFEST_MALFORMED → 线路假内容，不再冒充本机解不动', () => {
+    const e = toPlayError({
+      state: 'error',
+      message: '',
+      errorCodeName: 'ERROR_CODE_PARSING_MANIFEST_MALFORMED',
+      causeChain: 'ParsingException: {contentIsMalformed=true, dataType=4}',
+      positionMs: 0,
+    });
+    expect(e.code).toBe('E_FAKE_SOURCE_CONTENT');
+    expect(e.message).toBe('该线路返回的正文不是有效播放清单，请更换线路或源');
+    expect(e.retryable).toBe(false);
+    expect(e.httpStatus).toBeNull();
+    // 原文照旧留在 detail：换线之外还要能事后对上是哪个清单
+    expect(e.detail).toContain('code=ERROR_CODE_PARSING_MANIFEST_MALFORMED');
+    expect(e.detail).toContain('contentIsMalformed=true');
+  });
+
+  /** 闸门要窄：容器字节损坏（离线文件损坏那一族）处置是重下，不是换线 */
+  it('CONTAINER_MALFORMED 仍按解码类归：不并入线路假内容', () => {
+    const e = toPlayError({
+      state: 'error',
+      message: '',
+      errorCodeName: 'ERROR_CODE_PARSING_CONTAINER_MALFORMED',
+      causeChain: 'ExtractorException: Unexpected EOF',
+    });
+    expect(e.code).toBe('E_DECODE');
+  });
 });
 
 describe('本地解码错误一次性容错（FIX-PLAY-C2）', () => {

@@ -567,6 +567,7 @@ export const SEARCH_FAILURE_LABELS: Record<SourceFailureKind, string> = {
   rate_limited: '被限流',
   quota_exhausted: '接口额度用尽',
   no_play_url: '线路无播放地址',
+  fake_content: '线路返回假内容',
   keyword_ignored: '源忽略关键词',
   unknown: '原因未知',
 };

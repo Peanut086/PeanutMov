@@ -131,6 +131,8 @@ function nativeLoadNotice(error: AppErrorShape): string {
   if (error.code === 'E_TIMEOUT') return '原生加载超时，已切回内置引擎';
   if (error.code === 'E_NETWORK') return '原生加载网络失败，已切回内置引擎';
   if (error.code === 'E_DECODE') return '原生加载解码失败，已切回内置引擎';
+  // A8②：这一族说的是线路给的东西，不是本机能力，文案不许串成「解不动」
+  if (error.code === 'E_FAKE_SOURCE_CONTENT') return '原生加载内容异常（不是有效播放清单），已切回内置引擎';
   if (error.httpStatus !== null) return '原生加载地址失败，已切回内置引擎';
   return '原生引擎本次加载失败，已切回内置引擎';
 }
@@ -155,6 +157,8 @@ const DETERMINISTIC_NATIVE_CODES = new Set<ErrorCode>([
   'E_HTTP_5XX',
   'E_DRM_PROTECTED',
   'E_SOURCE_BUSY',
+  // A8②：原生确认「清单正文解不开」= 这条线路给的内容本身不对，内置那句 code 4 是下游症状
+  'E_FAKE_SOURCE_CONTENT',
 ]);
 
 export interface PlayerControllerDeps {

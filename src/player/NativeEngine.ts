@@ -1028,6 +1028,23 @@ export function toPlayError(data: ExoStateData): AppErrorShape {
   const status = httpStatusFromText([text, data.causeChain ?? ''].filter(Boolean).join('\n'));
   if (status !== null) return httpPlayError(status, detail);
 
+  // A8② 真机：HTTP 200 但正文是 HTML（`/garbage.m3u8`）或只有 `#EXTM3U`（`/empty.m3u8`）时，
+  // 原生已经给出**确定结论** `ERROR_CODE_PARSING_MANIFEST_MALFORMED`（cause 里
+  // `contentIsMalformed=true`）——说的是「这条线路给的东西不是播放清单」，不是「我这个内核解不动」。
+  // 折进 E_DECODE 的后果是它在 `DETERMINISTIC_NATIVE_CODES` 之外，于是引擎链尾让内置那句
+  // `MEDIA_ERR_SRC_NOT_SUPPORTED` 当结论，面板标题成了「格式不支持：」。
+  // 只认 MANIFEST_MALFORMED：`*_CONTAINER_MALFORMED` 是容器字节损坏（离线文件损坏属这一族），
+  // 处置是重下而非换线，不能一并算成线路给假内容。
+  if (codeName === 'ERROR_CODE_PARSING_MANIFEST_MALFORMED') {
+    return {
+      code: 'E_FAKE_SOURCE_CONTENT',
+      message: '该线路返回的正文不是有效播放清单，请更换线路或源',
+      detail,
+      retryable: false,
+      httpStatus: null,
+    };
+  }
+
   let isNetwork: boolean;
   if (codeName) {
     isNetwork = codeName.startsWith('ERROR_CODE_IO_')

@@ -2441,6 +2441,9 @@ const FAILOVER_ERROR_CODES = new Set([
   "E_NO_PLAY_URL",
   "E_UNSUPPORTED_FORMAT",
   "E_PARSE",
+  // A8②：线路给的是 200 假内容时，换线/换源正是唯一有效动作——不加进来，
+  // 归因修对了反而把自动兜底关掉（`runFailover` 只认这张表）。
+  "E_FAKE_SOURCE_CONTENT",
   // P1-③-7：忙态也是「这条源此刻给不出地址」，值得兜底——但兜法与坏了不同，见 `runFailover`
   "E_SOURCE_BUSY",
 ]);
