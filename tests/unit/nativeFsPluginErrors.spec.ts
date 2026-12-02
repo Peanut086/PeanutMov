@@ -27,7 +27,7 @@ vi.mock('@capacitor/filesystem', () => ({
   Filesystem: fs,
 }));
 
-import { deleteFile, ensureDir, renameFile, stat } from '@/native/fs';
+import { deleteFile, ensureDir, normalizeFsPath, renameFile, stat } from '@/native/fs';
 
 /** Capacitor 7 的真实拒绝形态：普通对象，没有 Error 原型 */
 function pluginRejection(code: string, message: string): unknown {
@@ -117,5 +117,48 @@ describe('原生文件系统异常分类（Capacitor 7 plain object）', () => {
       code: 'E_FILE_MISSING',
     });
     expect(fs.deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 真机 12-02 现场：原生下载桥回传 `getFilesDir()` 下的**绝对**路径并直接落库，
+ * 而所有 Filesystem 调用都配 `Directory.Data`，只去开头斜杠就会二次拼成
+ * `/data/user/0/com.qoder.cinema/files/data/user/0/com.qoder.cinema/files/downloads/…`
+ * → 插件回 0008「不存在」。后果是离线直链播不了、分享抛 E_FILE_MISSING、
+ * 删任务留孤儿文件、字节自检把 4,720,325 B 的完好产物判成「文件丢失」。
+ */
+describe('数据根绝对路径归一化（原生桥回传绝对 filePath）', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    fs.stat.mockResolvedValue({ type: 'file', size: 4720325, mtime: 1 });
+    fs.deleteFile.mockResolvedValue(undefined);
+  });
+
+  it.each([
+    ['/data/user/0/com.qoder.cinema/files/downloads/demo/x.mp4', 'downloads/demo/x.mp4'],
+    ['/data/user/10/com.qoder.cinema/files/downloads/demo/x.mp4', 'downloads/demo/x.mp4'],
+    ['/data/data/com.qoder.cinema/files/downloads/demo/x.mp4', 'downloads/demo/x.mp4'],
+    ['file:///data/user/0/com.qoder.cinema/files/downloads/demo/x.mp4', 'downloads/demo/x.mp4'],
+  ])('%s 交给插件的是相对路径', (input, expected) => {
+    expect(normalizeFsPath(input)).toBe(expected);
+  });
+
+  it('已是相对路径时逐字不变，纯斜杠前缀仍照旧去掉', () => {
+    expect(normalizeFsPath('downloads/demo/x.mp4')).toBe('downloads/demo/x.mp4');
+    expect(normalizeFsPath('/downloads/demo/x.mp4')).toBe('downloads/demo/x.mp4');
+  });
+
+  it('数据根之外的绝对路径不猜、不吞，维持原口径', () => {
+    expect(normalizeFsPath('/sdcard/TVBox/x.mp4')).toBe('sdcard/TVBox/x.mp4');
+  });
+
+  it('stat 与 deleteFile 用绝对 filePath 也命中同一实际文件', async () => {
+    const abs = '/data/user/0/com.qoder.cinema/files/downloads/demo/x.mp4';
+
+    await expect(stat(abs)).resolves.toEqual({ exists: true, size: 4720325, mtime: 1 });
+    await deleteFile(abs);
+
+    expect(fs.stat).toHaveBeenCalledWith({ path: 'downloads/demo/x.mp4', directory: 'DATA' });
+    expect(fs.deleteFile).toHaveBeenCalledWith({ path: 'downloads/demo/x.mp4', directory: 'DATA' });
   });
 });

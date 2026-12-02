@@ -92,9 +92,22 @@ export function isFsAvailable(): boolean {
   return isNative();
 }
 
-/** 绝对/相对路径归一化为 Filesystem 使用的相对路径 */
+/**
+ * 应用私有目录的绝对前缀（`getFilesDir()`）：Android 上是 `/data/user/<n>/<pkg>/files/`
+ * 或 `/data/data/<pkg>/files/`，`file://` 形态同样命中。
+ */
+const ABS_DATA_ROOT_RE = /^(?:file:\/\/)?\/(?:data|storage)\/[^/]+(?:\/\d+)?\/[^/]+\/files\//;
+
+/**
+ * 绝对/相对路径归一化为 Filesystem 使用的相对路径。
+ *
+ * 必须削掉数据根前缀：原生下载桥（`RangeDownloader.buildFilePath`）回传的是
+ * `getFilesDir()` 下的**绝对**路径，而这里所有调用都配 `Directory.Data`，只去掉开头
+ * 斜杠会得到二次拼接的路径，插件一律回「不存在」——离线直链因此播不了、分享抛
+ * E_FILE_MISSING、删任务留孤儿文件、字节自检把完好产物判成「文件丢失」。
+ */
 export function normalizeFsPath(path: string): string {
-  return path.replace(/^\/+/, '');
+  return path.replace(ABS_DATA_ROOT_RE, '').replace(/^\/+/, '');
 }
 
 /** 确保目录存在（原生端递归创建） */
