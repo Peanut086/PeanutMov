@@ -55,6 +55,7 @@ const emit = defineEmits<{
             :alt="rec.title"
             :fallback-title="rec.title"
             :cover-key="rec.mediaId"
+            :source-id="rec.sourceId"
             :width-px="IMG_W_COMPACT"
           />
         </div>
@@ -111,6 +112,7 @@ const emit = defineEmits<{
             :alt="rec.title"
             :fallback-title="rec.title"
             :cover-key="rec.mediaId"
+            :source-id="rec.sourceId"
             :width-px="IMG_W_COMPACT"
           />
           <span class="continue-card__scrim" aria-hidden="true" />

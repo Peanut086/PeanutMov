@@ -267,6 +267,11 @@ export class AlistAdapter extends BaseAdapter {
     };
   }
 
+  /** D2：站内 `/p/...` 缩略图同样要带 token，取法与列目录、nfo 一致 */
+  async resourceHeaders(source: Source, signal?: AbortSignal): Promise<Record<string, string>> {
+    return this.authHeaders(source, signal);
+  }
+
   /* ---------------- 内部 ---------------- */
 
   /**

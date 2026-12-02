@@ -25,6 +25,7 @@ import { episodeRepo } from '@/db/repositories/episodeRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
+import { authedPosterService } from '@/services/authedPosterService';
 import { toAppError, toErrorShape } from '@/shared/errors';
 import type { AppErrorShape } from '@/types';
 
@@ -149,6 +150,9 @@ export const useCacheStore = defineStore('cache', () => {
           };
         },
       );
+      // 带鉴权源的封面是元数据缓存的显示层（D2）：`posterUrl` 清掉的同时撤销流转出的 `blob:`，
+      // 否则最多 100 张位图一直挂在进程里，"清理缓存"就只清了磁盘那一半。
+      authedPosterService.clear();
       const freedBytes = freedBetween(before, await estimateUsage());
       return {
         media: counts.media,

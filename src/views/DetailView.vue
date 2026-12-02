@@ -1289,6 +1289,7 @@ function openCompliance(): void {
             :alt="item.title"
             :fallback-title="item.title"
             :cover-key="item.id"
+            :source-id="item.sourceId"
             :width-px="IMG_W_POSTER"
           />
         </div>

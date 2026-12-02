@@ -36,6 +36,7 @@ const emit = defineEmits<{
           :alt="record.title"
           :fallback-title="record.title"
           :cover-key="record.mediaId"
+          :source-id="record.sourceId"
           :width-px="IMG_W_INLINE"
         />
       </span>

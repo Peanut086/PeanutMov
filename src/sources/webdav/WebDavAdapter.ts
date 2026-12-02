@@ -88,6 +88,18 @@ function baseName(name: string): string {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
+/**
+ * PROPFIND 请求路径：目录必须带且只带一个结尾斜杠（RFC 4918），且不含空段。
+ *
+ * `sourceItemId` 可能已经以 `/` 结尾（来自服务端 href），直接 `${path}/` 会拼出
+ * `/TV//`。真机实测：nginx 默认 `merge_slashes on` 会折叠掉空段所以看不出来，
+ * 严格服务端直接 404，详情页整条链路（分集、nfo、海报）随之归零。
+ */
+function collectionPathOf(path: string): string {
+  const collapsed = path.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+  return collapsed.length === 0 ? '/' : `${collapsed}/`;
+}
+
 function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
 }
@@ -292,6 +304,11 @@ export class WebDavAdapter extends BaseAdapter {
     };
   }
 
+  /** D2：海报与播放直链共用同一份鉴权头（Basic / token 都已经在 `playbackHeaders` 里） */
+  async resourceHeaders(source: Source): Promise<Record<string, string>> {
+    return this.playbackHeaders(source);
+  }
+
   /* ---------------- 内部 ---------------- */
 
   private playbackHeaders(source: Source): Record<string, string> {
@@ -324,7 +341,7 @@ export class WebDavAdapter extends BaseAdapter {
     if (!isValidHttpUrl(source.baseUrl)) {
       throw new AppError('E_INVALID_INPUT', 'WebDAV 地址不合法');
     }
-    const url = joinUrl(source.baseUrl, path === '/' ? '/' : `${path}/`);
+    const url = joinUrl(source.baseUrl, collectionPathOf(path));
     const xml = await httpClient.request<string>(url, {
       method: 'PROPFIND',
       headers: this.headersWith(source, {

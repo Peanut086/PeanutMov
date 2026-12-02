@@ -560,6 +560,7 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
                   :alt="record.title"
                   :fallback-title="record.title"
                   :cover-key="record.mediaId"
+                  :source-id="record.sourceId"
                   :width-px="IMG_W_COMPACT"
                 />
                 <span class="nearly__badge">{{ formatProgress(record.progress) }}</span>
@@ -639,6 +640,7 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
                     :alt="record.title"
                     :fallback-title="record.title"
                     :cover-key="record.mediaId"
+                    :source-id="record.sourceId"
                     :width-px="IMG_W_INLINE"
                   />
                 </span>

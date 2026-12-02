@@ -1526,6 +1526,14 @@ export interface SourceAdapter {
    * 「该源正忙」不能是一句没有出口的话。
    */
   busyStateOf?(sourceId: string): SourceBusyState;
+  /**
+   * D2：取该源的受保护静态资源（海报 / 缩略图）需要附带的请求头。
+   *
+   * `<img src>` 没有注头通道，WebDAV 的 Basic 与 AList 的 token 都进不去 ⇒ 封面恒 401。
+   * 只有「图片也要鉴权」的源需要实现；未实现或返回空对象 = 该源封面可直连，调用方不动原地址。
+   * 异步是因为 AList 的 token 要先换（WebDAV 侧是静态凭据，同步就能拼出来）。
+   */
+  resourceHeaders?(source: Source, signal?: AbortSignal): Promise<Record<string, string>>;
   testConnection(source: Source, signal?: AbortSignal): Promise<ConnectionResult>;
   /** CHG-15：后台预热（加载 jar/规则拿句柄），实现方自行吞错、失败静默 */
   warmup?(source: Source): Promise<void>;

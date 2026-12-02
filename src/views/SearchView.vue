@@ -820,6 +820,7 @@ function openSourceManage(): void {
                       :src="group.items[0]!.posterUrl"
                       :alt="group.title"
                       :fallback-title="group.title"
+                      :source-id="group.items[0]!.sourceId"
                       :width-px="IMG_W_INLINE"
                     />
                   </span>
@@ -881,6 +882,7 @@ function openSourceManage(): void {
                         :src="group.items[0]!.posterUrl"
                         :alt="group.title"
                         :fallback-title="group.title"
+                        :source-id="group.items[0]!.sourceId"
                         :width-px="IMG_W_INLINE"
                       />
                     </span>
@@ -925,6 +927,7 @@ function openSourceManage(): void {
                       :src="item.posterUrl"
                       :alt="item.title"
                       :fallback-title="item.title"
+                      :source-id="item.sourceId"
                       :width-px="IMG_W_INLINE"
                     />
                   </span>
@@ -968,6 +971,7 @@ function openSourceManage(): void {
                         :src="item.posterUrl"
                         :alt="item.title"
                         :fallback-title="item.title"
+                        :source-id="item.sourceId"
                         :width-px="IMG_W_INLINE"
                       />
                     </span>

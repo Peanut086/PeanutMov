@@ -347,6 +347,29 @@ describe('WebDavAdapter 接线', () => {
     // 取址路径不需要元数据，不该再多读一次 nfo
     expect(nfoGets(calls)).toBe(1);
   });
+
+  // D1（B4 真机跑出来的）：带结尾斜杠的 sourceItemId 会拼出 `/TV//`，
+  // nginx merge_slashes 折叠掉看不出来，严格服务端直接 404。断言的是**发出去的 URL**。
+  it('sourceItemId 带结尾斜杠或空段：PROPFIND 只落一个斜杠', async () => {
+    dav.resources = DAV_DIR;
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'PROPFIND') urls.push(url);
+        return textResponse('<?xml version="1.0"?><D:multistatus/>');
+      }),
+    );
+    const adapter = new WebDavAdapter();
+    await adapter.getDetail({ source, sourceItemId: '/TV/' });
+    await adapter.getDetail({ source, sourceItemId: '/TV//' });
+    await adapter.getDetail({ source, sourceItemId: '/' });
+    expect(urls).toEqual([
+      'https://dav.example.com/TV/',
+      'https://dav.example.com/TV/',
+      'https://dav.example.com/',
+    ]);
+  });
 });
 
 /* ---------------- AList 接线 ---------------- */

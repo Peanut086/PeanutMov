@@ -342,6 +342,7 @@ onBeforeUnmount(() => {
         :alt="item.title"
         :fallback-title="item.title"
         :cover-key="coverKey"
+        :source-id="item.sourceId"
         :width-px="IMG_W_CARD"
       />
 

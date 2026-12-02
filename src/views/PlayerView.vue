@@ -4542,6 +4542,7 @@ onBeforeUnmount(() => {
                     :src="item?.posterUrl ?? null"
                     :alt="titleText"
                     :fallback-title="titleText"
+                    :source-id="item?.sourceId ?? null"
                     eager
                   />
                 </div>

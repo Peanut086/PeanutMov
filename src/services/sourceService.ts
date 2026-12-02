@@ -13,6 +13,7 @@ import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { DEMO_SOURCE_ID, DEMO_SOURCE_SORT, seedDemoData } from '@/data/demo/demoSeed';
 import { appEvents } from '@/services/events';
+import { authedPosterService } from '@/services/authedPosterService';
 import { settingsService } from '@/services/settingsService';
 import { requiresNetdiskCookie } from '@/services/netdiskPlatforms';
 import {
@@ -197,7 +198,10 @@ function probeWithinTimeout<T>(source: Source, run: () => Promise<T>): Promise<T
 export const sourceService = {
   /** 按 sort 升序，demo 恒最后（仓储已保证） */
   async list(): Promise<Source[]> {
-    return sourceRepo.list();
+    const sources = await sourceRepo.list();
+    // D2：顺手刷新「哪些源的封面必须带头取」——组件要在渲染那一刻同步知道答案，不能等一次 IndexedDB
+    authedPosterService.trackSources(sources);
+    return sources;
   },
 
   async get(id: string): Promise<Source | null> {

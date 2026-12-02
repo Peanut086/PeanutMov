@@ -10,9 +10,12 @@
  *   其余主机原样请求，所以传与不传都不会让图裂（详见 `@/shared/imageSize`）
  * - `coverKey` 把卡片身份写进 DOM：共享元素转场返程时不持有元素引用，
  *   按媒体 id 重新查询当前 rect（虚拟列表会回收 DOM，引用必然是过期的）
+ * - `sourceId` 让带鉴权的源（WebDAV / AList）走「带头取字节 → blob」：`<img>` 注不进
+ *   Authorization 头，这类封面直连恒 401（D2）
  */
 import { computed, ref, watch } from 'vue';
 
+import { authedPosterService } from '@/services/authedPosterService';
 import { sizedImage } from '@/shared/imageSize';
 import { titlePoster } from '@/shared/posterFallback';
 
@@ -26,6 +29,11 @@ const props = withDefaults(
     eager?: boolean;
     /** 转场身份标识，通常是 mediaId */
     coverKey?: string | null;
+    /**
+     * 条目所属源。给了它，`http(s)` 封面才会走「带鉴权头取字节 → blob」（D2）；
+     * 不给（豆瓣聚合、下载分组等没有源身份的入口）行为与既有完全一致。
+     */
+    sourceId?: string | null;
     /** 目标显示宽度（设备像素）；0 = 不协商尺寸，直接请求原图 */
     widthPx?: number;
     /**
@@ -37,36 +45,66 @@ const props = withDefaults(
      */
     fallbackTitle?: string | null;
   }>(),
-  { rounded: true, eager: false, coverKey: null, widthPx: 0, fallbackTitle: null },
+  { rounded: true, eager: false, coverKey: null, sourceId: null, widthPx: 0, fallbackTitle: null },
 );
 
 const failed = ref(false);
 const loaded = ref(false);
 /** 连兜底图都渲染不出来（正常不会发生）才允许退回「无封面」占位 */
 const fallbackFailed = ref(false);
+/** 带头取到的 `blob:` 地址（仅带鉴权的源会有） */
+const authedSrc = ref<string | null>(null);
+/** 该封面正在「带头取字节」：这期间显示骨架，不能先闪一帧兜底图 */
+const authPending = ref(false);
+/** 同一条地址可能被源 / 尺寸改动连续触发，只认最后一次的结果 */
+let authSeq = 0;
+
+const networkSrc = computed(() => sizedImage(props.src, props.widthPx));
 
 watch(
-  [() => props.src, () => props.fallbackTitle],
-  () => {
+  [networkSrc, () => props.sourceId, () => props.fallbackTitle],
+  ([url, sourceId]) => {
     failed.value = false;
     loaded.value = false;
     fallbackFailed.value = false;
+    authedSrc.value = null;
+    const seq = (authSeq += 1);
+    // 只有「适配器会出头」的源（WebDAV / AList）才走 blob；其余保持同步渲染，不多一个 promise
+    if (!url || !authedPosterService.needsHeaders(sourceId)) {
+      authPending.value = false;
+      return;
+    }
+    authPending.value = true;
+    void authedPosterService.objectUrlOf(sourceId, url).then((objectUrl) => {
+      if (seq !== authSeq) return;
+      authPending.value = false;
+      authedSrc.value = objectUrl;
+    });
   },
+  { immediate: true },
 );
 
-const networkSrc = computed(() => sizedImage(props.src, props.widthPx));
 const fallbackSrc = computed(() => {
   const title = props.fallbackTitle?.trim();
   return title ? titlePoster(title) : null;
 });
-/** 网络地址缺失或加载失败后退到生成图；两者都没有才留空 */
-const shownSrc = computed(() => (networkSrc.value && !failed.value ? networkSrc.value : fallbackSrc.value));
-const showPlaceholder = computed(() => !shownSrc.value || fallbackFailed.value);
+/** 鉴权源先等 blob；其余仍是「网络地址 → 生成图 → 空」 */
+const shownSrc = computed(() => {
+  if (authPending.value) return null;
+  if (authedSrc.value) return authedSrc.value;
+  const direct = networkSrc.value && !failed.value ? networkSrc.value : null;
+  return direct ?? fallbackSrc.value;
+});
+const showPlaceholder = computed(() => !authPending.value && (!shownSrc.value || fallbackFailed.value));
 const loadingAttr = computed(() => (props.eager ? 'eager' : 'lazy'));
 
 function onImgError(): void {
   if (shownSrc.value === fallbackSrc.value) fallbackFailed.value = true;
-  else failed.value = true;
+  else if (authedSrc.value) {
+    // 字节拿到了却解不开：原地址同样解不开（还多半会 401），直接退兜底而不是再试一次
+    authedSrc.value = null;
+    failed.value = true;
+  } else failed.value = true;
 }
 </script>
 
