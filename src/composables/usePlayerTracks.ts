@@ -10,7 +10,8 @@
  *   `loaded` 由 false 转 true，且字幕域与音轨域各自等到列表到位才收口）。少了它，每次轨道回调都会拿
  *   localStorage / settings 里的旧偏好
  *   把用户刚手动选的轨打回去；只按集 key 判定，则切集 / 换线时先到的旧快照会把闸门吃掉，
- *   真列表到位后就不再下发（真机实证：页内切集后菜单仍是上一轮的音轨）；
+ *   真列表到位后就不再下发（真机实证：页内切集后菜单仍是上一轮的音轨）；收口还要求引擎已晋升，
+ *   否则那一轮额度会烧在一次必然抛错的下发上（#59）；
  * - **入口按引擎分流**：原生引擎看内嵌轨，WebView 引擎看外挂字幕，判定只在
  *   `openSubtitlePanel` 里做一次，`toggleSubtitle` 的「没得切就打开面板」才不用再判一次引擎。
  *
@@ -99,6 +100,10 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
    * 快照：原生一次 `onTracksChanged` 连发 `textTracks` 与 `embeddedTracks` 两推，前者只填字幕
    * 列表、`audio` 还是空的。整体只记一次的话，带内嵌字幕的片子会拿这份半截快照收口，
    * 音轨偏好再也不下发（真机实证见计划文档 §B3 第三批 实况的 12-03 复判）。
+   *
+   * 还有一个「引擎未就位」的让路条件（#59）：页内切集时新引擎在 `load()` 期间就推轨道，
+   * 而控制器要到元数据解析完才晋升它，空窗里的下发只会抛 `E_NOT_IMPLEMENTED`。这种快照
+   * 同样不算收口，等控制器晋升后重放的快照再套一次。
    */
   let trackPrefsAppliedFor: string | null = null;
   /** 字幕域本轮已应用过（`text` 到位且已按偏好切或已尊重引擎选中项） */
@@ -164,7 +169,8 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
    * - 音轨：localStorage 里的语言码（无语言码时按标签匹配）
    * 只在「本轮该域尚未应用过」时执行：本轮 = 一次 `loaded` 由 false 转 true，
    * 避免每次轨道回调都覆盖用户手动选择，又保证切集 / 换线后重新下发。
-   * 字幕域与音轨域各自收口：只有对应列表到位（非空）才算应用过，半截快照只算让路。
+   * 字幕域与音轨域各自收口：只有对应列表到位（非空）且引擎已晋升才算应用过，
+   * 半截快照与空窗快照都只算让路。
    */
   async function applyTrackPreferencesOnce(): Promise<void> {
     const c = deps.controller();
@@ -184,6 +190,12 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
     const applyText = !textPrefDone && embeddedTracks.value.text.length > 0;
     const applyAudio = !audioPrefDone && embeddedTracks.value.audio.length > 0;
     if (!applyText && !applyAudio) return;
+    if (!c.canSwitchEmbeddedTracks()) {
+      // #59 取证锚点：切集空窗（新引擎已推轨道但尚未晋升）里下发必抛 E_NOT_IMPLEMENTED，
+      // 所以让路且不收口——控制器晋升后会重放一次快照，那一轮才真正套用偏好
+      logger.info('轨道偏好下发让路·引擎未就位', { key, applyText, applyAudio });
+      return;
+    }
     if (applyText) textPrefDone = true;
     if (applyAudio) audioPrefDone = true;
 

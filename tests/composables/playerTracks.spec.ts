@@ -8,7 +8,7 @@
  * 2. **偏好每轮加载应用一次**：`trackPrefsAppliedFor` 是闸门，同一份轨道快照内用户手动切完轨后，
  *    任何轨道回报都不能再拿旧偏好把他打回去；引擎把快照重置回 `loaded: false`（切集、换线都会）
  *    即重新武装，否则实例级音轨覆盖随新实例丢失后再也不会下发。收口按域各记一次，半截快照
- *    （只填了字幕列表或两条列表都空）只算让路；
+ *    （只填了字幕列表或两条列表都空）与「新引擎已推轨道但尚未晋升」的空窗快照都只算让路；
  * 3. **入口按引擎分流只有一份**：原生开内嵌轨菜单并顺带刷新，WebView 开外挂面板；
  *    `toggleSubtitle` 的「没得切就打开面板」因此不必再判一次引擎；
  * 4. **切轨失败不改偏好**：控制器抛错（旧安装包无此能力）只提示，不把失败的选择写进
@@ -59,9 +59,12 @@ interface Harness {
     refreshEmbeddedTracks: ReturnType<typeof vi.fn>;
     setEmbeddedSubtitleTrack: ReturnType<typeof vi.fn>;
     setAudioTrack: ReturnType<typeof vi.fn>;
+    canSwitchEmbeddedTracks: ReturnType<typeof vi.fn>;
     detach: ReturnType<typeof vi.fn>;
   };
   engineIsNative: Ref<boolean>;
+  /** 控制器里的引擎是否已晋升（#59：loading 引擎已推轨道但尚未晋升时为 false） */
+  engineReady: Ref<boolean>;
   episodeId: Ref<string | null>;
   preferredLang: Ref<string | null>;
   setPref: ReturnType<typeof vi.fn>;
@@ -78,12 +81,14 @@ const mounted: ReturnType<typeof mount>[] = [];
 
 function setup(opts: { initial?: EmbeddedTrackState; withController?: boolean } = {}): Harness {
   const initial = opts.initial ?? emptyEmbeddedTracks();
+  const engineReady = ref(true);
   const ctl = {
     getEmbeddedTracks: vi.fn(() => initial),
     onEmbeddedTracksChange: vi.fn(),
     refreshEmbeddedTracks: vi.fn(async () => undefined),
     setEmbeddedSubtitleTrack: vi.fn(async () => undefined),
     setAudioTrack: vi.fn(async () => undefined),
+    canSwitchEmbeddedTracks: vi.fn(() => engineReady.value),
     detach: vi.fn(),
   };
   let emitCb: ((state: EmbeddedTrackState) => void) | null = null;
@@ -125,6 +130,7 @@ function setup(opts: { initial?: EmbeddedTrackState; withController?: boolean } 
     tracks,
     ctl,
     engineIsNative,
+    engineReady,
     episodeId,
     preferredLang,
     setPref,
@@ -320,6 +326,42 @@ describe('usePlayerTracks · 偏好套用时机', () => {
       activeAudioId: 5,
       activeTextId: null,
     });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it('引擎未晋升的空窗只让路不收口，晋升后重放的快照照样套用偏好', async () => {
+    // #59：页内切集时新引擎在 load() 期间就推轨道，而控制器的 `engine` 要到元数据解析完才晋升，
+    // 空窗里 `setAudioTrack` 只会抛 E_NOT_IMPLEMENTED。闸门若照样收口，这一轮偏好永久丢失
+    // （真机实证见计划文档 §B3 第三批 实况）。
+    const h = setup();
+    globalThis.localStorage.setItem(AUDIO_KEY, 'zh');
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.engineReady.value = false;
+    const full = {
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      text: [text(1, '中文', 'zh')],
+      audio: [audio(5, 'English 2.0', 'en'), audio(3, '国语 5.1', 'zh')],
+      activeAudioId: 5,
+      activeTextId: null,
+    };
+    h.emit(full);
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+    expect(h.ctl.setAudioTrack).not.toHaveBeenCalled();
+    // 控制器晋升后重放同一份快照（内容相同、引用不同）→ 两域各下发一次
+    h.engineReady.value = true;
+    h.emit({ ...full });
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenLastCalledWith(1);
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
+    // 收口之后同轮再来的快照不重复下发，也不抢用户手选
+    h.emit({ ...full, activeAudioId: 3 });
     await flushPromises();
     expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
     expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);

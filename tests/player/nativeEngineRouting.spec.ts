@@ -63,6 +63,7 @@ function emitState(data: {
   duration?: number;
   positionMs?: number;
   hasVideoTrack?: boolean;
+  textTracks?: { id: number; label?: string; language?: string | null }[];
 }): void {
   for (const cb of [...h.stateListeners]) cb(data);
 }
@@ -165,6 +166,32 @@ describe('PlayerController 原生引擎路由（v1.8/CHG-25）', () => {
     await ctl.destroy();
     expect(nativeAttempts).toEqual([true, false]);
     expect(h.fakes.release).toHaveBeenCalled();
+  });
+
+  it('晋升前推来的内嵌轨会在晋升后重放一次（#59：空窗让路的偏好能补发）', async () => {
+    const ctl = new PlayerController({ onProgress: () => {} });
+    mount(ctl);
+    const snaps: { loaded: boolean; textCount: number }[] = [];
+    const detach = ctl.onEmbeddedTracksChange((s) => {
+      snaps.push({ loaded: s.loaded, textCount: s.text.length });
+    });
+
+    const loadPromise = ctl.load(makeOptions(true));
+    await vi.waitFor(() => expect(h.stateListeners.size).toBeGreaterThan(0));
+    expect(ctl.canSwitchEmbeddedTracks()).toBe(false);
+    // loading 引擎先推一轨：此刻镜像已 loaded，但 `setAudioTrack` 只会抛 E_NOT_IMPLEMENTED
+    emitState({ state: 'textTracks', textTracks: [{ id: 1, label: '中文', language: 'zh' }] });
+    expect(ctl.getEmbeddedTracks().text).toHaveLength(1);
+    const pushesBefore = snaps.length;
+
+    emitState({ state: 'ready', duration: 60000 });
+    await loadPromise;
+
+    expect(ctl.canSwitchEmbeddedTracks()).toBe(true);
+    expect(snaps.length).toBeGreaterThan(pushesBefore);
+    expect(snaps[snaps.length - 1]).toEqual({ loaded: true, textCount: 1 });
+    detach();
+    await ctl.destroy();
   });
 
   it('开关开 + prepare 失败：发 notice 并回退 VideoEngine（不发 error）', async () => {

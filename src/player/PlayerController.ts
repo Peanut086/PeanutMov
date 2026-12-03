@@ -669,6 +669,7 @@ export class PlayerController {
         this.engine = nativeEngine;
         if (this.loadingEngine === nativeEngine) this.loadingEngine = null;
         this.setEngineKind('native');
+        this.replayEmbeddedTracksAfterPromotion();
         this.quality = QUALITY_AUTO;
         this.emit('qualitychange', { quality: QUALITY_AUTO, levels: [] });
         this.progress.update(nativeEngine.getCurrentTime(), nativeEngine.getDuration());
@@ -878,6 +879,7 @@ export class PlayerController {
         this.engine = nativeEngine;
         if (this.loadingEngine === nativeEngine) this.loadingEngine = null;
         this.setEngineKind('native');
+        this.replayEmbeddedTracksAfterPromotion();
         this.quality = QUALITY_AUTO;
         this.emit('qualitychange', { quality: QUALITY_AUTO, levels: [] });
         this.progress.update(nativeEngine.getCurrentTime(), nativeEngine.getDuration());
@@ -1802,6 +1804,17 @@ export class PlayerController {
     return this.embeddedTracks;
   }
 
+  /**
+   * 内嵌轨切换此刻是否真的可用。
+   *
+   * 不能用 `engineKind` 判：页内切集的空窗里它仍是 `'native'`（`setEngineKind` 同值早退，
+   * 且只有整体 `destroy()` 会置 null），而 `this.engine` 已经是 null，两个切换入口必抛
+   * `E_NOT_IMPLEMENTED`（真机实证见计划文档 §B3 第三批 实况的 #59）。
+   */
+  canSwitchEmbeddedTracks(): boolean {
+    return this.nativeEngine() !== null;
+  }
+
   /** 切换内嵌字幕轨；`null` = 关闭字幕。仅原生引擎支持 */
   async setEmbeddedSubtitleTrack(id: number | null): Promise<void> {
     const engine = this.nativeEngine();
@@ -1898,6 +1911,17 @@ export class PlayerController {
         /* 单个订阅者异常不影响其它订阅者 */
       }
     }
+  }
+
+  /**
+   * 新引擎晋升后重放一次轨道快照。
+   *
+   * loading 引擎的推送早于晋升，消费方（`usePlayerTracks` 的偏好闸门）那时只能让路；
+   * Java 侧不会为同一次装载再发一推，所以由这里补一次通知，否则偏好整轮丢失（#59）。
+   */
+  private replayEmbeddedTracksAfterPromotion(): void {
+    if (!this.embeddedTracks.loaded) return;
+    this.setEmbeddedTracks({ ...this.embeddedTracks });
   }
 
   /* ================= 全屏 ================= */
