@@ -2,14 +2,12 @@
 
 <cite>
 **本文引用的文件**
-- [registry.ts](file://src/sources/registry.ts)
+- [index.ts（类型契约）](file://src/types/index.ts)
 - [BaseAdapter.ts](file://src/sources/base/BaseAdapter.ts)
-- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
 - [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 - [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
-- [sourceService.ts](file://src/services/sourceService.ts)
-- [libraryService.ts](file://src/services/libraryService.ts)
-- [index.ts（类型契约）](file://src/types/index.ts)
+- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [registry.ts](file://src/sources/registry.ts)
 </cite>
 
 ## 目录
@@ -34,12 +32,11 @@
 
 - 三个核心实现：`DemoAdapter`（演示源）、`SiteAdapter`（TVBox JSON 站点）、`SpiderAdapter`（爬虫/jar/drpy）。
 - 每个抽象方法的调用关系、输入参数、返回结构、何时抛错、哪些服务会调用它。
+- 可选的 `resourceHeaders` 扩展点，用于为海报、缩略图等静态资源提供鉴权头。
 - 源注册表 `SourceRegistry` 与 `sourceService` 的健康检查流程。
 - `mediaItem`、`playLine`、`episode` 字段的来源与必填语义。
 - 对 drpy spider 规则的安全限制、前端降级路径和网络限制。
 - URL 标准化、poster 不可访问、`playUrl` 非法资源、分页与搜索等常见集成问题。
-
-[无“章节来源”：本节为总体目标声明]
 
 ## 项目结构与适配层定位
 
@@ -92,19 +89,13 @@ graph TB
 | `SiteAdapter` | 通过 TVBox JSON API 拉取列表、详情、搜索；必要时解析播放页 | 不执行 drpy jar |
 | `SpiderAdapter` | 调用原生爬虫或 drpy JS；把结果转成 TVBox JSON 并复用相同归一化逻辑 | 不把前端规则直接作为浏览器脚本执行 |
 | `sourceService` | 注册表的对外入口之一，负责参数校验、探活窗口、批量健康检查与健康上报 | 不替代 adapter 的业务解析 |
-| `libraryService` | 浏览、搜索、详情缓存与播放取址编排 | 不直接访问源站 JSON |
-
-**节内来源**
-- [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
-- [site/SiteAdapter.ts:1-200](file://src/sources/site/SiteAdapter.ts#L1-L200)
-- [spider/SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
-- [sourceService.ts:1-200](file://src/services/sourceService.ts#L1-L200)
 
 **节来源**
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
-- [sourceService.ts:1-200](file://src/services/sourceService.ts#L1-L200)
+- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
+- [SiteAdapter.ts:1-455](file://src/sources/site/SiteAdapter.ts#L1-L455)
+- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
+- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
 
 ## SourceAdapter 协议总览
 
@@ -115,9 +106,10 @@ graph TB
 3. **目录与列表**：`listCategories`、`browse`。
 4. **搜索**：`search(params)`。
 5. **详情**：`getDetail(params)`。
-6. **播放地址解析**：`resolvePlayUrl(params)`。
+6. **播放线路解析**：`resolvePlayUrl(params)`。
+7. **静态资源鉴权头扩展**：可选的 `resourceHeaders(source, signal?)` —— 为空对象代表直连，未实现等同于空对象。
 
-统一类型的来源是 `@/types/index.ts`，其中定义了：
+统一类型的来源是 `src/types/index.ts`，其中定义了：
 
 | 接口 | 用途 | 关键字段 |
 |---|---|---|
@@ -184,15 +176,15 @@ classDiagram
 ```
 
 **图表来源**
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
 - [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
 - [SiteAdapter.ts:1-455](file://src/sources/site/SiteAdapter.ts#L1-L455)
-- [SpiderAdapter.ts:1-450](file://src/sources/spider/SpiderAdapter.ts#L1-L450)
-- [index.ts:200-520](file://src/types/index.ts#L200-L520)
+- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
+- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
 
 **节来源**
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
-- [index.ts:200-520](file://src/types/index.ts#L200-L520)
+- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
+- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
 
 ## 抽象方法：调用方、参数、返回值与异常
 
@@ -209,16 +201,14 @@ classDiagram
 **注意**：`sourceService.testConnection` 不是直接用用户传入的 `Source`，而是构造临时探针源、规范化 `baseUrl`，再交给底层 adapter 的 `testConnection`。因此，即使 `input.baseUrl` 格式不规范，也会先走 `E_INVALID_INPUT` 分支。
 
 **节来源**
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
-- [sourceService.ts:386-445](file://src/services/sourceService.ts#L386-L445)
-- [sourceService.ts:456-619](file://src/services/sourceService.ts#L456-L619)
+- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
 
 ### `probe(source, signal)`
 
 | 项目 | 说明 |
 |---|---|
 | **可见性** | `protected abstract` |
-| **目的** | 执行一次真正的远端连通性测试，例如站点列出分类、爬虫拉取 home/list |
+| **目的** | 执行一次真正的远端连通性测试，例如站点列出分类、爬虫拉取 homeContent 分类或内容 |
 | **成功返回** | `ProbeResult{ itemCount?, headers? }` |
 | **失败行为** | 必须抛出 `AppError`，由 `BaseAdapter.testConnection` 捕获并转换为 `ConnectionResult.health` |
 | **子类覆盖情况** | `DemoAdapter` 直接返回本地条目数；`SiteAdapter` 调用 list；`SpiderAdapter` 使用 jar/drp 探活 |
@@ -230,8 +220,36 @@ classDiagram
 - 错误通过 `healthOfError` 映射为 `ok/auth_failed/timeout/unreachable/bad_config/empty/unknown`。
 
 **节来源**
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
-- [index.ts:200-380](file://src/types/index.ts#L200-L380)
+- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
+
+### `resourceHeaders(source, signal?)`
+
+这是 D2 新增的可选扩展点，用于补充海报、缩略图等静态资源的鉴权头。
+
+| 项目 | 说明 |
+|---|---|
+| **契约来源** | `SourceAdapter` 接口中声明为 `resourceHeaders?(source: Source, signal?: AbortSignal): Promise<Record<string, string>>` |
+| **可选语义** | 若适配器未实现该方法，调用方应把它视作“始终返回空对象”，不应据此把该 adapter 判为不支持 |
+| **返回约定** | - 空对象 `{}`：代表资源可直接访问，无需修改原 URL<br/>- 非空对象：调用方可在请求图片时附加这些请求头，但通常不需要改写 URL 本身<br/>- 返回 `null`：调用方应退化为空对象，不中断后续逻辑 |
+| **异步原因** | 可能是 I/O 操作；以 AList token 为例，可能需要先向托管服务申请短期令牌后再返回 |
+| **调用时机** | 应在需要读取该源的静态资源（如 posterUrl、backdropUrl）前尝试调用 |
+| **失败处理** | 调用方必须捕获并静默降级为 `{}`，不能因为某个源的头像鉴权失败而阻断正常浏览或播放 |
+
+```mermaid
+flowchart TD
+    NeedImg["需要某 MediaItem.posterUrl/backdropUrl"] --> CheckMethod{"适配器是否实现 resourceHeaders?"}
+    CheckMethod -->|"否"| UseEmpty["返回空对象 → 直接直连 URL"]
+    CheckMethod -->|"是"| CallAsync["await resourceHeaders(source, signal)"]
+    CallAsync --> Success["返回 Record<string,string>"]
+    CallAsync --> Failure["抛出错误或返回 null → 降级为空对象"]
+    Success --> HasHeaders{"headers 是否为空对象?"}
+    HasHeaders -->|"是"| Direct["直接请求图片 URL"]
+    HasHeaders -->|"否"| AttachHeaders["携带 header 请求图片 URL"]
+    Failure --> Direct
+```
+
+**节来源**
+- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
 
 ### `listCategories(source, signal)`
 
@@ -244,7 +262,7 @@ classDiagram
 | **异常** | 未启用源应抛 `E_SOURCE_DISABLED`；网络/格式失败通常转为上游错误，再由外层聚合 |
 
 **节来源**
-- [index.ts:200-270](file://src/types/index.ts#L200-L270)
+- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
 - [SiteAdapter.ts:1-120](file://src/sources/site/SiteAdapter.ts#L1-L120)
 
 ### `browse(params)`
@@ -285,8 +303,8 @@ flowchart TD
 | **输入** | `SearchParams`：`source`、`keyword`、`page`、`pageSize`、`budgetMs` |
 | **输出** | `MediaItem[]`，长度不超过 `pageSize` |
 | **关键点** | 空关键词应返回空数组；需要服务端搜索预算时应透传 `budgetMs` |
-| **SiteAdapter** | CMS 搜索超时放宽到 `TIMEOUT_SEARCH_SITE_MS`，因为模板单次请求偏紧 |
-| **SpiderAdapter** | drpy/searchContent 会把页码注入 JSON 参数，缺页码会导致 412/502 |
+| `SiteAdapter` | CMS 搜索超时放宽到 `TIMEOUT_SEARCH_SITE_MS`，因为模板单次请求偏紧 |
+| `SpiderAdapter` | drpy/searchContent 会把页码注入 JSON 参数，缺页码会导致 412/502 |
 
 **节来源**
 - [SiteAdapter.ts:210-280](file://src/sources/site/SiteAdapter.ts#L210-L280)
@@ -361,13 +379,14 @@ sequenceDiagram
 | 探活方式 | 直接返回 DEMO_ITEMS.length | 拉取 list/class | 调用 jar/drp 的 homeContent/categoryContent |
 | 详情数据结构 | 固定 seed.lines.episodes | TVBox Vod→buildLinesWithRaw | jar 返回 tvbox json→tvboxNormalize |
 | 播放 URL 来源 | 种子 url | vod_play_url / jx / sniff / resolvePlayPage | playerContent.playUrl / parse / proxy |
+| 静态资源鉴权头 | 通常不需要 | 视站点而定 | 视 jar/drpy 返回或网盘登录态而定 |
 | 典型错误 | E_NOT_FOUND / E_NO_PLAY_URL | 格式错误、播放页无法解析 | 正则错误、jar 未加载、netdisk 登录缺失 |
 | 适用场景 | 首次启动、离线样例、端到端自测 | 自建 CMS、已知 JSON API | 第三方 TVBox 源、共享订阅源 |
 
 **节来源**
 - [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
 - [SiteAdapter.ts:1-455](file://src/sources/site/SiteAdapter.ts#L1-L455)
-- [SpiderAdapter.ts:1-450](file://src/sources/spider/SpiderAdapter.ts#L1-L450)
+- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
 
 ## 源注册机制与动态加载流程
 
@@ -453,7 +472,7 @@ flowchart TD
 
 **图表来源**
 - [registry.ts:35-55](file://src/sources/registry.ts#L35-L55)
-- [BaseAdapter.ts:150-190](file://src/sources/base/BaseAdapter.ts#L150-L190)
+- [BaseAdapter.ts:150-239](file://src/sources/base/BaseAdapter.ts#L150-L239)
 
 ### 健康检测
 
@@ -522,7 +541,7 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 `MediaItem` 的稳定标识是 `${sourceId}:${sourceItemId}`。
 
 | 字段 | 必填/空语义 | 常见来源 | 注意事项 |
-|---|---:|---|---|
+|---|---|:---:|---|
 | `id` | 必填 | `mediaIdOf(source.id, sourceItemId)` | 不能每次随机；必须稳定 |
 | `sourceId` | 必填 | `source.id` | 决定该条目属于哪个源 |
 | `sourceItemId` | 必填 | TVBox `vod_id`、demo catalog `itemId` | 详情和播放地址解析依赖它 |
@@ -532,7 +551,8 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 | `year` | 可为 null | `vod_year`、demo year | 跨年剧集必须正确 |
 | `area` | 可为 null | `vod_area` | 地区筛选依赖 |
 | `genres` | 数组（空数组） | `vod_class`、demo genres | 不要留 undefined，否则序列化与前端判断易出问题 |
-| `posterUrl` | 可为 null | `vod_pic`、demo poster | 不可访问时由播放器/卡片层 fallback，但最好保证可达 |
+| `posterUrl` | 可为 null | `vod_pic`、demo poster | 不可访问时由播放器/卡片层 fallback，但最好保证可达；如需鉴权头则由 `resourceHeaders` 返回 |
+| `backdropUrl` | 可为 null | 背景图 | 与 posterUrl 一样可附带鉴权头 |
 | `description` | 可为 null | `vod_blurb`、`vod_content` | 过长或富文本需要截断 |
 | `durationSec` | 可为 null | 电影时长、demo seed.durationSec | 直播可为 null |
 | `episodeCount` | 可为 null | 第一行 episode 数量、电影场景为 null | Series 一般应有值 |
@@ -581,6 +601,7 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
    - 提供 `readonly type = 'mytype'`；
    - 覆盖 `probe`，返回 `{ itemCount: 1 }`；
    - 实现 `listCategories`、`browse`、`search`、`getDetail`、`resolvePlayUrl`。
+   - 若某些静态资源需要额外鉴权头，可选择覆盖 `resourceHeaders`；否则保持未实现即可，调用方会按空对象处理。
 
 2. **构造 `MediaItem`**  
    - 不要直接赋值 id；
@@ -639,6 +660,7 @@ sequenceDiagram
 | CORS | `httpClient`、crawler、sniffer 遵循浏览器同源策略 | 源站未配置跨域时，浏览器会拒绝跨域请求 |
 | 解析器 URL | `site` 适配器可解析 jx 或直接嗅探，但不代表所有 jx 都安全 | jx 本身是第三方解码，不应信任其返回的隐私信息 |
 | 用户规则输入 | `source.ext.initExt`、`jarUrl` 等都要被清洗、镜像和日志脱敏 | 这些内容会被发送到原生或远端 |
+| `resourceHeaders` 返回的 header | 只应用于该源可控的资源（如 posterUrl/backdropUrl），不应无条件转发到任意 URL | 防止鉴权头泄露给第三方播放器 |
 
 `SpiderAdapter` 中有明确的错误分类和安全模式文案，例如 `SAFE_MODE_MESSAGE`、`QUARANTINE_MESSAGE`、`COOLDOWN_MESSAGE`，这些都是把原生侧的“隔离/冷却/保护态”转换成前端可读错误，而不是直接在浏览器里执行 drpy 规则。
 
@@ -646,7 +668,6 @@ sequenceDiagram
 
 **节来源**
 - [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
-- [libraryService.ts:1-120](file://src/services/libraryService.ts#L1-L120)
 - [index.ts:200-420](file://src/types/index.ts#L200-L420)
 
 ## 常见问题与修复建议
@@ -676,13 +697,15 @@ sequenceDiagram
 - 检查 TVBox/Vod `vod_pic` 是否绝对路径；
 - 如果是相对路径，应由站点适配器或 pipeline 转为绝对 URL；
 - 检查源站是否对 UA/CORS 做限制；
-- 检查 `posterFallback` 是否触发。
+- 检查 `posterFallback` 是否触发；
+- 若该源需要登录或临时 token，检查是否实现了 `resourceHeaders`。
 
 **修复建议**：
 
 - 对远端海报增加可达性检查；
 - 优先返回可缓存的 CDN 图片；
-- 失败后允许重试，但限制次数，避免封面刷新导致雪崩。
+- 失败后允许重试，但限制次数，避免封面刷新导致雪崩；
+- 对于需要鉴权的站点，由 `resourceHeaders` 返回 `Authorization`、`Cookie`、自定义 header 等，由调用方附加到图片请求，而不改变原地址。
 
 ### playUrl 返回非法资源
 
@@ -760,11 +783,29 @@ sequenceDiagram
 - 不要试图在浏览器里执行 drpy；
 - 只在 native 平台启用 spider 相关入口。
 
+### `resourceHeaders` 未实现导致图片直连失败
+
+**现象**：实现了鉴权但图片仍然 403，或者未实现时被调用方错误阻断。
+
+**定位**：
+
+- 检查适配器是否实现了 `resourceHeaders`；
+- 若未实现，调用方应按空对象处理；
+- 若实现后返回了非空对象，检查 header key 是否正确；
+- 若返回了 null 或抛出异常，确认调用方是否按“静默降级”处理。
+
+**修复建议**：
+
+- 对于不需要鉴权的源，可不实现该方法；
+- 对于 AList 等需要先换 token 的场景，实现该方法并返回必要的 `Authorization` 或 Cookie；
+- 确保该方法不会在浏览器中尝试执行 drpy；
+- 对外部图片服务，谨慎转发敏感头，避免泄漏。
+
 **节来源**
 - [SiteAdapter.ts:280-420](file://src/sources/site/SiteAdapter.ts#L280-L455)
 - [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
-- [BaseAdapter.ts:150-200](file://src/sources/base/BaseAdapter.ts#L150-L200)
-- [index.ts:200-520](file://src/types/index.ts#L200-L520)
+- [BaseAdapter.ts:150-239](file://src/sources/base/BaseAdapter.ts#L150-L239)
+- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
 
 ## 架构总图
 
@@ -813,12 +854,12 @@ graph TB
 **图表来源**
 - [sourceService.ts:380-619](file://src/services/sourceService.ts#L380-L619)
 - [libraryService.ts:1-200](file://src/services/libraryService.ts#L1-L200)
-- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
 
 ## 结论
 
-`SourceAdapter` 协议在本项目中的核心价值是把多种源接入方式收敛为一组明确的函数签名：**连接探测、分类、列表、搜索、详情、播放地址解析**。其责任边界清晰：
+`SourceAdapter` 协议在本项目中的核心价值是把多种源接入方式收敛为一组明确的函数签名：**连接探测、分类、列表、搜索、详情、播放地址解析**，并对静态资源鉴权扩展保持向后兼容。其责任边界清晰：
 
 - `BaseAdapter` 管共性：超时窗口、禁用检查、错误分类、ID 与基础字段；
 - `DemoAdapter` 证明端到端链路可离线自测；
@@ -826,7 +867,8 @@ graph TB
 - `SpiderAdapter` 封装原生爬虫和 drpy 的冷热加载、忙状态与冷却；
 - `sourceService` 负责注册表访问、参数校验和健康统计；
 - `libraryService` 负责媒体库缓存、搜索聚合与播放取址；
-- `types/index.ts` 提供稳定契约，禁止各层随意扩展媒体字段。
+- `types/index.ts` 提供稳定契约，禁止各层随意扩展媒体字段；
+- `resourceHeaders` 是可选扩展：不实现等于空对象，避免破坏既有接入。
 
 编写新 adapter 时，请优先回答四个问题：
 
@@ -835,6 +877,4 @@ graph TB
 3. 它是否正确处理了分页和 `hasMore`？
 4. 它的 `resolvePlayUrl` 是否会返回非 http 的非法资源，以及如何处理解析器和播放页？
 
-只要这四个问题有明确答案，就能可靠接入 `sourceService` 与 `libraryService` 的生命周期。
-
-[无“章节来源”：本节为总结]
+只要这四个问题有明确答案，再加上对 `resourceHeaders` 的“空对象即直连、失败静默降级”理解，就能可靠接入 `sourceService` 与 `libraryService` 的生命周期。

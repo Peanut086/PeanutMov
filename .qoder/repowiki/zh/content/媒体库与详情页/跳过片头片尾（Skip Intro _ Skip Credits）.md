@@ -3,6 +3,7 @@
 <cite>
 **本文引用的文件列表**   
 - [skipMarkService.ts](file://src/services/skipMarkService.ts)
+- [skipProjection.ts](file://src/services/skipProjection.ts)
 - [useSkipIntro.ts](file://src/composables/useSkipIntro.ts)
 - [skipCalibration.ts](file://src/services/skipCalibration.ts)
 - [skipRecalibrate.ts](file://src/services/skipRecalibrate.ts)
@@ -23,13 +24,14 @@
 2. [系统架构与职责划分](#系统架构与职责划分)
 3. [数据模型与持久化](#数据模型与持久化)
 4. [播放生命周期与解析流程](#播放生命周期与解析流程)
-5. [画面校准与线路偏置](#画面校准与线路偏置)
-6. [界面交互](#界面交互)
-7. [版本迁移与备份兼容](#版本迁移与备份兼容)
-8. [依赖关系分析](#依赖关系分析)
-9. [性能与错误处理](#性能与错误处理)
-10. [故障排查](#故障排查)
-11. [结论](#结论)
+5. [候选排序与锚点选择](#候选排序与锚点选择)
+6. [画面校准与线路偏置](#画面校准与线路偏置)
+7. [界面交互](#界面交互)
+8. [版本迁移与备份兼容](#版本迁移与备份兼容)
+9. [依赖关系分析](#依赖关系分析)
+10. [性能与错误处理](#性能与错误处理)
+11. [故障排查](#故障排查)
+12. [结论](#结论)
 
 ## 概述
 本功能提供“跳过片头、跳过片尾”的能力，核心从 v7 的 kv `skipmark:<mediaId>` 单条绝对秒演进为 v8 的 `skipMarks` 表：主键为「作品身份 + 集号」，支持整季通用（集号 `-1`）、按采集时长投影到不同版本、保留来源与置信度三档，并在 P2 引入画面模板匹配与线路系统偏置。
@@ -43,6 +45,7 @@
 | 层级 | 文件 | 职责 | 关键约束 |
 |---|---|---|---|
 | 业务编排 | [skipMarkService.ts](file://src/services/skipMarkService.ts) | 记录写入、当前解析结果、v7→v8 迁移、偏好与缓存管理 | 同一 `mediaId` 一个内存槽，避免并发重复读取 |
+| 纯函数投影 | [skipProjection.ts](file://src/services/skipProjection.ts) | 作品身份键、集数投影、候选排序、侧向解析、可信度映射 | 零 I/O；边界逻辑独立于仓库与 UI |
 | 播放交互编排 | [useSkipIntro.ts](file://src/composables/useSkipIntro.ts) | 区段判定、倒计时、自动跳、一次会话去重 | 仅对可信区间自动跳，“疑似”只提示 |
 | 机器校准入口 | [skipRecalibrate.ts](file://src/services/skipRecalibrate.ts) | 下载完成后判断是否入队 | 没指纹/没锚点/时长一样就直接放弃 |
 | 实际校准任务 | [skipCalibration.ts](file://src/services/skipCalibration.ts) | 读写产物指纹维度的 `skipcal:<digest>` 校准行 | 不在备份内；失败读回为未校准 |
@@ -61,6 +64,7 @@
 graph TB
     PlayerView["播放页<br/>PlayerView.vue"] --> UseSkipIntro["useSkipIntro()<br/>composables/useSkipIntro.ts"]
     UseSkipIntro --> SkipMarkService["skipMarkService<br/>services/skipMarkService.ts"]
+    SkipMarkService --> SkipProj["skipProjection 纯函数<br/>services/skipProjection.ts"]
     SkipMarkService --> Repo["skipMarkRepo<br/>db/repositories/skipMarkRepo.ts"]
     Repo --> Store["IndexedDB skipMarks 表"]
     SkipMarkService --> KV["kv 表<br/>skipbias / skipcal / skipmark"]
@@ -76,6 +80,7 @@ graph TB
 - [PlayerView.vue:1-180](file://src/views/PlayerView.vue#L1-L180)
 - [useSkipIntro.ts:1-80](file://src/composables/useSkipIntro.ts#L1-L80)
 - [skipMarkService.ts:1-60](file://src/services/skipMarkService.ts#L1-L60)
+- [skipProjection.ts:200-260](file://src/services/skipProjection.ts#L200-L260)
 - [skipRecalibrate.ts:1-35](file://src/services/skipRecalibrate.ts#L1-L35)
 - [skipCalibration.ts:1-30](file://src/services/skipCalibration.ts#L1-L30)
 - [skipFrameMatch.ts:1-45](file://src/services/skipFrameMatch.ts#L1-L45)
@@ -84,6 +89,7 @@ graph TB
 - [PlayerView.vue:1-180](file://src/views/PlayerView.vue#L1-L180)
 - [useSkipIntro.ts:1-80](file://src/composables/useSkipIntro.ts#L1-L80)
 - [skipMarkService.ts:1-60](file://src/services/skipMarkService.ts#L1-L60)
+- [skipProjection.ts:200-260](file://src/services/skipProjection.ts#L200-L260)
 - [skipRecalibrate.ts:1-35](file://src/services/skipRecalibrate.ts#L1-L35)
 - [skipCalibration.ts:1-30](file://src/services/skipCalibration.ts#L1-L30)
 - [skipFrameMatch.ts:1-45](file://src/services/skipFrameMatch.ts#L1-L45)
@@ -170,7 +176,7 @@ flowchart TD
     ShowChanged -->|是| Invalidate["重置 records/bias/calibration 缓存"]
     ShowChanged --> LoadRecords["读取 by-show 记录"]
     LoadRecords --> LoadBias["按 showKey|lineKey 读线路偏置"]
-    LoadBias --> LoadCalibration["按 contentDigest 读校准层"]
+    LoadBias --> LoadCalibration["按 contentDigest 读校准行"]
     LoadCalibration --> Project["resolveMarksFor 投影到当前剧集"]
     Project --> Overlay["applyOverlay 叠加校准行"]
     Overlay --> SaveSlot["slot.marks = 最新结果"]
@@ -250,6 +256,28 @@ sequenceDiagram
 **章节来源**
 - [useSkipIntro.ts:1-166](file://src/composables/useSkipIntro.ts#L1-L166)
 - [useSkipIntro.ts:201-220](file://src/composables/useSkipIntro.ts#L201-L220)
+
+## 候选排序与锚点选择
+
+`sortAnchors` 是确定下一条可用标记的最终决策门：同一作品下多个候选记录（可能是同一集的多份历史、其他集、整季通用）必须稳定排序，才能让 `pickSide` 正确取第一个能投影出数值的候选。
+
+当前比较遵循以下优先级：
+
+| 排序阶段 | 条件 | 说明 |
+|---|---|---|
+| 集数权威级 | `episodeNumber === 当前集`、`EPISODE_ANY`、其它集 | 当前集第一、整季通用最后 |
+| 人工确认优先 | `a.verified !== b.verified` | `true` 的记录始终排在 `false` 前面 |
+| 更新时间先后 | `a.updatedAt !== b.updatedAt` | 较新的 `updatedAt` 靠前 |
+| 同源线路优先 | `!!lineKey && record.originLine === lineKey` | `updatedAt` 完全并列时打破平局 |
+| 集号回退 | `a.episodeNumber - b.episodeNumber` | `originLine` 为空或未命中时的最终顺序 |
+
+这里需要特别注意“同毫秒并列”的边界情况：`updatedAt` 是毫秒精度，两条不同线路产生的锚点可能落到同一毫秒。如果不考虑 `originLine`，排序回退到升序 `episodeNumber`，会把更早写出但跨线路的那条顶在前面——既可能把锚点继承到错误的集，也会让后续偏置重复计费。
+
+因此自 f903322（2026-12-02）起，比较函数在通过集数、`verified`、`updatedAt` 三关后，再判断是否为已知 `lineKey` 下的同源记录。只有当两者都满足或都不满足同源条件时，才退回到原始 `episodeNumber` 升序。该修法影响的是多线路并行场景中“恰好同毫秒产生两条锚点”的情形；它不改 `resolvedMarksFor` 之外任何调用方的参数，也不影响更新时间明显不同的正常路径。
+
+**章节来源**
+- [skipProjection.ts:213-234](file://src/services/skipProjection.ts#L213-L234)
+- [tests/unit/skipProjection.spec.ts:190-240](file://tests/unit/skipProjection.spec.ts#L190-L240)
 
 ## 画面校准与线路偏置
 
@@ -447,6 +475,7 @@ graph LR
     Constants["shared/constants.ts"] --> Migrations["db/migrations.ts"]
     Migrations --> Repo["db/repositories/skipMarkRepo.ts"]
     Repo --> Services
+    Services --> SkipProj["services/skipProjection.ts"]
     Services --> Composable["composables/useSkipIntro.ts"]
     Services --> Backup["services/backupService.ts"]
     Services --> SkipView["views/SkipMarksView.vue"]
@@ -461,6 +490,7 @@ graph LR
 
 **图示来源**
 - [skipMarkService.ts:1-40](file://src/services/skipMarkService.ts#L1-L40)
+- [skipProjection.ts:200-260](file://src/services/skipProjection.ts#L200-L260)
 - [migrations.ts:150-173](file://src/db/migrations.ts#L150-L173)
 - [skipRecalibrate.ts:1-35](file://src/services/skipRecalibrate.ts#L1-L35)
 - [skipCalibration.ts:1-25](file://src/services/skipCalibration.ts#L1-L25)
@@ -469,6 +499,7 @@ graph LR
 
 ### 耦合与内聚评估
 - `skipMarkService.ts` 是最高耦合节点，聚合了仓储、kv、回放上下文、偏置、校准与服务级迁移。
+- `skipProjection.ts` 是纯函数层，仅依赖类型与常量，把投影、排序与侧向解析抽离为可独立测试的行为。
 - `useSkipIntro.ts` 是播放交互的唯一编排入口，依赖少且职责单一。
 - `skipFrameMatch.ts` 是纯函数模块，IO 完全外移，便于单测与替换实现。
 - `SkipMarksView.vue` 聚合管理操作，但不直接操作 IndexedDB，保持表现层与仓库层的分离。
@@ -498,12 +529,14 @@ graph LR
 - 校准行 kv 读取失败时 normalize 函数拒绝脏数据，等同于“没有校准”。
 - 写标志段使用 `isMarkable` 做边界守卫。
 - 备份恢复失败整体回滚，防止部分恢复造成状态不一致。
+- 多线路并列排序改用确定性三级比较（集数 → verified → updatedAt → originLine → episodeNumber），避免毫秒时钟碰撞造成不确定行为。
 
 **章节来源**
 - [skipFrameMatch.ts:97-132](file://src/services/skipFrameMatch.ts#L97-L132)
 - [skipCalibration.ts:24-68](file://src/services/skipCalibration.ts#L24-L68)
 - [skipMarkService.ts:212-238](file://src/services/skipMarkService.ts#L212-L238)
 - [skipMarkService.ts:317-344](file://src/services/skipMarkService.ts#L317-L344)
+- [skipProjection.ts:213-234](file://src/services/skipProjection.ts#L213-L234)
 - [backupService.ts:1-45](file://src/services/backupService.ts#L1-L45)
 
 ## 故障排查
@@ -518,12 +551,15 @@ graph LR
 | 校准一直不生效 | 本机只有单版本、没有本地产物路径，或锚点产物已删除 | 检查任务是否 filesystem sink、是否仍有原版本成品 |
 | 恢复备份后仍然需要重标 | 降到了未升 v8 的设备 | 应在 v8 设备或完成 v8 升级后，让迁移把 kv 补齐到表 |
 | 删除校准后又出现 | 自动校准链路发现新老版本差异，重新推入队列 | 删除的是派生层；只要比对条件仍在，就会重建 |
+| 多线路连续写后继承到错误的集或行为不稳定 | 同毫秒 `updatedAt` 并列导致排序不确定 | 已修复于 f903322；验证同毫秒条件下 `originLine === lineKey` 记录优先 |
 
 **章节来源**
 - [useSkipIntro.ts:54-116](file://src/composables/useSkipIntro.ts#L54-L116)
 - [skipMarkService.ts:372-450](file://src/services/skipMarkService.ts#L372-L450)
+- [skipProjection.ts:213-234](file://src/services/skipProjection.ts#L213-L234)
 - [SkipMarksView.vue:121-200](file://src/views/SkipMarksView.vue#L121-L200)
 - [SkipMarksView.vue:240-340](file://src/views/SkipMarksView.vue#L240-L340)
+- [tests/unit/skipProjection.spec.ts:201-240](file://tests/unit/skipProjection.spec.ts#L201-L240)
 
 ## 结论
 「跳过片头/片尾」在本仓库中已经从一个简单的“按 mediaId 记绝对秒”的功能，扩展为围绕作品身份的完整数据-播放-机器校正-用户校准联动系统。其设计重点在于：
@@ -533,5 +569,6 @@ graph LR
 3. **播放体验保守**：没有时长、没有可靠区间或置信太低时，优先不误导用户；自动跳过只对“确认及以上”开放。
 4. **容错与降级成熟**：DB 升级只做加法，kv 迁移幂等，异常路径大多退化为“无效果但不破坏已有数据”，备份同时保留新旧两套证据。
 5. **用户可解释**：管理页与播放面板能够回答“这个边界是哪来的、为什么现在长这样、我能不能改它”。
+6. **确定性锚点排序**：f903322 修正了 `updatedAt` 同毫秒并列场景下的 `originLine` 优先规则，使多线路并行写入具备稳定顺序，避免跨线路锚点抢占到当前集，也让线路偏置的学习不再重复计费。
 
 未来如需进一步增强，优先考虑的方向仍然是“降低误校准概率、提高首次标定成功率”，而不是单纯增加更多可配置开关——当前实现已经把来源、置信、偏置和校准拆成多个可控层，后续改动应尊重现有边界。

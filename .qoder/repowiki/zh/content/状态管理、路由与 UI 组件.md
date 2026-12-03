@@ -2,7 +2,6 @@
 
 <cite>
 **本文引用的文件列表**   
-- [src/main.ts](file://src/main.ts)
 - [src/stores/bootstrap.ts](file://src/stores/bootstrap.ts)
 - [src/router/index.ts](file://src/router/index.ts)
 - [src/App.vue](file://src/App.vue)
@@ -18,6 +17,8 @@
 - [tests/components/virtualGridColumns.spec.ts](file://tests/components/virtualGridColumns.spec.ts)
 - [src/shared/logBus.ts](file://src/shared/logBus.ts)
 - [tests/unit/logBus.spec.ts](file://tests/unit/logBus.spec.ts)
+- [src/components/common/PosterImage.vue](file://src/components/common/PosterImage.vue)
+- [src/stores/cacheStore.ts](file://src/stores/cacheStore.ts)
 </cite>
 
 ## 目录
@@ -46,6 +47,7 @@
 - 全局事件总线 `services/events.ts` 的使用约束。
 - `useVirtualGrid` 的列数单一来源设计：不再以 CSS 变量作为切分依据，统一由渲染后的网格轨道数决定列数。
 - `shared/logBus.ts` 提供的 JS 日志总线能力：统一包装 `console.*`、全局错误/CSP 事件采集、环形缓冲、批量写入原生 SpiderLogStore 以及 URL/token/password 脱敏。
+- 带鉴权源的头像加载通路，以及清理元数据缓存时释放进程内 poster blob 的理由。
 - 如何安全地添加新 route、新 store、新通用组件，并规避循环依赖。
 
 ## 项目结构
@@ -61,27 +63,29 @@ graph TB
     E --> F["src/views/*<br/>页面视图"]
     F --> G["src/components/*<br/>UI 组件"]
     G --> H["src/layout/<br/>AppTabBar 等布局组件"]
-    G --> I["src/common/<br/>ToastHost、ConfirmDialog 等通用组件"]
+    G --> I["components/common/<br/>ToastHost、ConfirmDialog、PosterImage"]
     G --> K["components/media/<br/>useVirtualGrid 等媒体交互"]
     G --> L["player/<br/>播放器相关组件"]
     F --> M["views/LogsView.vue<br/>Web 环境查看缓冲日志"]
 ```
 
-- **`src/main.ts`**：创建 Vue App、Pinia、注册 router，并按严格顺序调用 `bootstrap.ts` 暴露的初始化函数；同时在应用最早阶段调用 `installConsoleCapture()` 开启全仓日志采集。
 - **`src/stores/bootstrap.ts`**：集中暴露“只读入口”——合规门禁、设置预热、演示数据种子、下载队列、会话恢复、订阅自动刷新、爬虫预热、缓存清扫、豆瓣运行时、Toast 桥接。
 - **`src/router/index.ts`**：定义所有 `RouteRecordRaw`，并通过 `ComplianceGateLike` 接口隔离对 settings 实现的直接引用。
 - **`src/App.vue`**：根组件挂载全局交互能力，如主题、网络状态、左边缘返回、错误边界、分享封面共享元素、提醒通知。
 - **`src/services/events.ts`**：类型化的轻量事件总线，由服务和 store 在写操作后发出，页面或 store 订阅变化。
 - **`src/shared/logBus.ts`**：P1 级 JS 日志总线，负责 console 日志聚合、全局错误与 CSP 事件采集、2000 条环形缓冲、按 `scheduleBatch` 批量转存原生日志、URL 与敏感字段脱敏。
 - **`src/components/media/useVirtualGrid.ts`**：虚拟网格 composable，负责海报墙与直播列表中的虚拟化滚动、可视条目切片、占位高度与按索引跳转。
+- **`src/components/common/PosterImage.vue`**：懒加载海报图组件，支持骨架态、失败占位、title 兜底图，以及在传入 `sourceId` 时对可鉴权源走「带头取字节 → blob」通路。
+- **`src/stores/cacheStore.ts`**：本地缓存清理能力，删除磁盘上的媒体/线路/剧集/分类缓存；同时调用 `authedPosterService.clear()` 释放进程内 poster blob。
 
 **章节来源**
-- [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 - [src/router/index.ts:1-200](file://src/router/index.ts#L1-L200)
 - [src/App.vue:1-200](file://src/App.vue#L1-L200)
 - [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
 - [src/components/media/useVirtualGrid.ts:1-60](file://src/components/media/useVirtualGrid.ts#L1-L60)
+- [src/components/common/PosterImage.vue:1-197](file://src/components/common/PosterImage.vue#L1-L197)
+- [src/stores/cacheStore.ts:1-120](file://src/stores/cacheStore.ts#L1-L120)
 
 ## 启动装配层 bootstrap
 ### 角色定位
@@ -119,11 +123,6 @@ flowchart TD
     MountRouter --> MountApp["挂载 #app"]
 ```
 
-**图表来源**
-- [src/main.ts:1-96](file://src/main.ts#L1-L96)
-- [src/stores/bootstrap.ts:17-197](file://src/stores/bootstrap.ts#L17-L197)
-- [src/shared/logBus.ts:13-27](file://src/shared/logBus.ts#L13-L27)
-
 ### 关键设计原则
 1. **SCF 入口不直连 Service**：`main.ts` 只 import `bootstrap.ts` 中的纯函数，避免突破 UI 包导入白名单。
 2. **所有失败都“轻量降级”**：除了会话恢复和 router 安装本身，其他初始化均 catch 后只记日志，不允许出现冷启动白屏。
@@ -133,7 +132,6 @@ flowchart TD
 6. **日志采集在最外层尽早执行**：`main.ts` 在创建 Vue App 之前就调用 `installConsoleCapture()`，使启动早期的 logger 与裸 `console` 都不会因 logBus 内部异常而中断正常流程。
 
 **章节来源**
-- [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 
 ## 核心 Store 职责边界
@@ -415,7 +413,7 @@ flowchart TD
 
 ### layout 与 common 的组织原则
 - **`components/layout`**：承载全局框架级组件，如 `AppTabBar`。
-- **`components/common`**：跨页面复用的基础控件，如 `ToastHost`、`ConfirmDialog`、`SafeModeBanner`。
+- **`components/common`**：跨页面复用的基础控件，如 `ToastHost`、`ConfirmDialog`、`SafeModeBanner`、`PosterImage`。
 - **其他 feature 目录**：`download`、`player`、`media`、`source`、`live`、`settings` 等，存放功能域专属 UI 片段。
 - **组合方式**：页面组合布局与通用组件；store 不负责渲染逻辑；service 不负责 UI。
 
@@ -787,6 +785,117 @@ flowchart TD
 - [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
 - [tests/unit/logBus.spec.ts:1-194](file://tests/unit/logBus.spec.ts#L1-L194)
 
+## 海报加载与带鉴权源通路
+### `PosterImage.vue` 的角色
+`PosterImage.vue` 是通用的懒加载海报组件，主要负责：
+
+- 懒加载 + 异步解码，首屏外不阻塞首帧。
+- 加载前显示骨架。
+- 图像加载失败时切换到「无封面」占位图标。
+- 支持以 `fallbackTitle` 生成 title 兜底图。
+- 通过 `widthPx` 向源站协商合适的图片尺寸。
+- 通过 `coverKey` 给共享元素转场提供方一个稳定的 DOM 标识，避免虚拟列表回收 DOM 导致的矩形引用失效。
+
+此外，当传入 `sourceId` 时，组件会把带有源身份的封面加载拆成两条通路：
+
+| 情况 | 行为 |
+|---|---|
+| 未传入 `sourceId` | 直接使用适配器输出的 `posterUrl`，行为与既有完全一致；豆瓣聚合、下载分组等没有源身份的场景走这条路径。 |
+| 传入 `sourceId` 且是需鉴权的源 | 先调用 `authedPosterService.needsHeaders(sourceId)` 判断；若是，则调用 `authedPosterService.objectUrlOf(sourceId, url)` 获取可访问字节流并转为 `blob:` URL，再由 `<img src>` 渲染。 |
+
+这一区分很关键：原生 `<img>` 不支持向远端请求头部注入 Authorization，WebDAV/AList 这类直接封面链接会恒 401。组件通过带源身份的代理通路绕过这个问题，但默认不会把所有入口都当成鉴权场景。
+
+```mermaid
+flowchart TD
+    Props["props.src<br/>props.sourceId<br/>props.fallbackTitle"] --> Watch["watch networkSrc/sourceId/fallbackTitle"]
+    Watch --> NeedHeaders{"needsHeaders(sourceId)？"}
+    NeedHeaders -->|否| SyncPath["直接使用 networkSrc.titlePoster/空"]
+    NeedHeaders -->|是| FetchBlob["objectUrlOf(sourceId, url)"]
+    FetchBlob --> Pending["authPending=true / authedSrc=null / authSeq++"]
+    Pending --> Ok{"返回 objectUrl？"}
+    Ok -->|是| Authed["authedSrc=blob:url<br/>authPending=false"]
+    Ok -->|否| Failed["保留 failed/fallbackFailed 占位"]
+    SyncPath --> Shown["shownSrc 选 network/fallback"]
+    Authed --> Shown
+```
+
+**图表来源**
+- [src/components/common/PosterImage.vue:1-60](file://src/components/common/PosterImage.vue#L1-L60)
+- [src/components/common/PosterImage.vue:61-120](file://src/components/common/PosterImage.vue#L61-L120)
+
+### `authPending` / `authedSrc` / `authSeq` 的作用
+这三个字段合在一起解决一个常见的闪烁问题：当封面 URL 或源变化时，组件必须同时满足以下条件才会跳过骨架态、直接展示「带鉴权源下载的 blob URL」。
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `authPending` | `boolean` | “当前 URL 的带头取字节还在进行中”，期间不显示兜底图，避免先闪一帧 title 兜底图再跳到 `blob:` URL。 |
+| `authedSrc` | `string \| null` | 已经成功取到的 `blob:` URL；仅在鉴权源通路完成时赋值。 |
+| `authSeq` | `number` | 自增序列号，用来比较最后一次请求；更早的 async 请求返回结果会被丢弃，避免 URL 快速变化时出现过期 blob 覆盖最新地址。 |
+
+它们的工作顺序如下：
+
+1. watch 触发时先重置 `failed`、`loaded`、`fallbackFailed`、`authedSrc`。
+2. 如果不传 `url` 或 `needsHeaders(sourceId)` 为假，直接取消 pending，走常规同步路径。
+3. 如果确需鉴权头，设 `authPending=true`、`authedSrc=null`，并开始 `objectUrlOf` 调用。
+4. 拿到结果后检查 `seq !== authSeq`；若不同，说明已经有更新的 URL，直接丢弃这次结果。
+5. 只有最晚那次请求才能把 `authedSrc` 写入并将 `authPending` 置 false。
+
+`shownSrc` 的计算优先级是：
+
+1. 如果仍在请求中，返回 `null`（显示骨架）。
+2. 如果已有 `authedSrc`，使用 blob URL。
+3. 如果 `networkSrc` 存在且尚未失败，直接用作网络 URL。
+4. 否则退回 `fallbackSrc`，即 `titlePoster(title)` 或直接为 null。
+
+```mermaid
+sequenceDiagram
+    participant P as "props/src/sourceId 变化"
+    participant W as "watch"
+    participant Svc as "authedPosterService"
+    participant IMG as "<img>"
+
+    P->>W: 变更 URL 与 sourceId
+    W->>W: 重置 failed/loaded/fallbackFailed/authedSrc
+    W->>Svc: needsHeaders(sourceId)
+    alt 无需鉴权
+        W->>W: authPending=false
+        W->>IMG: shownSrc = network/fallback
+    else 需要鉴权
+        W->>W: authPending=true, authSeq++
+        W->>Svc: objectUrlOf(sourceId, url)
+        Svc-->>W: then(objectUrl)
+        W->>W: 检查 seq === authSeq
+        W->>W: 若成立则 authedSrc=blob, authPending=false
+        W->>IMG: shownSrc 优先选 authedSrc
+    end
+```
+
+**图表来源**
+- [src/components/common/PosterImage.vue:61-120](file://src/components/common/PosterImage.vue#L61-L120)
+
+### `onImgError` 对 `authedSrc` 的短路处理
+`onImgError` 有三种分支：
+
+| 条件 | 动作 | 原因 |
+|---|---|---|
+| `shownSrc === fallbackSrc` | 设为 `fallbackFailed=true` | 连 title 兜底图也渲染不出来才允许退回「无封面」占位。 |
+| 当前 `shownSrc === authedSrc` | 清空 `authedSrc` 并设为 `failed=true` | 说明 blob URL 虽然拿到了，但在 `img` 上解不开；既然同源地址在原生 img 上也失败，就不再尝试第二次兜底。 |
+| 其他网络图片失败 | `failed=true` | 让 `shownSrc` 回退到兜底或占位图。 |
+
+这意味着：**一旦带鉴权源拿到的 blob URL 渲染失败，组件会把它当作不可用链接处理，而不是再用 title 兜底图反复覆盖。**
+
+### 为什么清理缓存要调用 `authedPosterService.clear()`
+`cacheStore.ts` 提供的 `clearMetadataCache()` 主要负责删除持久化的媒体/线路/剧集/分类缓存，并在 `navigator.storage.estimate()` 可度量时报告释放字节。但它删除的是磁盘缓存中的结构化元数据。
+
+`posterUrl` 是这些元数据在显示层的核心字段：当详情或列表重建时，`PosterImage` 会用 `posterUrl` 再次请求封面。对于可鉴权源，封面最终可能以 blob URL 的形式挂在进程中；如果不释放，浏览器不会释放对应 Blob 位图，从而造成清理完磁盘后内存和浏览器资源仍占用。
+
+因此当前清理逻辑在事务提交后调用 `authedPosterService.clear()`，让进程内 poster 缓存随之释放，与磁盘缓存删除保持一致。
+
+**章节来源**
+- [src/components/common/PosterImage.vue:1-197](file://src/components/common/PosterImage.vue#L1-L197)
+- [src/stores/cacheStore.ts:1-120](file://src/stores/cacheStore.ts#L1-L120)
+- [src/stores/cacheStore.ts:150-170](file://src/stores/cacheStore.ts#L150-L170)
+
 ## 依赖关系分析
 
 ### 依赖方向
@@ -800,6 +909,8 @@ graph TB
     Stores --> Types["types/*<br/>类型定义"]
     Components["components/*<br/>UI 组件"] --> Stores
     Components --> Events
+    PosterImg["common/PosterImage"] --> AuthSvc["services/authedPosterService"]
+    CacheStore["stores/cacheStore"] --> AuthSvc
     Bootstrap["stores/bootstrap.ts"] --> Main["main.ts"]
     Bootstrap --> Router["router/index.ts"]
     AppVue["App.vue"] --> Stores
@@ -815,6 +926,7 @@ graph TB
 - **日志总线属于 shared 基础设施**：main、Views 与 services 可按需访问其公开能力，不应反过来把业务 store 塞进日志格式化逻辑中。
 - **循环依赖风险区**：store 之间互相引用要谨慎；当前主要协作方式是 events，而不是互相 import store。
 - **bootstrap.ts 的特殊地位**：它是唯一允许同时面向 store 和 service 的装配层，但不是运行时高频代码，不应被当成通用业务模块引入。
+- **PosterImage 的新依赖**：只有在 `authedPosterService.needsHeaders(sourceId)` 为真时才会发起对象字节请求；不传 `sourceId` 时行为与旧版完全一致，不会增加额外依赖开销。
 - **useVirtualGrid** 属于 UI 交互层 composable；它与 store/service 解耦，由页面传入 `items`、`columns` 等描述符后自行管理可视化滚动坐标。
 
 ### 循环依赖规避建议
@@ -823,15 +935,17 @@ graph TB
 3. 不在 service 内部 import UI 组件；如需弹窗，返回 error shape，由 UI 呈现。
 4. 不把 store 实例作为全局变量导出；Pinia use function 是唯一合法入口。
 5. `bootstrap.ts` 只装配和暴露门面，不负责业务读写细节。
-6. 不要通过 DOM token 隐式耦合列数和切片逻辑；对网格类渲染，优先以“渲染后的网格轨道”或明确的业务列数作为来源，并在测试里覆盖多列断点和 fallback 情况。
+6. 不要通过 DOM token 隐式耦合列数和切片逻辑；对网格类渲染，优先测量最终渲染结果或在 composable 内部确定列数/步长，并在测试里覆盖多列断点和 fallback 情况。
 7. 不要把业务错误格式化成日志字符串后反向依赖 store；logBus 只关心可序列化的 tag、message、level，以及 URL/密钥等敏感字段脱敏。
+8. 不要让 UI 组件成为缓存清理的唯一入口：`PosterImage.vue` 只负责渲染和临时 blob URL，真正清理持久化与进程内缓存的责任应放在 `cacheStore` 等运维型 store 中，避免组件间双向依赖。
 
 **章节来源**
-- [src/main.ts:1-96](file://src/main.ts#L1-L96)
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 - [src/services/events.ts:1-83](file://src/services/events.ts#L1-L83)
 - [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
 - [src/components/media/useVirtualGrid.ts:1-60](file://src/components/media/useVirtualGrid.ts#L1-L60)
+- [src/components/common/PosterImage.vue:1-60](file://src/components/common/PosterImage.vue#L1-L60)
+- [src/stores/cacheStore.ts:1-120](file://src/stores/cacheStore.ts#L1-L120)
 
 ## 最佳实践：新增路由、Store 与通用组件
 
@@ -876,9 +990,12 @@ graph TB
 5. 需要全局提示时使用 `useToast()`，需要弹窗时使用 store 提供的 confirm；不要 new 新的全局宿主。
 6. 若需访问用户设置，通过对应的 store getters，如 `useSettingsStore().settings.theme`，不要直接读 localStorage。
 7. 对受网格布局或 CSS token 影响的渲染，优先测量最终渲染结果或在 composable 内部确定列数/步长，不要让页面和 composable 各自解释同一份样式。
+8. 对需要「有源身份才走特定通路」的 UI，默认行为应与不传源身份时完全一致；显式传入 `sourceId` 才激活鉴权/源特判逻辑，这样豆瓣聚合、下载分组等无源场景不会被误判。
 
 **章节来源**
 - [src/App.vue:1-60](file://src/App.vue#L1-L60)
+- [src/components/common/PosterImage.vue:12-19](file://src/components/common/PosterImage.vue#L12-L19)
+- [src/components/common/PosterImage.vue:36-48](file://src/components/common/PosterImage.vue#L36-L48)
 
 ### 添加日志相关能力
 如果使用 logBus 的新特性：
@@ -922,14 +1039,25 @@ graph TB
 - **CSP 去重避免刷屏**：指数采样避免同一条 CSP 策略在短时间内填满 2000 条缓冲。
 - **Web 环境零网络开销**：Native 以外不调 `logApi`，仅维护内存缓冲。
 
+### 海报加载性能
+`PosterImage.vue` 的性能要点包括：
+
+| 优化点 | 行为 |
+|---|---|
+| 懒加载 | 非 `eager` 时不主动加载远端图片。 |
+| 骨架优先 | `authPending` 期间返回 `shownSrc=null`，避免先显示低质量兜底图。 |
+| 不额外创建 promise | 仅在 `authedPosterService.needsHeaders(sourceId)` 为真时发起异步 blob 请求。 |
+| 丢弃过期结果 | `authSeq` 只认最后一次调用，防止 URL 快速变化后旧 blob URL 覆盖新图。 |
+| 失败短路 | blob URL 在 `<img>` 上解不开时直接标记 `failed`，不走二次兜底，避免频繁失败重试。 |
+
 **章节来源**
 - [src/stores/playerStore.ts:1-178](file://src/stores/playerStore.ts#L1-L178)
 - [src/stores/historyStore.ts:40-120](file://src/stores/historyStore.ts#L40-L120)
 - [src/stores/sourceStore.ts:1-100](file://src/stores/sourceStore.ts#L1-L100)
 - [src/stores/libraryStore.ts:120-220](file://src/stores/libraryStore.ts#L120-L220)
-- [src/main.ts:52-80](file://src/main.ts#L52-L80)
 - [src/components/media/useVirtualGrid.ts:1-120](file://src/components/media/useVirtualGrid.ts#L1-L120)
 - [src/shared/logBus.ts:128-252](file://src/shared/logBus.ts#L128-L252)
+- [src/components/common/PosterImage.vue:61-120](file://src/components/common/PosterImage.vue#L61-L120)
 
 ## 故障排查
 
@@ -952,6 +1080,11 @@ graph TB
 | 测试中 CSP 命中全部被当作第 1 次 | `clearBuffer()` 清空了 `cspHits` | test beforeEach/afterEach | 这是设计；如需连续计数，应在测试中显式绕过 `clearBuffer` |
 | 日志脱敏后仍看到密码 | serialize 匹配字段不包含该 key | key 正则 `token|password|pwd|authorization|cookie|api_?key` | 在 `serialize()` 中补充字段名，并增加单元测试 |
 | 日志页面不更新 | 缓冲只追加不覆盖；Web View 没有刷新逻辑 | `LogsView` 读取 `getBuffer()` 的方式 | 按 id 去重后增量追加，或对缓冲整体刷新 |
+| 海报没有走带鉴权通路 | 未传入 `sourceId`，或使用豆瓣/下载分组等非源身份入口 | `props.sourceId`、`needsHeaders(sourceId)` | 只有确实知道所属源身份时才传；不传时应保持旧行为 |
+| 海报闪了一下兜底图再加载 blob | `authPending` 未生效或 `authSeq` 被覆盖 | `authPending.value`、`authSeq`、`shownSrc` | 检查 watch 中是否设置了 `authPending=true`，以及异步返回时是否被后续变更覆盖 |
+| 鉴权封面加载失败后一直卡 skeleton | `onImgError` 没有走到 `authedSrc` 分支 | 最终 `shownSrc` 是否为 `authedSrc` | 确认 `authedPosterService.objectUrlOf` 已成功返回但不匹配 `authSeq`，或最终由失败分支标记 `failed` |
+| 清理缓存后磁盘空间没下降 | 浏览器不支持 `navigator.storage.estimate` 或差值为负 | `freedBytes=null` | 清理条数仍可靠；释放字节只在支持估计时展示 |
+| 清理缓存后内存仍有 poster 大图残留 | 只清了磁盘缓存，未释放进程内 blob | `authedPosterService.clear()` | 确认 `cacheStore.clearMetadataCache()` 已调用 `authedPosterService.clear()` |
 
 **章节来源**
 - [src/stores/bootstrap.ts:65-95](file://src/stores/bootstrap.ts#L65-L95)
@@ -965,6 +1098,9 @@ graph TB
 - [src/shared/logBus.ts:96-126](file://src/shared/logBus.ts#L96-L126)
 - [src/shared/logBus.ts:201-252](file://src/shared/logBus.ts#L201-L252)
 - [tests/unit/logBus.spec.ts:1-194](file://tests/unit/logBus.spec.ts#L1-L194)
+- [src/components/common/PosterImage.vue:61-120](file://src/components/common/PosterImage.vue#L61-L120)
+- [src/components/common/PosterImage.vue:121-155](file://src/components/common/PosterImage.vue#L121-L155)
+- [src/stores/cacheStore.ts:140-170](file://src/stores/cacheStore.ts#L140-L170)
 
 ## 结论
 这个前端子系统遵循清晰的分层：
@@ -975,5 +1111,7 @@ graph TB
 - **装配层**：`bootstrap.ts` 与 `main.ts` 组合启动流程，保证健壮性和可测试性。
 - **可视化层**：`useVirtualGrid` 用网格轨道作为列数的唯一来源，把行数、切片与滚动偏移统一到同一个计算路径上，避免旧实现中 CSS token 与调用方兜底列数之间的坐标错位。
 - **可观测层**：`logBus.ts` 把 console、全局异常、未处理 Promise 拒绝和未来 CSP 策略违规收拢到同一条缓冲与脱敏管道中；桥镜像降为 W 级，CSP 采用指令+被拦地址+页面地址指纹的指数去重，避免诊断数据自我放大。
+- **图片加载层**：`PosterImage.vue` 默认沿用既有行为，只在显式传入 `sourceId` 时才走「带头取字节 → blob」通路；`authPending`、`authedSrc`、`authSeq` 协同避免骨架态闪烁和过时 blob 覆盖。
+- **缓存运维层**：`cacheStore.clearMetadataCache()` 不仅删除磁盘上的媒体/线路/剧集/分类缓存，还调用 `authedPosterService.clear()` 释放进程内 poster blob，保证显示层资源与持久化缓存一致。
 
-维护这条边界的核心价值是：store 是“可读、可观察、可测试”的数据契约；service 是“编排外部系统”的可控单元；UI 只消费前者，不直接耦合后者；事件总线在不增加紧耦合的前提下，支撑起跨模块状态同步；logBus 在保证日志可用性的同时克制地写入原生后端、限制缓冲规模并进行脱敏；虚拟化网格则通过单一可信来源减少跨端断点下的滚动错位问题。按照本文的新增路由、新 store、新组件规范以及日志采集契约，可以在现有架构下安全扩展下载、搜索、播放器、设置、健康和源管理等能力。
+维护这条边界的核心价值是：store 是“可读、可观察、可测试”的数据契约；service 是“编排外部系统”的可控单元；UI 只消费前者，不直接耦合后者；事件总线在不增加紧耦合的前提下，支撑起跨模块状态同步；logBus 在保证日志可用性的同时克制地写入原生后端、限制缓冲规模并进行脱敏；虚拟化网格则通过单一可信来源减少跨端断点下的滚动错位问题；海报加载与缓存清理在显式声明源身份与释放进程内资源之后，让带鉴权源图片和元数据清理具备可预测的行为。按照本文的新增路由、新 store、新组件规范以及日志采集契约，可以在现有架构下安全扩展下载、搜索、播放器、设置、健康和源管理等能力。

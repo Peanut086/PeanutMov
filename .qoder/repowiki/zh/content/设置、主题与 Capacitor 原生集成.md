@@ -16,13 +16,18 @@
 - [network.ts](file://src/native/network.ts)
 - [notificationScheduler.ts](file://src/native/notificationScheduler.ts)
 - [updatePlugin.ts](file://src/native/updatePlugin.ts)
+- [netdiskPlugin.ts](file://src/native/netdiskPlugin.ts)
+- [netdiskConfig.ts](file://src/services/netdiskConfig.ts)
+- [NetdiskSettingsView.vue](file://src/views/NetdiskSettingsView.vue)
+- [sourceService.ts](file://src/services/sourceService.ts)
+- [backupService.ts](file://src/services/backupService.ts)
+- [downloadService.ts](file://src/services/downloadService.ts)
 - [CrashPane.vue](file://src/components/log/CrashPane.vue)
 - [LogsView.vue](file://src/views/LogsView.vue)
 - [redact.ts](file://src/shared/redact.ts)
 - [kvKeys.ts](file://src/db/kvKeys.ts)
 - [aliasService.ts](file://src/services/aliasService.ts)
 - [channelPrefsService.ts](file://src/services/channelPrefsService.ts)
-- [backupService.ts](file://src/services/backupService.ts)
 - [layerBoundaries.spec.ts](file://tests/arch/layerBoundaries.spec.ts)
 - [capacitor.config.ts](file://capacitor.config.ts)
 </cite>
@@ -35,16 +40,17 @@
 4. [设置持久化层：settingsStore 与 settingsService](#设置持久化层settingsstore-与-settingservice)
 5. [主题系统：useTheme](#主题系统usetheme)
 6. [移动端交互 Composable](#移动端交互-composable)
-7. [日志与崩溃记录](#日志与崩溃记录)
-8. [Capacitor 原生封装与桥接](#capacitor-原生封装与桥接)
-9. [WebView、Android 能力与安全边界](#webviewandroid-能力与安全边界)
-10. [配置示例与排障清单](#配置示例与排障清单)
-11. [性能与健壮性说明](#性能与健壮性说明)
-12. [总结](#总结)
+7. [网盘 Cookie 边界管理](#网盘-cookie-边界管理)
+8. [日志与崩溃记录](#日志与崩溃记录)
+9. [Capacitor 原生封装与桥接](#capacitor-原生封装与桥接)
+10. [WebView、Android 能力与安全边界](#webviewandroid-能力与安全边界)
+11. [配置示例与排障清单](#配置示例与排障清单)
+12. [性能与健壮性说明](#性能与健壮性说明)
+13. [总结](#总结)
 
 ## 引言
 
-本文件聚焦 PeanutMov 的 Android 原生集成面，围绕六个职责展开：
+本文件聚焦 PeanutMov 的 Android 原生集成面，围绕七个职责展开：
 
 | 维度 | 责任 |
 | --- | --- |
@@ -52,33 +58,35 @@
 | 设置持久化 | 播放、下载、弹幕、网盘、备份、通用偏好通过 `settingsStore` + `settingsService` 写回 `app-settings`，并由登记表把 schema 契约和迁移快照做集合级校验。 |
 | 主题与可访问性 | `useTheme` 支持深色、浅色、跟随系统主题，并处理切换闪烁与系统主题监听。 |
 | 移动端交互 | `useBackButton`、`useEdgeBackSwipe`、`useToast`、`useOnlineStatus` 统一返回键、侧滑、提示和在线状态体验。 |
+| 网盘 Cookie 边界 | `src/native/netdiskPlugin.ts` 暴露 write / read / backup / restore / delete 五类操作，将明文登录态写入 `jar` 约定路径 `/sdcard/TVBox/`，并在应用私有目录维护备份；退出登录由统一入口删除两侧副本并复位相关爬虫源健康标记。 |
 | 日志与崩溃 | `LogsView` 提供运行日志查看与导出；`CrashPane` 以脱敏日志分享崩溃证据。 |
 | 原生桥接 | 应用生命周期、网络状态、投屏、ExoPlayer、通知排期、自动更新等由 Web 逻辑通过 Capacitor 插件调用原生实现。 |
 
 ## 项目结构定位
 
-需要关注的代码分布在五层，其中数据层通过 `src/db/kvKeys.ts` 被表现层和服务层统一依赖：
+需要关注的代码分布在六层，其中数据层通过 `src/db/kvKeys.ts` 被表现层和服务层统一依赖，而网盘凭据则由 `src/native/netdiskPlugin.ts` 单独抽象：
 
 ```mermaid
 graph TB
-    UI["界面组件<br/>SettingsView / PlayerView / LogsView / CrashPane"] --> Stores["Pinia Store<br/>settingsStore / uiStore"]
-    Stores --> Services["业务服务层<br/>settingsService / aliasService / channelPrefsService / backupService"]
+    UI["界面组件<br/>SettingsView / PlayerView / LogsView / NetdiskSettingsView / CrashPane"] --> Stores["Pinia Store<br/>settingsStore / uiStore"]
+    Stores --> Services["业务服务层<br/>settingsService / aliasService / channelPrefsService / backupService / netdiskConfig / sourceService"]
     Services --> KVReg["KV 键登记集中层<br/>db/kvKeys.ts"]
+    Services --> Netdisk["网盘凭据工具<br/>services/netdiskConfig.ts"]
+    Netdisk --> Plugin["原生桥接<br/>native/netdiskPlugin.ts"]
+    Plugin --> AndroidNSD["Android 原生 Netdisk 插件"]
     Services --> Composables["组合式函数<br/>useTheme / useBackButton / useEdgeBackSwipe / useToast"]
-    Composables --> NativeBridge["原生桥接层<br/>appLifecycle / castPlugin / exoPlayerPlugin"]
+    Composables --> NativeBridge["其他原生桥接<br/>appLifecycle / castPlugin / exoPlayerPlugin"]
     NativeBridge --> Capacitor["@capacitor/* 插件"]
-    NativeBridge --> Android["Android 自定义插件<br/>CastShare / Reminder / AppUpdate / ExoPlayer"]
     TestGuard["分层边界守卫<br/>layerBoundaries.spec.ts"] --> KVReg
     TestGuard --> KVCall["kvRepo 键位与视图 import"]
 ```
 
 **图表来源**
-- [settingsStore.ts:1-159](file://src/stores/settingsStore.ts#L1-L159)
-- [settingsService.ts:1-100](file://src/services/settingsService.ts#L1-L100)
+- [settingsStore.ts:18-159](file://src/stores/settingsStore.ts#L18-L159)
+- [netdiskPlugin.ts:22-100](file://src/native/netdiskPlugin.ts#L22-L100)
+- [netdiskConfig.ts:1-92](file://src/services/netdiskConfig.ts#L1-L92)
+- [NetdiskSettingsView.vue:184-195](file://src/views/NetdiskSettingsView.vue#L184-L195)
 - [kvKeys.ts:1-60](file://src/db/kvKeys.ts#L1-L60)
-- [channelPrefsService.ts:1-35](file://src/services/channelPrefsService.ts#L1-L35)
-- [aliasService.ts:1-40](file://src/services/aliasService.ts#L1-L40)
-- [backupService.ts:1-80](file://src/services/backupService.ts#L1-L80)
 - [layerBoundaries.spec.ts:1-45](file://tests/arch/layerBoundaries.spec.ts#L1-L45)
 
 ## KV 键登记集中化：B10 分层守卫
@@ -517,6 +525,171 @@ flowchart TD
 **节来源**
 - [useOnlineStatus.ts:1-48](file://src/composables/useOnlineStatus.ts#L1-L48)
 
+## 网盘 Cookie 边界管理
+
+### 设计目标与边界
+
+PeanutMov 的网盘账号能力面向 TVBox 系爬虫源，而不是内部自解析播放链路。核心边界是：
+
+- 应用不代解网盘直链；夸克 full-api 能力仅用于账号与会员校验。
+- 登录态以明文写入 jar 约定路径 `/sdcard/TVBox/`，由第三方爬虫自行读取。
+- 同一台设备上，同一平台名的文件被多个使用该平台的爬虫源共享。
+- 应用侧另有应用私有目录备份，但不能绕过 jar 文件被外部应用读取的问题。
+- 权限缺失时，App 仍可检测本地文件是否存在，但爬虫源无法读；需要区分“有本地文件”和“爬虫源可读取”。
+
+这套边界由三层组成：
+
+| 层级 | 文件 | 责任 |
+| --- | --- | --- |
+| 原生代理层 | `src/native/netdiskPlugin.ts` | 暴露 hasFilesAccess / write / read / loginWebView / backup / restore / delete，统一 try-catch 并抛出结构化错误。 |
+| 配置工具层 | `src/services/netdiskConfig.ts` | 下发画质与线程数；区分“已启用需 Cookie 的爬虫源”这一无需外存权限的检测。 |
+| 设置界面层 | `src/views/NetdiskSettingsView.vue` | 登录、粘贴 Cookie、备份、恢复、退出登录，以及与 `sourceService.noteNetdiskRelogin()` 的健康标记联动。 |
+
+```mermaid
+flowchart TD
+    User["用户在 NetdiskSettingsView.vue 操作"] --> Plugin["Netdisk JS 代理<br/>native/netdiskPlugin.ts"]
+    Plugin --> Android["Android Netdisk 插件"]
+    Android --> Shared["/sdcard/TVBox/<platform> 明文文件"]
+    Android --> Private["应用私有目录备份"]
+
+    User --> Config["netdiskConfig.writeNetdiskConfig()<br/>写入画质/线程配置"]
+    User --> SourceNote["sourceService.noteNetdiskRelogin()<br>复位 auth_failed 的爬虫源"]
+
+    Shared -.-> Spider["第三方爬虫源"]
+    Private -.-> Spider
+```
+
+**图表来源**
+- [NetdiskSettingsView.vue:184-195](file://src/views/NetdiskSettingsView.vue#L184-L195)
+- [NetdiskSettingsView.vue:459-546](file://src/views/NetdiskSettingsView.vue#L459-L546)
+- [netdiskPlugin.ts:22-100](file://src/native/netdiskPlugin.ts#L22-L100)
+- [netdiskConfig.ts:1-92](file://src/services/netdiskConfig.ts#L1-L92)
+- [sourceService.ts:585-592](file://src/services/sourceService.ts#L585-L592)
+
+### Netdisk 插件接口与降级行为
+
+`NetdiskPluginInterface` 定义九类能力：
+
+| API | 输入 | 返回 | 语义 |
+| --- | --- | --- | --- |
+| `hasAllFilesAccess()` | 无 | `{ granted }` | 是否拥有所有文件访问权限。 |
+| `requestAllFilesAccess()` | 无 | void | 请求授权，失败透传异常。 |
+| `writeCookieFile({platform, content})` | 平台名 + 明文内容 | `{ success, path }` | 写入 jar 约定路径下的 cookie 文件。 |
+| `readCookieFile({platform})` | 平台名 | `{ exists, content, path }` | 读取对应 cookie 文件。 |
+| `loginWebView({platform, loginUrl})` | 平台名 + 登录 URL | `{ success, verified, nickname, memberType, note }` | 启动网页登录页，等待并返回验证结果。 |
+| `backupCookieFile({platform})` | 平台名 | `{ success, exists, path }` | 备份到应用私有目录。 |
+| `restoreCookieFile({platform})` | 平台名 | `{ success, exists, path }` | 从应用私有目录恢复。 |
+| `deleteCookieFile({platform})` | 平台名 | `{ removedShared, removedBackup }` | A4：同时删除共享目录文件与应用私有备份。 |
+
+JS 代理把所有原生调用都包进 try-catch；对于 `deleteCookieFile`，原生返回 `success=false` 时会抛错，因为该方法是“退出登录”这类用户显式操作，静默失败会让用户以为凭据已清掉。
+
+### 明文存放位置与安全风险
+
+A4 变更记录明确强调：cookie 以明文存放于 jar 约定路径 `/sdcard/TVBox/`。这意味着：
+
+- 同设备上的其它应用可能读取该目录；
+- App 无法在共享目录中对 cookie 加密；
+- “应用私有目录另有备份”是为了方便应用自身的备份和恢复机制，并不提高 cookie 对设备的保密强度；
+- “退出登录”提示语和用户帮助文案需要清楚表达“其他使用同一平台的爬虫源会一并失去登录态”，因为这是全设备共享的 jar 文件。
+
+`NetdiskSettingsView.vue` 的帮助区域已经把上述风险写成可阅读的用户说明；安全评审时不应把它描述成“应用私有备份保护了 cookie”，也不能只说“退出登录会删掉该平台的文件”，而必须同时指出共享目录可读性和跨爬虫共享这两个特性。
+
+### 删除登录态的统一入口：A4 `deleteCookieFile`
+
+A4 引入了 `deleteCookieFile(platform)`，其返回体为：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `removedShared` | boolean | 是否成功删除共享目录登录态文件。 |
+| `removedBackup` | boolean | 是否成功删除应用私有目录备份。 |
+
+`NetdiskSettingsView.logout` 是当前唯一的调用方，流程是：
+
+1. 二次确认，并明确告知删除 `/sdcard/TVBox` 下的登录态文件和私有备份；
+2. 调用 `deleteCookieFile(platform.key)`；
+3. 刷新本地登录态检测；
+4. 若两项都没有删除，提示“没有已保存的登录态”；
+5. 若共享文件未删但私有备份删了，提示共享文件删除失败并引导检查存储权限；
+6. 若共享文件删除成功，显示“已退出登录”。
+
+```mermaid
+sequenceDiagram
+    participant User as "用户"
+    participant View as "NetdiskSettingsView.logout"
+    participant Plugin as "netdiskPlugin.deleteCookieFile"
+    participant Status as "checkLoginStatus()"
+
+    User->>View: 点击退出登录
+    View->>View: 二次确认
+    View->>Plugin: deleteCookieFile(platform.key)
+    alt 未找到登录态
+        Plugin-->>View: removedShared=false, removedBackup=false
+        View-->>User: 提示“没有已保存的登录态”
+    else 共享文件未删除
+        Plugin-->>View: removedShared=false, removedBackup=?
+        View-->>User: 提示共享文件未能删除，检查所有文件访问权限
+    else 共享文件删除成功
+        Plugin-->>View: removedShared=true
+        View->>Status: 刷新登录态检测
+        View-->>User: 提示“已退出登录”
+    end
+```
+
+**图表来源**
+- [NetdiskSettingsView.vue:614-650](file://src/views/NetdiskSettingsView.vue#L614-L650)
+- [netdiskPlugin.ts:138-173](file://src/native/netdiskPlugin.ts#L138-L173)
+
+**节来源**
+- [netdiskPlugin.ts:1-200](file://src/native/netdiskPlugin.ts#L1-L200)
+- [NetdiskSettingsView.vue:610-650](file://src/views/NetdiskSettingsView.vue#L610-L650)
+
+### 登录成功与手动粘贴 Cookie 的健康复位
+
+登录成功后与手动粘贴 Cookie 成功后，`NetdiskSettingsView.vue` 都会调用 `sourceService.noteNetdiskRelogin()`：
+
+- 登录 WebView 成功分支（约第 459–463 行）；
+- 手动粘贴凭证成功后（第 541–545 行）。
+
+它的职责是从数据层列出全部爬虫源，筛选 `type === 'spider'`、`health === 'auth_failed'` 且 `requiresNetdiskCookie(source)` 的源，并把健康标记复位为 `unknown`。这样用户重新登录或粘贴 Cookie 后，不会被旧的 `auth_failed` 状态排除在搜索结果之外；但最终可用性仍需交给下一次真实调用或健康探测。
+
+```mermaid
+sequenceDiagram
+    participant View as "NetdiskSettingsView"
+    participant Source as "sourceService.noteNetdiskRelogin"
+    participant Repo as "sourceRepo"
+    participant Filter as "requiresNetdiskCookie()"
+
+    View->>Source: noteNetdiskRelogin()
+    Source->>Repo: list()
+    Repo-->>Source: 爬虫源列表
+    Source->>Filter: 过滤 spider + auth_failed + requiresNetdiskCookie
+    Filter-->>Source: 目标源集合
+    Source->>Repo: 逐个复位 health → unknown
+    Source-->>View: 复位数量
+```
+
+**图表来源**
+- [NetdiskSettingsView.vue:459-545](file://src/views/NetdiskSettingsView.vue#L459-L545)
+- [sourceService.ts:585-592](file://src/services/sourceService.ts#L585-L592)
+
+**节来源**
+- [NetdiskSettingsView.vue:459-546](file://src/views/NetdiskSettingsView.vue#L459-L546)
+- [sourceService.ts:585-592](file://src/services/sourceService.ts#L585-L592)
+
+### 网盘配置下发与 F8 检测
+
+`netdiskConfig.ts` 的两条下发通道：
+
+| 通道 | 路径 | 消费方 |
+| --- | --- | --- |
+| `netdisk_config.json` | `/sdcard/TVBox/`，沿用 TVBox 共享目录约定 | 主动读该文件的第三方爬虫源。 |
+| ext JSON | 合并进爬虫源 `ext` 的 quality / thread | 爬虫自行决定是否采纳。 |
+
+两者都是“尽力而为的配置提示”，App 不解析网盘直链，也不会覆盖爬虫自身的画质策略。F8 的 `hasEnabledNetdiskSource()` 则用来检测系统中是否存在“需要网盘 Cookie”的启用爬虫源：它通过 `sourceRepo.listEnabled()` 查库，不需要 MANAGE_EXTERNAL_STORAGE 权限，因此在权限缺失时仍能给出提醒，而不是沉默。
+
+**节来源**
+- [netdiskConfig.ts:1-92](file://src/services/netdiskConfig.ts#L1-L92)
+
 ## 日志与崩溃记录
 
 ### 设计目标
@@ -860,16 +1033,17 @@ Capacitor 配置文件中有两处关键设置：
 本项目采用典型的 Capacitor Hybrid 架构：
 
 ```mermaid
-graph TB
+graph GB
     WebView["WebView / Vue 界面"] --> CapacitorJS["Capacitor JS 运行时"]
     CapacitorJS --> Core["@capacitor/core registerPlugin"]
-    Core --> CustomPlugins["自定义 Android 插件<br/>CastShare / Reminder / AppUpdate"]
+    Core --> CustomPlugins["自定义 Android 插件<br/>CastShare / Netdisk / Reminder / AppUpdate"]
     Core --> OfficialPlugins["官方插件<br/>@capacitor/app / @capacitor/network"]
     CustomPlugins --> AndroidFramework["Android Framework<br/>System Dialog / NotificationManager / PackageManager"]
 ```
 
 **图表来源**
 - [castPlugin.ts:13-67](file://src/native/castPlugin.ts#L13-L67)
+- [netdiskPlugin.ts:101-200](file://src/native/netdiskPlugin.ts#L101-L200)
 - [notificationScheduler.ts:22-67](file://src/native/notificationScheduler.ts#L22-L67)
 - [updatePlugin.ts:1-21](file://src/native/updatePlugin.ts#L1-L21)
 - [appLifecycle.ts:13-22](file://src/native/appLifecycle.ts#L13-L22)
@@ -885,12 +1059,14 @@ graph TB
 | 主题跟随 | 使用 `matchMedia` 模拟系统主题，不在 web server 外读写本机设置。 |
 | ExoPlayer | 插件未启用时不走原生播放链路。 |
 | 日志查看 | 非原生环境直接从 `logBus` 读取缓存条目，不进行文件系统轮询。 |
+| 网盘 cookie 文件 | Web 环境的 `NetdiskWeb` 代理不参与 jar 约定路径写入；依赖 Capacitor 自定义插件和 Android 原生实现。 |
 
 **节来源**
 - [appLifecycle.ts:62-126](file://src/native/appLifecycle.ts#L62-L126)
 - [network.ts:26-97](file://src/native/network.ts#L26-L97)
 - [notificationScheduler.ts:90-148](file://src/native/notificationScheduler.ts#L90-L148)
 - [LogsView.vue:230-300](file://src/views/LogsView.vue#L230-L300)
+- [netdiskPlugin.ts:18-23](file://src/native/netdiskPlugin.ts#L18-L23)
 
 ### 权限与安全事项
 
@@ -906,6 +1082,9 @@ graph TB
 | 崩溃复制 | 复制崩溃全文时必须经过 `redactLogText`；崩溃导出文件虽经原生脱敏，但剪贴板走 JS 路径，必须补强。 |
 | 脱敏口径一致性 | 新的凭据键名应首先更新 `redact.ts`，再对齐原生 `LogRedactor`，避免两边行为分裂。 |
 | KV 导入通道 | 不要把手改过的 `backup-*` 或 `app-settings` 当作备份导入；白名单之外的键一律由守卫测试拒绝。 |
+| 网盘 cookie | 明确告知用户 cookie 明文位于 `/sdcard/TVBox/`，无法在 App 侧加密；“退出登录”会同时删除共享文件和私有备份，并导致其他同源爬虫失效。 |
+| 删除凭据行为 | 仅对 `deleteCookieFile` 这样的用户显式操作用于抛错策略；“禁用某个源”不能直接调用它，因为凭据是全设备共享的。 |
+| Share 输入形式 | 分享 URL 不能使用 `convertFileSrc` 或 `toPlayableUrl` 的虚拟主机产物；必须先用 `toShareUrl(path)` 或显式 `file://` 拼接。 |
 
 **节来源**
 - [notificationScheduler.ts:1-90](file://src/native/notificationScheduler.ts#L1-L90)
@@ -914,6 +1093,7 @@ graph TB
 - [CrashPane.vue:90-110](file://src/components/log/CrashPane.vue#L90-L110)
 - [LogsView.vue:570-620](file://src/views/LogsView.vue#L570-L620)
 - [redact.ts:1-60](file://src/shared/redact.ts#L1-L60)
+- [NetdiskSettingsView.vue:610-650](file://src/views/NetdiskSettingsView.vue#L610-L650)
 
 ## 配置示例与排障清单
 
@@ -967,6 +1147,53 @@ graph TB
 
 **节来源**
 - [updatePlugin.ts:1-21](file://src/native/updatePlugin.ts#L1-L21)
+
+### 排查与配置网盘 Cookie
+
+| 现象 | 可能原因 | 排查步骤 |
+| --- | --- | --- |
+| 网盘页面提示缺少所有文件访问权限 | 尚未调用 `requestAllFilesAccess()` 或系统拒绝授权。 | 先调用 `hasAllFilesAccess()` 检测；引导用户到系统权限页授权。 |
+| 显示某平台“已保存 Cookie”，但爬虫搜不到内容 | 爬虫需要 MANAGE_EXTERNAL_STORAGE，而当前进程不具备读取 `/sdcard/TVBox/` 的权限。 | 检查界面是否显示权限缺失横条；确认 `platform.saved` 只是本地存在，不代表爬虫可读。 |
+| 网页登录打不开 | 登录 URL 不工作、WebView 权限被限制、或网络不通。 | 改用“手动粘贴登录态”兜底；检查 `loginWebView` 抛出的错误。 |
+| 手动粘贴 Cookie 成功但未生效 | 平台名与 jar 文件命名不一致，或爬虫没有读取该约定路径。 | 核对平台 key 和实际 cookie 文件名；检查 `netdiskPlatforms.requiresNetdiskCookie`。 |
+| 登录成功却仍显示 `auth_failed` | 没有调用 `sourceService.noteNetdiskRelogin()`。 | 检查 WebView 登录成功分支与手动粘贴成功分支是否都复位健康标记。 |
+| 退出登录后仍然能登录 | 共享文件或私有备份至少还有一个没删干净。 | 查看 `deleteCookieFile` 返回值中 `removedShared` 与 `removedBackup`。 |
+| 退出登录提示共享文件未能删除 | 没有所有文件访问权限或 jar 约定路径不可写。 | 检查系统存储权限；不要把权限失败伪装为“已退出登录”。 |
+| 禁用或删除某个爬虫后其他源也被踢下线 | 误用了 `deleteCookieFile`；cookie 是平台级共享资源，不是单个源的私有数据。 | 只让用户显式的“退出登录”按钮删除；不要绑定到“禁用源”流程。 |
+| 爬虫没有读取画质/线程配置 | 爬虫没有实现读取 `/sdcard/TVBox/netdisk_config.json` 或 Ext，或 App 写入失败。 | 检查 `writeNetdiskConfig()` 日志；这是尽力而为，不强求爬虫采纳。 |
+| Web 环境提示网盘操作不可用 | 自定义 Netdisk 插件只在 Android 上实现；Web 侧代理不提供 jar 路径写入。 | Web 测试应只做 UI 状态演示，不做实际凭据写入。 |
+
+### 修复备份与下载导出分享问题：A6 变更说明
+
+A6 把备份文件分享从 `await convertFileSrc(path)` 改为 `await toShareUrl(path)`，原因相同：**Share API 不接受虚拟主机 URL 或需要转换的内部路径形态**，必须使用原生的 `file://` 形式；这个改动同时也覆盖下载导出分享，并以 `tests/arch/layerBoundaries.spec.ts` 增加源码级守卫。
+
+受影响的位置：
+
+| 文件 | 行号范围 | 变更要点 |
+| --- | --- | --- |
+| `backupService.ts` | 1185 附近 | 导出备份文件时调用 `Share.share({ ..., url: await toShareUrl(path) })`，不再用 `convertFileSrc`。 |
+| `downloadService.ts` | 1607 附近 | 导出已下载文件时调用 `toShareUrl(path)`，不再拼虚拟 URL 或走 `convertFileSrc`。 |
+| `tests/arch/layerBoundaries.spec.ts` | Share 调用扫描规则 | 拒绝 Share 实参中出现 `convertFileSrc` 或 `toPlayableUrl` 的虚拟主机 URL；正确形式的 `file://` 不误报。 |
+
+```mermaid
+flowchart TD
+    File["待分享文件<br/>backup/...json 或下载产物"] --> Path["原生路径 string<br/>例如 app-private path 或外部存储路径"]
+    Path --> Convert["toShareUrl(path)<br/>构造 file:// URL"]
+    Convert --> Share["Share.share({ title, url })"]
+    Share --> OS["系统分享面板"]
+
+    Bad["convertFileSrc(...) / toPlayableUrl(...)"] -.->|禁止| Guard["layerBoundaries.spec.ts<br/>捕获虚拟 URL 输入"]
+```
+
+**图表来源**
+- [backupService.ts:1180-1195](file://src/services/backupService.ts#L1180-L1195)
+- [downloadService.ts:1598-1620](file://src/services/downloadService.ts#L1598-L1620)
+- [layerBoundaries.spec.ts:268-298](file://tests/arch/layerBoundaries.spec.ts#L268-L298)
+
+**节来源**
+- [backupService.ts:1160-1215](file://src/services/backupService.ts#L1160-L1215)
+- [downloadService.ts:1570-1635](file://src/services/downloadService.ts#L1570-L1635)
+- [layerBoundaries.spec.ts:268-298](file://tests/arch/layerBoundaries.spec.ts#L268-L298)
 
 ### 排查日志与崩溃分享问题
 
@@ -1023,6 +1250,8 @@ graph TB
 - `redact.ts` 只在检测到敏感关键词提示后才跑完整规则集，避免每行都扫描长令牌。
 - 登记表只做常量和类型导出，对服务层仅 `import type`，避免在运行时建立 db → services 的反向依赖。
 - `KV_EXACT_KEYS` / `KV_PREFIX_KEYS` / `BACKUP_KV_*` 是守卫测试的稳定探针；修改它们会改变静态分析断言，不应当成普通常量批量替换。
+- Netdisk 插件所有原生调用都在 JS 层 try-catch；`deleteCookieFile` 在原生返回 `success=false` 时额外抛错，避免“退出登录”被静吞。
+- A6 的 Share 路径统一通过 `toShareUrl`，避免 `convertFileSrc` 与 `toPlayableUrl` 产出不可分享的虚拟 URL。
 
 **节来源**
 - [settingsStore.ts:39-66](file://src/stores/settingsStore.ts#L39-L66)
@@ -1032,19 +1261,25 @@ graph TB
 - [LogsView.vue:200-300](file://src/views/LogsView.vue#L200-L300)
 - [redact.ts:120-180](file://src/shared/redact.ts#L120-L180)
 - [kvKeys.ts:1-30](file://src/db/kvKeys.ts#L1-L30)
+- [netdiskPlugin.ts:71-173](file://src/native/netdiskPlugin.ts#L71-L173)
+- [backupService.ts:1180-1195](file://src/services/backupService.ts#L1180-L1195)
+- [downloadService.ts:1598-1620](file://src/services/downloadService.ts#L1598-L1620)
 
 ## 总结
 
-PeanutMov 的设置、本地 KV 与原生集成遵循五条边界原则：
+PeanutMov 的设置、本地 KV、网盘 Cookie 与原生集成遵循七条边界原则：
 
 1. 界面通过 `settingsStore` 和 Composable 表达状态；`settingsService` 负责数据契约与持久化；`src/db/kvKeys.ts` 负责本地键的唯一来源、schema 契约和备份白名单。
 2. 所有 `kvRepo` 调用点都已被守卫测试约束为登记常量或构造函数；视图/组件不允许直接 import 数据层或绕过服务层访问源适配层。
-3. 备份导出不收密码、密钥、应用设置、索引和本地备份正文；只有导入记录和弹幕点赞、旧版 skip mark 前缀可进入用户数据备份。放宽白名单属于安全评审，不能让“恢复数据”变成任意 KV 写入通道。
-4. 主题、导航、手势、网络、通知、直播频道收藏、搜索别名的本地状态和行为，在 Web 和原生两端都要有明确降级路径。
-5. 日志导出使用 Share 的 `file://` 路径；崩溃复制必须经 `redactLogText` 脱敏；新增凭据键应统一在 `redact.ts` 与原生两侧同步维护。
+3. 备份导出不收密码、密钥、应用设置、索引和本地备份正文；只有导入记录和弹幕点赞、旧版 skip mark 前缀可进入用户数据备份；放宽白名单属于安全评审，不能让“恢复数据”变成任意 KV 写入通道。
+4. 网盘 Cookie 不应用私有目录的备份宣称安全性：它以明文存放在 jar 约定路径 `/sdcard/TVBox/`，由第三方爬虫共享读取；`deleteCookieFile` 是唯一应删除共享文件与私有备份的统一入口，且只应放在用户显式的“退出登录”操作中。
+5. 登录成功和手动粘贴 Cookie 后必须调用 `sourceService.noteNetdiskRelogin()`，否则受 `auth_failed` 影响的爬虫源不会重新出现在搜索候选里。
+6. 主题、导航、手势、网络、通知、直播频道收藏、搜索别名的本地状态和行为，在 Web 和原生两端都要有明确降级路径。
+7. 日志导出和文件分享必须使用 Share 的 `file://` URL；崩溃复制必须经 `redactLogText` 脱敏；A6 后备份和下载导出的分享路径统一由 `toShareUrl` 构造，不再使用 `convertFileSrc` 或 `toPlayableUrl`。
 
-开发与排障时，可以把问题归类到三个位置：
+开发与排障时，可以把问题归类到四个位置：
 
 - 界面交互异常：先看 `useBackButton`、`useEdgeBackSwipe`、`useToast`、`useOnlineStatus` 和 `LogsView`。
 - 数据持久化异常：先看 `settingsStore`、`settingsService` 和 `kvKeys.ts` 中对应键的登记与备份白名单。
+- 网盘凭据异常：先看 `netdiskPlugin.ts` 的五类接口返回值、`NetdiskSettingsView` 的退出登录与健康复位逻辑、以及 jar 约定路径是否可写可读。
 - 原生能力异常：先看插件 `isSupported()` / `isCastShareAvailable()` 等可用性与 `capacitor.config.ts` 的 WebView 配置。

@@ -1,18 +1,18 @@
 # 内置源适配：Demo、Alist、WebDAV、Jellyfin
 
 <cite>
-**本文引用的文件清单**   
-- [WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
-- [xmlParser.ts](file://src/sources/webdav/xmlParser.ts)
-- [AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
-- [Alist 类型定义](file://src/sources/alist/types.ts)
-- [localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
-- [localMetadata 测试](file://tests/sources/localMetadata.spec.ts)
-- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
-- [JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
-- [webdavService.ts](file://src/services/webdavService.ts)
-- [sourceService.ts](file://src/services/sourceService.ts)
-- [SourceFormView.vue](file://src/views/SourceFormView.vue)
+**本文引用的文件清单**
+- [src/sources/demo/DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
+- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
+- [tests/sources/localMetadata.spec.ts](file://tests/sources/localMetadata.spec.ts)
+- [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [src/views/SourceFormView.vue](file://src/views/SourceFormView.vue)
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
+- [android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java](file://android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java)
 </cite>
 
 ## 目录
@@ -24,17 +24,22 @@
 6. [Alist 源](#alist-源)
 7. [WebDAV 源](#webdav-源)
 8. [Jellyfin 源](#jellyfin-源)
-9. [v8 本地 NFO 元数据修正（B4）](#v8-本地-nfo-元数据修正b4)
-10. [设置页添加与连接测试流程](#设置页添加与连接测试流程)
-11. [HTTP 错误码与跨域问题](#http-错误码与跨域问题)
-12. [适用场景与性能影响](#适用场景与性能影响)
-13. [调试指南](#调试指南)
-14. [结论](#结论)
+9. [媒体工具插件路径能力与安全约束](#媒体工具插件路径能力与安全约束)
+10. [v8 本地 NFO 元数据修正（B4）](#v8-本地-nfo-元数据修正b4)
+11. [设置页添加与连接测试流程](#设置页添加与连接测试流程)
+12. [HTTP 错误码与跨域问题](#http-错误码与跨域问题)
+13. [适用场景与性能影响](#适用场景与性能影响)
+14. [调试指南](#调试指南)
+15. [结论](#结论)
 
 ## 引言
 本文面向已经了解基础“媒体库来源”概念的用户和开发者，聚焦 Demo、Alist、WebDAV、Jellyfin 四个内置源的实现细节。每个源均从协议特点、配置键、认证方式、分类/列表/详情/播放解析逻辑出发，说明它们如何映射到 `BaseAdapter` 和 `SourceAdapter` 契约，并给出添加配置、常见问题排查、CORS 解决方案以及适用场景建议。
 
-自 v8 起，Alist 与 WebDAV 在列表阶段已支持读取本地 `tvshow.nfo` / `movie.nfo`，在命中候选名时补充片名、简介、年份、季集号和剧集标题，并对同名海报路径做绝对化修复。本节之后统一以 B4 作为该能力的章节标识。
+自 v8 起，Alist 与 WebDAV 在列表阶段已支持读取本地 `tvshow.nfo` / `movie.nfo`，在命中候选名时补充片名、简介、年份、季集号和剧集标题，并对同名海报路径做绝对化修复。此外，原生 `MediaToolPlugin` 通过 `resolveInData` 提供对 Android `Directory.Data` 相对路径的安全解析能力，用于抽帧、TS 自检、续播帧和存量转封装等媒体后处理流程；本节新增第 9 节专门记录其能力、安全边界与被 `MediaToolPathTest` 锁住的行为。
+
+当前更新补充了两个实现级行为：
+1. `WebDavAdapter.propfind` 的目录路径拼接已由 `collectionPathOf` 统一折叠重复段和尾部斜杠，避免服务端严格匹配导致 404，从而恢复分集、NFO、海报整条链路；
+2. `WebDavAdapter.resourceHeaders` 直接复用 `playbackHeaders(source)`，配合 `authedPosterService` 把 Basic Auth 或自定义 token 应用到详情页海报等静态资源请求；AList 则声明占位方法返回 `resourceHeaders` 异步换取的鉴权头，体现“已声明但按适配器语义可能返回空鉴权头”的分派结果。
 
 ## 项目结构定位
 本仓库的媒体来源能力位于 `src/sources`，四个目标源分别位于：
@@ -43,34 +48,28 @@
 - `src/sources/webdav/WebDavAdapter.ts`：基于 WebDAV PROPFIND；
 - `src/sources/jellyfin/JellyfinAdapter.ts`：基于 Jellyfin Items / PlaybackInfo API。
 
-这些适配器都继承自 `BaseAdapter`（`src/sources/base/BaseAdapter.ts`），并通过统一的数据结构与 `SourceAdapter` 契约向外暴露分类、浏览、搜索、详情、播放地址解析等能力。WebDAV 的 XML 解析由独立模块处理：`src/sources/webdav/xmlParser.ts`。用户操作入口集中在 `src/views/SourceFormView.vue`，源服务负责校验、CRUD 与探测超时策略：`src/services/sourceService.ts`。
+这些适配器都继承自 `BaseAdapter`，并通过统一的数据结构与 `SourceAdapter` 契约向外暴露分类、浏览、搜索、详情、播放地址解析等能力。用户操作入口集中在 `src/views/SourceFormView.vue`，源服务负责校验、CRUD 与探测超时策略：`src/services/sourceService.ts`。带鉴权的静态资源封面则由 `src/services/authedPosterService.ts` 拦截，仅在适配器提供 `resourceHeaders` 时通过 blob URL 重取直链。
 
 ```mermaid
 graph TB
     UI["设置页表单<br/>SourceFormView.vue"] --> Service["源服务<br/>sourceService.ts"]
     Service --> Registry["源注册表<br/>sources/registry.ts"]
     Registry --> Adapter["适配器实例<br/>Demo / Alist / WebDAV / Jellyfin"]
-    Adapter --> HttpClient["底层 HTTP 客户端<br/>base/httpClient.ts"]
-    Adapter --> Normalize["标题/类型格式化<br/>base/normalize.ts"]
+    Adapter --> HttpClient["底层 HTTP 客户端"]
+    Adapter --> Normalize["标题/类型格式化"]
+    PosterSvc["鉴权海报服务<br/>authedPosterService.ts"] --> Headers["resourceHeaders"]
     AlistNfo["AList NFO/B4"] --> LocalMeta["本地 NFO 解析<br/>mapping/localMetadata.ts"]
     WebDavNfo["WebDAV NFO/B4"] --> LocalMeta
-    WebDAV["WebDAV 适配器"] --> Xml["PROPFIND XML 解析<br/>webdav/xmlParser.ts"]
+    MediaTool["媒体工具插件<br/>MediaToolPlugin.java"] --> DataPath["Directory.Data 路径<br/>resolveInData"]
 ```
 
-**图示来源**
-- [SourceFormView.vue:1-260](file://src/views/SourceFormView.vue#L1-L260)
-- [sourceService.ts:1-200](file://src/services/sourceService.ts#L1-L200)
-- [WebDavAdapter.ts:1-120](file://src/sources/webdav/WebDavAdapter.ts#L1-L120)
-- [AlistAdapter.ts:1-80](file://src/sources/alist/AlistAdapter.ts#L1-L80)
-- [localMetadata.ts:1-30](file://src/sources/mapping/localMetadata.ts#L1-L30)
-- [xmlParser.ts:1-80](file://src/sources/webdav/xmlParser.ts#L1-L80)
-
 **章节来源**
-- [SourceFormView.vue:1-260](file://src/views/SourceFormView.vue#L1-L260)
-- [sourceService.ts:1-200](file://src/services/sourceService.ts#L1-L200)
-- [WebDavAdapter.ts:1-120](file://src/sources/webdav/WebDavAdapter.ts#L1-L120)
-- [AlistAdapter.ts:1-80](file://src/sources/alist/AlistAdapter.ts#L1-L80)
-- [xmlParser.ts:1-152](file://src/sources/webdav/xmlParser.ts#L1-L152)
+- [src/views/SourceFormView.vue](file://src/views/SourceFormView.vue)
+- [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
 
 ## 通用契约与 SourceAdapter
 所有内置适配器都遵循以下行为模式：
@@ -80,9 +79,10 @@ graph TB
 - 提供 `browse`，分页返回 `MediaItem[]`；
 - 可选提供 `search`，按关键字筛选结果；
 - 提供 `getDetail`，生成 `MediaDetail`，包含剧集列表和线路信息；
-- 提供 `resolvePlayUrl`，将抽象 `lineId` + `episodeId` 解析为播放器可消费的 `PlaybackSource`。
+- 提供 `resolvePlayUrl`，将抽象 `lineId` + `episodeId` 解析为播放器可消费的 `PlaybackSource`；
+- 部分适配器提供 `resourceHeaders`，供需要向静态资源附加鉴权头的流程使用。
 
-核心契约职责是：**让上层媒体库只认识统一的条目、剧集、线路和播放源对象**，而不关心具体是本地视频、AList 直链还是 Jellyfin 流。
+核心契约职责是：**让上层媒体库只认识统一的条目、剧集、线路和播放源对象**，而不关心具体是本地视频、AList 直链还是 Jellyfin 流。是否需要携带图片鉴权头由运行时根据适配器是否实现 `resourceHeaders` 动态判断，而不是按源类型写死。
 
 | 接口 | 职责 | 输入关键点 | 输出关键点 |
 |---|---|---|---|
@@ -92,19 +92,21 @@ graph TB
 | `search` | 关键词匹配 | 关键词、最大条数 | `MediaItem[]` |
 | `getDetail` | 获取媒体详情 | 媒体标识 | `MediaDetail{ item, lines, episodes }` |
 | `resolvePlayUrl` | 解析实际播放地址 | 媒体标识、线路号、剧集号 | `PlaybackSource` |
+| `resourceHeaders` | 静态资源专用鉴权头 | 可选信号 | 播放器可直接使用的 headers，未实现时为不需要 |
 
 **章节来源**
-- [DemoAdapter.ts:1-60](file://src/sources/demo/DemoAdapter.ts#L1-L60)
-- [AlistAdapter.ts:1-60](file://src/sources/alist/AlistAdapter.ts#L1-L60)
-- [JellyfinAdapter.ts:1-50](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L50)
-- [WebDavAdapter.ts:1-60](file://src/sources/webdav/WebDavAdapter.ts#L1-L60)
+- [src/sources/demo/DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 
 ## 协议特性与配置字段总览
 
 | 源 | 协议特点 | 必填字段 | 认证字段 | `baseUrl` 含义 | `auth`/`ext` 关键键 |
 |---|---|---|---|---|---|
 | Demo | 不依赖网络，使用内置种子数据和静态地址 | 无 | 无 | 可为空 | 无需额外扩展 |
-| Alist | 登录取 token，再 `/api/fs/list`、`/api/fs/get` | `baseUrl` | token 优先；回退用户名密码 | AList 服务器 API 基地址 | `token`、`root`、`username`、`password` |
+| Alist | 登录取 token，再 `/api/fs/list`、`/api/fs/get`、`/api/fs/raw` | `baseUrl` | token 优先；回退用户名密码 | AList 服务器 API 基地址 | `token`、`root`、`username`、`password` |
 | WebDAV | 使用 `PROPFIND Depth:1` 列出目录，文件直链即播放地址 | `baseUrl` | Basic Auth 或自定义 token | WebDAV 服务器根地址 | `root`、`username`、`password` |
 | Jellyfin | 以 `api_key` / `MediaBrowser Token` 调用 Items 与 PlaybackInfo | `baseUrl` | `ext.apiKey` 或 `auth.token`；`ext.userId` 或 `auth.username` | Jellyfin 服务器 URL | `apiKey`、`userId` |
 
@@ -123,17 +125,11 @@ flowchart TD
     JellyReq --> OK
 ```
 
-**图示来源**
-- [sourceService.ts:90-180](file://src/services/sourceService.ts#L90-L180)
-- [AlistAdapter.ts:1-80](file://src/sources/alist/AlistAdapter.ts#L1-L80)
-- [WebDavAdapter.ts:60-120](file://src/sources/webdav/WebDavAdapter.ts#L60-L120)
-- [JellyfinAdapter.ts:80-150](file://src/sources/jellyfin/JellyfinAdapter.ts#L80-L150)
-
 **章节来源**
-- [sourceService.ts:90-180](file://src/services/sourceService.ts#L90-L180)
-- [AlistAdapter.ts:1-80](file://src/sources/alist/AlistAdapter.ts#L1-L80)
-- [JellyfinAdapter.ts:80-150](file://src/sources/jellyfin/JellyfinAdapter.ts#L80-L150)
-- [WebDavAdapter.ts:60-120](file://src/sources/webdav/WebDavAdapter.ts#L60-L120)
+- [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 
 ## Demo 源
 
@@ -176,17 +172,8 @@ classDiagram
     BaseAdapter <|-- DemoAdapter
 ```
 
-**图示来源**
-- [DemoAdapter.ts:1-80](file://src/sources/demo/DemoAdapter.ts#L1-L80)
-- [DemoAdapter.ts:81-192](file://src/sources/demo/DemoAdapter.ts#L81-L192)
-
-### 调试要点
-- 失败断言：找不到媒体时抛出“不存在”错误；播放地址缺失时抛出“无可播放地址”；
-- 日志：Demo 层本身没有网络请求日志，问题通常出现在上层渲染或播放器；
-- 恢复步骤：检查 `sourceItemId` 是否与演示数据一致，检查线路索引与剧集编号是否正确对应。
-
 **章节来源**
-- [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
+- [src/sources/demo/DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
 
 ## Alist 源
 
@@ -237,9 +224,8 @@ flowchart TD
     Result --> End
 ```
 
-**图示来源**
-- [AlistAdapter.ts:1-120](file://src/sources/alist/AlistAdapter.ts#L1-L120)
-- [alist 类型定义:1-62](file://src/sources/alist/types.ts#L1-L62)
+**章节来源**
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
 
 ### 列表与详情解析
 - 分类：根目录下所有目录按自然序排序；无目录时使用“全部”分类；
@@ -265,10 +251,34 @@ sequenceDiagram
     Store-->>UI: "连接成功"
 ```
 
-**图示来源**
-- [AlistAdapter.ts:1-120](file://src/sources/alist/AlistAdapter.ts#L1-L120)
-- [AlistAdapter.ts:120-200](file://src/sources/alist/AlistAdapter.ts#L120-L200)
-- [alist 类型定义:1-62](file://src/sources/alist/types.ts#L1-L62)
+**章节来源**
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+
+### D2 资源头分派：AList 声明了占位的 `resourceHeaders`
+AList 适配器同时实现了两个与静态资源相关的点：
+- `resolvePlayUrl` 返回空的 `headers`，因为 AList 直链走的是播放器直链通道，不是 `<img>` 直链；
+- `resourceHeaders(source, signal?)` 存在，返回值来自 `authHeaders(source, signal)`，也就是 AList 当前登录或异步换 token 后的请求头集合。
+
+这种设计对应真实分派结果：播放器不会用这个头去加载网页图片；但 `authedPosterService` 只看“适配器是否实现了 `resourceHeaders`”。因此，只要 Alist 源被登记为需要鉴权头，海报服务就会调用该占位方法，并把返回的头传给静态资源的字节下载请求。是否真正返回 token 取决于当前 AList 会话状态。
+
+```mermaid
+sequenceDiagram
+    participant Poster as "authedPosterService"
+    participant Registry as "sourceRegistry"
+    participant Adapter as "AlistAdapter"
+    participant AList as "AList API"
+
+    Poster->>Registry: "forSource(AList)"
+    Registry-->>Poster: "适配器"
+    Poster->>Adapter: "resourceHeaders(source)"
+    Adapter->>AList: "必要时登录/换 token"
+    AList-->>Adapter: "鉴权头或空对象"
+    Adapter-->>Poster: "Resource headers"
+```
+
+**章节来源**
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 
 ### 性能特征
 - token 缓存减少重复登录开销；
@@ -276,13 +286,6 @@ sequenceDiagram
 - 列表分页由前端控制，服务端总记录数用于判断是否还有下一页；
 - 视频直链由 AList `/api/fs/get` 返回，不经过中转代理；
 - B4 仅在列表存在候选 nfo 且小于 MAX_NFO_BYTES 时才发起一次 GET 读取，其他情况零额外网络请求；nfo 失败直接降级为无本地元数据。
-
-**章节来源**
-- [AlistAdapter.ts:1-503](file://src/sources/alist/AlistAdapter.ts#L1-L503)
-- [AlistAdapter.ts:200-452](file://src/sources/alist/AlistAdapter.ts#L200-L452)
-- [AlistAdapter.ts:400-503](file://src/sources/alist/AlistAdapter.ts#L400-L503)
-- [alist 类型定义:1-62](file://src/sources/alist/types.ts#L1-L62)
-- [localMetadata.ts:20-30](file://src/sources/mapping/localMetadata.ts#L20-L30)
 
 ## WebDAV 源
 
@@ -331,8 +334,8 @@ flowchart TD
     BuildUrl --> Return["返回 url、headers 与字幕轨道"]
 ```
 
-**图示来源**
-- [WebDavAdapter.ts:201-280](file://src/sources/webdav/WebDavAdapter.ts#L201-L280)
+**章节来源**
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 
 ### 列表与详情解析
 - 分类：根目录下非自身目录按自然序；
@@ -360,26 +363,85 @@ flowchart TD
     PosterSelect --> Episodes["生成剧集列表"]
 ```
 
+**章节来源**
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+
+### 更新：`collectionPathOf` 修复空段路径 404
+WebDAV 适配器原有一条注释指出，服务端要求目录路径带且只带一个结尾斜杠，且不含空段。当 `sourceItemId` 来自服务端并自带尾斜杠时，旧的无条件补 `/` 会拼出 `/TV//`，在 nginx 默认 `merge_slashes on` 下可能看不出来，但在严格 WebDAV/Nginx 组合下直接返回 404。该问题会导致详情阶段整个分集/nfo/poster 链路归零。
+
+修复后不再随意拼接尾斜杠，而是交给 `collectionPathOf(path)`：
+1. 先把 `//` 等重复斜杠折叠成单个 `/`；
+2. 去掉尾部斜杠；
+3. 只有在处理后仍有内容时才追加恰好一个 `/`；
+4. 空路径回退为 `/`。
+
+```mermaid
+flowchart TD
+    Input["原始 path"] --> Collapse["折叠 // 为 / 并去掉尾部 /"]
+    Collapse --> HasContent{"是否有剩余内容？"}
+    HasContent -->|是| OneSlash["追加恰好一个 /"]
+    HasContent -->|否| Root["返回 /"]
+    OneSlash --> Url["joinUrl(baseUrl, 路径)"]
+    Root --> Url
+    Url --> PROPFIND["PROPFIND 请求"]
+```
+
 **图示来源**
-- [WebDavAdapter.ts:80-200](file://src/sources/webdav/WebDavAdapter.ts#L80-L200)
-- [WebDavAdapter.ts:281-357](file://src/sources/webdav/WebDavAdapter.ts#L281-L357)
-- [xmlParser.ts:1-152](file://src/sources/webdav/xmlParser.ts#L1-L152)
-- [localMetadata.ts:20-88](file://src/sources/mapping/localMetadata.ts#L20-L88)
+- [src/sources/webdav/WebDavAdapter.ts:98-110](file://src/sources/webdav/WebDavAdapter.ts#L98-L110)
 
-### XML 解析健壮性
-`parseWebDavXml` 专门处理：
-- 空响应或非 XML 返回空数组；
-- 支持 `D:response` 和无前缀 `response`；
-- 支持 `propstat` 中状态为 200 的片段；
-- 支持 `resourcetype/collection` 及末尾 `/` 判定目录；
-- 解码 `href` 并排除请求根自身条目。
+该改动由用例覆盖了实发 URL 形态：当 `sourceItemId` 为 `/TV/` 时，`collectionPathOf` 应生成 `/TV/`，而不会再出现 `/TV//`。测试把旧行为命名为“空段”，新断言确认最终路径不带空段。
 
-此外，备份功能的 WebDAV 客户端服务也实现了独立的正则解析逻辑，并针对命名空间前缀变化做了容错——这一点说明该项目对 WebDAV 实现的碎片化保持谨慎态度。
+```mermaid
+flowchart LR
+    Old["旧逻辑 /TV/ 补 /"] --> Broken["/TV// → 空段 → 严格服务端 404"]
+    New["collectionPathOf(/TV/)"] --> Clean["/TV/ → 正常 PROPFIND"]
+```
 
 **章节来源**
-- [WebDavAdapter.ts:1-405](file://src/sources/webdav/WebDavAdapter.ts#L1-L405)
-- [xmlParser.ts:1-152](file://src/sources/webdav/xmlParser.ts#L1-L152)
-- [webdavService.ts:1-200](file://src/services/webdavService.ts#L1-L200)
+- [src/sources/webdav/WebDavAdapter.ts:98-110](file://src/sources/webdav/WebDavAdapter.ts#L98-L110)
+- [tests/sources/localMetadata.spec.ts:351-365](file://tests/sources/localMetadata.spec.ts#L351-L365)
+
+### D2 资源头分派：WebDAV 直接复用 `playbackHeaders`
+WebDAV 详情页的海报、文件夹图、banner 与 fanart 都是 `GET` 静态资源，而非播放器直接使用的播放地址。浏览器 `<img>` 或某些原生图片加载无法拿到 `PlaybackSource.headers`，从而导致两次 `GET /TV/poster.jpg` 都变成 `auth:"absent"`，服务端返回 401，图片宽度为 0。
+
+D2 为此新增 `resourceHeaders(source)`，直接返回 `this.playbackHeaders(source)`；`authedPosterService` 会在检测到适配器实现该方法后：
+1. 调用 `adapter.resourceHeaders(source)` 取出 Basic Auth 或自定义 token；
+2. 通过 `httpClient.request({ responseType: 'blob' })` 重新加载图片字节；
+3. 调用 `URL.createObjectURL` 生成 `blob:` 地址，塞给 `<img src>`；
+4. 按 URL 缓存 blob，直到 LRU 淘汰才撤销，避免每张海报只刷新一次就丢失渲染；
+5. 任何失败不抛异常，直接退回普通 URL，由 `<img>` 的错误分支展示兜底名称。
+
+```mermaid
+sequenceDiagram
+    participant Detail as "详情页海报"
+    participant Poster as "authedPosterService"
+    participant Adapter as "WebDavAdapter"
+    participant WebDAV as "WebDAV server"
+
+    Detail->>Poster: "objectUrlOf(sourceId, posterUrl)"
+    Poster->>Poster: "needsHeaders ? 是："
+    Poster->>Adapter: "resourceHeaders(source)"
+    Adapter-->>Poster: "playbackHeaders()，含 Basic / token"
+    Poster->>WebDAV: "GET posterUrl (headers=blob 下载)"
+    WebDAV-->>Poster: "图片字节"
+    Poster-->>Detail: "blob:http://.../poster"
+```
+
+**图示来源**
+- [src/sources/webdav/WebDavAdapter.ts:307-313](file://src/sources/webdav/WebDavAdapter.ts#L307-L313)
+- [src/services/authedPosterService.ts:1-159](file://src/services/authedPosterService.ts#L1-L159)
+
+| 组件 | 变更事实 |
+|---|---|
+| `WebDavAdapter.resourceHeaders` | 直接复用 `playbackHeaders`，Basic Auth 或自定义 token 都会返回 |
+| `authedPosterService.objectUrlOf` | 对已登记的鉴权源进行字节加载并生成 `blob:` 地址 |
+| `authedPosterService.needsHeaders` | 同步判据，仅返回 true 时需要走带头取图的流程 |
+| `authedPosterService.trackSources` | 首次读源后检查适配器是否有 `resourceHeaders`，再把启用源登记进 `authedSources` |
+| AList | 也声明 `resourceHeaders`，但返回的是 `authHeaders`，语义上是“可能需要 token”占位，不代表所有直链都必须带鉴权头 |
+
+**章节来源**
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 
 ## Jellyfin 源
 
@@ -392,6 +454,8 @@ Jellyfin 适配器调用 Jellyfin 的 REST API：
 - 剧集聚集调用 `/Shows/{seriesId}/Episodes` 获取剧集；
 - 播放解析先走 `MediaSources.Path`/`DirectStreamUrl`，其次转码链接，最后兜底 `/Videos/{id}/stream`；
 - 返回播放源时注入 `X-Emby-Token` 等头。
+
+Jellyfin 未实现 `resourceHeaders`，因此 `authedPosterService` 不会把它登记为需要静态资源头像的源，也不会主动走 blob 二次下载直链。
 
 ### 配置字段
 
@@ -433,9 +497,8 @@ sequenceDiagram
     Adapter-->>UI: "URL + Headers"
 ```
 
-**图示来源**
-- [JellyfinAdapter.ts:1-120](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L120)
-- [JellyfinAdapter.ts:200-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L200-L428)
+**章节来源**
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 
 ### 列表与详情解析
 - 分类：空视图列表时回退“全部”；
@@ -465,9 +528,8 @@ classDiagram
     BaseAdapter <|-- JellyfinAdapter
 ```
 
-**图示来源**
-- [JellyfinAdapter.ts:1-50](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L50)
-- [JellyfinAdapter.ts:200-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L200-L428)
+**章节来源**
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 
 ### 性能特征
 - 详情打开电影仅一次 Items 查询；
@@ -476,8 +538,129 @@ classDiagram
 - 重试次数设为 0，因为更上层的探测和健康检查已承担超时与重试；
 - 大型媒体库的分页加载比一次性扫描更快。
 
-**章节来源**
-- [JellyfinAdapter.ts:1-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L428)
+## 媒体工具插件路径能力与安全约束
+
+`MediaToolPlugin` 是 Android 侧的薄适配层，承担参数校验、路径安全、串行调度、取消注册与事件推送；真正的转封装、抽帧和 TS 自检扫描由 `MediaRemuxer`、抽帧器和检测线程完成。其中 `resolveInData(File root, String relativePath)` 是本页新增需要重点记录的路径解析能力。
+
+### 设计目标
+该方法的用途是把 Android `Directory.Data` 内的媒体文件路径统一为 `File`，供以下原生流程使用：
+- 转封装 `remuxMp4`；
+- 抽帧预览 `seekFrame` / `extractFrames`；
+- TS 自检扫描；
+- 续播帧、选集胶片墙与存量转封装恢复。
+
+真实运行时，原生下载桥 `RangeDownloader.buildFilePath` 会把属于 `getFilesDir()` 的视频导出为 **绝对路径**，并把值填入 `task.filePath`；随后这些路径可能被前端回传给 `MediaToolPlugin`。旧实现只接受相对路径，于是这类真机直链任务会一律报 `absolute-path`。因此 `resolveInData` 不是纯正则白名单，而是“安全归一化”入口。
+
+### `resolveInData` 处理步骤
+
+1. **去空白**：对输入执行 `trim()`，空串立即拒绝，错误信息为 `empty-path`；
+2. **削数据根前缀**：使用常量正则 `^(?:file://)?/data/(?:user/[^/]+|data)/[^/]+/files/` 把常见 Android 数据目录绝对前缀去掉，再去空白；
+   - 能匹配的形式包括 `/data/user/0/.../files/...`、`/data/data/.../files/...`，以及带 `file://` 前缀的等价形式；
+   - 该步只处理“本机应用私有目录下的绝对路径”，不会放宽任意绝对路径权限；
+3. **二次空串拦截**：削完前缀后仍为空（例如输入仅为 `.../files/` 的根目录），拒绝并报错 `empty-path`；
+4. **拒绝其他绝对路径**：仍以 `/`、反斜杠或 Windows 盘符开头的字符串都被拒绝，错误信息为 `absolute-path`；
+   - 典型被测用例包括 `/sdcard/TVBox/a.mp4`、`\server\share/a.mp4`、`C:/Users/x/a.mp4`；
+5. **拒绝路径穿越**：以 `/` 或 `\` 分割段后，任何一段恰好为 `..` 都会拒绝，错误信息为 `path-traversal`；
+6. **规范路径后做 canonical 越界检查**：新建 `new File(root, value)` 后，用 `getCanonicalPath()` 比较根目录和目标路径，确保目标是 `root` 的子路径；
+   - canonical 越界抛出 `IllegalArgumentException("path-escape")`；
+   - 解析异常抛出 `IllegalArgumentException("path-invalid")`；
+7. **最终返回 `File`**：如果全部检查通过，返回相对或已在 `Directory.Data` 下归一化的目标文件。
+
+### 安全约束总结
+
+| 输入类别 | 判定方式 | 返回结果 | 失败错误信息 |
+|---|---|---|---|
+| 空串、仅空白 | 修剪后判空 | 拒绝 | `empty-path` |
+| 仅数据根目录前缀 | 削前缀后判空 | 拒绝 | `empty-path` |
+| 本机应用的 data/files 下绝对路径 | 匹配常量前缀并削掉 | 落回 `root` 下的相对路径 | 无 |
+| `/data/user/.../files/`、`/data/data/.../files/`、`file:///data/.../files/` | 同一正则四种形态 | 指向同一个数据文件 | 无 |
+| SD card、UNC、Windows 盘符等外部绝对路径 | 开头 `/`、`\` 或 `[A-Z]:` | 拒绝 | `absolute-path` |
+| 含 `..` 段 | 分段检查 | 拒绝 | `path-traversal` |
+| canonical 越出 data 目录 | canonical 比较 | 拒绝 | `path-escape` |
+| 无法解析 canonical | IO 异常捕获 | 拒绝 | `path-invalid` |
+| 普通相对路径，如 `downloads/media-1/ep-1.mp4` | 正常拼接与 canonical 校验 | 返回 `root/downloads/media-1/ep-1.mp4` | 无 |
+
+```mermaid
+flowchart TD
+    Input["relativePath"] --> Trim["trim() 去空白"]
+    Trim --> EmptyCheck{"是否为空？"}
+    EmptyCheck -->|是| RejectEmpty["拒绝：empty-path"]
+    EmptyCheck -->|否| StripRoot["削掉 (?:file://)?/data/(?:user|data)/.../files/ 前缀"]
+    StripRoot --> ReTrim["再次 trim()"]
+    ReTrim --> PostEmptyCheck{"是否仍为空？"}
+    PostEmptyCheck -->|是| RejectEmpty2["拒绝：empty-path"]
+    PostEmptyCheck -->|否| AbsoluteCheck{"以 / 或 \\ 或 X: 开头？"}
+    AbsoluteCheck -->|是| RejectAbs["拒绝：absolute-path"]
+    AbsoluteCheck -->|否| Segments["按 [/\\] 切段"]
+    Segments --> DotDotCheck{"是否存在 .. 段？"}
+    DotDotCheck -->|是| RejectTraversal["拒绝：path-traversal"]
+    DotDotCheck -->|否| CanonicalCheck["root+value 做 canonical 越界检查"]
+    CanonicalCheck --> Escaped{"越界？"}
+    Escaped -->|是| RejectEscape["拒绝：path-escape"]
+    Escaped -->|否| IoError{"canonical 解析失败？"}
+    IoError -->|是| RejectInvalid["拒绝：path-invalid"]
+    IoError -->|否| Return["返回 target File"]
+```
+
+**图示来源**
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java:920-971](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java#L920-L971)
+
+### `resolveProbeDir` 的差异
+`resolveProbeDir` 与 `resolveInData` 都用于探测路径，但语义不同：
+- `resolveInData` 要求输入本身落在 `Directory.Data` 安全范围内；
+- `resolveProbeDir` 先以 `context.getFilesDir()` 为根拼接 `relPath`，再通过 canonical 比对确认不越界；如果目标不存在，则回退为整个 `getFilesDir()`。
+这意味着：对于 `getStorageInfo` 等探测接口，传入非法或不存在的相对路径并不会直接让应用崩溃，而是回落到数据目录根，然后再调用 `StatFs(probe.getAbsolutePath())`。这与转封装等强制落库路径的严格拒绝策略不能混为一谈。
+
+```mermaid
+flowchart TD
+    ProbeInput["relPath"] --> NullCheck{"是否为空或纯空白？"}
+    NullCheck -->|是| UseFilesDir["返回 getFilesDir()"]
+    NullCheck -->|否| ProbeCandidate["拼接 filesDir + relPath"]
+    ProbeCandidate --> Canonical["canonicalPath.startsWith(filesDir)"]
+    Canonical -->|否| UseFilesDir
+    Canonical -->|是| ExistsCheck{"target 存在？"}
+    ExistsCheck -->|是| ProbeTarget["返回 target"]
+    ExistsCheck -->|否| UseFilesDir
+```
+
+**图示来源**
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java:203-220](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java#L203-L220)
+
+### `MediaToolPathTest` 验证范围
+测试文件明确标注这是对 §B12 的 `resolveInData` 路径口径验证，覆盖三类事实：
+1. **相对路径正常解析**：`downloads/media-1/ep-1.mp4` 应解析为 `root/downloads/media-1/ep-1.mp4`；
+2. **真机上出现的四种 data/files 绝对形态等价**：
+   - `/data/user/0/com.qoder.cinema/files/...`
+   - `/data/user/10/com.qoder.cinema/files/...`
+   - `/data/data/com.qoder.cinema/files/...`
+   - `file:///data/user/0/com.qoder.cinema/files/...`
+   以上都应被削掉前缀后回归到同一个相对目标；
+3. **安全边界不被放松**：
+   - 外接绝对路径 → `absolute-path`；
+   - 空串、仅空白、数据根目录本身 → `empty-path`；
+   - `downloads/../../escape.mp4`、`..` → `path-traversal`。
+
+测试断言只关注错误消息字符串，不假设 `IllegalArgumentException` 的详细堆栈；恢复方向应是确认输入确实位于应用私有 data 目录，且不包含 `..`、外部盘符、共享目录或完整根目录路径。
+
+```mermaid
+graph LR
+    Relative["相对路径\ndownloads/..."] --> OK["通过"]
+    DataAbs["data/files 下绝对路径"] --> Strip["削前缀后通过"]
+    Foreign["/sdcard 等外部绝对路径"] --> ABS["拒绝：absolute-path"]
+    Empty["空串或纯空白"] --> EMPTY["拒绝：empty-path"]
+    RootOnly["仅 data/files/ 根"] --> EMPTY2["拒绝：empty-path"]
+    Escape["包含 .. 段"] --> TRAVERSE["拒绝：path-traversal"]
+```
+
+**图示来源**
+- [android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java:1-87](file://android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java#L1-L87)
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java:920-971](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java#L920-L971)
+
+### 与内置源的关联
+Demo、Alist、WebDAV、Jellyfin 这三个前端源并不直接调用 `resolveInData`；该方法属于原生媒体后处理能力，主要服务于已经下载到 `Directory.Data` 下的本地视频产物。文档保留这一小节的原因有三：
+1. WebDAV 和 Alist 的直链视频往往最终由下载引擎落入应用私有 storage，后续转封装、抽帧和续播帧都可能回到同一套原生路径校验；
+2. B4 的本地 NFO 机制和海报绝对化处理发生在浏览器侧；原生路径校验解决的是“浏览器拿到的是本机绝对路径，而后端又要求只能访问 data 目录”这一安全问题；
+3. 用户遇到“选集胶片墙失败、进度条预览抛 `absolute-path`、TS 复检中断”时，不应只修改前端适配逻辑，还需要确认原始 `filePath` 是否落在本机 data 目录下，是否已经被错误地写成了 `/sdcard/...` 或 Windows 路径。
 
 ## v8 本地 NFO 元数据修正（B4）
 
@@ -509,11 +692,11 @@ flowchart TD
     Posters --> Detail["填充 MediaDetail.title/description/year"]
 ```
 
-**图示来源**
-- [WebDavAdapter.ts:320-357](file://src/sources/webdav/WebDavAdapter.ts#L320-L357)
-- [AlistAdapter.ts:280-360](file://src/sources/alist/AlistAdapter.ts#L280-L360)
-- [localMetadata.ts:20-88](file://src/sources/mapping/localMetadata.ts#L20-L88)
-- [localMetadata 测试:201-220](file://tests/sources/localMetadata.spec.ts#L201-L220)
+**章节来源**
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
+- [tests/sources/localMetadata.spec.ts](file://tests/sources/localMetadata.spec.ts)
 
 ### 字段修正范围
 | 来源 | 写入的位置 | 行为 |
@@ -554,23 +737,16 @@ sequenceDiagram
     WD-->>Client: "MediaDetail"
 ```
 
-**图示来源**
-- [WebDavAdapter.ts:210-280](file://src/sources/webdav/WebDavAdapter.ts#L210-L280)
-- [WebDavAdapter.ts:320-357](file://src/sources/webdav/WebDavAdapter.ts#L320-L357)
+**章节来源**
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 
 ### Alist 的实现要点
 - `resolvePathEntries` 是详情与取址共同调用的内部方法，先解析是否为视频路径或目录；目录视频集通过 `orderVideoEntries` 重排；
 - B4 的 `readNfoMeta` 只在列表里已有候选 nfo 且 `size ≤ MAX_NFO_BYTES` 时调用 `/api/fs/raw`；
 - 海报选择先把 `thumb` 非空的图片过滤出来，再用 `pickPosterEntry(images.filter(...), [meta.title|null, segment])`，把有效候选图排在前面，避免空缩略图挡住真实图；
-- AList 原 `thumb` 是站内相对路径（例如 `/p/TV/TV.jpg`），适配器用 `toAbsoluteUrl(base, thumb)` 或 `thumbnailOf` 转换为基础域名下的绝对地址，防止 App 中裂图；
+- AList 原 `thumb` 是站内相对路径，适配器用 `toAbsoluteUrl(base, thumb)` 或 `thumbnailOf` 转换为基础域名下的绝对地址，防止 App 中裂图；
 - 字幕获取不在详情阶段完成，而是在 `resolvePlayUrl` 中逐个调用 `/api/fs/get` 解析直链；字幕失败不阻断播放，符合 FR-19；
 - 测试用例确认了 `0.预告.mp4` 混入剧集时不会顶替真实 S01E01，以及 AList 目录海报在 `thumb` 为相对路径时被正确绝对化。
-
-**章节来源**
-- [AlistAdapter.ts:210-360](file://src/sources/alist/AlistAdapter.ts#L210-L360)
-- [AlistAdapter.ts:360-503](file://src/sources/alist/AlistAdapter.ts#L360-L503)
-- [localMetadata.ts:10-88](file://src/sources/mapping/localMetadata.ts#L10-L88)
-- [localMetadata 测试:201-479](file://tests/sources/localMetadata.spec.ts#L201-L479)
 
 ## 设置页添加与连接测试流程
 
@@ -596,8 +772,9 @@ flowchart TD
     Save --> Redirect["跳转源列表"]
 ```
 
-**图示来源**
-- [SourceFormView.vue:1-200](file://src/views/SourceFormView.vue#L1-L200)
+**章节来源**
+- [src/views/SourceFormView.vue](file://src/views/SourceFormView.vue)
+- [src/services/sourceService.ts](file://src/services/sourceService.ts)
 
 ### 各源必填字段的简明要求
 
@@ -608,10 +785,6 @@ flowchart TD
 | WebDAV | 名称、类型 webdav、`baseUrl`，Basic Auth 或 token |
 | Jellyfin | 名称、类型 jellyfin、`baseUrl`，`apiKey` 和 `userId` |
 
-**章节来源**
-- [SourceFormView.vue:1-365](file://src/views/SourceFormView.vue#L1-L365)
-- [sourceService.ts:120-200](file://src/services/sourceService.ts#L120-L200)
-
 ## HTTP 错误码与跨域问题
 
 ### 常见 HTTP 状态与表现
@@ -620,7 +793,7 @@ flowchart TD
 | 400 | 请求参数非法、API 参数缺失 | 检查 AList login/body、Jellyfin Query；确认 baseUrl 与 pathPrefix |
 | 401 | 认证失败 | AList token 过期；WebDAV Basic Auth 用户名密码错误；Jellyfin api_key 无效 |
 | 403 | 权限不足或禁止 IP | 检查 AList 目录权限、WebDAV 用户组、Jellyfin 用户角色 |
-| 404 | 地址错误、根路径不存在、媒体项不存在 | 核对 `ext.root`、Jellyfin `userId`、WebDAV path |
+| 404 | 地址错误、根路径不存在、媒体项不存在 | 核对 `ext.root`、Jellyfin `userId`、WebDAV path；WebDAV 目录末尾斜杠由 `collectionPathOf` 统一处理 |
 | 405 | 方法不允许，例如不支持 PROPFIND | WebDAV 服务端不支持 WebDAV；Nginx 反向代理未启用 |
 | 429 | 请求过于频繁 | 减少并发，清理 token 缓存后再测 |
 | 500 | 后端异常 | 查看服务端日志 |
@@ -656,8 +829,6 @@ flowchart TD
     Block --> Debug["检查 Access-Control-Allow-Origin"]
 ```
 
-[此图为概念性图示，不对应特定源码文件]
-
 ## 适用场景与性能影响
 
 ### 四者适用场景对照
@@ -665,9 +836,9 @@ flowchart TD
 | 源 | 适用场景 | 优势 | 局限性 |
 |---|---|---|---|
 | Demo | 离线演示、自动化测试、首次启动快速跑通完整体验 | 零依赖、稳定、秒级返回 | 无真实媒体内容 |
-| Alist | 挂载的网盘或 NAS 文件直链，配合 AList 统一管理 | 天然分目录即分类；支持多种后端驱动；B4 可补 nfo 元数据和海报 | 依赖 AList 部署；大目录扫描较慢；thumb 需绝对化后才能显示 |
-| WebDAV | 支持标准 WebDAV 的自建服务器、NAS 或云盘 | 标准协议、通用性强；可直接播放直链；B4 支持 nfo 集序修正 | XML 兼容性差的服务端容易出问题；无媒体元数据语义；NFO 不能大于 256 KB 且必须可 GET |
-| Jellyfin | 自建媒体库，需要剧集结构、封面、评分、转码能力 | 结构化媒体元数据、播放策略丰富 | 依赖 Jellyfin 服务；转码消耗 CPU；需配置 api_key 与 userId |
+| Alist | 挂载的网盘或 NAS 文件直链，配合 AList 统一管理 | 天然分目录即分类；支持多种后端驱动；B4 可补 nfo 元数据和海报 | 依赖 AList 部署；大目录扫描较慢；thumb 需绝对化后才能显示；资源头由占位 `resourceHeaders` 返回，依赖当前登录态 |
+| WebDAV | 支持标准 WebDAV 的自建服务器、NAS 或云盘 | 标准协议、通用性强；可直接播放直链；B4 支持 nfo 集序修正；已实现 `resourceHeaders` 供海报等服务复用 | XML 兼容性差的服务端容易出问题；无媒体元数据语义；NFO 不能大于 256 KB 且必须可 GET；严格服务端要求目录 URL 尾部恰有一个斜杠 |
+| Jellyfin | 自建媒体库，需要剧集结构、封面、评分、转码能力 | 结构化媒体元数据、播放策略丰富 | 依赖 Jellyfin 服务；转码消耗 CPU；需配置 api_key 与 userId；不提供 `resourceHeaders`，不走 blob 直链海报 |
 
 ### 媒体库显示方式
 - Demo：每条种子可有多线路和多集，适合展示多种画质和播放引擎组合；
@@ -677,17 +848,19 @@ flowchart TD
 
 ### 性能影响
 - Demo：内存+本地数组，最轻量；
-- Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；B4 在详情阶段最多一次 `/api/fs/raw` 读 nfo，播放阶段不再重复读取；
-- WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；B4 在详情阶段最多一次 GET 读 nfo，且对失败 404 或无权限进行静默降级；
-- Jellyfin：详情可能需要两次网络请求；播放解析还可能触发流式回退逻辑。
+- Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；B4 在详情阶段最多一次 `/api/fs/raw` 读 nfo，播放阶段不再重复读取；`resourceHeaders` 可能在海报加载时触发登录或换 token，因此服务会缓存 header flight；
+- WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；`collectionPathOf` 已在 O(1) 层面对路径归一化，避免错误 404；B4 在详情阶段最多一次 GET 读 nfo，且对失败 404 或无权限进行静默降级；
+- Jellyfin：详情可能需要两次网络请求；播放解析还可能触发流式回退逻辑；
+- MediaToolPlugin：路径校验为 O(n) 字符串处理加 canonical 检查；转封装串行 1 个任务，抽帧与 TS 自检独立低优先级线程。
 
 **章节来源**
-- [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
-- [AlistAdapter.ts:1-503](file://src/sources/alist/AlistAdapter.ts#L1-L503)
-- [WebDavAdapter.ts:1-405](file://src/sources/webdav/WebDavAdapter.ts#L1-L405)
-- [JellyfinAdapter.ts:1-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L1-L428)
-- [localMetadata.ts:10-30](file://src/sources/mapping/localMetadata.ts#L10-L30)
-- [localMetadata 测试:1-80](file://tests/sources/localMetadata.spec.ts#L1-L80)
+- [src/sources/demo/DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
 
 ## 调试指南
 
@@ -697,34 +870,43 @@ flowchart TD
 - Demo 源不经过网络探测窗口，因为它不发送真实网络请求；
 - WebDAV 备份客户端和服务侧探测都会记录警告日志；
 - 失败时多数适配器抛出结构化应用错误，如“不存在”“无可播放地址”“缺少配置项”；
-- B4 的 nfo 读取失败是有意设计为降级而非中断流程：读不到 nfo 或 nfo 大于 256 KB 时，详情仍返回，只是标题、年份、描述和分集名回退到默认规则。
+- B4 的 nfo 读取失败是有意设计为降级而非中断流程：读不到 nfo 或 nfo 大于 256 KB 时，详情仍返回，只是标题、年份、描述和分集名回退到默认规则；
+- `MediaToolPlugin` 会对转封装拒绝、路径校验失败、任务取消和后处理计数等关键路径写告警日志，并把 JS 侧异常包装成 `{ ok:false, code, reason }`，不直接把 Java 异常栈暴露给前端。
 
 关键参考：
 - 源服务探测窗口和并发限制；
 - WebDAV XML 解析失败的兜底行为；
 - Jellyfin 播放地址回退链；
-- AList/B4 nfo 通过 `MAX_NFO_BYTES` 和 `timeoutMs: 4000` 保护详情加载。
+- AList/B4 nfo 通过 `MAX_NFO_BYTES` 和 4 秒超时保护详情加载；
+- `MediaToolPlugin.resolveInData` 的 `empty-path` / `absolute-path` / `path-traversal` / `path-escape` / `path-invalid` 五种错误信息；
+- WebDAV 的 `collectionPathOf` 和 `playbackHeaders`；
+- `authedPosterService` 的 `trackSources` / `needsHeaders` / `objectUrlOf` / `cachedCount` / `clear`。
 
 ```mermaid
 flowchart TD
-    Failure["适配层抛出错误"] --> Type{"失败位置"}
-    Type -->|网络| HttpLayer["HTTP 客户端/超时/CORS"]
-    Type -->|认证| AuthLayer["token/basicAuth/apiKey"]
-    Type -->|协议| ProtoLayer["JSON/XML/API 结构不符"]
-    Type -->|业务| BizLayer["不存在/无播放地址/缺少配置"]
-    Type -->|B4| NfoLayer["nfo 未命中/超限/404/解析失败"]
+    Failure["适配层或原生插件抛出错误"] --> Layer{"失败层次"}
+    Layer -->|前端源| HttpLayer["HTTP 客户端/超时/CORS"]
+    Layer -->|认证| AuthLayer["token/basicAuth/apiKey"]
+    Layer -->|协议| ProtoLayer["JSON/XML/API 结构不符"]
+    Layer -->|业务| BizLayer["不存在/无播放地址/缺少配置"]
+    Layer -->|B4| NfoLayer["nfo 未命中/超限/404/解析失败"]
+    Layer -->|原生路径| PathLayer["resolveInData 安全校验"]
+    Layer -->|静态资源鉴权| BlobLayer["resourceHeaders / authedPosterService"]
     HttpLayer --> FixHttp["检查 CORS、DNS、代理、端口"]
     AuthLayer --> FixAuth["刷新 token/检查 BasicAuth 字段"]
     ProtoLayer --> FixProto["抓包查看真实响应体"]
     BizLayer --> FixBiz["核对 itemId/url/剧集编号"]
     NfoLayer --> FixNfo["检查是否存在候选 nfo、size ≤ 256 KB、可读"]
+    PathLayer --> FixPath["确认 input/output 在 Directory.Data 内且不含 .."]
+    BlobLayer --> FixBlob["检查 adapter.resourceHeaders 是否登记、URL 是否 blob 已失效"]
 ```
 
-**图示来源**
-- [sourceService.ts:150-200](file://src/services/sourceService.ts#L150-L200)
-- [xmlParser.ts:1-80](file://src/sources/webdav/xmlParser.ts#L1-L80)
-- [webdavService.ts:120-200](file://src/services/webdavService.ts#L120-L200)
-- [localMetadata.ts:20-30](file://src/sources/mapping/localMetadata.ts#L20-L30)
+**章节来源**
+- [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 
 ### 抓包要点
 1. **连接测试阶段**：关注首次 `login`、`/fs/list`、`PROPFIND`、`/Users/{id}/Views` 等请求；
@@ -734,7 +916,11 @@ flowchart TD
    - WebDAV：PROPFIND 结果、`tvshow.nfo` / `movie.nfo` 的 GET；
    - Jellyfin：`MediaSources`；
 4. **播放阶段**：确认最终 URL 是否可达，Headers 是否携带鉴权；
-5. **错误响应体**：AList 返回 JSON，WebDAV 可能返回 HTML/CSS/JS 页面，Jellyfin 返回结构化 JSON；
+5. **海报阶段**：
+   - WebDAV：若详情页海报由 `authedPosterService` 接管，应看到一次带 Basic/Auth token 的字节请求和一个 `blob:` URL；
+   - AList：若海报需要 token，应看到 `/p/...` 或缩略图地址附带必要 head；
+   - Jellyfin：通常不需要 blob 直链海报；
+6. **错误响应体**：AList 返回 JSON，WebDAV 可能返回 HTML/CSS/JS 页面，Jellyfin 返回结构化 JSON；
 
 抓包时尤其要注意：
 - 是否为 `OPTIONS` 预检请求，以及响应是否允许后续 GET/HEAD 或 PROPFIND；
@@ -742,7 +928,9 @@ flowchart TD
 - WebDAV 返回的不是 `207 Multi-Status`，可能是 200 HTML 或 405/500；
 - Jellyfin 返回 `401 Unauthorized`，可能是 token 无效、userId 错误或不支持该用户；
 - 若 AList 海报裂图，重点检查 `thumb` 是否是 `/p/...` 形式的相对路径，应用层是否将其绝对化为 `{baseUrl}/p/...`；
-- 若 WebDAV 详情页标题、年份、简介为空，但目录仍可浏览，很可能 B4 的 nfo 未被命中，或被 256 KB 上限、404 或权限拒绝降级。
+- 若 WebDAV 详情页标题、年份、简介为空，但目录仍可浏览，很可能 B4 的 nfo 未被命中，或被 256 KB 上限、404 或权限拒绝降级；
+- 若 WebDAV 详情页海报 401，重点看 `authedPosterService` 是否登记了该源、是否调用了 `resourceHeaders` 以及返回头是否为空；
+- 若播放本地视频时前端报原生路径错误，重点检查 `filePath` 是否为直链任务产生的 `getFilesDir()` 绝对路径，而不是外部存储路径。
 
 ### 失败断言位置和恢复步骤
 
@@ -752,20 +940,27 @@ flowchart TD
 | Alist 分类 | `AlistAdapter.listCategories` | token 失效、root 不存在 | 重新登录或更正 `ext.root` |
 | Alist 播放 | `AlistAdapter.resolvePlayUrl` | 获取不到直链字段 | 检查 AList 后端直链配置 |
 | Alist 海报裂图 | `thumbnailOf` | `thumb` 为相对路径 | 确认 `toAbsoluteUrl` 已应用；检查 baseUrl |
-| WebDAV 列表 | `WebDavAdapter.propfind` / `xmlParser.parseWebDavXml` | 不支持 WebDAV、XML 命名空间异常 | 确认服务支持 PROPFIND |
+| Alist 资源头不确定 | `AlistAdapter.resourceHeaders` | token 尚未换出或会话失效 | 刷新 token 后重开详情页海报 |
+| WebDAV 列表 | `WebDavAdapter.propfind` / XML 解析逻辑 | 不支持 WebDAV、XML 命名空间异常 | 确认服务支持 PROPFIND |
+| WebDAV 目录 404 | `WebDavAdapter.collectionPathOf` | 旧路径拼接出空段 `/TV//` | 升级实现，使用 `collectionPathOf` 折叠尾斜杠 |
 | WebDAV 播放 | `WebDavAdapter.resolvePlayUrl` | 找不到对应剧集文件或字幕 | 检查文件名、排序和字幕名称 |
+| WebDAV 海报 401 | `WebDavAdapter.resourceHeaders` | 未登记或未携带 BasicAuth/token | 确认 `authedPosterService.trackSources` 已登记启用的 WebDAV 源 |
 | WebDAV nfo 未生效 | `WebDavAdapter.readNfoMeta` | 无候选 nfo、size > 256 KB、404、权限拒绝 | 上传正确的 `tvshow.nfo`，大小小于 256 KB，并允许 GET |
 | Jellyfin 详情 | `JellyfinAdapter.getDetail` | `userId` 或 `apiKey` 错误 | 重新获取 api_key 与 userId |
 | Jellyfin 播放 | `JellyfinAdapter.resolvePlayUrl` | 无 `MediaSources` | 检查转码/直连配置和用户权限 |
 | B4 集序混乱 | `orderVideoEntries` / `episodeTitleFromMeta` | 文件名未携带 SxxExy，或未提供 nfo | 规范文件名或使用 nfo 指定季集号 |
+| MediaToolPlugin 路径失败 | `resolveInData` | 空路径、外部绝对路径、`..`、canonical 越界 | 确认 input/output 是 `Directory.Data` 下相对路径，且不越界；true 机上的 data 绝对路径应被削前缀后解析 |
+| MediaToolPlugin 探测路径 | `resolveProbeDir` | 探测参数非法或不存在的相对路径 | 确认 `getStorageInfo` 的 `path` 合理，或回退到 `getFilesDir()` |
 
 **章节来源**
-- [AlistAdapter.ts:120-200](file://src/sources/alist/AlistAdapter.ts#L120-L200)
-- [AlistAdapter.ts:360-503](file://src/sources/alist/AlistAdapter.ts#L360-L503)
-- [WebDavAdapter.ts:180-357](file://src/sources/webdav/WebDavAdapter.ts#L180-L357)
-- [JellyfinAdapter.ts:200-428](file://src/sources/jellyfin/JellyfinAdapter.ts#L200-L428)
-- [sourceService.ts:150-200](file://src/services/sourceService.ts#L150-L200)
-- [localMetadata.ts:20-88](file://src/sources/mapping/localMetadata.ts#L20-L88)
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
+- [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
+- [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
+- [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
+- [android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java](file://android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java)
 
 ## 结论
 Demo、Alist、WebDAV、Jellyfin 四个内置源共同构建了从离线演示到真实媒体库的连续能力面：
@@ -776,4 +971,10 @@ Demo、Alist、WebDAV、Jellyfin 四个内置源共同构建了从离线演示�
 
 它们的共性是统一适配器契约与错误表达，差异体现在认证方式、远端协议和对媒体结构的假设上。自 v8 起，Alist 与 WebDAV 通过 B4 把常见的本地 NFO 元数据纳入详情阶段：在列表里发现候选 `tvshow.nfo` / `movie.nfo` 时最多读取一次（≤ 256 KB、4 秒超时、失败降级），从而修正自然序、补全年份/简介、改善同名海报选择，并让 `0.预告` 之类的花絮不再挤占真实第 1 集的位置；Alist 的 `thumb` 也被统一绝对化，避免海报裂图。
 
-实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层和 B4 nfo 层逐一排查。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退和海报优先级，可以避免把慢服务器或可恢复失败误判为源不可用。
+本次更新进一步修复并显化了两个实现细节：
+- WebDAV 目录 URL 不再随机补 `/`，而是由 `collectionPathOf` 折叠重复段与尾部斜杠，避免严格服务端返回 404，从而恢复分集、NFO、海报整条链路；
+- WebDAV 新增 `resourceHeaders` 直接复用 `playbackHeaders`，并由 `authedPosterService` 在详情页对需要鉴权的静态图片进行 blob URL 重取；AList 也声明了 `resourceHeaders` 占位，体现异步 token 场景下由适配器决定是否返回鉴权头。
+
+Android 原生侧的 `MediaToolPlugin.resolveInData` 提供了对应的路径安全能力：它既接受真机上由下载桥生成的 `getFilesDir()` 绝对路径，也接受相对路径，但会严格拒绝外部绝对路径、空串、`..` 和 canonical 越界路径。这使得前端媒体库与原生抽取、转封装、TS 自检之间既能共享真实本地文件，又不会因为浏览器或直链产生的不同路径写法而突破应用私有数据目录的安全边界。
+
+实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层、B4 nfo 层、静态资源鉴权层和原生路径层逐一排查。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退、`collectionPathOf` 路径归一化、`resourceHeaders` 分派和 `MediaToolPlugin` 的安全路径校验，可以避免把慢服务器、可恢复失败或直链路径形态差异误判为源不可用。
