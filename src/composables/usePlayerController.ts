@@ -393,6 +393,9 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
             posterUrl: desc.posterUrl,
             positionSec: snapshot.positionSec,
             durationSec: snapshot.durationSec,
+            // AC-51 的完播结论必须显式带下去：`ProgressReporter` 判完播时已把 positionSec 归零，
+            // 历史层再按进度反推只会得到 0%，逐集台账（B6）于是永远记不上。
+            finished: snapshot.finished,
             totalEpisodes: desc.totalEpisodes,
             // REV-24：媒体快照，用于缓存清理后自愈
             mediaSnapshot: desc.mediaSnapshot,

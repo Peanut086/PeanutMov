@@ -18,7 +18,7 @@
  * - 加密：AES-256-GCM + PBKDF2，密码不落盘；恢复 `.enc` 备份需重新输入密码
  * - 既有的手动导出 / 导入 / WebDAV 上传逻辑保持原样，新功能只新增区块
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 
 import type {
   BackupDiff,
@@ -72,7 +72,8 @@ const importing = ref(false);
 const importMode = ref<BackupMode>('merge');
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const selectedFile = ref<File | null>(null);
-const parsed = ref<BackupFile | null>(null);
+/** 只整体替换不深改：深 `ref` 会把待写库的备份包成 reactive 代理，IndexedDB `put` 随即抛 DataCloneError */
+const parsed = shallowRef<BackupFile | null>(null);
 const parseError = ref<string | null>(null);
 const parsing = ref(false);
 const lastExportName = ref<string | null>(null);

@@ -499,6 +499,13 @@ export interface SaveProgressInput {
   posterUrl: string | null;
   positionSec: number;
   durationSec: number;
+  /**
+   * 播放器已判定的完播标记。
+   *
+   * `ProgressReporter` 在 ≥95% 时把 `positionSec` 归零（AC-51「下次从头播」），归零后的进度
+   * 反推不出完播，所以必须由播放器把结论带下来；缺省（未传）时才回退到按进度判定。
+   */
+  finished?: boolean;
   totalEpisodes: number | null;
   /** REV-24：媒体快照 */
   mediaSnapshot?: MediaSnapshot;

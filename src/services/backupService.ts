@@ -39,6 +39,8 @@
  * 导入前快照（v5）：每次导入自动把当前库（**不含明文凭据**）写进 kv `backup-pre-import`，
  * 覆盖导入失手时可以一键退回导入前。只留最新一份，超过 7 天视为过期直接丢弃。
  */
+import { toRaw } from 'vue';
+
 import { withTx } from '@/db/index';
 import { STORE_NAMES } from '@/db/schema';
 import { channelPrefsRepo } from '@/db/repositories/channelPrefsRepo';
@@ -1272,7 +1274,10 @@ export const backupService: BackupService = {
     mode: BackupMode,
     opts?: { skipSnapshot?: boolean; snapshotReason?: string },
   ): Promise<BackupImportReport> {
-    const normalized = normalizeBackupFile(backup);
+    // 克隆边界：调用方把备份塞进 Vue 的 `ref` 时拿到的是 reactive 代理，`put` 会抛
+    // `DataCloneError`（真机上「本地文件导入」整条就是这么死的）。`normalizeBackupFile`
+    // 只做一层浅拷贝，嵌套的 `headers` / `mediaSnapshot` 仍是代理，所以在入口处一次性脱壳。
+    const normalized = normalizeBackupFile(toRaw(backup));
     const now = Date.now();
 
     const sources = normalized.sources.map((source) => ({

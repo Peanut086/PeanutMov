@@ -45,6 +45,23 @@ describe('B6 逐集完播台账', () => {
     expect((await historyRepo.get(record.id))?.finishedEpisodes).toEqual({ 3: record.updatedAt });
   });
 
+  it('播放器归零位置但显式判完播 → 台账照记（12-03 真机断的就是这一环）', async () => {
+    // `ProgressReporter` 按 AC-51 在完播时写 `positionSec = 0`，此处只按进度反推会得到 0%
+    const record = await historyService.saveProgress(input({ positionSec: 0, finished: true }));
+
+    expect(record.finished).toBe(true);
+    expect(record.progress).toBe(1);
+    expect(record.positionSec).toBe(0);
+    expect(record.finishedEpisodes).toEqual({ 3: record.updatedAt });
+    expect((await historyRepo.get(record.id))?.finishedEpisodes).toEqual({ 3: record.updatedAt });
+  });
+
+  it('显式 finished: false 不推翻进度判定（中途退出仍是看完以外的那一侧）', async () => {
+    const record = await historyService.saveProgress(input({ finished: false }));
+
+    expect(record.finished).toBe(true);
+  });
+
   it('没看完（< 95%）→ 不写台账，也不会凭空产生空对象', async () => {
     const record = await historyService.saveProgress(input({ positionSec: 300 }));
 

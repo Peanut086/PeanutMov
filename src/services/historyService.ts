@@ -3,7 +3,7 @@
  *
  * 规则：
  * - `durationSec > 0` 才写入；`positionSec` 收敛到 [0, duration]；
- * - `progress >= 0.95` → `finished = true`，`positionSec` 归零（下次从头）；
+ * - `progress >= 0.95` 或调用方显式 `finished: true` → `finished = true`，`positionSec` 归零（下次从头）；
  * - B6：判完播的那一刻把「集号 → 时刻」写进 `finishedEpisodes` 逐集台账（整剧一条记录盖不住
  *   每集的完播状态，而「看完自动清理」要的是逐集判定）；
  * - 同一 `sourceId:mediaId` 只保留一条（主键覆盖，`createdAt` 保持不变）；
@@ -123,7 +123,9 @@ export const historyService: HistoryService = {
     }
     const position = clamp(Number(input.positionSec) || 0, 0, durationSec);
     const progress = position / durationSec;
-    const finished = progress >= PROGRESS_FINISHED_THRESHOLD;
+    // 播放器给了结论就以它为准：`ProgressReporter` 判完播时会把 positionSec 归零（AC-51），
+    // 此时 progress = 0，只按进度反推会把「看完」写成「没开始看」。
+    const finished = input.finished === true || progress >= PROGRESS_FINISHED_THRESHOLD;
     const id = historyIdOf(input.sourceId, input.mediaId);
     const existing = await historyRepo.get(id);
     const now = Date.now();
