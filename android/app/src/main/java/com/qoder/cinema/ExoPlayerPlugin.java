@@ -763,11 +763,15 @@ public class ExoPlayerPlugin extends Plugin {
     public void setAudioTrack(PluginCall call) {
         Integer id = call.getInt("id");
         getBridge().executeOnMainThread(() -> {
+            // #58 取证锚点：JS 侧的失败被静默吞掉，只有这里能分清「没调到」与「调到但实例/列表已换」
+            AppLog.i("ExoPlayerPlugin", "setAudioTrack id=" + id + " refs=" + audioTrackRefs.size()
+                    + " player=" + System.identityHashCode(player) + " session=" + activeSessionId);
             if (player == null || id == null) {
                 call.resolve();
                 return;
             }
             if (id < 0 || id >= audioTrackRefs.size()) {
+                AppLog.w("ExoPlayerPlugin", "setAudioTrack rejected: track id out of range");
                 call.reject("invalid audio track id: " + id);
                 return;
             }

@@ -6,8 +6,10 @@
  * - **内嵌轨状态的唯一镜像**：控制器在 `onMounted` 里才创建，所以订阅（`bindEmbeddedTracks`）
  *   只能在那之后挂、且必须靠 `detachTrackSubscription` 防重挂；`embeddedTracks` 同时被字幕
  *   菜单、音轨菜单、沉浸态 chip 和 `S` 键消费，镜像只该有一份；
- * - **偏好按集应用一次**：`trackPrefsAppliedFor` 是「本集已覆盖过」的闸门。少了它，每次轨道
- *   回调都会拿 localStorage / settings 里的旧偏好把用户刚手动选的轨打回去；
+ * - **偏好每轮加载应用一次**：`trackPrefsAppliedFor` 是「本轮已覆盖过」的闸门（本轮 = 一次
+ *   `loaded` 由 false 转 true）。少了它，每次轨道回调都会拿 localStorage / settings 里的旧偏好
+ *   把用户刚手动选的轨打回去；只按集 key 判定，则切集 / 换线时先到的旧快照会把闸门吃掉，
+ *   真列表到位后就不再下发（真机实证：页内切集后菜单仍是上一轮的音轨）；
  * - **入口按引擎分流**：原生引擎看内嵌轨，WebView 引擎看外挂字幕，判定只在
  *   `openSubtitlePanel` 里做一次，`toggleSubtitle` 的「没得切就打开面板」才不用再判一次引擎。
  *
@@ -23,6 +25,7 @@ import {
   type PlayerController,
 } from '@/player/PlayerController';
 import { toErrorShape } from '@/shared/errors';
+import { logger } from '@/shared/logger';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useToast } from '@/composables/useToast';
 
@@ -84,7 +87,13 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
   const embeddedTracks = ref<EmbeddedTrackState>(emptyEmbeddedTracks());
   const tracksLoading = ref(false);
   const tracksError = ref<string | null>(null);
-  /** 本集是否已应用过偏好（同一集内不再覆盖用户的手动选择） */
+  /**
+   * 本轮是否已应用过偏好（同一份轨道快照内不再覆盖用户的手动选择）。
+   *
+   * 作用域按集（见 `trackPrefsKey`），并在引擎回报 `loaded: false` 时重新武装：
+   * 切集与换线都会先重置一次轨道快照，若只按集 key 判定，重置前到达的那份旧快照
+   * 就会把本集 key 消费掉，真列表到位后便不再下发（真机实证见计划文档 §B3 第三批 实况）。
+   */
   let trackPrefsAppliedFor: string | null = null;
   let detachTrackSubscription: (() => void) | null = null;
 
@@ -143,28 +152,42 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
    * 起播后应用一次偏好：
    * - 字幕：`settings.player.subtitle.preferredLang`（语言码；null = 上次主动关闭）
    * - 音轨：localStorage 里的语言码（无语言码时按标签匹配）
-   * 只在「本集尚未应用过」时执行，避免每次轨道回调都覆盖用户手动选择。
+   * 只在「本轮尚未应用过」时执行：本轮 = 一次 `loaded` 由 false 转 true，
+   * 避免每次轨道回调都覆盖用户手动选择，又保证切集 / 换线后重新下发。
    */
   async function applyTrackPreferencesOnce(): Promise<void> {
     const c = deps.controller();
-    if (!c || !deps.engineIsNative() || !embeddedTracks.value.loaded) return;
+    if (!c || !deps.engineIsNative()) return;
+    if (!embeddedTracks.value.loaded) {
+      trackPrefsAppliedFor = null;
+      return;
+    }
     const key = trackPrefsKey();
     if (trackPrefsAppliedFor === key) return;
     trackPrefsAppliedFor = key;
 
     const textLang = deps.subtitlePreferredLang();
+    const audioLang = readAudioLanguagePref();
+    // #58 取证锚点：这条在 = 偏好确实下发过；这条缺席 = 闸门或引擎判定没放行
+    logger.info('轨道偏好下发', {
+      key,
+      textLang,
+      audioLang,
+      audioIds: embeddedTracks.value.audio.map((t) => t.id),
+      activeAudioId: embeddedTracks.value.activeAudioId,
+    });
     if (textLang && embeddedTracks.value.activeTextId === null) {
       const hit = embeddedTracks.value.text.find((t) => t.language === textLang);
       if (hit) {
         try {
           await c.setEmbeddedSubtitleTrack(hit.id);
-        } catch {
+        } catch (e) {
           // 旧安装包无此能力：保持播放器默认字幕
+          logger.warn('内嵌字幕轨偏好下发失败', toErrorShape(e, 'E_NOT_IMPLEMENTED').message);
         }
       }
     }
 
-    const audioLang = readAudioLanguagePref();
     if (audioLang && embeddedTracks.value.audio.length > 0) {
       const hit =
         embeddedTracks.value.audio.find((t) => t.language === audioLang) ??
@@ -172,8 +195,9 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
       if (hit && hit.id !== embeddedTracks.value.activeAudioId) {
         try {
           await c.setAudioTrack(hit.id);
-        } catch {
+        } catch (e) {
           // 同上：失败不打断播放
+          logger.warn('音轨偏好下发失败', toErrorShape(e, 'E_NOT_IMPLEMENTED').message);
         }
       }
     }

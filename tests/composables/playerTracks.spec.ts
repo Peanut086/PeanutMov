@@ -5,8 +5,9 @@
  * 1. **订阅只挂一次**：控制器在 `onMounted` 里才创建，`bindEmbeddedTracks` 会被起播链路重复
  *    调用（本地一次、在线一次），靠 `detachTrackSubscription` 防重挂；卸载必须断开，否则回调
  *    闭包把整页留着；
- * 2. **偏好按集一次**：`trackPrefsAppliedFor` 是闸门，同一集内用户手动切完轨后，任何轨道回报
- *    都不能再拿旧偏好把他打回去；换集（含换片）要重新应用；
+ * 2. **偏好每轮加载应用一次**：`trackPrefsAppliedFor` 是闸门，同一份轨道快照内用户手动切完轨后，
+ *    任何轨道回报都不能再拿旧偏好把他打回去；引擎把快照重置回 `loaded: false`（切集、换线都会）
+ *    即重新武装，否则实例级音轨覆盖随新实例丢失后再也不会下发；
  * 3. **入口按引擎分流只有一份**：原生开内嵌轨菜单并顺带刷新，WebView 开外挂面板；
  *    `toggleSubtitle` 的「没得切就打开面板」因此不必再判一次引擎；
  * 4. **切轨失败不改偏好**：控制器抛错（旧安装包无此能力）只提示，不把失败的选择写进
@@ -187,7 +188,7 @@ describe('usePlayerTracks · 订阅生命周期', () => {
   });
 });
 
-describe('usePlayerTracks · 偏好按集应用', () => {
+describe('usePlayerTracks · 偏好套用时机', () => {
   it('字幕偏好命中语言码时应用一次，同集后续回报不再覆盖用户手选', async () => {
     const h = setup();
     h.preferredLang.value = 'zh';
@@ -213,6 +214,57 @@ describe('usePlayerTracks · 偏好按集应用', () => {
     h.emit(loadedText());
     await flushPromises();
     expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(2);
+  });
+
+  it('换线（同一集、引擎重建）后重新下发一次音轨偏好', async () => {
+    // 换线不改集 key，但 `ExoPlayerPlugin.prepare()` 每次都新建实例：实例级音轨覆盖随之丢失。
+    // 闸门若只按集 key 判定，这条就永远不会再下发（真机表现：换线后菜单又回到默认音轨）。
+    const h = setup();
+    globalThis.localStorage.setItem(AUDIO_KEY, 'zh');
+    h.tracks.bindEmbeddedTracks();
+    const lines = {
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(5, 'English 2.0', 'en'), audio(3, '国语 5.1', 'zh')],
+      activeAudioId: 5,
+    };
+    h.emit(lines);
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
+    // 引擎回报快照重置（load() 里的 emptyEmbeddedTracks）
+    h.emit(emptyEmbeddedTracks());
+    await flushPromises();
+    h.emit({ ...lines, activeAudioId: 5 });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(2);
+    expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
+  });
+
+  it('切集时先到的旧快照不得吃掉本集闸门', async () => {
+    // 编码的是疑似时序（不是已证实的）：路由先翻集 key，上一实例的 `loaded` 回报随后才到，
+    // 之后才是本集的重置与真列表。只按集 key 判定时，那份旧快照会把本集 key 消费掉，
+    // 真列表到位就不再下发——菜单停在上一轮的音轨上。
+    const h = setup();
+    globalThis.localStorage.setItem(AUDIO_KEY, 'zh');
+    h.tracks.bindEmbeddedTracks();
+    const stale = {
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(5, 'English 2.0', 'en'), audio(3, '国语 5.1', 'zh')],
+      activeAudioId: 5,
+    };
+    h.emit({ ...stale });
+    await flushPromises();
+    h.episodeId.value = 'e2';
+    h.emit({ ...stale }); // 上一实例迟到的回报：key 已是 e2
+    await flushPromises();
+    h.emit(emptyEmbeddedTracks()); // 本集 load() 的重置
+    await flushPromises();
+    const before = h.ctl.setAudioTrack.mock.calls.length;
+    h.emit({ ...stale }); // 本集真列表到位
+    await flushPromises();
+    expect(h.ctl.setAudioTrack.mock.calls.length).toBe(before + 1);
+    expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
   });
 
   it('引擎已经选中字幕轨时不抢用户的选择', async () => {

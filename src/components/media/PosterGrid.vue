@@ -90,11 +90,11 @@ function isDownloaded(id: string, list: string[]): boolean {
       <SkeletonPoster v-for="n in skeletonCount" :key="`sk-${n}`" />
     </template>
 
-    <!-- 虚拟化：用绝对定位的内层网格撑开滚动高度，只渲染窗口内行 -->
+    <!-- 虚拟化：上下两段占位撑开滚动高度，只渲染窗口内行（撑高走 padding，见样式段注释） -->
     <template v-else-if="active">
       <div
         class="poster-grid__viewport"
-        :style="{ height: `${padTop}px`, paddingBottom: `${padBottom}px` }"
+        :style="{ paddingTop: `${padTop}px`, paddingBottom: `${padBottom}px` }"
       >
         <div class="poster-grid__inner">
           <div
@@ -180,6 +180,8 @@ function isDownloaded(id: string, list: string[]): boolean {
 /*
  * 虚拟化模式：外层只负责占位（高度 = 上方 + 窗口 + 下方），
  * 内层才是真正的网格。二者列数/间距一致，视觉与非虚拟化无差别。
+ * 上撑段只能走 padding-top：`box-sizing: border-box` 下用 `height` 表达它，
+ * 会被下撑的 padding-bottom 吞掉，窗口就钉在容器开头（真机实证见计划文档 §A10 实况）。
  */
 .poster-grid__viewport {
   grid-column: 1 / -1;
