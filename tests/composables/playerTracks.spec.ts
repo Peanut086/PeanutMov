@@ -7,7 +7,8 @@
  *    闭包把整页留着；
  * 2. **偏好每轮加载应用一次**：`trackPrefsAppliedFor` 是闸门，同一份轨道快照内用户手动切完轨后，
  *    任何轨道回报都不能再拿旧偏好把他打回去；引擎把快照重置回 `loaded: false`（切集、换线都会）
- *    即重新武装，否则实例级音轨覆盖随新实例丢失后再也不会下发；
+ *    即重新武装，否则实例级音轨覆盖随新实例丢失后再也不会下发。收口按域各记一次，半截快照
+ *    （只填了字幕列表或两条列表都空）只算让路；
  * 3. **入口按引擎分流只有一份**：原生开内嵌轨菜单并顺带刷新，WebView 开外挂面板；
  *    `toggleSubtitle` 的「没得切就打开面板」因此不必再判一次引擎；
  * 4. **切轨失败不改偏好**：控制器抛错（旧安装包无此能力）只提示，不把失败的选择写进
@@ -265,6 +266,63 @@ describe('usePlayerTracks · 偏好套用时机', () => {
     await flushPromises();
     expect(h.ctl.setAudioTrack.mock.calls.length).toBe(before + 1);
     expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
+  });
+
+  it('空轨快照（loaded 已翻但一条轨都没有）不得吃掉闸门', async () => {
+    // 真机实证（12-03 装包复判 #58）：同一次 `onTracksChanged` 连发 `textTracks` 与 `embeddedTracks`
+    // 两推，前者只把 `loaded` 翻真、`audio` 仍是空数组。这份快照若算「本轮已应用」，真列表到位后
+    // 就再也不下发——切集后日志只有 `audioIds: []` 且没有 `setAudioTrack`，菜单停在默认音轨。
+    const h = setup();
+    globalThis.localStorage.setItem(AUDIO_KEY, 'zh');
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...emptyEmbeddedTracks(), loaded: true });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).not.toHaveBeenCalled();
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(5, 'English 2.0', 'en'), audio(3, '国语 5.1', 'zh')],
+      activeAudioId: 5,
+    });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
+  });
+
+  it('半截快照（只有字幕列表到位）不得让音轨域收口', async () => {
+    // 原生 `onTracksChanged` 先推 `textTracks`（字幕填好、audio 仍空）再推 `embeddedTracks`
+    // （两者一起）。闸门若整体只记一次，带内嵌字幕的片子就会拿第一份快照收口，音轨偏好再也不下发。
+    const h = setup();
+    globalThis.localStorage.setItem(AUDIO_KEY, 'zh');
+    h.preferredLang.value = 'zh';
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...emptyEmbeddedTracks(), loaded: true, text: [text(1, '中文', 'zh')] });
+    await flushPromises();
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setAudioTrack).not.toHaveBeenCalled();
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      text: [text(1, '中文', 'zh')],
+      audio: [audio(5, 'English 2.0', 'en'), audio(3, '国语 5.1', 'zh')],
+      activeAudioId: 5,
+      activeTextId: 1,
+    });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setAudioTrack).toHaveBeenLastCalledWith(3);
+    // 两域都收口后，同一轮再来的快照既不再抢用户手选，也不重复下发
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      text: [text(1, '中文', 'zh')],
+      audio: [audio(5, 'English 2.0', 'en'), audio(3, '国语 5.1', 'zh')],
+      activeAudioId: 5,
+      activeTextId: null,
+    });
+    await flushPromises();
+    expect(h.ctl.setAudioTrack).toHaveBeenCalledTimes(1);
+    expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
   });
 
   it('引擎已经选中字幕轨时不抢用户的选择', async () => {

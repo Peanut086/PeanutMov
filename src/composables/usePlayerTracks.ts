@@ -7,7 +7,8 @@
  *   只能在那之后挂、且必须靠 `detachTrackSubscription` 防重挂；`embeddedTracks` 同时被字幕
  *   菜单、音轨菜单、沉浸态 chip 和 `S` 键消费，镜像只该有一份；
  * - **偏好每轮加载应用一次**：`trackPrefsAppliedFor` 是「本轮已覆盖过」的闸门（本轮 = 一次
- *   `loaded` 由 false 转 true）。少了它，每次轨道回调都会拿 localStorage / settings 里的旧偏好
+ *   `loaded` 由 false 转 true，且字幕域与音轨域各自等到列表到位才收口）。少了它，每次轨道回调都会拿
+ *   localStorage / settings 里的旧偏好
  *   把用户刚手动选的轨打回去；只按集 key 判定，则切集 / 换线时先到的旧快照会把闸门吃掉，
  *   真列表到位后就不再下发（真机实证：页内切集后菜单仍是上一轮的音轨）；
  * - **入口按引擎分流**：原生引擎看内嵌轨，WebView 引擎看外挂字幕，判定只在
@@ -93,8 +94,17 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
    * 作用域按集（见 `trackPrefsKey`），并在引擎回报 `loaded: false` 时重新武装：
    * 切集与换线都会先重置一次轨道快照，若只按集 key 判定，重置前到达的那份旧快照
    * 就会把本集 key 消费掉，真列表到位后便不再下发（真机实证见计划文档 §B3 第三批 实况）。
+   *
+   * 「本轮」按域各自收口（`textPrefDone` / `audioPrefDone`），因为一个 key 内到达的不止一份
+   * 快照：原生一次 `onTracksChanged` 连发 `textTracks` 与 `embeddedTracks` 两推，前者只填字幕
+   * 列表、`audio` 还是空的。整体只记一次的话，带内嵌字幕的片子会拿这份半截快照收口，
+   * 音轨偏好再也不下发（真机实证见计划文档 §B3 第三批 实况的 12-03 复判）。
    */
   let trackPrefsAppliedFor: string | null = null;
+  /** 字幕域本轮已应用过（`text` 到位且已按偏好切或已尊重引擎选中项） */
+  let textPrefDone = false;
+  /** 音轨域本轮已应用过（`audio` 到位且已按偏好切或已是目标轨） */
+  let audioPrefDone = false;
   let detachTrackSubscription: (() => void) | null = null;
 
   const subtitleOn = computed(() =>
@@ -152,31 +162,48 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
    * 起播后应用一次偏好：
    * - 字幕：`settings.player.subtitle.preferredLang`（语言码；null = 上次主动关闭）
    * - 音轨：localStorage 里的语言码（无语言码时按标签匹配）
-   * 只在「本轮尚未应用过」时执行：本轮 = 一次 `loaded` 由 false 转 true，
+   * 只在「本轮该域尚未应用过」时执行：本轮 = 一次 `loaded` 由 false 转 true，
    * 避免每次轨道回调都覆盖用户手动选择，又保证切集 / 换线后重新下发。
+   * 字幕域与音轨域各自收口：只有对应列表到位（非空）才算应用过，半截快照只算让路。
    */
   async function applyTrackPreferencesOnce(): Promise<void> {
     const c = deps.controller();
     if (!c || !deps.engineIsNative()) return;
     if (!embeddedTracks.value.loaded) {
       trackPrefsAppliedFor = null;
+      textPrefDone = false;
+      audioPrefDone = false;
       return;
     }
     const key = trackPrefsKey();
-    if (trackPrefsAppliedFor === key) return;
-    trackPrefsAppliedFor = key;
+    if (trackPrefsAppliedFor !== key) {
+      trackPrefsAppliedFor = key;
+      textPrefDone = false;
+      audioPrefDone = false;
+    }
+    const applyText = !textPrefDone && embeddedTracks.value.text.length > 0;
+    const applyAudio = !audioPrefDone && embeddedTracks.value.audio.length > 0;
+    if (!applyText && !applyAudio) return;
+    if (applyText) textPrefDone = true;
+    if (applyAudio) audioPrefDone = true;
 
     const textLang = deps.subtitlePreferredLang();
     const audioLang = readAudioLanguagePref();
-    // #58 取证锚点：这条在 = 偏好确实下发过；这条缺席 = 闸门或引擎判定没放行
+    // #58 取证锚点：这条在 = 该域偏好确实下发过；这条缺席 = 闸门或引擎判定没放行
     logger.info('轨道偏好下发', {
       key,
       textLang,
       audioLang,
+      applyText,
+      applyAudio,
       audioIds: embeddedTracks.value.audio.map((t) => t.id),
       activeAudioId: embeddedTracks.value.activeAudioId,
     });
-    if (textLang && embeddedTracks.value.activeTextId === null) {
+    if (
+      applyText &&
+      textLang &&
+      embeddedTracks.value.activeTextId === null
+    ) {
       const hit = embeddedTracks.value.text.find((t) => t.language === textLang);
       if (hit) {
         try {
@@ -188,7 +215,7 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
       }
     }
 
-    if (audioLang && embeddedTracks.value.audio.length > 0) {
+    if (applyAudio && audioLang) {
       const hit =
         embeddedTracks.value.audio.find((t) => t.language === audioLang) ??
         embeddedTracks.value.audio.find((t) => t.label === audioLang);
