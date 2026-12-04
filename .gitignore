@@ -23,6 +23,10 @@ android/app/src/main/assets/capacitor.plugins.json
 android/capacitor-cordova-android-plugins/
 android/app/src/main/res/xml/config.xml
 
+# 发布密钥（CI 用 secrets.ANDROID_KEYSTORE_BASE64，本地生成的也绝不入库）
+*.jks
+*.keystore
+
 # 环境变量
 .env
 .env.*

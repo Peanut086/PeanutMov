@@ -69,6 +69,40 @@ export interface ShowIdentity {
 }
 
 /**
+ * 手动合并关系的存储键口径（B9①）：就是归组用的根标题（`rootTitleOf`，季号写法与
+ * 跨季写法都已被剥净），刻意不含 `showIdentityOf` 的季号与跨季判断——边要覆盖的是
+ * 「这个写法的整部作品」，把季号掺进键会让并一次只并上一季。
+ * 独立导出是为了让 `mediaMerge` 拿到与归组**同一个函数**，不另写一份洗名规则。
+ */
+export function normalizeMediaRoot(title: string): string {
+  return rootTitleOf(title);
+}
+
+/** 合并链最多走这么多跳：正常数据深度是 1，上限只为兜住手工改坏的 kv */
+const MERGE_CHAIN_MAX_HOPS = 8;
+
+/**
+ * B9①：把根标题折叠到它手动合并后的有效根。
+ *
+ * 表是「一条边指向另一个根」的关系网，可能成链（A→B→C），也可能被手工数据或并发写
+ * 弄成环。这里按链走并在重访时停下：环不会让解析绕圈（结果是确定的——从被查根出发，
+ * 第一个回到的节点即终点），但环上两端各自归位，会出现「并成两组」的病态结果。
+ * 病态数据不在这里修，属 C2 一致性巡检的清理对象；本函数只保证**不死循环、不随机漂移**。
+ */
+export function resolveMergeRoot(root: string, mergeTable: Record<string, string>): string {
+  if (!mergeTable[root]) return root;
+  let current = root;
+  const seen = new Set<string>([current]);
+  for (let hop = 0; hop < MERGE_CHAIN_MAX_HOPS; hop += 1) {
+    const next = mergeTable[current];
+    if (!next || seen.has(next)) return current;
+    seen.add(next);
+    current = next;
+  }
+  return current;
+}
+
+/**
  * P3-3：把「是不是同一部内容」这个问题交给 P1-7 已经验收过的归组口径。
  *
  * 换线路下载时 `mediaId` 必然不同（不同源、不同 id），`existingKeyOf` 那种字面键判不出来，
@@ -98,6 +132,12 @@ function isQueryMarkerToken(token: string): boolean {
 
 interface RawGroup {
   key: string;
+  /**
+   * 归组用的根标题（手动合并已折叠完），与 `title` 是两个口径：`title` 是给人看的代表标题，
+   * 会被 overlay 投影改名，也可能带年份/后缀噪声。要知道「这一组是哪个根」就取这个字段，
+   * 不要去切 `key`——键的段数与分隔符是这里的实现细节。
+   */
+  root: string;
   title: string;
   year: number | null;
   season: number | null;
@@ -161,14 +201,53 @@ function splitByYearTolerance(bucketItems: MediaItem[]): Array<{ year: number | 
 }
 
 /**
- * 根标题 → 季号 → 年份，三层归组（P1-7 改动点在中间那层）。
+ * 被手动并过的组：年份层不再拆分（B9①）。
+ *
+ * `splitByYearTolerance` 的拆分是为了保护「同名不同作」（两部都叫「白鹿原」的剧），
+ * 但用户既然手工写了「A 并入 B」，就已经替我们回答过这个问题；而年份恰恰是跨源最不可靠
+ * 的元数据（缺标、错标、源侧自己加），不收口的话「并完还是两张卡」，功能在它最该生效的
+ * 场景里失效。这里合成一组，组年份取出现次数最多的那个（并列取更早的），只用于展示与
+ * 查询一致性排序，不再作为拆分依据。
  */
-function buildYearTolerantGroups(items: MediaItem[], keyword: string): Map<string, RawGroup> {
+function foldYearGroups(bucketItems: MediaItem[]): { year: number | null; items: MediaItem[] } {
+  const counts = new Map<number, number>();
+  for (const item of bucketItems) {
+    const y = inferYear(item);
+    if (y === null) continue;
+    counts.set(y, (counts.get(y) ?? 0) + 1);
+  }
+  let year: number | null = null;
+  let best = 0;
+  for (const [y, n] of counts) {
+    if (n > best || (n === best && year !== null && y < year)) {
+      best = n;
+      year = y;
+    }
+  }
+  return { year, items: [...bucketItems] };
+}
+
+/**
+ * 根标题 → 季号 → 年份，三层归组（P1-7 改动点在中间那层）。
+ *
+ * B9①：`mergeTable`（手动合并的 root→root 边）作用在**最外层根标题**上，先折叠再分季，
+ * 所以「把 A 并进 B」对 A 的所有年份写法一次性生效；季层仍分开（合并的是作品不是季）。
+ * 空表 = 与改动前逐字节同行为。
+ */
+function buildYearTolerantGroups(
+  items: MediaItem[],
+  keyword: string,
+  mergeTable: Record<string, string> = {},
+): Map<string, RawGroup> {
   const rootBuckets = new Map<string, MediaItem[]>();
   const rootOrder = new Map<string, number>();
+  // 被手动并进来的组：年份层要让位（见 mergeYearGroups）
+  const mergedRoots = new Set<string>();
   let orderCounter = 0;
   for (const item of items) {
-    const root = rootTitleOf(item.title);
+    const rawRoot = rootTitleOf(item.title);
+    const root = resolveMergeRoot(rawRoot, mergeTable);
+    if (root !== rawRoot) mergedRoots.add(root);
     let bucket = rootBuckets.get(root);
     if (!bucket) {
       bucket = [];
@@ -189,10 +268,14 @@ function buildYearTolerantGroups(items: MediaItem[], keyword: string): Map<strin
       else seasonBuckets.set(season, [item]);
     }
     for (const [season, seasonItems] of seasonBuckets) {
-      for (const { year, items: groupItems } of splitByYearTolerance(seasonItems)) {
+      // 季层照旧分（合并的是作品，不是把第一季和第三季塞进一张卡）；
+      // 年份层在被手动并过的组里让位，否则「A 2015」并「B 2017」并完还是两张卡。
+      const splits = mergedRoots.has(root) ? [foldYearGroups(seasonItems)] : splitByYearTolerance(seasonItems);
+      for (const { year, items: groupItems } of splits) {
         const key = `${root}:${year ?? 'unknown'}:${season ?? 'na'}`;
         groups.set(key, {
           key,
+          root,
           title: pickDisplayTitle(groupItems, keyword),
           year,
           season,
@@ -310,8 +393,9 @@ export function groupSearchResults(
   healthOf: (sourceId: string) => SourceHealth = () => 'unknown',
   latencyOf: (sourceId: string) => number | null = () => null,
   playabilityOf: (mediaId: string) => PlayabilityStatus = () => 'unknown',
+  mergeTable: Record<string, string> = {},
 ): SearchResultGroup[] {
-  const rawGroups = buildYearTolerantGroups(items, keyword);
+  const rawGroups = buildYearTolerantGroups(items, keyword, mergeTable);
 
   const list: Array<RawGroup & { items: MediaItem[] }> = [];
   for (const group of rawGroups.values()) {
@@ -352,7 +436,7 @@ export function groupSearchResults(
       }
       return a.order - b.order;
     })
-    .map(({ key, title, year, items: groupItems }) => ({ key, title, year, items: groupItems }));
+    .map(({ key, root, title, year, items: groupItems }) => ({ key, root, title, year, items: groupItems }));
 }
 
 /**

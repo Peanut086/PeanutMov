@@ -275,3 +275,44 @@ describe('authedPosterService.objectUrlOf', () => {
     expect(created).toHaveLength(2);
   });
 });
+
+/**
+ * `headersFor` 是取色半边（B4 的 `paletteService.decodeRemote`）用的：
+ * 那条路要的是**字节**不是 `blob:`，所以出头单独开口，但必须和封面共用同一份头，
+ * 否则进一次详情页会为同一张海报换两次 token。
+ */
+describe('authedPosterService.headersFor', () => {
+  it('登记过的源：给出与封面同一套头', async () => {
+    const calls = stubFetch(imageResponse);
+    authedPosterService.trackSources([WEBDAV]);
+    const headers = await authedPosterService.headersFor('dav-1');
+    expect(headers?.Authorization).toMatch(/^Basic /);
+    // 出头本身不发图片请求——取字节是调用方的事
+    expect(calls).toHaveLength(0);
+  });
+
+  it('未登记的源 / 没有源身份：null，调用方按裸地址取（与改动前一致）', async () => {
+    authedPosterService.trackSources([WEBDAV]);
+    await expect(authedPosterService.headersFor('site-1')).resolves.toBeNull();
+    await expect(authedPosterService.headersFor(null)).resolves.toBeNull();
+    await expect(authedPosterService.headersFor(undefined)).resolves.toBeNull();
+  });
+
+  it('源没备出凭据：头为空即 null，不给一个空对象骗过调用方', async () => {
+    authedPosterService.trackSources([makeSource('dav-3', 'webdav', NONE)]);
+    await expect(authedPosterService.headersFor('dav-3')).resolves.toBeNull();
+  });
+
+  it('封面与取色同时开工：同一源只换一次 token', async () => {
+    stubFetch(imageResponse);
+    const headerSpy = vi.spyOn(WebDavAdapter.prototype, 'resourceHeaders');
+    authedPosterService.trackSources([WEBDAV]);
+
+    const [blob] = await Promise.all([
+      authedPosterService.objectUrlOf('dav-1', POSTER),
+      authedPosterService.headersFor('dav-1'),
+    ]);
+    expect(blob).toBe('blob:test/1');
+    expect(headerSpy).toHaveBeenCalledTimes(1);
+  });
+});

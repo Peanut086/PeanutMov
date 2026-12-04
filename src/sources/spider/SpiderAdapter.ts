@@ -559,7 +559,7 @@ export class SpiderAdapter extends BaseAdapter {
     return this.handles.has(source.id) ? TIMEOUT_PROBE_SPIDER_WARM_MS : TIMEOUT_PROBE_SPIDER_MS;
   }
 
-  protected async probe(source: Source): Promise<ProbeResult> {
+  protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
     const ext = extOf(source);
     if (!isNative()) {
@@ -576,14 +576,15 @@ export class SpiderAdapter extends BaseAdapter {
             responseType: 'none',
             timeoutMs: 3000,
             retries: 0,
+            signal,
           }),
       ).catch((e: unknown) => {
         if (headInconclusive(e)) return { value: undefined, viaMirror: null };
         throw e;
       });
       if (reachable.viaMirror) this.jarVariants.set(source.id, reachable.viaMirror);
-      await this.load(source);
-      const response = await this.invoke(source, 'homeContent', [true], undefined, undefined);
+      await this.load(source, signal);
+      const response = await this.invoke(source, 'homeContent', [true], undefined, signal);
       const categories = categoriesOf(source, response.class, response);
       this.categoryCache.set(source.id, categories);
       return {
@@ -608,6 +609,7 @@ export class SpiderAdapter extends BaseAdapter {
             responseType: 'none',
             timeoutMs: 3000,
             retries: 0,
+            signal,
           }),
       ).catch((e: unknown) => {
         // 结论不确定（超时可能是慢网络下的活源；405/501 是服务端不支持 HEAD）→ 交给 B 段
@@ -618,8 +620,8 @@ export class SpiderAdapter extends BaseAdapter {
       if (reachable.viaMirror) this.jarVariants.set(source.id, reachable.viaMirror);
     }
     // B 段：完整加载 + homeContent，测「jar 活着但源站死了」
-    await this.load(source);
-    const response = await this.invoke(source, 'homeContent', [true], undefined, undefined);
+    await this.load(source, signal);
+    const response = await this.invoke(source, 'homeContent', [true], undefined, signal);
     const categories = categoriesOf(source, response.class, response);
     this.categoryCache.set(source.id, categories);
     // C 段：真正拉一次列表，验证「能出片」。
@@ -631,7 +633,7 @@ export class SpiderAdapter extends BaseAdapter {
       'categoryContent',
       [sampleTid, 1, true, {}],
       undefined,
-      undefined,
+      signal,
     );
     const itemCount = probeItems.list?.length ?? response.list?.length ?? 0;
     if (itemCount === 0) {

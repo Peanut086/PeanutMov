@@ -12,6 +12,8 @@ defineProps<{
   skippedCount: number;
   busy?: boolean;
   retrying?: boolean;
+  /** B1：系统正在自动补搜这批没启动的源（此时不必用户动手，文案要说清「已经在跑了」） */
+  autoRunning?: boolean;
 }>();
 
 defineEmits<{ continue: [] }>();
@@ -24,7 +26,12 @@ defineEmits<{ continue: [] }>();
       <path d="M12 8v5M12 16.2v.2" />
     </svg>
     <p class="search-skipped-disclosure__text">
-      仅搜索了 {{ candidates - skippedCount }} / {{ candidates }} 个源，剩余 {{ skippedCount }} 个因超时未搜索
+      <template v-if="autoRunning">
+        剩余 {{ skippedCount }} 个源正在自动补搜（超时窗口 {{ candidates - skippedCount }} / {{ candidates }} 个已出结果）
+      </template>
+      <template v-else>
+        仅搜索了 {{ candidates - skippedCount }} / {{ candidates }} 个源，剩余 {{ skippedCount }} 个因超时未搜索
+      </template>
     </p>
     <button
       class="btn btn--secondary btn--sm"

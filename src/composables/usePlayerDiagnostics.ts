@@ -127,8 +127,15 @@ export function usePlayerDiagnostics(deps: PlayerDiagnosticsDeps): PlayerDiagnos
       `url=${playback?.url ?? ''}`,
     ];
     const text = lines.join('\n');
+    // 非安全上下文里 `clipboard` 是 undefined：`?.` 会把表达式短路成 undefined 而不抛错，
+    // 于是走进 success 分支报「已复制」却什么都没写。缺剪贴板要和写入被拒一样退到可见文案。
+    const clipboard = navigator.clipboard;
+    if (!clipboard) {
+      toast.info(text);
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(text);
+      await clipboard.writeText(text);
       toast.success('已复制错误信息');
     } catch {
       toast.info(text);

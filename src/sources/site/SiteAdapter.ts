@@ -89,9 +89,10 @@ export class SiteAdapter extends BaseAdapter {
   /** CHG-15：CMS 搜索是单次模板请求，5s 在慢网下偏紧，放宽到 8s */
   override readonly searchTimeoutMs: number = TIMEOUT_SEARCH_SITE_MS;
 
-  protected async probe(source: Source): Promise<ProbeResult> {
+  protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
-    const response = await this.request(source, 'list', {});
+    // B8：把探测窗口的取消信号带进管道（此前 `listCategories` 传了、`probe` 没传）
+    const response = await this.request(source, 'list', { signal });
     return { itemCount: response.list?.length ?? response.class?.length ?? 0 };
   }
 

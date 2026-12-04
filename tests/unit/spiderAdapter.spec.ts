@@ -226,7 +226,8 @@ describe('SpiderAdapter', () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledWith(
       'https://jihulab.com/xiaohutx/meisha/-/raw/main/1.jar',
-      { method: 'HEAD', responseType: 'none', timeoutMs: 3000, retries: 0 },
+      // B8：A 段 HEAD 也要吃探测的取消信号（此前 `probe` 丢掉 signal 形参，这里补上）
+      { method: 'HEAD', responseType: 'none', timeoutMs: 3000, retries: 0, signal: expect.any(AbortSignal) },
     );
   });
 

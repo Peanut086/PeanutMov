@@ -73,6 +73,10 @@ export interface MediaToolPlugin {
   }): Promise<{ frames: Array<{ index: number; timeMs: number; dataUrl: string }> }>;
   /** FIX-PLAY-C3：离线 TS 文件对齐自检（`path` 同上口径） */
   scanTs(options: { path: string }): Promise<TsScanResult>;
+  /** §B12 尾巴：删除空目录，任何结局都 resolve（见 `MediaToolPlugin.deleteEmptyDirUnder`） */
+  deleteEmptyDir(options: { path: string }): Promise<{ removed: boolean; reason: string }>;
+  /** §B6 噪音：建目录，「已存在」算成功，任何结局都 resolve */
+  ensureDir(options: { path: string }): Promise<{ created: boolean; reason: string }>;
   /** D：只读提取视频 PTS/DTS/PCR 时间轴，用于生成本地 BYTERANGE 清单 */
   scanTsTimeline(options: { path: string }): Promise<TsTimelineScanResult>;
   /** 转封装进度（≤2 次/秒，按 `inputPath` 归属） */
@@ -153,6 +157,41 @@ export async function applyNativeSpeedLimit(bytesPerSec: number): Promise<boolea
  * 超过它原生直接 `E_INVALID_INPUT: timesMs exceeds 24` 拒绝（不是截断），调用方必须自己分片。
  */
 export const MAX_FRAMES_PER_CALL = 24;
+
+/**
+ * §B12 尾巴：回收产物所在的空目录。
+ *
+ * `true` 只表示「这个目录原本空着、现在没了」。非原生 / 旧 APK / 目录里还有兄弟集产物
+ * 一律 `false`——这是一次尽力而为的清扫，不值得让删除链路为它多一种失败。
+ */
+export async function nativeDeleteEmptyDir(path: string): Promise<boolean> {
+  if (!isMediaToolAvailable() || !path) return false;
+  try {
+    const result = await MediaTool.deleteEmptyDir({ path });
+    return result?.removed === true;
+  } catch (e) {
+    logger.debug('MediaTool.deleteEmptyDir 不可用（忽略）', { error: (e as Error)?.message ?? String(e) });
+    return false;
+  }
+}
+
+/**
+ * §B6 噪音：原生静默建目录。返回 `true` 表示已由原生处理完（新建或本就存在）；
+ * 返回 `false` 表示这条通道不可用或结果不是「目录存在」，调用方回退 `Filesystem.mkdir`
+ * ——真故障继续从原通道报错，不在这里发明一套错误码。
+ */
+export async function nativeEnsureDir(path: string): Promise<boolean> {
+  if (!isMediaToolAvailable() || !path) return false;
+  try {
+    const result = await MediaTool.ensureDir({ path });
+    return result?.reason === 'created' || result?.reason === 'exists';
+  } catch (e) {
+    logger.debug('MediaTool.ensureDir 不可用，回退 Filesystem.mkdir', {
+      error: (e as Error)?.message ?? String(e),
+    });
+    return false;
+  }
+}
 
 /**
  * A-03：抽一批进度条预览帧。

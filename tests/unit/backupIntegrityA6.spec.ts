@@ -333,6 +333,22 @@ describe('A6③ 导入差异预览', () => {
     const noop = await backupService.previewImport(totallyEmpty, 'merge');
     expect(noop.empty).toBe(true);
   });
+
+  it('备份里带着内置 EPG 源时不虚报「新增 1」（每台设备都有它）', async () => {
+    const backup = await seedSplitLibrary();
+    const builtin = (await epgSourceRepo.list()).find((e) => e.builtin);
+    expect(builtin).toBeTruthy();
+    const user = (await epgSourceRepo.list()).find((e) => !e.builtin);
+    expect(user).toBeTruthy();
+
+    const diff = await backupService.previewImport(
+      { ...backup, epgSources: [builtin!, user!] },
+      'overwrite',
+    );
+
+    // 内置那份既不会被删也不会被新增：它两边都在，且覆盖模式刻意不清它
+    expect(rowOf(diff, 'EPG 源')).toEqual({ label: 'EPG 源', added: 0, overwritten: 1, removed: 0 });
+  });
 });
 
 describe('A6④ 导入前快照', () => {

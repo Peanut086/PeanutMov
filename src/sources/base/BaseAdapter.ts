@@ -89,6 +89,17 @@ export abstract class BaseAdapter implements SourceAdapter {
       };
     }
 
+    // B8：已经取消的调用不再发请求，也不给源写任何故障结论（同上：取消 ≠ 源坏）
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        health: 'unknown',
+        error: toErrorShape(new AppError('E_ABORTED', undefined, { detail: '探测已被调用方取消' })),
+        itemCount: null,
+      };
+    }
+
     const controller = new AbortController();
     let timedOut = false;
     const windowMs = this.probeWindowMs(source);
@@ -114,6 +125,18 @@ export abstract class BaseAdapter implements SourceAdapter {
       };
     } catch (e) {
       const latencyMs = Date.now() - startedAt;
+      // B8：调用方取消与探测窗口超时必须是两个结论。二者此前都塌成 E_TIMEOUT →
+      // health 'timeout'，于是「用户离开页面 / 重新发起测试」会被记成源故障，
+      // 进健康衰减与自动禁用计数——慢网络下一次取消就能把一个活源往下推一档。
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          latencyMs,
+          health: 'unknown',
+          error: toErrorShape(new AppError('E_ABORTED', undefined, { detail: '探测已被调用方取消' })),
+          itemCount: null,
+        };
+      }
       const error: AppError =
         timedOut || (e instanceof AppError && e.code === 'E_ABORTED')
           ? new AppError('E_TIMEOUT', undefined, { detail: `探测超过 ${windowMs}ms` })

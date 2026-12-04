@@ -16,6 +16,8 @@ import {
   selectRepresentative,
 } from '@/services/searchAggregate';
 import { playabilityService } from '@/services/playabilityService';
+import { mediaMergeService } from '@/services/mediaMerge';
+import { mediaOverlayService } from '@/services/mediaOverlay';
 import { expansionCandidates } from '@/services/queryExpansion';
 import { lookupAliases } from '@/services/aliasService';
 import { lineHealthService } from '@/services/lineHealthService';
@@ -69,6 +71,14 @@ export const useLibraryStore = defineStore('library', () => {
   const searchFilteredOut = ref(0);
   /** SO-02：全局截止（28s）后因超时未启动搜索的源 ID */
   const searchSkippedIds = ref<string[]>([]);
+  /**
+   * B1：这轮截止后的自动补搜是否正在跑。
+   *
+   * 与 `searchRetrying` 分开：后者是「用户点了重试/补搜」，界面据此禁用按钮；
+   * 前者只用来把披露卡从「剩余 N 个未搜索」改成「正在自动补搜剩余 N 个」，
+   * 否则自动跑的那一轮在屏幕上等于没发生，用户会以为覆盖数就是这样。
+   */
+  const searchAutoSkipped = ref(false);
   /**
    * OPT-21：本地子串扫描被时间预算截断（库里可能有已缓存的片名没翻到）。
    *
@@ -127,7 +137,15 @@ export const useLibraryStore = defineStore('library', () => {
     { flush: 'post' },
   );
 
-  /** 聚合分组（v2.0：可播性 → 健康 tier → 延迟排序）；数据源是节流后的快照 */
+  /**
+   * 聚合分组（v2.0：可播性 → 健康 tier → 延迟排序）；数据源是节流后的快照。
+   *
+   * B9 两点接在这里，是因为这是「卡片文案」的唯一生成点：
+   * - `mediaMergeService.table` 作为归组的第 6 个入参（手动关系优先，读它即建立响应依赖，
+   *   合并/拆分后自动重算，不需要额外事件总线）；
+   * - 用户自定义元数据在**归组之后**投影。顺序不能反：投影会改 `title`，若在归组前生效，
+   *   改个片名就等于换了根标题，反而把同一部作品拆成两组。
+   */
   const searchGroups = computed<SearchResultGroup[]>(() => {
     if (searchResultsBatch.value.length === 0) return [];
     // PERF-0：聚合重算耗时（>8ms 才记，防渐进回调刷屏）
@@ -138,6 +156,7 @@ export const useLibraryStore = defineStore('library', () => {
       (sourceId) => sourceStore.sources.find((s) => s.id === sourceId)?.health ?? 'unknown',
       (sourceId) => sourceStore.latencyOf(sourceId),
       playabilityOf,
+      mediaMergeService.table.value,
     );
     const aggregateMs = performance.now() - aggregateT0;
     if (aggregateMs > 8) {
@@ -146,7 +165,13 @@ export const useLibraryStore = defineStore('library', () => {
         items: searchResultsBatch.value.length,
       });
     }
-    return groups;
+    return groups.map((group) => {
+      const items = mediaOverlayService.withOverlayAll(group.items);
+      // 组名跟着「排序最靠前的那个带自定义片名的条目」——代表项未自定义时保持字面口径的组名
+      const named = items.find((entry) => entry.overlay?.title);
+      if (!named) return group;
+      return { ...group, items, title: named.overlay?.title ?? group.title };
+    });
   });
 
   /** 平铺视图：每组的代表条目（可播优先），computed 实时派生 */
@@ -256,6 +281,13 @@ export const useLibraryStore = defineStore('library', () => {
   let searchController: AbortController | null = null;
   /** SO-ALIAS：空结果查询扩展的后台通道（新搜索/输入清空时中止，防止过期结果上屏） */
   let expansionController: AbortController | null = null;
+  /**
+   * B1：被截止源自动补搜的后台通道。
+   *
+   * 单独一个控制器而不是复用 `searchController`：主轮已经结束了才轮到它跑，
+   * 但用户在这期间发起新搜索或清空输入时必须能掐掉，否则上一轮的尾巴会往新词的结果里灌条目。
+   */
+  let autoSkippedController: AbortController | null = null;
   /** 渐进搜索进度（CHG-12）：已完成的源 / 总源数，结束为 null */
   const searchProgress = ref<{ done: number; total: number } | null>(null);
   const sourceStore = useSourceStore();
@@ -295,18 +327,27 @@ export const useLibraryStore = defineStore('library', () => {
     return sourceStore.currentSource?.id ?? null;
   }
 
-  async function openSource(sourceId: string | null): Promise<void> {
+  async function openSource(
+    sourceId: string | null,
+    hydrate?: { categoryId?: string | null; filters?: Partial<LibraryFilters> },
+  ): Promise<void> {
     if (sourceId !== null) clearFallbackPairsOf(sourceId);
     await sourceStore.load();
     await sourceStore.select(sourceId);
-    currentCategoryId.value = null;
-    filters.value = { ...EMPTY_LIBRARY_FILTERS };
+    // B11：带条件从地址进来时，条件要在首次拉取**之前**铺好，否则先空手拉一次无筛选的第 1 页
+    currentCategoryId.value = hydrate?.categoryId ?? null;
+    filters.value = { ...EMPTY_LIBRARY_FILTERS, ...(hydrate?.filters ?? {}) };
     items.value = [];
     page.value = 0;
     hasMore.value = false;
     categories.value = [];
     areaOptions.value = [];
     await loadCategories(false);
+    // 地址里的分类在源上已经不存在时（`loadCategories` 会剔掉它），绑在那个分类上的
+    // 服务端维度筛选也不能留——维度 key 是分类私有的，留着等于拿 A 分类的值去筛 B
+    if (hydrate?.categoryId && currentCategoryId.value === null && filters.value.ext) {
+      filters.value = { ...filters.value, ext: null };
+    }
     void loadAreaOptions();
     await loadFirstPage(false);
   }
@@ -354,6 +395,27 @@ export const useLibraryStore = defineStore('library', () => {
 
   async function resetFilters(): Promise<void> {
     filters.value = { ...EMPTY_LIBRARY_FILTERS };
+    await loadFirstPage(false);
+  }
+
+  /**
+   * 按地址一次性铺好「分类 + 筛选」（B11）
+   *
+   * 与 `setCategory` 再 `setFilters` 的差别只有一处：这里只拉一次第 1 页（两步各拉一次会把
+   * 同一页请求打两遍）。分类要对着**已加载**的 `categories` 校验——地址里的分类可能已在源上
+   * 不存在（源改过配置 / 链接是手写的），留着它等于拿不存在的分类去拉页，界面看着像源坏了。
+   * 分类认不出来时，绑在原分类上的服务端维度值也一起丢：维度 key 是分类私有的。
+   */
+  async function applyLibraryState(patch: {
+    categoryId?: string | null;
+    filters?: Partial<LibraryFilters>;
+  }): Promise<void> {
+    const wantCategory = patch.categoryId ?? null;
+    const known = wantCategory === null || categories.value.some((c) => c.id === wantCategory);
+    currentCategoryId.value = known ? wantCategory : null;
+    const next: LibraryFilters = { ...EMPTY_LIBRARY_FILTERS, ...(patch.filters ?? {}) };
+    if (!known) next.ext = null;
+    filters.value = next;
     await loadFirstPage(false);
   }
 
@@ -489,6 +551,8 @@ export const useLibraryStore = defineStore('library', () => {
     searchController = null;
     expansionController?.abort();
     expansionController = null;
+    autoSkippedController?.abort();
+    autoSkippedController = null;
     searchExpandedNote.value = null;
     if (trimmed.length === 0) {
       searchResultsAll.value = [];
@@ -557,11 +621,26 @@ export const useLibraryStore = defineStore('library', () => {
       // C-12：搜不到时给尾词建议芯片（去掉尾字优先，最多 3 条，算不出则不显示）
       searchTailSuggestions.value = searchState.value === 'empty' ? buildTailSuggestions(trimmed) : [];
 
-      // SO-ALIAS：原词 0 结果时的查询扩展补偿（后台跑，最多 2 个扩展词）
-      if (searchState.value === 'empty' && !controller.signal.aborted) {
+      /**
+       * SO-ALIAS：原词 0 结果时的查询扩展补偿（后台跑，最多 2 个扩展词）。
+       *
+       * 抽成函数而不是就地跑：B1 的自动补搜要先占住这一轮的空态判定，扩展扇出排在它后面，
+       * 否则两路并发会把 8 线程的爬虫池同时打满，补搜自己就会被挤进下一次超时。
+       */
+      const kickEmptyExpansion = (): void => {
+        if (searchState.value !== 'empty' || controller.signal.aborted) return;
         const expansion = new AbortController();
         expansionController = expansion;
         void expandEmptySearch(trimmed, expansion.signal);
+      };
+
+      // B1：全局截止（默认 28s）之后还有源根本没启动 → 自动追加一轮补搜。
+      // 只在正常返回的这一支挂：全源失败是抛错回来的（错误态要留着给诊断卡），
+      // 且这一支的 skipped 来自 meta，用户手动入口照旧。
+      if (searchSkippedIds.value.length > 0) {
+        void runAutoSkippedRound(controller.signal).finally(kickEmptyExpansion);
+      } else {
+        kickEmptyExpansion();
       }
     } catch (e) {
       if (isCanceled(e) || controller.signal.aborted) {
@@ -704,12 +783,18 @@ export const useLibraryStore = defineStore('library', () => {
    *
    * 与 retryFailedSources 类似：增量搜索 skipped 源，结果并入当前列表（不闪空）。
    * 搜索中的源不再重复搜索（skipped 源就是没启动的那些）。
+   *
+   * B1 起这条路径有两个入口：用户点「继续搜索剩余源」（默认参数），以及一轮搜索收口后
+   * 系统自动追加的那一轮（`auto: true` + `signal`）。自动那一轮静默失败——它没经过用户手，
+   * 弹一条「继续搜索未成功」只会让人以为是自己点错了；覆盖缺口本来就在披露卡上。
    */
-  async function continueSearchSkipped(): Promise<void> {
+  async function continueSearchSkipped(opts?: { auto?: boolean; signal?: AbortSignal }): Promise<void> {
+    const auto = opts?.auto === true;
     const kw = searchKeyword.value.trim();
     const ids = searchSkippedIds.value;
     if (kw.length === 0 || ids.length === 0 || searchRetrying.value) return;
     if (searchState.value === 'loading') return;
+    if (opts?.signal?.aborted) return;
     searchRetrying.value = true;
     try {
       const result = await libraryService.search({
@@ -717,7 +802,10 @@ export const useLibraryStore = defineStore('library', () => {
         forceAll: true,
         sourceIds: ids,
         pageSize: SEARCH_LOCAL_LIMIT,
+        signal: opts?.signal,
       });
+      // 补搜期间用户换了词或新起一轮搜索：这一批结果属于旧关键词，不能进当前列表
+      if (opts?.signal?.aborted || searchKeyword.value.trim() !== kw) return;
       const seenIds = new Set(searchResultsAll.value.map((item) => item.id));
       const freshAll = result.items.filter((item) => {
         if (seenIds.has(item.id)) return false;
@@ -742,9 +830,41 @@ export const useLibraryStore = defineStore('library', () => {
       publishSearchResults();
       if (isCanceled(e)) return;
       error.value = toErrorShape(e);
+      if (auto) {
+        logger.debug('自动补搜未成功（剩余源仍走手动入口）', {
+          keyword: kw,
+          skipped: ids.length,
+          error: toErrorShape(e),
+        });
+        return;
+      }
       appEvents.emit('toast', { text: '继续搜索未成功，可稍后再试', type: 'info' });
     } finally {
       searchRetrying.value = false;
+    }
+  }
+
+  /**
+   * B1：一轮搜索收口后，对「被全局截止、根本没启动」的源自动追加一轮。
+   *
+   * 真机口径：96 源全量扇出在默认 28s 窗口里只发得出 18~31 个源，剩下的全靠用户点
+   * 「继续搜索剩余源」。多数用户看不到那行披露，也就永远拿不到那部分覆盖。
+   * 这里只补一轮，第二轮之后的缺口仍然只由手动入口承接——无限追加等于把
+   * 爬虫池和用户的等待时间一起挂在慢源上，而覆盖收益每轮递减。
+   */
+  async function runAutoSkippedRound(parentSignal: AbortSignal): Promise<void> {
+    if (parentSignal.aborted || searchSkippedIds.value.length === 0) return;
+    const controller = new AbortController();
+    autoSkippedController = controller;
+    const abort = (): void => controller.abort();
+    parentSignal.addEventListener('abort', abort, { once: true });
+    searchAutoSkipped.value = true;
+    try {
+      await continueSearchSkipped({ auto: true, signal: controller.signal });
+    } finally {
+      parentSignal.removeEventListener('abort', abort);
+      if (autoSkippedController === controller) autoSkippedController = null;
+      searchAutoSkipped.value = false;
     }
   }
 
@@ -796,6 +916,8 @@ export const useLibraryStore = defineStore('library', () => {
   function clearSearch(): void {
     searchController?.abort();
     searchController = null;
+    autoSkippedController?.abort();
+    autoSkippedController = null;
     searchProgress.value = null;
     searchKeyword.value = '';
     searchResultsAll.value = [];
@@ -909,6 +1031,7 @@ export const useLibraryStore = defineStore('library', () => {
     searchCandidates,
     searchFilteredOut,
     searchSkippedIds,
+    searchAutoSkipped,
     searchLocalTruncated,
     continueSearchSkipped,
     searchTailSuggestions,
@@ -934,6 +1057,7 @@ export const useLibraryStore = defineStore('library', () => {
     setCategory,
     setFilters,
     resetFilters,
+    applyLibraryState,
     loadFirstPage,
     loadNextPage,
     retry,

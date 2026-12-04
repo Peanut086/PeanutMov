@@ -23,6 +23,8 @@ import { AUTO_CLEANUP_FIRST_RUN_DELAY_MS, runAutoCleanup } from '@/services/auto
 import { runOfflineRemuxMigration } from '@/services/offlineRemuxMigration';
 import { appEvents } from '@/services/events';
 import { lineHealthService } from '@/services/lineHealthService';
+import { mediaMergeService } from '@/services/mediaMerge';
+import { mediaOverlayService } from '@/services/mediaOverlay';
 import { libraryService } from '@/services/libraryService';
 import { skipMarkService } from '@/services/skipMarkService';
 import { configureDoubanRuntime } from '@/sources/douban/doubanRuntime';
@@ -52,6 +54,22 @@ export async function initLineHealth(): Promise<void> {
     await lineHealthService.init();
   } catch (e) {
     logger.error('线路健康记忆初始化失败（不阻塞启动）', toAppError(e, 'E_DB'));
+  }
+}
+
+/**
+ * B9：手动合并关系 + 用户自定义元数据的装载。
+ *
+ * 两个服务都是「内存表先有，computed 才投影得到」，所以放在挂载前那一组并行里：
+ * 代价只有一次 `kv.keys()` 扫描加几条读（无网络、无全表遍历），收益是首屏卡片直接就是
+ * 合并后的一张卡，不会先渲染成两张再收拢。失败只记日志——读不到时按「没有手动关系」
+ * 走原口径，比挡启动或报错更符合这两份数据的定位。
+ */
+export async function initMediaCustomization(): Promise<void> {
+  try {
+    await Promise.all([mediaMergeService.ensureLoaded(), mediaOverlayService.ensureLoaded()]);
+  } catch (e) {
+    logger.error('手动合并/自定义元数据加载失败（不阻塞启动）', toAppError(e, 'E_DB'));
   }
 }
 

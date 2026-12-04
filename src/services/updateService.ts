@@ -47,6 +47,22 @@ function versionCodeOf(versionName: string): number | null {
   return Number(match[1]) * 10_000 + Number(match[2]) * 100 + Number(match[3]);
 }
 
+/**
+ * 更新说明的展示上限。清单来源是公开 release 资产，内容长度不受我们控制
+ * （发布提交写了一整段变更清单时，`AboutView` 的浮层会原样铺满），
+ * 因此在解析入口就收口，而不是等渲染层兜。
+ */
+const NOTES_MAX_CHARS = 500;
+
+/** 超长时断在最后一个换行处，避免把一句话劈成半截 */
+function clampNotes(raw: string): string {
+  const text = raw.trim();
+  if (text.length <= NOTES_MAX_CHARS) return text;
+  const cut = text.slice(0, NOTES_MAX_CHARS);
+  const boundary = cut.lastIndexOf('\n');
+  return `${(boundary > 200 ? cut.slice(0, boundary) : cut).trimEnd()}…`;
+}
+
 function parseManifest(value: unknown): UpdateManifest {
   if (!isRecord(value) || !isRecord(value['apk'])) {
     throw new AppError('E_PARSE', '更新清单格式不正确');
@@ -83,7 +99,7 @@ function parseManifest(value: unknown): UpdateManifest {
   return {
     versionName,
     versionCode: versionCode as number,
-    notes,
+    notes: clampNotes(notes),
     apk: {
       name,
       url,

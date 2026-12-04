@@ -4,7 +4,7 @@ import { deleteFile, readTextFile, renameFile, stat } from '@/native/fs';
 import { scanTsFile, verifyRemuxedMedia } from '@/native/mediaToolPlugin';
 import { appEvents } from '@/services/events';
 import { buildLocalHlsManifest, isCompleteLocalHlsIndex, localHlsIndexPathOf, writeLocalHlsIndex } from '@/services/localHlsIndex';
-import { nativeFilePathOf } from '@/services/downloadSink';
+import { mayHavePartFile, nativeFilePathOf } from '@/services/downloadSink';
 import { AppError } from '@/shared/errors';
 import { newId } from '@/shared/id';
 import { logger } from '@/shared/logger';
@@ -15,13 +15,15 @@ const ACTIVE_STATUSES = ['queued', 'downloading', 'paused'] as const;
 
 async function removeCandidateFiles(task: DownloadTask): Promise<void> {
   if (task.sink !== 'filesystem') return;
+  /** 见 `mayHavePartFile`：结算过的候选任务临时名必然不存在，删它只会在日志里留一行 W */
+  const cleanPart = mayHavePartFile(task);
   const paths = new Set<string>();
   if (task.artifactPath) paths.add(task.artifactPath);
   if (task.filePath) paths.add(task.filePath);
   if (task.hlsIndexPath) paths.add(task.hlsIndexPath);
   for (const path of paths) {
     await deleteFile(path).catch(() => undefined);
-    await deleteFile(`${path}.part`).catch(() => undefined);
+    if (cleanPart) await deleteFile(`${path}.part`).catch(() => undefined);
   }
 }
 

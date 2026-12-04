@@ -279,3 +279,42 @@ describe('NativeFsSink 检查点刷盘与尾部截断', () => {
     expect(store.get(partPath)).toBe(400_000);
   });
 });
+
+/**
+ * §B6 噪音的第二处：从 0 起跑前先 `deleteFile(.part)`。
+ *
+ * 首次起跑时 `.part` 恰恰不存在——那一句删除**必然**被插件拒成 OS-PLUG-FILE-0008，
+ * 于是每集下载开头都留下一行 `W/JS:bridge … does not exist`。而它本来就是多余的：
+ * `writeBase64` 走 `Filesystem.writeFile`，语义是覆盖，空串就得到 0 字节文件。
+ */
+describe('NativeFsSink 从 0 起跑不再删必然不存在的 .part（§B6 噪音）', () => {
+  it('空的 .part 由覆盖写建立，整轮 begin 不发一次 deleteFile', async () => {
+    const sink = new NativeFsSink();
+    const result = await sink.begin({ task: hlsTask({ resumable: false }), startBytes: 0 });
+
+    expect(result.actualStartBytes).toBe(0);
+    expect(store.get(partPath)).toBe(0);
+    expect(fs.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('盘上有陈旧残片：覆盖写同样把它截成 0，不需要先删一次', async () => {
+    store.set(partPath, 5_000);
+
+    const sink = new NativeFsSink();
+    await sink.begin({ task: hlsTask({ resumable: false }), startBytes: 0 });
+
+    expect(store.get(partPath)).toBe(0);
+    expect(fs.writeFile).toHaveBeenCalledWith(expect.objectContaining({ path: partPath, data: '' }));
+    expect(fs.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('取消仍要删 .part：那里的删除是真会命中的，失败也得留声音', async () => {
+    await new NativeFsSink().begin({ task: hlsTask(), startBytes: 0 });
+    const sink = new NativeFsSink();
+    await sink.begin({ task: hlsTask(), startBytes: 0 });
+    await sink.abort();
+
+    expect(fs.deleteFile).toHaveBeenCalledWith(expect.objectContaining({ path: partPath }));
+    expect(store.has(partPath)).toBe(false);
+  });
+});

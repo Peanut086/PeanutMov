@@ -18,8 +18,8 @@ import { appEvents } from '@/services/events';
 import { danmakuService } from '@/services/danmakuService';
 import { DownloadQueue, transition } from '@/services/downloadQueue';
 import { createDownloadEngine, setDownloadEngine } from '@/services/downloadEngine';
-import { isDownloadPhaseSettled, nativeFilePathOf, nativePartPathOf, readBlob } from '@/services/downloadSink';
-import { deleteFile, readTextFile, stat, toPlayableUrl, toShareUrl } from '@/native/fs';
+import { artifactDirOf, isDownloadPhaseSettled, mayHavePartFile, nativeFilePathOf, nativePartPathOf, readBlob } from '@/services/downloadSink';
+import { deleteEmptyDir, deleteFile, readTextFile, stat, toPlayableUrl, toShareUrl } from '@/native/fs';
 import { currentNetworkType, isOnline, onNetworkChange, primeNetworkStatus } from '@/native/network';
 import { onAppStateChange, type AppLifecycleState } from '@/native/appLifecycle';
 import { applyNativeSpeedLimit } from '@/native/mediaToolPlugin';
@@ -79,6 +79,11 @@ import type {
   PlaybackSource,
   SubtitleTrack,
 } from '@/types';
+
+/** `Share.share` 在用户按返回键时以 `"Share canceled"` 拒绝：取消不是失败（见 `exportFile`） */
+function isShareCanceled(e: unknown): boolean {
+  return /share canceled/i.test(String((e as { message?: unknown })?.message ?? e));
+}
 
 export type DownloadEvent = {
   type: 'progress';
@@ -1388,14 +1393,17 @@ export const downloadService = {
         const ok = await deleteFile(task.filePath).then(() => true).catch(() => false);
         fileLeftBehind = fileLeftBehind || !ok;
       }
-      // OPT-12：未完成分块（*.part）不在 filePath 里，删除任务时一并清理，避免磁盘残片
+      // OPT-12：未完成分块（*.part）不在 filePath 里，删除任务时一并清理，避免磁盘残片。
+      // 只在「残片可能存在」时发起：见 mayHavePartFile —— completed 的 `.part` 早在结算时
+      // 被原子改名掉了，再删一次必然被插件拒掉，而每次拒绝都会在用户日志里留一行 W。
       if (isNative()) {
+        const cleanPart = mayHavePartFile(task);
         if (task.hlsIndexPath) {
           const ok = await deleteFile(task.hlsIndexPath).then(() => true).catch(() => false);
           fileLeftBehind = fileLeftBehind || !ok;
-          await deleteFile(`${task.hlsIndexPath}.part`).catch(() => undefined);
+          if (cleanPart) await deleteFile(`${task.hlsIndexPath}.part`).catch(() => undefined);
         }
-        await deleteFile(nativePartPathOf(task)).catch(() => undefined);
+        if (cleanPart) await deleteFile(nativePartPathOf(task)).catch(() => undefined);
         /**
          * 字幕 / 封面边车与产物同生命周期：它们不在 `filePath` 里，删掉任务就成了
          * 永远看不见的残留（真机上一份 862 B 的 `.cover.jpg` 两轮删除都在）。
@@ -1411,6 +1419,14 @@ export const downloadService = {
           const ok = await deleteFile(task.coverPath).then(() => true).catch(() => false);
           fileLeftBehind = fileLeftBehind || !ok;
         }
+        /**
+         * §B12 尾巴：文件删完顺手回收 `downloads/{mediaId}/` 这个壳。`Filesystem` 没有 rmdir，
+         * 只删文件就把空目录留在盘上——用户在文件管理器里看得见、App 里点不到。
+         * 原生侧只在「目录为空」时动手，所以兄弟集的产物还在时它是安全的 no-op；
+         * 任何取不到结果的形态（绝对路径 / 旧 APK / 无权限）都回 `false`，不影响删除记账。
+         */
+        const dir = artifactDirOf(task);
+        if (dir) await deleteEmptyDir(dir);
       } else {
         // Web 侧同一批字段存的是 blob 键（`downloadSubtitle` / `downloadCover` 的 else 分支）
         for (const side of task.subtitlePaths ?? []) {
@@ -1605,12 +1621,21 @@ export const downloadService = {
       }
       const { Share } = await import('@capacitor/share');
       const uri = await toShareUrl(path);
-      await Share.share({
-        title: '分享视频',
-        text: task.title,
-        url: uri,
-        dialogTitle: '导出视频',
-      });
+      try {
+        await Share.share({
+          title: '分享视频',
+          text: task.title,
+          url: uri,
+          dialogTitle: '导出视频',
+        });
+      } catch (e) {
+        // 系统面板按返回键回 `RESULT_CANCELED` → 插件 `call.reject("Share canceled")`
+        // （SharePlugin.java:58-61）。这既是常态，就不能和真失败一样往上抛——
+        // Web 侧的 AbortError 走的是同一个「静默返回」口径。
+        if (!isShareCanceled(e)) throw e;
+        logger.debug('用户取消分享', { path });
+        return;
+      }
       logger.debug('Android 文件已分享', { path });
     } else {
       // Web：触发浏览器下载

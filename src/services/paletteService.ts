@@ -13,6 +13,7 @@
  */
 import { KV_PREFIX_PALETTE } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { authedPosterService } from '@/services/authedPosterService';
 import { requestBytes } from '@/services/danmaku/nativeHttp';
 import { logger } from '@/shared/logger';
 
@@ -266,8 +267,18 @@ const REMOTE_URL = /^https?:\/\//i;
 const INLINE_URL = /^(data:image|blob:)/i;
 
 /** 200 空响应在原生通路是空 Uint8Array（base64 缺省），先拦掉再解码，别走异常通道 */
-async function decodeRemote(url: string): Promise<ImageBitmap | null> {
-  const bytes = await requestBytes(url, { timeoutMs: FETCH_TIMEOUT_MS, retries: 0 });
+async function decodeRemote(url: string, sourceId?: string | null): Promise<ImageBitmap | null> {
+  /**
+   * 带鉴权的源（WebDAV / AList）在裸 URL 上必 401：真机 12-03 读到取色通路的请求
+   * 是 Dalvik UA 且 `auth:"absent"`。出头只改**取字节**这一步，缓存键仍是原地址
+   * ——换成 `blob:` 当键的话，每条记录的键都是会话级随机的，落库等于写垃圾。
+   */
+  const headers = await authedPosterService.headersFor(sourceId);
+  const bytes = await requestBytes(url, {
+    timeoutMs: FETCH_TIMEOUT_MS,
+    retries: 0,
+    ...(headers ? { headers } : {}),
+  });
   if (bytes.byteLength === 0) return null;
   return decode(bytes, url);
 }
@@ -295,7 +306,7 @@ async function readCached(key: string): Promise<{ state: 'cold' } | { state: 'kn
   }
 }
 
-async function extract(url: string): Promise<PaletteSeed | null> {
+async function extract(url: string, sourceId?: string | null): Promise<PaletteSeed | null> {
   const key = cacheKey(url);
   const remote = REMOTE_URL.test(url);
   if (remote) {
@@ -303,7 +314,7 @@ async function extract(url: string): Promise<PaletteSeed | null> {
     if (cached.state === 'known') return cached.seed;
   }
 
-  const source = remote ? await decodeRemote(url) : await decodeInline(url);
+  const source = remote ? await decodeRemote(url, sourceId) : await decodeInline(url);
   if (!source) return null;
   const seed = dominantOf(source);
   memoize(key, seed);
@@ -314,8 +325,14 @@ async function extract(url: string): Promise<PaletteSeed | null> {
 /**
  * 取海报主色：内存 → IndexedDB → 取样。
  * 任何一步失败都返回 `null`，调用方保持默认品牌色（不阻塞、不提示）。
+ *
+ * @param sourceId 海报所属源。带鉴权的源（WebDAV / AList）只有它知道该怎么出头，
+ *                 省略或传未登记的源都等于「按裸地址取」，与改动前逐字节一致。
  */
-export function paletteForPoster(url: string | null | undefined): Promise<PaletteSeed | null> {
+export function paletteForPoster(
+  url: string | null | undefined,
+  sourceId?: string | null,
+): Promise<PaletteSeed | null> {
   if (!url || !(REMOTE_URL.test(url) || INLINE_URL.test(url))) return Promise.resolve(null);
   const key = cacheKey(url);
   if (memCache.has(key)) return Promise.resolve(memCache.get(key) ?? null);
@@ -323,7 +340,7 @@ export function paletteForPoster(url: string | null | undefined): Promise<Palett
   const running = inflight.get(key);
   if (running) return running;
 
-  const task = extract(url)
+  const task = extract(url, sourceId)
     .catch((e: unknown) => {
       logger.warn('海报取色失败', e);
       memoize(key, null);

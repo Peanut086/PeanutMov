@@ -160,10 +160,20 @@ jobs:
 
           const version = process.env.VERSION;
           const [major, minor, patch] = version.split('.').map(Number);
+          // 发布提交的 body 常常整段是变更清单，应用内浮层只该看到一句话：
+          // 取首段（按空行分段），仍超长就在换行处裁断——与 `updateService.clampNotes` 同一口径
+          const paragraphs = (process.env.RELEASE_NOTES ?? '').trim().split(/\r?\n\s*\r?\n/);
+          const rawNotes = (paragraphs[0] ?? '').trim() || `PeanutMov ${version}`;
+          const notes = (() => {
+            if (rawNotes.length <= 500) return rawNotes;
+            const cut = rawNotes.slice(0, 500);
+            const boundary = cut.lastIndexOf('\n');
+            return `${(boundary > 200 ? cut.slice(0, boundary) : cut).trimEnd()}\u2026`;
+          })();
           const manifest = {
             versionName: version,
             versionCode: major * 10000 + minor * 100 + patch,
-            notes: process.env.RELEASE_NOTES.trim() || `PeanutMov ${version}`,
+            notes,
             apk: {
               name: process.env.APK_NAME,
               url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${version}/${process.env.APK_NAME}`,

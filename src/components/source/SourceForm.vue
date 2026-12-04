@@ -13,6 +13,7 @@ import { computed, reactive, ref, watch } from 'vue';
 
 import type { AuthMode, Source, SourceInput, SourceType } from '@/types';
 import { normalizeBaseUrl, isValidHttpUrl } from '@/shared/url';
+import { cleartextRiskOf } from '@/shared/cleartextRisk';
 import { SOURCE_NAME_MAX_LENGTH } from '@/shared/constants';
 
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
@@ -131,6 +132,11 @@ const baseUrlError = computed(() => {
   if (!isValidHttpUrl(form.baseUrl)) return '需以 http:// 或 https:// 开头，且为合法地址';
   return '';
 });
+
+/** B7③：地址合法且明文出公网才提示——局域网/回环的 http 是本 App 的正常用法，不刷屏 */
+const publicHttpNote = computed(
+  () => baseUrlError.value.length === 0 && cleartextRiskOf(form.baseUrl) === 'public',
+);
 
 const headersError = computed(() => {
   if (form.type !== 'site' || form.headersText.trim().length === 0) return '';
@@ -298,6 +304,9 @@ function onTest(): void {
         <p v-else class="field__hint">
           支持局域网 http 地址；保存时会自动归一化末尾斜杠（AC-05）。
         </p>
+        <p v-if="publicHttpNote" class="field__warn">
+          这是公网 http 地址：请求与播放内容会以明文经过网络路径与中间设备，能被同网络的人看到。服务端支持时改用 https。
+        </p>
       </div>
 
       <div v-if="form.type !== 'cms'" class="field">
@@ -414,6 +423,12 @@ function onTest(): void {
   flex-direction: column;
   gap: var(--space-6);
   padding-bottom: var(--space-8);
+}
+
+/* B7③：与全局 .field__error / .field__hint 同族，取警告色（非报错，不拦保存） */
+.field__warn {
+  font: var(--text-caption);
+  color: var(--color-warning);
 }
 
 .source-form__section {

@@ -84,6 +84,36 @@ export function nativePartPathOf(task: DownloadTask): string {
 }
 
 /**
+ * 产物所在目录（`downloads/{mediaId}`），§B12 尾巴回收空壳时用。
+ *
+ * 优先记账里的那份（`filePath` 可能是原生桥回传的绝对路径），没有才按规则推。
+ * 没有目录层级的值返回 `null`；绝对路径不在这里归一化——`deleteEmptyDir` 会把它判成
+ * `invalid` 并安静不动手，那本来就是「不是我们能管的目录」。
+ */
+export function artifactDirOf(task: DownloadTask): string | null {
+  const path = task.filePath ?? nativeFilePathOf(task);
+  const normalized = path.trim().replace(/\\/g, '/');
+  const cut = normalized.lastIndexOf('/');
+  return cut > 0 ? normalized.slice(0, cut) : null;
+}
+
+/**
+ * 这条任务的 `.part` 是否可能还在盘上（决定要不要为它发起一次删除）。
+ *
+ * `.part` 的生命周期只到结算为止：`RangeDownloader` 与 `MediaRemuxer` 都是「写 `.part` →
+ * 原子 rename」，失败分支要么当场删掉、要么留给续传；所以 `completed` 记录的临时名
+ * **必然不存在**。而 Capacitor 桥对每一个被拒的插件调用都会打一行 `W/JS:bridge`，
+ * 无条件删一个必然不存在的名字，就是往用户看得见的日志里灌噪音——真机 12-03 的
+ * 「看完自动清理」两轮各留一条 `deleteFile … does not exist`，紧挨着清理成功日志。
+ *
+ * 只认 `completed`：`canceled` 的当场删除是尽力而为（引擎 abort 分支可能没跑完），
+ * 那一次的失败是真·删不掉，值得留下声音。
+ */
+export function mayHavePartFile(task: DownloadTask): boolean {
+  return task.status !== 'completed';
+}
+
+/**
  * HLS 分片索引是否已覆盖清单声明的全部分片。
  *
  * 负数序号是初始化分片（fMP4 的 init segment），不占媒体分片位，与
@@ -222,9 +252,14 @@ export class NativeFsSink implements DownloadSink {
       : { actualStartBytes: this.written };
   }
 
-  /** 建立空的 `.part`（从 0 开始的唯一入口，避免两处各写一遍 delete+create） */
+  /**
+   * 建立空的 `.part`（从 0 开始的唯一入口）。
+   *
+   * 不再先 `deleteFile`：`writeBase64` 走的是 `Filesystem.writeFile`，语义就是覆盖，
+   * 空串得到一个 0 字节文件。而首次起跑时 `.part` 恰恰不存在，那一次删除**必然**被插件
+   * 拒掉——每次从 0 开始下载都在日志里留下一行 `W/JS:bridge … does not exist`。
+   */
   private async resetToZero(): Promise<void> {
-    await deleteFile(this.partPath);
     await writeBase64(this.partPath, '');
     this.written = 0;
   }

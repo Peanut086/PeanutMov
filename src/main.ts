@@ -18,6 +18,7 @@ import {
   initDoubanRuntime,
   initDownloads,
   initLineHealth,
+  initMediaCustomization,
   initSessionRestore,
   initSettings,
   initSkipMarkMigration,
@@ -55,10 +56,15 @@ async function bootstrap(): Promise<void> {
 
   await initSettings();
 
-  // 批次1 + 演示数据：两者互不依赖（分别读写 kv 的独立键与 sources/media/lines/episodes），
-  // 并行省掉一次 IDB 冷启动往返。仍在挂载前完成——HomeView 不订阅 `sources:changed`，
-  // 种子数据晚于首屏就会一直停在空态。
-  await Promise.all([initLineHealth(), ensureDemoData()]);
+  // 批次1 + 演示数据 + B9 手动合并/自定义元数据：三者互不依赖（分别读写 kv 的独立键与
+  // sources/media/lines/episodes），并行省掉一次 IDB 冷启动往返。仍在挂载前完成——HomeView
+  // 不订阅 `sources:changed`，种子数据晚于首屏就会一直停在空态；两张表晚于首屏，
+  // `searchGroups` 第一轮分组会漏掉合并与改名，表现为「刷一下搜索才生效」。
+  await Promise.all([
+    initLineHealth(),
+    ensureDemoData(),
+    initMediaCustomization(),
+  ]);
 
   // DB v8：把 v7 的 `skipmark:<mediaId>` kv 行搬进 skipMarks 表（幂等，无旧数据时只有一次读键）。
   // 要 await 且在挂载前完成——播放页首帧就会读标记，迁移晚于它本轮会话只能看到空表。

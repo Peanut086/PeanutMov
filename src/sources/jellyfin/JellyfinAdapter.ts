@@ -89,6 +89,15 @@ interface ItemsResult {
 }
 
 const TICKS_PER_SECOND = 10_000_000;
+/**
+ * B8：集合查询（分类 / 浏览 / 搜索 / 选集列表）单独给 30s。
+ *
+ * 万条目库的 `Items?Recursive=true` 与 `/Shows/{id}/Episodes` 在 NAS 上常超 `httpClient`
+ * 的 10s 默认，用户看到的是「库打不开」而服务端其实活着。
+ * 起播链路（`getItemById` / 播放时的 Episodes 反查）**不进这一档**——那边要的是快速失败以便换线路。
+ * 探活也不传，否则 30s 会吃掉 AC-15 的探测窗口。
+ */
+const LIST_TIMEOUT_MS = 30_000;
 
 function ticksToSeconds(ticks: number | null | undefined): number | null {
   if (typeof ticks !== 'number' || !Number.isFinite(ticks) || ticks <= 0) return null;
@@ -123,12 +132,13 @@ function assertConfigured(source: Source): { apiKey: string; userId: string } {
 export class JellyfinAdapter extends BaseAdapter {
   readonly type: SourceType = 'jellyfin';
 
-  protected async probe(source: Source): Promise<ProbeResult> {
+  protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
     const { apiKey, userId } = assertConfigured(source);
+    // B8：此前写死 `signal: undefined`，探测取消后请求照旧跑完
     const result = await this.get<ItemsResult>(source, `/Users/${encodeURIComponent(userId)}/Views`, {
       apiKey,
-      signal: undefined,
+      signal,
     });
     const count = result.Items?.length ?? 0;
     return { itemCount: count };
@@ -140,6 +150,7 @@ export class JellyfinAdapter extends BaseAdapter {
     const result = await this.get<ItemsResult>(source, `/Users/${encodeURIComponent(userId)}/Views`, {
       apiKey,
       signal,
+      timeoutMs: LIST_TIMEOUT_MS,
     });
     const views = result.Items ?? [];
     if (views.length === 0) {
@@ -172,7 +183,12 @@ export class JellyfinAdapter extends BaseAdapter {
     if (parentId !== 'all') query['ParentId'] = parentId;
 
     const url = `/Users/${encodeURIComponent(userId)}/Items`;
-    const result = await this.get<ItemsResult>(source, url, { apiKey, query, signal: params.signal });
+    const result = await this.get<ItemsResult>(source, url, {
+      apiKey,
+      query,
+      signal: params.signal,
+      timeoutMs: LIST_TIMEOUT_MS,
+    });
     const items = result.Items ?? [];
     const total = result.TotalRecordCount ?? items.length;
 
@@ -198,6 +214,7 @@ export class JellyfinAdapter extends BaseAdapter {
         Fields: 'Overview,Genres,ProductionYear,CommunityRating,ChildCount',
         Limit: params.pageSize,
       },
+      timeoutMs: LIST_TIMEOUT_MS,
       signal: params.signal,
     });
     return (result.Items ?? []).map((item) => this.toItem(source, item));
@@ -236,6 +253,7 @@ export class JellyfinAdapter extends BaseAdapter {
             SortOrder: 'Ascending',
           },
           signal: params.signal,
+          timeoutMs: LIST_TIMEOUT_MS,
         },
       );
       episodes = (childResult.Items ?? []).map((child) => this.toEpisode(source, mediaItem.id, lineId, child));
@@ -408,6 +426,8 @@ export class JellyfinAdapter extends BaseAdapter {
       apiKey: string;
       query?: Record<string, string | number>;
       signal?: AbortSignal;
+      /** B8：列目录专用超时；不传则留给探测窗口收窄（与 WebDAV 同一口径） */
+      timeoutMs?: number;
     },
   ): Promise<T> {
     const url = withQuery(joinUrl(source.baseUrl, path), { ...(opts.query ?? {}) });
@@ -420,6 +440,7 @@ export class JellyfinAdapter extends BaseAdapter {
       }),
       signal: opts.signal,
       retries: 0,
+      timeoutMs: opts.timeoutMs,
     });
   }
 }

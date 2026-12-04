@@ -54,6 +54,15 @@ const SUBTITLE_EXT = /\.(vtt|srt)$/i;
 
 /** B4：NFO 只有几 KB，短窗口读取；超时/报错一律降级为「没有本地元数据」 */
 const NFO_TIMEOUT_MS = 4000;
+/**
+ * B8：列目录（PROPFIND Depth 1）单独给 30s。
+ *
+ * 千集剧集目录 NAS 首扫（要 stat 每个文件）常超 `httpClient` 的 10s 默认，一超就把整个源
+ * 判成 `timeout`/可能被自动禁用——而服务端其实活着，只是这一页列得慢。
+ * 只覆盖浏览/分类/详情这三条用户等结果的链路；**探活不调用它**，
+ * 否则 30s 会吃掉 AC-15 的探测窗口（`sourceService` 在窗口内把默认超时收到 8s）。
+ */
+const LIST_TIMEOUT_MS = 30_000;
 
 const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:">
@@ -107,16 +116,17 @@ function naturalCompare(a: string, b: string): number {
 export class WebDavAdapter extends BaseAdapter {
   readonly type: SourceType = 'webdav';
 
-  protected async probe(source: Source): Promise<ProbeResult> {
+  protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
-    const resources = await this.propfind(source, rootPathOf(source), 1);
+    // B8：透传探测窗口的取消信号，否则「离开页面 / 重新测试」之后这次 PROPFIND 仍在跑
+    const resources = await this.propfind(source, rootPathOf(source), 1, signal);
     return { itemCount: resources.length };
   }
 
   async listCategories(source: Source, signal?: AbortSignal): Promise<Category[]> {
     this.assertEnabled(source);
     const root = rootPathOf(source);
-    const resources = await this.propfind(source, root, 1, signal);
+    const resources = await this.propfind(source, root, 1, signal, LIST_TIMEOUT_MS);
     const dirs = resources
       .filter((resource) => resource.isDir && !isSelfEntry(resource, root))
       .sort((a, b) => naturalCompare(a.name, b.name));
@@ -136,7 +146,7 @@ export class WebDavAdapter extends BaseAdapter {
     const { source, categoryId, page, pageSize, filters } = params;
     this.assertEnabled(source);
     const dirPath = parseCategoryValue(source.id, categoryId) ?? rootPathOf(source);
-    const resources = await this.propfind(source, dirPath, 1, params.signal);
+    const resources = await this.propfind(source, dirPath, 1, params.signal, LIST_TIMEOUT_MS);
 
     const entries = resources
       .filter((resource) => !isSelfEntry(resource, dirPath))
@@ -192,7 +202,7 @@ export class WebDavAdapter extends BaseAdapter {
         },
       ];
     } else {
-      const resources = await this.propfind(source, sourceItemId, 1, params.signal);
+      const resources = await this.propfind(source, sourceItemId, 1, params.signal, LIST_TIMEOUT_MS);
       videos = orderVideoEntries(
         resources
           .filter((resource) => !resource.isDir && VIDEO_EXT.test(resource.name))
@@ -265,7 +275,7 @@ export class WebDavAdapter extends BaseAdapter {
         },
       ];
     } else {
-      const resources = await this.propfind(source, sourceItemId, 1, params.signal);
+      const resources = await this.propfind(source, sourceItemId, 1, params.signal, LIST_TIMEOUT_MS);
       // 与 getDetail 用同一个排序函数：集 ID 由 `index + 1` 推导，两边顺序不一致就会错集
       videos = orderVideoEntries(
         resources
@@ -337,6 +347,7 @@ export class WebDavAdapter extends BaseAdapter {
     path: string,
     depth: 0 | 1,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<WebDavResource[]> {
     if (!isValidHttpUrl(source.baseUrl)) {
       throw new AppError('E_INVALID_INPUT', 'WebDAV 地址不合法');
@@ -352,6 +363,8 @@ export class WebDavAdapter extends BaseAdapter {
       body: PROPFIND_BODY,
       responseType: 'text',
       signal,
+      // B8：undefined 时 `httpClient` 按「未显式传值」处理，探测窗口照样收窄（见 LIST_TIMEOUT_MS 注释）
+      timeoutMs,
     });
     return parseWebDavXml(xml);
   }

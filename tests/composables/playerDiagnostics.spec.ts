@@ -229,6 +229,20 @@ describe('copyError', () => {
     expect(h.toast.success).not.toHaveBeenCalled();
     Reflect.deleteProperty(navigator, 'clipboard');
   });
+
+  it('剪贴板整个缺失（非安全上下文）时不谎报已复制，仍把原文弹出来', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const { player, diag } = setup();
+    player.error = { code: 'E_NETWORK', message: '连接失败', detail: null, retryable: true, httpStatus: null };
+
+    await diag.copyError();
+
+    expect(h.toast.info).toHaveBeenCalledWith(expect.stringContaining('code=E_NETWORK'));
+    // 只弹一次：兜底之后必须收手，否则「缺剪贴板」会连着刷两条同样的原文
+    expect(h.toast.info).toHaveBeenCalledTimes(1);
+    expect(h.toast.success).not.toHaveBeenCalled();
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
 });
 
 describe('引擎换轨留痕', () => {

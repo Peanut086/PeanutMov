@@ -11,10 +11,12 @@ import {
   groupRelevanceScore,
   groupSearchResults,
   isKeywordIgnored,
+  normalizeMediaRoot,
   isNonFeatureContent,
   matchesActor,
   normalizeSearchKeyword,
   relevanceScoreOf,
+  resolveMergeRoot,
   scoreRelevance,
   sortByRelevance,
   titleDedupKey,
@@ -360,8 +362,8 @@ describe('主演命中（演员搜索）', () => {
     const three = makeItem({ sourceId: 'c', title: '三体' });
     expect(countDirectItemMatches([shen, jia, three], '沈腾')).toBe(1);
     const groups = [
-      { key: 'k1', title: '飞驰人生', year: null, items: [shen] },
-      { key: 'k3', title: '三体', year: null, items: [three] },
+      { key: 'k1', root: '飞驰人生', title: '飞驰人生', year: null, items: [shen] },
+      { key: 'k3', root: '三体', title: '三体', year: null, items: [three] },
     ];
     expect(countDirectGroupMatches(groups, '沈腾')).toBe(1);
     expect(groupRelevanceScore(groups[0]!, '沈腾')).toBe(2);
@@ -450,5 +452,107 @@ describe('buildTailSuggestions（C-12：尾词建议芯片）', () => {
         expect(tail.length).toBeLessThan(base.length);
       }
     }
+  });
+});
+
+describe('手动合并表（B9①：groupSearchResults 第 6 个入参 mergeTable）', () => {
+  /** 只关心归组，健康/延迟/可播性全给中性值，避免排序干扰断言 */
+  function groupsWithMerge(items: MediaItem[], keyword: string, mergeTable: Record<string, string> = {}) {
+    return groupSearchResults(items, keyword, () => 'unknown', () => null, () => 'unknown', mergeTable);
+  }
+
+  it('空表与不传表逐组同行为（新增入参本身不改变归组）', () => {
+    const items = [
+      makeItem({ sourceId: 'a', title: '伪装者', year: 2015 }),
+      makeItem({ sourceId: 'b', title: '琅琊榜', year: 2015 }),
+    ];
+    const implicit = groupSearchResults(items, '伪装者');
+    const explicit = groupsWithMerge(items, '伪装者');
+    expect(explicit.map((g) => [g.title, g.items.length])).toEqual(implicit.map((g) => [g.title, g.items.length]));
+    expect(implicit.length).toBe(2);
+  });
+
+  it('一条边把两种写法并成一组，来源数相加', () => {
+    const items = [
+      makeItem({ sourceId: 's1', title: '伪装者', year: 2015 }),
+      makeItem({ sourceId: 's2', title: '谍战风云', year: 2015 }),
+    ];
+    expect(groupSearchResults(items, '伪装者').length).toBe(2);
+
+    const groups = groupsWithMerge(items, '伪装者', { 谍战风云: '伪装者' });
+    expect(groups.length).toBe(1);
+    expect(groups[0]!.items.map((i) => i.sourceId).sort()).toEqual(['s1', 's2']);
+  });
+
+  it('并过的组不再被年份拆开（组年份取多数，并列取更早）', () => {
+    // 落键是洗名后的根，所以界面上写「琅琊榜 2015」、kv 里存「琅琊榜」，条目带年份后缀不影响
+    const items = [
+      makeItem({ sourceId: 's1', title: '琅琊榜 2015', year: null }),
+      makeItem({ sourceId: 's2', title: '风起长林 2017', year: null }),
+    ];
+    expect(normalizeMediaRoot('琅琊榜 2015')).toBe('琅琊榜');
+    expect(groupSearchResults(items, '琅琊榜').length).toBe(2);
+
+    const groups = groupsWithMerge(items, '琅琊榜', { 风起长林: '琅琊榜' });
+    expect(groups.length).toBe(1);
+    expect(groups[0]!.items.length).toBe(2);
+    expect(groups[0]!.year).toBe(2015);
+  });
+
+  it('未并过的同名组仍按年份分：手动合并没有放过同名不同作', () => {
+    const items = [
+      makeItem({ sourceId: 's1', title: '白鹿原 2012', year: null }),
+      makeItem({ sourceId: 's2', title: '白鹿原 2017', year: null }),
+    ];
+    const groups = groupsWithMerge(items, '白鹿原', { 别的名字: '白鹿原' });
+    expect(groups.length).toBe(2);
+  });
+
+  it('季层不受手动合并影响：并过来的条目仍按季各自成组', () => {
+    const items = [
+      makeItem({ sourceId: 's1', title: '绝命毒师', year: 2008 }),
+      makeItem({ sourceId: 's2', title: 'Breaking Bad 第三季', year: 2010 }),
+    ];
+    const groups = groupsWithMerge(items, '绝命毒师', { 'breaking bad': '绝命毒师' });
+    expect(groups.length).toBe(2);
+    // key 尾段是季号（无季号写 'na'）：两条边各成一组，没有被揉成一张卡
+    expect(groups.map((g) => g.key.split(':').pop()).sort()).toEqual(['3', 'na']);
+  });
+
+  it('一条边覆盖该写法的所有季：单季与跨季打包一起并过来', () => {
+    const items = [
+      makeItem({ sourceId: 's1', title: '绝命毒师 第三季', year: 2010 }),
+      makeItem({ sourceId: 's2', title: '绝命毒师 1-5季', year: 2010 }),
+      makeItem({ sourceId: 's3', title: '打破坏东西', year: 2010 }),
+    ];
+    const groups = groupsWithMerge(items, '绝命毒师', { 打破坏东西: '绝命毒师' });
+    // 第三季自成一组（季号不同），无季号那组由「1-5季」与被并进来的条目组成
+    expect(groups.length).toBe(2);
+    const bundled = groups.find((g) => g.items.some((i) => i.sourceId === 's2'))!;
+    expect(bundled.items.map((i) => i.sourceId).sort()).toEqual(['s2', 's3']);
+  });
+
+  it('resolveMergeRoot 沿链折叠到最终根', () => {
+    expect(resolveMergeRoot('a', { a: 'b', b: 'c' })).toBe('c');
+    expect(resolveMergeRoot('c', { a: 'b', b: 'c' })).toBe('c');
+    expect(resolveMergeRoot('z', { a: 'b' })).toBe('z');
+  });
+
+  it('手工改坏的环：不死循环、结果确定，超深链在 hop 上限内返回', () => {
+    // 只保证不死循环与确定性（第一个回到的节点即终点），不保证并成一组——
+    // 环是手改出来的病态数据，收口属于 C2 一致性巡检的清理对象
+    const cycle = { a: 'b', b: 'a' };
+    expect(resolveMergeRoot('a', cycle)).toBe('b');
+    expect(resolveMergeRoot('b', cycle)).toBe('a');
+    expect(resolveMergeRoot('a', { a: 'a' })).toBe('a');
+
+    const deep: Record<string, string> = {};
+    for (let i = 0; i < 40; i += 1) deep[`n${i}`] = `n${i + 1}`;
+    const started = Date.now();
+    const landed = resolveMergeRoot('n0', deep);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(landed.startsWith('n')).toBe(true);
+    // 走满上限即停：不会跟着 40 跳链跑到终点
+    expect(Number(landed.slice(1))).toBeLessThanOrEqual(9);
   });
 });

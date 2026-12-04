@@ -248,3 +248,23 @@ function redactLine(line: string): string {
   }
   return maskOpaque(redactUrl(masked));
 }
+
+/**
+ * A4：这段文本里有多少处会被上面的口径打码（0 表示没有凭据形态）。
+ *
+ * 存在的理由是把「备份可能带出 cookie」这句没法核对的话变成一个可对账的数字：备份按键名剔除
+ * （`redactExt` / `redactHeaders`）够不到 `ext.initExt` 这种 JSON **字符串内部**的 `"cookie":"…"`，
+ * 而那段字符串是原样下发给爬虫的载荷，重写它的键序或格式会打挂爬虫初始化，风险大于清洗收益
+ * （见 `backupService.redactSource` 的已知边界）。既然清不掉，就在界面上说清楚有几处。
+ *
+ * 刻意复用 `redactLogText` 而不是另抄一份名单：A7③ 刚把四套名单收成一套，这里再造一份
+ * 就等于回到「日志里算凭据、备份里不算」。凡日志侧会打码的，备份侧就计入提示。
+ */
+export function countRedactedSpans(text: string): number {
+  if (!text) return 0;
+  const masked = redactLogText(text);
+  if (masked === text) return 0;
+  const stars = (s: string): number => s.split('***').length - 1;
+  // 原文自带 `***`（比如被截断的文案）时按差值算，差值为 0 也至少算一处——已经变了就说明有命中
+  return Math.max(1, stars(masked) - stars(text));
+}

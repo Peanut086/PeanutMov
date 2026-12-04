@@ -199,9 +199,24 @@ export interface MediaItem {
    * 可选是为了兼容存量缓存：老数据没这个字段，读取方必须按「可能没有」处理。
    */
   actors?: string[];
+  /**
+   * B9②：用户自定义元数据的投影位。真身在 kv `media.overlay.<mediaId>`，
+   * 由 `mediaOverlayService` 在读取边界盖到 `title` / `posterUrl` / `Episode.title` 上，
+   * 这里只留「哪几项是被用户改过的」给详情面板显示「已自定义」与「还原」。
+   * 刻意**不落进 `media` 行**：搜索缓存与订阅刷新都是整行 `put`，落在行里必然被冲掉。
+   */
+  overlay?: MediaOverlay;
   isDemo: boolean;
   cachedAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+/** B9②：单条目级的手动元数据覆盖（片名 / 海报 / 按集号的分集名） */
+export interface MediaOverlay {
+  title?: string;
+  poster?: string;
+  /** 集号 → 分集名；同一 mediaId 下跨线路共用（同集号即同名） */
+  episodeNames?: Record<string, string>;
 }
 
 export interface Category {
@@ -433,6 +448,8 @@ export type SearchScope = 'all' | 'site' | 'spider' | 'douban' | 'selected';
 export interface SearchResultGroup {
   /** 归一化片名 + `:`` + 年份（缺失为 unknown） */
   key: string;
+  /** 归组用的根标题（手动合并折叠后的有效根）；`title` 是给人看的代表名，两者口径不同 */
+  root: string;
   title: string;
   year: number | null;
   /** 组内条目，按源健康 tier → 延迟 → sort 排序 */

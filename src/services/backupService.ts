@@ -85,7 +85,7 @@ import { appEvents } from '@/services/events';
 import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_SKIPMARK_PREFIX } from '@/shared/constants';
 import { AppError, toAppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
-import { redactExt, redactHeaders, stripSensitiveQuery } from '@/shared/redact';
+import { countRedactedSpans, redactExt, redactHeaders, stripSensitiveQuery } from '@/shared/redact';
 import { formatDateStamp } from '@/shared/time';
 import { Share } from '@capacitor/share';
 import { isNative } from '@/shared/platform';
@@ -569,6 +569,110 @@ function redactSource(source: Source): Source {
     headers: redactHeaders(source.headers ?? {}),
     ext: redactExt(source.ext),
   };
+}
+
+/**
+ * A4 已知边界的可见化：算出这份备份里「按键名剔不掉」的凭据形态有几处。
+ *
+ * 上面那条 `redactSource` 按**键名**工作，够不到 `ext.initExt` 这类 JSON 字符串**内部**的
+ * `"cookie":"…"`——真机 12-02 一份「不含凭据」的备份里命中 8 处。这些串不能清洗：爬虫侧
+ * `JSON.parse(ext)` 原样解释它，重写键序或格式会把能用的源改坏。既然清不掉，就在导出页
+ * 与导入预览里把处数摆出来，让用户分享前看得见，而不是在注释里知道。
+ *
+ * 判定复用 `@/shared/redact` 的文本级口径（`countRedactedSpans`）：日志里会被打码的这里才算数，
+ * 两处不会各自漂移。
+ */
+export interface EmbeddedCredentialReport {
+  /** 命中的处数（跨条目累计），0 = 没有内嵌凭据 */
+  spans: number;
+  /** 命中的条目标题（最多 3 条，界面用来举例） */
+  names: string[];
+}
+
+/** 界面/预览可传入的最小形状（整份 `BackupFile` 与现读的源表都结构兼容） */
+export interface CredentialScanInput {
+  sources: Array<Pick<Source, 'name' | 'id' | 'ext' | 'baseUrl'>>;
+  subscriptions: Array<{ name?: string | null; key?: string | null; url?: string | null }>;
+}
+
+/** 递归收字符串载荷；深度上限防住手改过的畸形 ext，非字符串叶子直接忽略 */
+function collectStrings(value: unknown, out: string[], depth = 0): void {
+  if (depth > 8) return;
+  if (typeof value === 'string') {
+    if (value) out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out, depth + 1);
+    return;
+  }
+  if (isRecord(value)) {
+    for (const nested of Object.values(value)) collectStrings(nested, out, depth + 1);
+  }
+}
+
+/**
+ * 源里会原样导出的载荷串：`ext` 的每个字符串（含 `initExt`）加上 `baseUrl`。
+ *
+ * `baseUrl` 也算在内是因为源地址没走 `stripSensitiveQuery`（那条只作用于下载直链、直播地址与
+ * EPG 端点），订阅若把 `?token=` 留在根地址里，它就是第二处够不着的地方。
+ */
+function sourcePayloads(source: Pick<Source, 'ext' | 'baseUrl'>): string[] {
+  const out: string[] = [];
+  collectStrings(source.ext, out);
+  if (source.baseUrl) out.push(source.baseUrl);
+  return out;
+}
+
+/** 对一份已归一化的备份扫描（导入预览用，不碰当前库） */
+export function scanBackupCredentials(input: CredentialScanInput): EmbeddedCredentialReport {
+  const entries: Array<{ label: string; payloads: string[] }> = [
+    ...input.sources.map((source) => ({
+      label: source.name || source.id,
+      payloads: sourcePayloads(source),
+    })),
+    ...input.subscriptions.map((sub) => ({
+      label: sub.name || sub.key || '未命名订阅',
+      payloads: sub.url ? [sub.url] : [],
+    })),
+  ];
+  let spans = 0;
+  const names: string[] = [];
+  for (const entry of entries) {
+    let hit = 0;
+    for (const text of entry.payloads) hit += countRedactedSpans(text);
+    if (hit === 0) continue;
+    spans += hit;
+    if (names.length < 3) names.push(entry.label);
+  }
+  return { spans, names };
+}
+
+/**
+ * 按「不含凭据」的导出口径现算一次（导出页提示用）。
+ *
+ * 只读源表与订阅表并套上 `redactSource`，不建整份备份：界面要的是「现在这样导出会带出几处」，
+ * 这条既准又不用把历史/收藏全读一遍。
+ */
+export async function scanExportCredentials(): Promise<EmbeddedCredentialReport> {
+  const [sourceList, subscriptionList] = await Promise.all([sourceRepo.list(), subscriptionRepo.list()]);
+  return scanBackupCredentials({
+    sources: sourceList.map(redactSource),
+    subscriptions: subscriptionList.map((sub) => ({ name: sub.name, key: sub.key, url: sub.url })),
+  });
+}
+
+/**
+ * 把扫描结果说成界面上一句可核对的话；没有命中回 `null`（界面不出这句话，而不是出一句「0 处」）。
+ *
+ * 文案与判定放在服务侧而不是模板里：这条数字的唯一用途就是让用户分享前能核对，
+ * 写在模板字符串里就没人能测它到底说没说清。
+ */
+export function describeEmbeddedCredentials(scan: EmbeddedCredentialReport | null): string | null {
+  if (!scan || scan.spans === 0) return null;
+  const who = scan.names.length ? `（${scan.names.join('、')}）` : '';
+  return `源配置里有 ${scan.spans} 处内嵌在字符串里的凭据${who}：脱敏只按键名剔除，够不到这类内嵌 cookie，`
+    + '未勾选也会明文写入备份。分享前请先在源编辑里清掉，或改用加密备份。';
 }
 
 /**
@@ -1181,12 +1285,20 @@ export const backupService: BackupService = {
     const path = `backup/${fileName}`;
     try {
       await writeTextFile(path, text);
-      await Share.share({ title: 'PeanutMov 备份', url: await toShareUrl(path) });
-      return { path, fileName };
     } catch (e) {
       logger.warn('备份导出到文件失败', e);
       throw toAppError(e, 'E_FILE_MISSING');
     }
+    try {
+      await Share.share({ title: 'PeanutMov 备份', url: await toShareUrl(path) });
+    } catch (e) {
+      /**
+       * 分享失败不能改写「文件已导出」这个事实：用户在系统面板按返回是常态（真机一轮
+       * logcat 里命中 3 次取消），而 `backup/peanutmov-backup-*.json` 早已写成功。
+       */
+      logger.debug('备份分享未完成（被取消或插件不可用）', { fileName, error: String(e) });
+    }
+    return { path, fileName };
   },
 
   async parseBackup(file: File): Promise<BackupFile> {
@@ -1238,10 +1350,11 @@ export const backupService: BackupService = {
       diffRow('观看历史', normalized.history.map((h) => h.id), history.map((h) => h.id)),
       diffRow('订阅', normalized.subscriptions.map((s) => s.id), subscriptions.map((s) => s.id)),
       diffRow('直播源', normalized.lives.map((l) => l.id), lives.map((l) => l.id)),
-      // 内置 EPG 源在覆盖模式下也不会被清掉，算进"删除"就是虚报
+      // 内置 EPG 源每台设备都有、覆盖模式下也不会被清掉：算进「删除」是虚报，
+      // 算进「新增」同样是虚报（备份正文里带着它），所以两侧一起摘掉。
       diffRow(
         'EPG 源',
-        normalized.epgSources.map((e) => e.id),
+        normalized.epgSources.filter((e) => !e.builtin).map((e) => e.id),
         epgSources.filter((e) => !e.builtin).map((e) => e.id),
       ),
       diffRow(

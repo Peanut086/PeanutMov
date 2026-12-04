@@ -51,7 +51,8 @@ import type { BlackboxSnapshot } from '@/services/blackboxService';
 import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
 import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycleService';
 import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
-import type { AppSettings, BackupRecord, CleanupUndoEntry, SkipCalibration } from '@/types';
+import type { AppSettings, BackupRecord, CleanupUndoEntry, MediaOverlay, SkipCalibration } from '@/types';
+import type { MediaMergeRelation } from '@/services/mediaMerge';
 
 /* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
 export {
@@ -117,10 +118,28 @@ export const KV_PREFIX_DANMAKU_LIKES = 'danmakuLikes:';
 export const KV_PREFIX_PALETTE = 'palette:v1:';
 /** Web 端备份正文（原 `backupService.BACKUP_FILE_KV_PREFIX`） */
 export const KV_PREFIX_BACKUP_FILE = 'backup-file:';
+/**
+ * B9①：手动合并关系（`media.merge.<被并入的根标题>` → 并入哪个根标题）。
+ * 键位用归一化根标题而不是 mediaId：合并要表达的是「这两种片名写法是同一部作品」，
+ * 与 `showIdentityOf().root` 同一口径，下载分组（`downloadRecordGroupKey`）与片头投影才跟着走。
+ */
+export const KV_PREFIX_MEDIA_MERGE = 'media.merge.';
+/** B9②：用户自定义元数据（片名 / 海报 / 分集名），按 mediaId 存 */
+export const KV_PREFIX_MEDIA_OVERLAY = 'media.overlay.';
 
 /** `danmakuLikes:${mediaId}#${episodeNumber}` */
 export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
   return `${KV_PREFIX_DANMAKU_LIKES}${mediaId}#${episodeNumber}`;
+}
+
+/** `media.merge.<root>` —— 归一化后的根标题（`rootTitleOf` 口径） */
+export function mediaMergeKeyOf(root: string): string {
+  return `${KV_PREFIX_MEDIA_MERGE}${root}`;
+}
+
+/** `media.overlay.<mediaId>` */
+export function mediaOverlayKeyOf(mediaId: string): string {
+  return `${KV_PREFIX_MEDIA_OVERLAY}${mediaId}`;
 }
 
 /* ---------- key → 落库形状 ---------- */
@@ -154,6 +173,8 @@ export interface KvSchema {
   [key: `skipbias:${string}`]: SkipBiasRow;
   [key: `skipcal:${string}`]: SkipCalibration;
   [key: `backup-file:${string}`]: string;
+  [key: `media.merge.${string}`]: MediaMergeRelation;
+  [key: `media.overlay.${string}`]: MediaOverlay;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
@@ -193,6 +214,8 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_PREFIX_DANMAKU_LIKES,
   KV_PREFIX_PALETTE,
   KV_PREFIX_BACKUP_FILE,
+  KV_PREFIX_MEDIA_MERGE,
+  KV_PREFIX_MEDIA_OVERLAY,
   KV_KEY_SKIPMARK_PREFIX,
   KV_KEY_SKIPBIAS_PREFIX,
   KV_KEY_SKIPCAL_PREFIX,
@@ -217,6 +240,11 @@ export const BACKUP_KV_EXACT_KEYS: readonly string[] = [KV_KEY_IMPORT_RECORDS];
  *   （两份都带，各取能读的）。
  * 缓存类（线路健康、回看探测、EPG/弹幕缓存、取色、各类 streak）刻意不收：
  * 换机后重算比搬过去更正确；`backup-encryption-key` 是凭据，任何时候不得加入。
+ *
+ * B9 的 `media.merge.` 与 `media.overlay.` **暂不在列**，这不是判定结论而是流程：
+ * 两者是用户手工录入、换机不可重算的，按口径应当进白名单，但白名单集合受
+ * `tests/arch/layerBoundaries.spec.ts` 的字面快照锁定，改它属于安全评审（导入侧照单全收
+ * 就是「任意键写入通道」）。B9 落地时不入列，随 C2 的一致性巡检一起过评审。
  */
 export const BACKUP_KV_PREFIXES: readonly string[] = [KV_PREFIX_DANMAKU_LIKES, KV_KEY_SKIPMARK_PREFIX];
 

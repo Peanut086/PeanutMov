@@ -173,9 +173,10 @@ function describeMisses(misses: readonly EpisodeMappingMiss[]): string {
 export class DoubanAdapter extends BaseAdapter {
   readonly type: SourceType = 'douban';
 
-  protected async probe(source: Source): Promise<ProbeResult> {
+  protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
-    return { itemCount: await probeDouban() };
+    // B8：透传取消信号（`probeDouban` 已支持 signal 形参，此前没用上）
+    return { itemCount: await probeDouban(signal) };
   }
 
   async listCategories(source: Source, _signal?: AbortSignal): Promise<Category[]> {

@@ -954,6 +954,110 @@ public class MediaToolPlugin extends Plugin {
         return target;
     }
 
+    /* ============================ 目录生命周期（§B12 尾巴 / §B6 噪音） ============================ */
+
+    static final String DIR_REMOVED = "removed";
+    static final String DIR_NOT_EMPTY = "not-empty";
+    static final String DIR_ABSENT = "absent";
+    static final String DIR_CREATED = "created";
+    static final String DIR_EXISTS = "exists";
+    /** 越界 / 绝对路径 / 类型不符 / 底层拒绝动手——都算「这里没有我们能管的目录」 */
+    static final String DIR_INVALID = "invalid";
+
+    /**
+     * 只在目录**确实为空**时删掉它，其余情况一律不动并回报原因。
+     *
+     * 下载产物落在 `downloads/{mediaId}/`，删任务时 JS 侧只删文件：Capacitor `Filesystem`
+     * 根本没有 rmdir，所以整部剧清理完就在盘上留一个空壳目录，用户在文件管理器里看到的
+     * 「删不掉的空文件夹」就是它（真机 12-03 两轮看完自动清理后 `filesLeftBehind:0`，目录仍在）。
+     *
+     * 「只删空目录」是硬约束：同一 `{mediaId}` 目录里住着兄弟集的产物与边车，误删即删数据。
+     * 各种不动手的结局都走 resolve 而不是 reject：桥对每个被拒调用都会打一行 `W/JS:bridge`，
+     * 而 `task.filePath` 历史上确实存过外接存储的绝对路径（§B12 同源现场），那一次的语义是
+     * 「这里没有我们能管的目录」，不是故障。
+     */
+    static String deleteEmptyDirUnder(File root, String relativePath) {
+        File target;
+        try {
+            target = resolveInData(root, relativePath);
+        } catch (IllegalArgumentException e) {
+            return DIR_INVALID;
+        }
+        if (!target.exists()) return DIR_ABSENT;
+        if (!target.isDirectory()) return DIR_INVALID;
+        String[] children = target.list();
+        if (children == null) return DIR_INVALID;
+        if (children.length > 0) return DIR_NOT_EMPTY;
+        return target.delete() ? DIR_REMOVED : DIR_INVALID;
+    }
+
+    /** 建目录：已存在算成功（`exists`），同名占位是文件算冲突（`conflict`）。 */
+    static String ensureDirUnder(File root, String relativePath) {
+        File target;
+        try {
+            target = resolveInData(root, relativePath);
+        } catch (IllegalArgumentException e) {
+            return DIR_INVALID;
+        }
+        if (target.exists()) return target.isDirectory() ? DIR_EXISTS : DIR_INVALID;
+        return target.mkdirs() ? DIR_CREATED : DIR_INVALID;
+    }
+
+    /**
+     * §B12 尾巴：删除空目录。`{ path }` → `{ removed, reason }`，任何结局都 resolve。
+     *
+     * 只回收目录，不做递归删除——递归 rmdir 一旦路径口径出错就是批量删数据，
+     * 而这里要的只是「产物没了之后那个空壳」。
+     */
+    @PluginMethod
+    public void deleteEmptyDir(PluginCall call) {
+        String path = call.getString("path");
+        JSObject ret = new JSObject();
+        ret.put("removed", false);
+        if (path == null || path.trim().isEmpty()) {
+            ret.put("reason", DIR_INVALID);
+            call.resolve(ret);
+            return;
+        }
+        String reason;
+        try {
+            reason = deleteEmptyDirUnder(getContext().getFilesDir(), path);
+        } catch (Exception e) {
+            AppLog.w(TAG, "deleteEmptyDir failed for " + path + ": " + e.getMessage());
+            reason = DIR_INVALID;
+        }
+        ret.put("removed", DIR_REMOVED.equals(reason));
+        ret.put("reason", reason);
+        call.resolve(ret);
+    }
+
+    /**
+     * §B6 噪音：建目录且把「已存在」当成功。`{ path }` → `{ created, reason }`。
+     *
+     * 原来 JS 侧走 `Filesystem.mkdir`，而插件把「目录已存在」当错误 reject，桥因此每次打一行
+     * `W/JS:bridge … Directory … already exists, cannot be overwritten`。`ensureDir` 是每次
+     * 起跑、每次导出、每张明信片都会走的常规路径，不该经由错误通道（真机 12-03 日志 1289 行）。
+     */
+    @PluginMethod
+    public void ensureDir(PluginCall call) {
+        String path = call.getString("path");
+        JSObject ret = new JSObject();
+        if (path == null || path.trim().isEmpty()) {
+            call.reject("path required");
+            return;
+        }
+        String reason;
+        try {
+            reason = ensureDirUnder(getContext().getFilesDir(), path);
+        } catch (Exception e) {
+            AppLog.w(TAG, "ensureDir failed for " + path + ": " + e.getMessage());
+            reason = DIR_INVALID;
+        }
+        ret.put("created", DIR_CREATED.equals(reason));
+        ret.put("reason", reason);
+        call.resolve(ret);
+    }
+
     /** 启动清理 `downloads/**&#47;*.mp4.part`（深度有上限，避免遍历失控） */
     private void cleanupStaleParts() {
         File root = new File(getContext().getFilesDir(), DATA_RELATIVE_ROOT);

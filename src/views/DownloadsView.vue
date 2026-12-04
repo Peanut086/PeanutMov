@@ -734,6 +734,23 @@ async function onIntegrityRedownload(): Promise<void> {
 }
 
 /**
+ * A6③：把本地产物交给系统分享（Android）或浏览器另存（Web）。
+ *
+ * 关掉弹层再发起：系统选择器要占满整屏，留着弹层会在返回时吃掉第一下点击。
+ * 用户在面板按返回不算失败——`exportFile` 已经把 `Share canceled` 收成正常返回。
+ */
+async function onDetailExport(): Promise<void> {
+  const task = detailTask.value;
+  if (!task) return;
+  detailOpen.value = false;
+  try {
+    await downloadService.exportFile(task.id);
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+/**
  * P3-1：置顶。
  *
  * 提示只承诺「下一个空出的下载位」——并发上限 2 时正在跑的两路不会因为置顶提前结束，
@@ -1219,6 +1236,16 @@ function goLibrary(): void {
             @click="onDetailPlay"
           >
             播放
+          </button>
+        </li>
+        <li v-if="detailTask?.status === 'completed'">
+          <button
+            class="sheet-list__item"
+            type="button"
+            data-test="detail-export"
+            @click="onDetailExport"
+          >
+            分享视频文件
           </button>
         </li>
         <li v-if="detailRepairable">

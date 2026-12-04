@@ -192,6 +192,38 @@ describe('updateService', () => {
     await expect(updateService.checkForUpdate()).rejects.toMatchObject({ code: 'E_PARSE' });
   });
 
+  // 发布提交 body 常常整段是变更清单，清单长度不受我们控制；浮层（AboutView 的
+  // white-space: pre-line 区块）必须看到收口后的说明，收口点在解析入口而非渲染层。
+  it('clamps oversized notes at the last line break before the cap', async () => {
+    const notes = Array.from(
+      { length: 30 },
+      (_v, i) => `${i + 1}. 修复播放器与下载链路的若干问题，详见变更清单。`,
+    ).join('\n');
+    vi.mocked(fetch).mockResolvedValue(responseWith({ ...MANIFEST, notes }));
+
+    const result = await updateService.checkForUpdate();
+    const shown = result.status === 'available' ? result.update.notes : '';
+    const kept = shown.replace(/…$/, '');
+
+    expect(notes.length).toBeGreaterThan(500);
+    expect(shown.length).toBeLessThanOrEqual(500);
+    expect(shown.endsWith('…')).toBe(true);
+    // 不劈半句：截断点后面那一位必须是原文里的换行
+    expect(notes.startsWith(kept)).toBe(true);
+    expect(notes[kept.length]).toBe('\n');
+    expect(kept.split('\n').length).toBeGreaterThan(1);
+    expect(kept).toBe(kept.trimEnd());
+  });
+
+  it('hard-cuts notes with no line break inside the cap', async () => {
+    vi.mocked(fetch).mockResolvedValue(responseWith({ ...MANIFEST, notes: '修'.repeat(600) }));
+
+    const result = await updateService.checkForUpdate();
+    const shown = result.status === 'available' ? result.update.notes : '';
+
+    expect(shown).toBe(`${'修'.repeat(500)}…`);
+  });
+
   it('surfaces GitHub HTTP failures', async () => {
     vi.mocked(fetch).mockResolvedValue(responseWith({}, 404));
 

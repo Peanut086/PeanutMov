@@ -122,9 +122,10 @@ function apiUrl(source: Source, path: string): string {
 export class AlistAdapter extends BaseAdapter {
   readonly type: SourceType = 'alist';
 
-  protected async probe(source: Source): Promise<ProbeResult> {
+  protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
-    const entries = await this.listDir(source, rootPathOf(source));
+    // B8：同 WebDAV，取消信号要能掐断这次列目录请求
+    const entries = await this.listDir(source, rootPathOf(source), signal);
     return { itemCount: entries.length };
   }
 

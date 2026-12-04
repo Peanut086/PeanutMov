@@ -310,3 +310,52 @@ describe('安全重下候选', () => {
     expect(h.records.get(completed.id)?.status).toBe('failed');
   });
 });
+
+/**
+ * §B6 噪音的第三处：清理陈旧候选时按状态决定要不要删 `.part`。
+ *
+ * 这里曾经对每个已知路径无条件补一刀 `<path>.part`。已结算的候选根本没有临时名
+ * （成品是 rename 出来的），那一刀必然被插件拒成 OS-PLUG-FILE-0008，在用户日志里
+ * 就是一行 `W/JS:bridge`。中断过的候选仍然要删——那一次的 `.part` 真在盘上占着空间。
+ */
+describe('陈旧候选清理不再删必然不存在的 .part（§B6 噪音）', () => {
+  function staleCandidate(overrides: Partial<DownloadTask>): DownloadTask {
+    const stale: DownloadTask = {
+      ...oldTask(),
+      id: 'stale-1',
+      status: 'completed',
+      replacesTaskId: 'old',
+      filePath: CANDIDATE_PATH,
+      artifactPath: CANDIDATE_PATH,
+      hlsIndexPath: CANDIDATE_MANIFEST,
+      ...overrides,
+    };
+    h.records.set(stale.id, stale);
+    h.files.set(CANDIDATE_PATH, CANDIDATE_DATA);
+    h.files.set(CANDIDATE_MANIFEST, buildLocalHlsManifest(index(), CANDIDATE_PATH));
+    return stale;
+  }
+
+  const partDeletes = (): string[] => h.deleteFile.mock.calls.map(([p]) => p).filter((p) => p.endsWith('.part'));
+
+  it('已结算的候选：只删成品与清单，一条 .part 都不发', async () => {
+    staleCandidate({});
+
+    await createSafeReplacement('old');
+
+    expect(partDeletes()).toEqual([]);
+    expect(h.deleteFile).toHaveBeenCalledWith(CANDIDATE_PATH);
+    expect(h.deleteFile).toHaveBeenCalledWith(CANDIDATE_MANIFEST);
+  });
+
+  it('中断过的候选（failed）：残片可能真在盘上，照删', async () => {
+    staleCandidate({ status: 'failed', completedAt: null });
+
+    await createSafeReplacement('old');
+
+    expect(partDeletes().sort()).toEqual([
+      `${CANDIDATE_MANIFEST}.part`,
+      `${CANDIDATE_PATH}.part`,
+    ].sort());
+  });
+});

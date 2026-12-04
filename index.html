@@ -108,20 +108,7 @@
         }
       }
     </style>
-    <script>
-      // 首帧前同步主题，避免启动遮罩与落地主题异色闪白（键与 useTheme 一致）
-      (function () {
-        try {
-          var m = localStorage.getItem('peanutmov:theme');
-          var dark =
-            m === 'dark' ||
-            (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
-          document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-        } catch (e) {
-          /* 隐私模式等 localStorage 不可用时保留默认 dark */
-        }
-      })();
-    </script>
+    <script src="/boot-theme.js"></script>
   </head>
   <body>
     <div id="app">

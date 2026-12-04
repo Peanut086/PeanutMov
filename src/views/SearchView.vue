@@ -646,6 +646,7 @@ function openSourceManage(): void {
         <SearchSkippedDisclosure
           :candidates="library.searchCandidates"
           :skipped-count="library.searchSkippedIds.length"
+          :auto-running="library.searchAutoSkipped"
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"
@@ -705,6 +706,7 @@ function openSourceManage(): void {
         <SearchSkippedDisclosure
           :candidates="library.searchCandidates"
           :skipped-count="library.searchSkippedIds.length"
+          :auto-running="library.searchAutoSkipped"
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"
@@ -731,6 +733,7 @@ function openSourceManage(): void {
         <SearchSkippedDisclosure
           :candidates="library.searchCandidates"
           :skipped-count="library.searchSkippedIds.length"
+          :auto-running="library.searchAutoSkipped"
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"

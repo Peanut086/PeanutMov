@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { blobRepo } from '@/db/repositories/blobRepo';
 import { downloadService } from '@/services/downloadService';
+import { artifactDirOf, mayHavePartFile } from '@/services/downloadSink';
 import type { DownloadTask } from '@/types';
 
 import { resetAll } from './helpers';
@@ -25,10 +26,14 @@ vi.mock('@/shared/platform', async (importOriginal) => {
 
 vi.mock('@/native/fs', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@/native/fs')>();
-  return { ...mod, deleteFile: vi.fn().mockResolvedValue(undefined) };
+  return {
+    ...mod,
+    deleteFile: vi.fn().mockResolvedValue(undefined),
+    deleteEmptyDir: vi.fn().mockResolvedValue(false),
+  };
 });
 
-import { deleteFile } from '@/native/fs';
+import { deleteEmptyDir, deleteFile } from '@/native/fs';
 
 const NOW = 1_700_000_000_000;
 
@@ -76,6 +81,8 @@ beforeEach(async () => {
   platform.native = true;
   vi.mocked(deleteFile).mockReset();
   vi.mocked(deleteFile).mockResolvedValue(undefined);
+  vi.mocked(deleteEmptyDir).mockReset();
+  vi.mocked(deleteEmptyDir).mockResolvedValue(false);
 });
 
 describe('downloadService.remove 文件删除结果（批次 24）', () => {
@@ -221,5 +228,143 @@ describe('downloadService.remove 边车回收（§B12）', () => {
       .toEqual(['web-side.blob', 'web-side.cover', 'web-side.subtitle.zh']);
     expect(deleteFile).not.toHaveBeenCalled();
     del.mockRestore();
+  });
+});
+
+/**
+ * §B6 顺带修的第二条：删一条**已完成**任务时不再去删 `.part`。
+ *
+ * 真机 12-03 的「看完自动清理」日志：紧挨着 `看完自动清理 {"freedBytes":1128375,"fileLeftBehind":false}`
+ * 有一行 `W/JS:bridge … 'deleteFile' failed because file at '…mp4.part' does not exist`，两轮清理各一条。
+ * 文件其实删干净了（`fileLeftBehind:false`），噪音纯粹来自「明知不存在还要删一次」——
+ * Capacitor 桥对每个被拒调用都会打一行 W，用户看到的就是「清理成功 + 一句报错」。
+ *
+ * 口径按状态收：`completed` 的 `.part` 早在结算时被原子改名掉了（必然不存在）；
+ * `canceled` 的当场删除是尽力而为，那一次失败是真·删不掉，声音要留着。
+ */
+describe('downloadService.remove 的 .part 残片清理（§B6 噪音）', () => {
+  const hls = (id: string, status: DownloadTask['status']) => makeTask({
+    id,
+    status,
+    format: 'hls',
+    completedAt: status === 'completed' ? NOW : null,
+    hlsIndexPath: `downloads/${id}.m3u8`,
+  });
+
+  /** 本轮发起过的、指向临时名的删除 */
+  function partDeletes(): string[] {
+    return vi.mocked(deleteFile).mock.calls.map(([p]) => p).filter((p) => p.endsWith('.part'));
+  }
+
+  it('mayHavePartFile 的口径：只有 completed 算「必然没有残片」', () => {
+    const statuses: DownloadTask['status'][] = ['queued', 'downloading', 'paused', 'failed', 'canceled'];
+    const byStatus = (status: DownloadTask['status']) => mayHavePartFile({ status } as DownloadTask);
+    expect(statuses.map(byStatus)).toEqual([true, true, true, true, true]);
+    expect(byStatus('completed')).toBe(false);
+  });
+
+  it('已完成任务：一条 .part 删除都不发，成品与分片索引照删', async () => {
+    await seed(hls('done', 'completed'));
+
+    const result = await downloadService.remove('done');
+
+    expect(result).toEqual({ fileLeftBehind: false });
+    expect(partDeletes()).toEqual([]);
+    expect(deleteFile).toHaveBeenCalledWith('downloads/done.m3u8');
+    expect(deleteFile).toHaveBeenCalledWith('downloads/done.mp4');
+  });
+
+  it('中断任务（paused）：残片可能存在，两条 .part 照删', async () => {
+    await seed(hls('paused-1', 'paused'));
+
+    await downloadService.remove('paused-1');
+
+    expect(partDeletes().sort()).toEqual(['downloads/demo_m1/demo_m1_e1.ts.part', 'downloads/paused-1.m3u8.part']);
+  });
+
+  it('已取消任务：当场删除是尽力而为，失败要有声音', async () => {
+    await seed(hls('gone', 'canceled'));
+
+    await downloadService.remove('gone');
+
+    expect(partDeletes()).toContain('downloads/demo_m1/demo_m1_e1.ts.part');
+  });
+
+  it('残片删不掉不算 fileLeftBehind（它本来就不是记账里的产物）', async () => {
+    await seed(hls('bad-part', 'failed'));
+    vi.mocked(deleteFile).mockImplementation(async (path: string) => {
+      if (path.endsWith('.part')) throw new Error('EPERM');
+    });
+
+    await expect(downloadService.remove('bad-part')).resolves.toEqual({ fileLeftBehind: false });
+  });
+});
+
+/**
+ * §B12 尾巴：产物删干净后那个 `downloads/{mediaId}/` 空壳。
+ *
+ * Capacitor `Filesystem` 没有 rmdir，旧实现删完文件就走，于是真机上每清理一部剧留一个
+ * 空目录——文件管理器里看得见、App 里点不掉。现在 `remove()` 在原生分支收尾处补一次回收，
+ * 「只在目录为空时删」由原生保证（同目录的兄弟集产物、越界、绝对路径都回 `removed:false`），
+ * JS 侧只负责把目录交出去，不因回收结果改写删除记账。
+ */
+describe('downloadService.remove 的空目录回收（§B12 尾巴）', () => {
+  it('原生：产物与边车删完后回收它所在的目录', async () => {
+    await seed(makeTask({ id: 'dir-1', filePath: 'downloads/demo_m1/dir-1.mp4' }));
+
+    const result = await downloadService.remove('dir-1');
+
+    expect(result).toEqual({ fileLeftBehind: false });
+    expect(deleteEmptyDir).toHaveBeenCalledWith('downloads/demo_m1');
+  });
+
+  it('没有 filePath 时按记账规则推目录（paused 任务留下的壳同样要收）', async () => {
+    await seed(makeTask({ id: 'dir-2', status: 'paused', completedAt: null, filePath: null }));
+
+    await downloadService.remove('dir-2');
+
+    expect(deleteEmptyDir).toHaveBeenCalledWith('downloads/demo_m1');
+  });
+
+  it('只删记录（deleteFile:false）时不去动目录', async () => {
+    await seed(makeTask({ id: 'dir-3', filePath: 'downloads/demo_m1/dir-3.mp4' }));
+
+    await downloadService.remove('dir-3', { deleteFile: false });
+
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(deleteEmptyDir).not.toHaveBeenCalled();
+  });
+
+  it('Web 侧没有目录概念：一次都不调', async () => {
+    platform.native = false;
+    await seed(makeTask({ id: 'dir-4', sink: 'idb-blob', filePath: null, blobKey: 'dir-4.blob' }));
+
+    await downloadService.remove('dir-4');
+
+    expect(deleteEmptyDir).not.toHaveBeenCalled();
+  });
+
+  it('目录非空（原生回 false）不影响删除记账', async () => {
+    vi.mocked(deleteEmptyDir).mockResolvedValueOnce(false);
+    await seed(makeTask({ id: 'dir-5', filePath: 'downloads/demo_m1/dir-5.mp4' }));
+
+    await expect(downloadService.remove('dir-5')).resolves.toEqual({ fileLeftBehind: false });
+    expect(await downloadRepo.get('dir-5')).toBeNull();
+  });
+});
+
+/** 目录口径由这里定，原生只按它给的字符串动手，所以边界要单独钉 */
+describe('artifactDirOf 的目录口径', () => {
+  it.each([
+    ['downloads/demo_m1/e1.mp4', 'downloads/demo_m1'],
+    ['/data/user/0/com.qoder.cinema/files/downloads/demo_m1/e1.mp4', '/data/user/0/com.qoder.cinema/files/downloads/demo_m1'],
+    ['downloads\\demo_m1\\e1.mp4', 'downloads/demo_m1'],
+    ['e1.mp4', null],
+  ])('%s → %s', (filePath, expected) => {
+    expect(artifactDirOf(makeTask({ filePath }))).toBe(expected);
+  });
+
+  it('filePath 缺失时按 nativeFilePathOf 推', () => {
+    expect(artifactDirOf(makeTask({ filePath: null }))).toBe('downloads/demo_m1');
   });
 });

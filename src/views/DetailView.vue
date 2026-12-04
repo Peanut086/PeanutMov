@@ -10,7 +10,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
-import type { Episode, HistoryRecord, MediaItem, PlayLine } from '@/types';
+import type { Episode, HistoryRecord, MediaItem, MediaOverlay, PlayLine } from '@/types';
 import { formatClock } from '@/shared/time';
 import { IMG_W_BLUR, IMG_W_POSTER, sizedImage } from '@/shared/imageSize';
 
@@ -56,6 +56,7 @@ import { useToast } from '@/composables/useToast';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { useSmartPreload } from '@/composables/useSmartPreload';
 import { useScopedPalette } from '@/composables/useScopedPalette';
+import { useAuthedPoster } from '@/composables/useAuthedPoster';
 import { useScrollNarrative } from '@/composables/useScrollNarrative';
 import { accentFor, pageBackground } from '@/services/paletteService';
 import { beginSharedCover, cancelSharedCover, finishSharedCover, rewindSharedCover } from '@/composables/useSharedElement';
@@ -71,6 +72,11 @@ import { formatBytes } from '@/components/common/format';
 // 来源切换弹层
 import SourceSwitchSheet from '@/components/media/SourceSwitchSheet.vue';
 import { buildSourceCandidates } from '@/components/media/sourceCandidates';
+// B9：手动合并 / 自定义元数据弹层（组件是纯视图，服务调用与提示留在本页）
+import MergeSourcesSheet from '@/components/media/MergeSourcesSheet.vue';
+import MetaOverrideSheet from '@/components/media/MetaOverrideSheet.vue';
+import { mediaMergeService } from '@/services/mediaMerge';
+import { mediaOverlayService } from '@/services/mediaOverlay';
 
 const route = useRoute();
 const router = useRouter();
@@ -95,22 +101,45 @@ const preloading = ref(false);
 
 const mediaId = computed(() => (typeof route.params.mediaId === 'string' ? route.params.mediaId : ''));
 const detail = computed(() => library.detail);
-const item = computed<MediaItem | null>(
+/** 未投影的原始条目：合并边与集号键都要用它（见 `mergeTitleOf`） */
+const rawItem = computed<MediaItem | null>(
   () => detail.value?.item ?? library.searchResultsAll.find((entry) => entry.id === mediaId.value) ?? null,
 );
+/**
+ * B9②：详情页展示口径 = 原始条目 + 用户覆盖。投影点只有这一处（分集名在 `episodes`），
+ * 片名/封面/取色/共享元素转场自动跟着走；`id` 不变，所以按 id 匹配的链路不受影响。
+ */
+const item = computed<MediaItem | null>(() => (rawItem.value ? mediaOverlayService.withOverlay(rawItem.value) : null));
 
 /**
  * 顶部背景就是海报本身，但它最终被 `blur(14~28px)` 糊成一层色带——按原图请求
- * 等于把整页最贵的一张图花在看不见的细节上。取色（`useScopedPalette`）仍走原图，
- * 那条链路要把图画进 canvas，换 URL 会换缓存键并可能触发跨源预检。
+ * 等于把整页最贵的一张图花在看不见的细节上。
+ *
+ * 带鉴权的源（WebDAV / AList）另有一条硬约束：`<img>` 没有注头通道，裸地址必 401
+ * （真机 12-03 读到 `detail__backdrop-img` 的 `naturalWidth 0`），所以这两类源改用
+ * `authedPosterService` 流转出的 `blob:`。鉴权源的 `sizedImage` 不改写地址
+ * （只对 OSS/COS 主机下手），所以背景与主海报命中同一个 blob 缓存键，不多取一次字节。
+ * 取色同理：那边把图画进 canvas，换 URL 会换缓存键，所以继续用原地址当键、
+ * 只在「取字节」这一步出头（见 `paletteService.decodeRemote`）。
  */
-const backdropSrc = computed(() => sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR));
+const posterSourceId = computed(() => item.value?.sourceId ?? null);
+const { authedUrl: authedPoster } = useAuthedPoster(
+  posterSourceId,
+  computed(() => item.value?.posterUrl ?? null),
+);
+const backdropSrc = computed(
+  () => authedPoster.value ?? sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR),
+);
 
 /** 染色作用域根节点（只染本页子树，TabBar 与首页保持默认品牌色） */
 const rootRef = ref<HTMLElement | null>(null);
 /** 共享元素转场的封面源 */
 const posterRef = ref<HTMLElement | null>(null);
-const { seed: paletteSeed } = useScopedPalette(rootRef, computed(() => item.value?.posterUrl ?? null));
+const { seed: paletteSeed } = useScopedPalette(
+  rootRef,
+  computed(() => item.value?.posterUrl ?? null),
+  posterSourceId,
+);
 
 /** C-10 滚动叙事：真正的滚动容器与头部区块 */
 const scrollEl = ref<HTMLElement | null>(null);
@@ -206,11 +235,16 @@ const currentLineId = computed<string | null>(() => lineId.value ?? lines.value[
 const currentLine = computed<PlayLine | null>(
   () => lines.value.find((l) => l.id === currentLineId.value) ?? lines.value[0] ?? null,
 );
-const episodes = computed<Episode[]>(() => {
+const lineEpisodes = computed<Episode[]>(() => {
   if (!detail.value) return [];
   const id = currentLineId.value;
   const filtered = id ? detail.value.episodes.filter((ep) => ep.lineId === id) : detail.value.episodes;
   return filtered.sort((a, b) => a.number - b.number);
+});
+/** B9②：自定义分集名按集号生效（跨线路共用），投影放在线路过滤之后、只改 title */
+const episodes = computed<Episode[]>(() => {
+  const it = rawItem.value;
+  return it ? mediaOverlayService.withEpisodeOverlay(lineEpisodes.value, it.id) : lineEpisodes.value;
 });
 const isSeries = computed(() => episodes.value.length > 1 || (item.value?.type !== 'movie' && episodes.value.length > 0));
 /** 当前线路是否有可播剧集：无剧集时展示空态并禁用播放/下载/投屏（源本身没返回播放数据） */
@@ -1239,6 +1273,119 @@ async function clearCache(): Promise<void> {
 function openCompliance(): void {
   void router.push('/legal/compliance');
 }
+
+/* ---------- B9①②：手动合并 / 自定义元数据 ---------- */
+
+const metaSheetOpen = ref(false);
+const mergeSheetOpen = ref(false);
+const mergeBusy = ref(false);
+
+/**
+ * 「并入到」候选：当前搜索结果里除本组之外的其它作品组。
+ *
+ * 目标用组的 `root`（归组折叠完的有效根），不用卡片显示名——显示名可能被自定义片名投影过，
+ * 拿它写边会指向一个没有任何条目匹配得上的根，表现为「点了合并，两组还是两组」。
+ * 只在弹层打开时算：搜索是渐进到达的，`searchGroups` 每批都重算，关着弹层算它是白算。
+ */
+const mergeCandidates = computed(() => {
+  const it = rawItem.value;
+  if (!mergeSheetOpen.value || !it) return [];
+  const self = mediaMergeService.effectiveRootOf(it.title);
+  const out: Array<{ root: string; label: string; year: number | null; itemCount: number }> = [];
+  for (const group of library.searchGroups) {
+    const root = group.root;
+    if (!root || root === self) continue;
+    out.push({ root, label: group.title, year: group.year, itemCount: group.items.length });
+  }
+  return out;
+});
+
+const mergeMembers = computed(() =>
+  rawItem.value ? mediaMergeService.membersOf(rawItem.value.title) : [],
+);
+const mergeFoldedInto = computed(() =>
+  rawItem.value ? mediaMergeService.foldedIntoOf(rawItem.value.title) : null,
+);
+
+function openMetaSheet(): void {
+  moreOpen.value = false;
+  metaSheetOpen.value = true;
+}
+
+function openMergeSheet(): void {
+  moreOpen.value = false;
+  mergeSheetOpen.value = true;
+}
+
+async function saveOverlay(patch: MediaOverlay): Promise<void> {
+  const it = rawItem.value;
+  if (!it) return;
+  try {
+    await mediaOverlayService.save(it.id, patch);
+    toast.success('已保存自定义信息');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+async function resetOverlay(): Promise<void> {
+  const it = rawItem.value;
+  if (!it) return;
+  try {
+    await mediaOverlayService.clear(it.id);
+    toast.info('已还原源侧信息');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+async function mergeInto(target: { root: string; label: string }): Promise<void> {
+  const it = rawItem.value;
+  if (!it) return;
+  mergeBusy.value = true;
+  try {
+    const changed = await mediaMergeService.merge(it.title, target.root);
+    if (changed) {
+      toast.success(`已并入「${target.label}」`);
+      mergeSheetOpen.value = false;
+    } else {
+      toast.info('这两部已经在同一组');
+    }
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    mergeBusy.value = false;
+  }
+}
+
+/** 拆一条边（`root` 是写法本身，可能是弹层里列出的成员，也可能是当前作品） */
+async function splitMerge(root: string): Promise<void> {
+  mergeBusy.value = true;
+  try {
+    const done = await mediaMergeService.splitOut(root);
+    toast.info(done ? `已拆出「${root}」` : '这条合并关系已经不在了');
+    if (!done) await mediaMergeService.refresh();
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    mergeBusy.value = false;
+  }
+}
+
+async function splitMergeClass(): Promise<void> {
+  const it = rawItem.value;
+  if (!it) return;
+  mergeBusy.value = true;
+  try {
+    const n = await mediaMergeService.splitClass(it.title);
+    toast.info(n > 0 ? `已取消合并（拆开 ${n} 条关系）` : '这一组没有手动合并');
+    if (n > 0) mergeSheetOpen.value = false;
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    mergeBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -1545,9 +1692,40 @@ function openCompliance(): void {
       <ul class="sheet-list">
         <li><button class="sheet-list__item" type="button" @click="copyTitle">复制标题</button></li>
         <li><button class="sheet-list__item" type="button" @click="moreOpen = false">在源中查看</button></li>
+        <li><button class="sheet-list__item" type="button" @click="openMetaSheet">自定义名称与封面…</button></li>
+        <li><button class="sheet-list__item" type="button" @click="openMergeSheet">与其它作品合并…</button></li>
+        <li v-if="mergeFoldedInto">
+          <button class="sheet-list__item" type="button" @click="splitMerge(rawItem?.title ?? '')">
+            取消合并（拆回独立）
+          </button>
+        </li>
         <li><button class="sheet-list__item sheet-list__item--danger" type="button" @click="clearCache">删除本地缓存</button></li>
       </ul>
     </BottomSheet>
+
+    <!-- B9②：自定义片名 / 封面 / 分集名 -->
+    <MetaOverrideSheet
+      v-model="metaSheetOpen"
+      :original-title="rawItem?.title ?? ''"
+      :overlay="item?.overlay"
+      :episodes="lineEpisodes"
+      @save="saveOverlay"
+      @reset="resetOverlay"
+    />
+
+    <!-- B9①：手动合并 / 拆分 -->
+    <MergeSourcesSheet
+      v-model="mergeSheetOpen"
+      :current-title="item?.title ?? ''"
+      :candidates="mergeCandidates"
+      :members="mergeMembers"
+      :folded-into="mergeFoldedInto"
+      :busy="mergeBusy"
+      @merge="mergeInto"
+      @split="splitMerge"
+      @unsplit="splitMerge(rawItem?.title ?? '')"
+      @split-class="splitMergeClass"
+    />
 
     <!-- 来源切换弹层 -->
     <SourceSwitchSheet

@@ -29,6 +29,13 @@ import IconRefresh from '@/components/icons/IconRefresh.vue';
 import IconChevron from '@/components/icons/IconChevron.vue';
 import IconClose from '@/components/icons/IconClose.vue';
 import type { PeekActive, PeekClip, PeekDismissReason, PeekRequest } from '@/services/peekPreviewService';
+import {
+  buildLibraryQuery,
+  hasLibraryQuery,
+  parseLibraryQuery,
+  sameLibraryQuery,
+  type RouteQueryLike,
+} from '@/services/libraryRouteQuery';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -265,23 +272,81 @@ const { sentinelRef } = useInfiniteScroll({
   },
 });
 
+/** 当前库页状态在地址上的形状（读写两端共用，免得两处各拼一份键） */
+function currentLibraryQuery(): RouteQueryLike {
+  return buildLibraryQuery({
+    sourceId: sources.currentSourceId ?? null,
+    categoryId: library.currentCategoryId,
+    filters: library.filters,
+  });
+}
+
+/**
+ * 把状态写回地址（B11）。用 `replace` 而不是 `push`：筛选不该往历史栈里堆，
+ * 否则用户的返回键第一下只是「退掉一层筛选」，而不是离开这一页。
+ */
+function syncLibraryQuery(): void {
+  void router.replace({ query: currentLibraryQuery() });
+}
+
+/**
+ * 按地址恢复条件（B11）。
+ *
+ * 只在「这次路由变化确实落在库页」时读 query：`LibraryView` 在 `App.vue:271` 的
+ * `KeepAlive :include` 名单里，失活后 setup 期建的 watcher 照常运行，而详情页跳转也带
+ * `?sourceId=<条目所属源>`（`openDetail`）。不按路由名收口，从库页点进**异源**条目的详情
+ * 就会让后台的库页切一次源，而切源会清掉分类与筛选（`libraryStore.openSource`），
+ * 表现是「进详情再返回，自己筛的条件没了」。
+ */
+async function restoreLibraryQuery(): Promise<void> {
+  const q = parseLibraryQuery(route.query as RouteQueryLike);
+  if (q.sourceId && q.sourceId !== sources.currentSourceId) {
+    await library.openSource(q.sourceId, { categoryId: q.categoryId, filters: q.filters });
+  } else {
+    await library.applyLibraryState({ categoryId: q.categoryId, filters: q.filters });
+  }
+}
+
 onMounted(async () => {
-  const sourceId = typeof route.query.sourceId === 'string' ? route.query.sourceId : null;
   try {
     await sources.load();
-    await library.openSource(sourceId ?? sources.currentSource?.id ?? null);
+    const query = route.query as RouteQueryLike;
+    if (hasLibraryQuery(query)) {
+      const q = parseLibraryQuery(query);
+      await library.openSource(q.sourceId ?? sources.currentSource?.id ?? null, {
+        categoryId: q.categoryId,
+        filters: q.filters,
+      });
+    } else {
+      await library.openSource(sources.currentSource?.id ?? null);
+    }
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
 });
 
-// 路由返回时保留筛选（会话级）；只处理 query 变化
+// 状态一变就同步进地址：分类 Tab、chips、筛选弹层、切源四条改法都走这一处收口。
+// 不深 watch：`filters` 在 store 里只有整体替换（`libraryStore.ts:339/349/387/392/397/418`），
+// 按对象身份比就能捕到每一次改动。
 watch(
-  () => route.query.sourceId,
-  (next) => {
-    if (typeof next === 'string' && next !== sources.currentSourceId) {
-      void library.openSource(next);
+  () => [sources.currentSourceId, library.currentCategoryId, library.filters] as const,
+  () => {
+    if (route.name === 'library') syncLibraryQuery();
+  },
+);
+
+// 地址是外部输入（刷新 / 粘贴链接 / 浏览器前进后退）：带条件就照它恢复，不带就保留现场并把地址补齐
+watch(
+  () => route.fullPath,
+  () => {
+    if (route.name !== 'library') return;
+    const query = route.query as RouteQueryLike;
+    if (!hasLibraryQuery(query)) {
+      syncLibraryQuery();
+      return;
     }
+    if (sameLibraryQuery(query, currentLibraryQuery())) return;
+    void restoreLibraryQuery();
   },
 );
 

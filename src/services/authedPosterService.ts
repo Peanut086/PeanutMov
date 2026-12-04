@@ -145,6 +145,17 @@ export const authedPosterService = {
     return flight;
   },
 
+  /**
+   * 取该源给静态资源出头（D2 的取色半边要的是**字节**，不是能塞进 `<img>` 的 `blob:`）。
+   *
+   * 未登记为鉴权源、或换 token 失败都返回 `null`，调用方保持「不带出头」的既有行为——
+   * 封面与取色都不值得为一次鉴权失败报错。
+   */
+  async headersFor(sourceId: string | null | undefined): Promise<Record<string, string> | null> {
+    if (!this.needsHeaders(sourceId)) return null;
+    return headersOf(sourceId as string);
+  },
+
   /** 已流转成 `blob:` 的地址数（测试与「清理缓存」用） */
   cachedCount(): number {
     return blobUrls.size;

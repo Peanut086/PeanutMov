@@ -7,6 +7,9 @@
  * （新增/覆盖/删除按集合）→ 合并/覆盖（覆盖需二次确认）。每次导入前服务侧自动留一份
  * 导入前快照（不含明文凭据，7 天内有效），本页提供「回退到导入前」入口。
  *
+ * A4 已知边界的显式提示：按键名脱敏剔不掉源 `ext.initExt` 这类字符串**内部**的 cookie，
+ * 导出与导入两处都把处数算出来摆在界面上（`scanExportCredentials` / `scanBackupCredentials`）。
+ *
  * 功能扩展-4：WebDAV 云备份
  * - 配置 WebDAV 服务器（坚果云/Nextcloud 等）
  * - 上传备份到云端
@@ -40,11 +43,15 @@ import BackupScheduleSettings from '@/components/backup/BackupScheduleSettings.v
 import BackupEncryptionSettings from '@/components/backup/BackupEncryptionSettings.vue';
 import {
   backupService,
+  describeEmbeddedCredentials,
   disableBackupEncryption,
   ensureBackupEncryptionKey,
   normalizeBackupFile,
+  scanBackupCredentials,
+  scanExportCredentials,
   setupBackupEncryption,
   verifyBackupDigest,
+  type EmbeddedCredentialReport,
 } from '@/services/backupService';
 import { describeNextRun, startBackupScheduler } from '@/services/backupScheduler';
 import { WebDAVClient, validateWebDAVConfig } from '@/services/webdavService';
@@ -84,6 +91,39 @@ const diffLoading = ref(false);
 /** A6④：服务侧自动留的导入前快照 */
 const snapshot = ref<BackupSnapshotInfo | null>(null);
 const snapshotBusy = ref(false);
+
+/**
+ * A4：本机源里「按键名剔不掉」的凭据形态处数。
+ *
+ * 按不含凭据的导出口径算，与勾不勾「包含密码与 Token」无关——这条提示讲的是没勾选时**仍然**
+ * 会带出去的那部分。算不出来（源表读失败）保持 `null`，界面就不出这句话：宁可不提示，
+ * 也不给一个没核对过的数。
+ */
+const exportCredScan = ref<EmbeddedCredentialReport | null>(null);
+
+/** 待导入备份里的同样处数（纯函数，跟着已解析的备份走） */
+const importCredScan = computed((): EmbeddedCredentialReport | null => {
+  const backup = parsed.value;
+  if (!backup) return null;
+  return scanBackupCredentials({ sources: backup.sources, subscriptions: backup.subscriptions ?? [] });
+});
+
+async function refreshCredentialScan(): Promise<void> {
+  try {
+    exportCredScan.value = await scanExportCredentials();
+  } catch {
+    exportCredScan.value = null;
+  }
+}
+
+/**
+ * 导出侧的提示文案（句子在服务侧 `describeEmbeddedCredentials`，那里才可测）。
+ * 勾选「包含密码与 Token」时不出：那行的 `勾选后凭据将以明文写入备份文件` 已经说明整份是明文。
+ */
+const exportNotice = computed((): string | null => {
+  if (includeCredentials.value) return null;
+  return describeEmbeddedCredentials(exportCredScan.value);
+});
 
 // WebDAV 状态
 const webdavConfig = ref<WebDAVConfig>({
@@ -133,6 +173,7 @@ const restoreError = ref<string | null>(null);
 
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let unsubscribeSettings: (() => void) | null = null;
+let unsubscribeSources: (() => void) | null = null;
 
 const lastBackupText = computed(() => {
   const at = backupSettings.value.lastBackupAt;
@@ -790,6 +831,11 @@ onMounted(() => {
     void refreshKeyReady();
     void loadManagedBackups();
   });
+  // A4：增删改源（含订阅刷新与备份导入）都会改变内嵌凭据的处数
+  unsubscribeSources = appEvents.on('sources:changed', () => {
+    void refreshCredentialScan();
+  });
+  void refreshCredentialScan();
 });
 
 onUnmounted(() => {
@@ -801,6 +847,8 @@ onUnmounted(() => {
   }
   unsubscribeSettings?.();
   unsubscribeSettings = null;
+  unsubscribeSources?.();
+  unsubscribeSources = null;
 });
 
 </script>
@@ -827,6 +875,13 @@ onUnmounted(() => {
             @update:model-value="onToggleCredentials"
           />
         </div>
+
+        <!--
+          A4 已知边界：`redactSource` 按**键名**剔除，够不到 `ext.initExt` 这类 JSON 字符串内部的
+          `"cookie":"…"`（真机 12-02 一份备份命中 8 处）。这段串要原样下发给爬虫，清洗风险更大，
+          所以把处数说清楚，而不是留一句「不含凭据」让人以为干净了。
+        -->
+        <p v-if="exportNotice" class="backup-notice" role="note">{{ exportNotice }}</p>
 
         <button class="btn btn--primary btn--lg" type="button" :disabled="exporting" @click="exportBackup">
           <LoadingSpinner v-if="exporting" :size="16" />
@@ -877,6 +932,10 @@ onUnmounted(() => {
           <p class="backup-preview__line">
             订阅 {{ previewCounts.subscriptions }} · 内容摘要
             {{ previewCounts.digested ? '已附带' : '未附带（旧版本导出）' }}
+          </p>
+          <p v-if="importCredScan && importCredScan.spans > 0" class="backup-preview__warn">
+            内嵌凭据 {{ importCredScan.spans }} 处（{{ importCredScan.names.join('、') }} 的源配置字符串里）：
+            这类 cookie 不会被脱敏剔除，导入后原样生效。
           </p>
           <p class="backup-preview__sub">
             schemaVersion {{ previewCounts.schemaVersion }} ·
@@ -1361,6 +1420,24 @@ onUnmounted(() => {
 .backup-toggle__warn {
   font: var(--text-caption);
   color: var(--color-warning);
+}
+
+/* A4：不是一块错误，是「这份备份没你想的那么干净」的须知——用警示底色但保持可读段落 */
+.backup-notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-warning-soft);
+  color: var(--color-warning);
+  font: var(--text-caption);
+  line-height: 1.5;
+}
+
+.backup-preview__warn {
+  margin: 0;
+  font: var(--text-caption);
+  color: var(--color-warning);
+  line-height: 1.5;
 }
 
 .backup-hint {

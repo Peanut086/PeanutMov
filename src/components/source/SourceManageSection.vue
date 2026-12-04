@@ -27,6 +27,7 @@ import {
   writeSourceSortMode,
 } from '@/shared/healthTier';
 import { toErrorShape } from '@/shared/errors';
+import { cleartextRiskOf } from '@/shared/cleartextRisk';
 import { DEMO_SOURCE_ID } from '@/data/demo/demoSeed';
 
 import ComplianceNotice from '@/components/common/ComplianceNotice.vue';
@@ -86,6 +87,18 @@ function tierOf(source: Source): HealthTier {
 }
 
 const orderedSources = computed(() => sortSources(sources.sources, sortMode.value, latencyOf));
+
+/**
+ * B7③：明文出公网的源。349 条源每次重渲染逐个 `new URL` 不划算，
+ * 且这套角标只在列表变化时该改，所以按 id 收成集合给模板查。
+ */
+const publicHttpIds = computed(() => {
+  const ids = new Set<string>();
+  for (const source of orderedSources.value) {
+    if (cleartextRiskOf(source.baseUrl) === 'public') ids.add(source.id);
+  }
+  return ids;
+});
 
 function changeSortMode(value: string): void {
   const next: SourceSortMode = value === 'tier' ? 'tier' : 'manual';
@@ -710,6 +723,13 @@ onMounted(() => {
               />
               <span v-if="source.builtin" class="source-manage__builtin">内置</span>
               <span v-if="source.autoDisabledAt" class="source-manage__auto">已自动禁用</span>
+              <span
+                v-if="publicHttpIds.has(source.id)"
+                class="source-manage__http"
+                title="该源以 http 明文访问公网：请求与内容能被网络路径上的中间设备看到，服务端支持时改用 https"
+              >
+                公网明文
+              </span>
             </span>
           </div>
           <span class="source-manage__addr truncate-1">{{ source.baseUrl }}</span>
@@ -1021,7 +1041,9 @@ onMounted(() => {
   background-color: var(--color-brand-soft);
 }
 
-.source-manage__auto {
+/* 角标同族：「已自动禁用」与「公网明文」（B7③）都是警告级，共用一套样式 */
+.source-manage__auto,
+.source-manage__http {
   font: var(--font-weight-regular) 10px / 1 var(--font-family-base);
   color: var(--color-warning);
   padding: 2px 5px;

@@ -27,7 +27,15 @@ vi.mock('@capacitor/filesystem', () => ({
   Filesystem: fs,
 }));
 
-import { deleteFile, ensureDir, normalizeFsPath, renameFile, stat } from '@/native/fs';
+/** 原生目录通道（§B12 尾巴 / §B6 噪音）：用例自行决定「这条通道可用吗」 */
+const dirTool = vi.hoisted(() => ({
+  nativeEnsureDir: vi.fn(async (): Promise<boolean> => false),
+  nativeDeleteEmptyDir: vi.fn(async (): Promise<boolean> => false),
+}));
+
+vi.mock('@/native/mediaToolPlugin', () => dirTool);
+
+import { deleteEmptyDir, deleteFile, ensureDir, normalizeFsPath, renameFile, stat } from '@/native/fs';
 
 /** Capacitor 7 的真实拒绝形态：普通对象，没有 Error 原型 */
 function pluginRejection(code: string, message: string): unknown {
@@ -117,6 +125,51 @@ describe('原生文件系统异常分类（Capacitor 7 plain object）', () => {
       code: 'E_FILE_MISSING',
     });
     expect(fs.deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * §B12 尾巴 / §B6 噪音：目录这两个动作原生桥都做不好——`Filesystem` 根本没有 rmdir，
+ * 而 `mkdir` 把「已存在」当错误 reject（桥为每次拒绝打一行 `W/JS:bridge`）。
+ * 这里锁的是 JS 侧接线：原生通道能用就用、不能用回退，且回退路径的错误分类口径不变。
+ */
+describe('目录通道（空目录回收 / mkdir 噪音）', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    fs.mkdir.mockResolvedValue(undefined);
+    dirTool.nativeEnsureDir.mockResolvedValue(false);
+    dirTool.nativeDeleteEmptyDir.mockResolvedValue(false);
+  });
+
+  it('原生通道接管时一次 mkdir 都不发（每次重下一行 W 的来源）', async () => {
+    dirTool.nativeEnsureDir.mockResolvedValue(true);
+
+    await expect(ensureDir('/data/user/0/com.qoder.cinema/files/downloads/demo_m1')).resolves.toBeUndefined();
+
+    expect(dirTool.nativeEnsureDir).toHaveBeenCalledWith('downloads/demo_m1');
+    expect(fs.mkdir).not.toHaveBeenCalled();
+  });
+
+  it('原生通道不可用：回退 mkdir，「已存在」仍按幂等吞掉', async () => {
+    fs.mkdir.mockRejectedValueOnce(pluginRejection('OS-PLUG-FILE-0010', 'Directory Exists'));
+
+    await expect(ensureDir('downloads/demo_m1')).resolves.toBeUndefined();
+
+    expect(fs.mkdir).toHaveBeenCalledTimes(1);
+  });
+
+  it('deleteEmptyDir 交出归一化后的目录并原样回报结果', async () => {
+    dirTool.nativeDeleteEmptyDir.mockResolvedValueOnce(true);
+
+    await expect(deleteEmptyDir('/data/user/0/com.qoder.cinema/files/downloads/demo_m1')).resolves.toBe(true);
+
+    expect(dirTool.nativeDeleteEmptyDir).toHaveBeenCalledWith('downloads/demo_m1');
+    await expect(deleteEmptyDir('downloads/demo_m1')).resolves.toBe(false);
+  });
+
+  it('空路径不碰任何通道', async () => {
+    await expect(deleteEmptyDir('')).resolves.toBe(false);
+    expect(dirTool.nativeDeleteEmptyDir).not.toHaveBeenCalled();
   });
 });
 

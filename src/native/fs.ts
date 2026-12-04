@@ -13,6 +13,7 @@ import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import { isNative } from '@/shared/platform';
 import { nativeDownloadTruncatePart } from '@/native/downloadPlugin';
+import { nativeDeleteEmptyDir, nativeEnsureDir } from '@/native/mediaToolPlugin';
 
 export const FS_ROOT = 'downloads';
 
@@ -113,9 +114,14 @@ export function normalizeFsPath(path: string): string {
 /** 确保目录存在（原生端递归创建） */
 export async function ensureDir(path: string): Promise<void> {
   if (!isNative()) return;
+  const normalized = normalizeFsPath(path);
+  // 原生优先走 MediaTool：`Filesystem.mkdir` 把「目录已存在」当错误 reject，而桥对每个被拒
+  // 调用都会打一行 `W/JS:bridge`——每次重下同一部剧、每次导出明信片都留下一句看着像故障的 W
+  // （§B6 噪音，真机 12-03 日志 1289 行）。原生通道不可用时仍回退 mkdir，真故障照旧报错。
+  if (await nativeEnsureDir(normalized)) return;
   try {
     await Filesystem.mkdir({
-      path: normalizeFsPath(path),
+      path: normalized,
       directory: Directory.Data,
       recursive: true,
     });
@@ -124,6 +130,18 @@ export async function ensureDir(path: string): Promise<void> {
     if (isAlreadyExists(describeRejection(e))) return;
     throw mapFsError(e);
   }
+}
+
+/**
+ * §B12 尾巴：删掉空目录（产物所在的 `downloads/{mediaId}/`）。
+ *
+ * `Filesystem` 没有 rmdir，所以只删文件会把空壳留在盘上；这里走原生 `MediaTool.deleteEmptyDir`，
+ * 语义是「只在空的时候删」——同目录里住着兄弟集的产物，递归删除不能做。
+ * Web 侧没有目录概念（产物是 IndexedDB blob），恒为 `false`。
+ */
+export async function deleteEmptyDir(path: string): Promise<boolean> {
+  if (!isNative() || !path) return false;
+  return nativeDeleteEmptyDir(normalizeFsPath(path));
 }
 
 /** 写入文本（备份导出用） */

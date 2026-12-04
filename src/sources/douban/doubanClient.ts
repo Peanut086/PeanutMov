@@ -24,6 +24,8 @@ import { httpClient, mapStatusError } from '@/sources/base/httpClient';
 const API_HOST = 'https://frodo.douban.com/api/v2';
 /** 豆瓣微信小程序的公开 apikey（规则文件里写死的同一个） */
 const API_KEY = '0ac44ae016490db2204ce0a042db2916';
+/** 豆瓣正常请求的预算（探测窗口内会被收窄，见 `requestJson`） */
+const DOUBAN_REQUEST_TIMEOUT_MS = 12_000;
 const MINIAPP_UA =
   'Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.9.501 NetType/WIFI MiniProgramEnv/Windows WindowsWechat';
 const MINIAPP_REFERER = 'https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html';
@@ -168,14 +170,20 @@ export function areaOf(item: DoubanItem): string | null {
 
 async function requestJson(url: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const requestHeaders = headers();
+  const requestUrl = withKey(url);
+  // B8：这里不参与 `httpClient` 的探测窗口收窄——豆瓣请求走 `frodo.douban.com`，与源的
+  // `baseUrl` 不同前缀，`probeTimeoutFor` 按前缀匹配不会命中。探测的 3s 上限由
+  // `BaseAdapter.testConnection` 的 AbortController 收到：`DoubanAdapter.probe` 现在把
+  // signal 透到这一层（此前 `probe(source)` 直接丢掉形参），到期两条通路都会立刻中断，
+  // `httpClient` 侧也不会对外部取消做重试。
+  const timeoutMs = DOUBAN_REQUEST_TIMEOUT_MS;
   let response: unknown;
 
   if (Capacitor.isNativePlatform()) {
     // WebView 会丢弃 User-Agent/Referer，原生端必须走 CapacitorHttp。
     if (signal?.aborted) throw new AppError('E_ABORTED');
-    const timeoutMs = 12000;
     const request = CapacitorHttp.request({
-      url: withKey(url),
+      url: requestUrl,
       method: 'GET',
       headers: requestHeaders,
       responseType: 'json',
@@ -193,9 +201,9 @@ async function requestJson(url: string, signal?: AbortSignal): Promise<Record<st
     if (result.status < 200 || result.status >= 300) throw mapStatusError(result.status, '');
     response = result.data;
   } else {
-    response = await httpClient.request<unknown>(withKey(url), {
+    response = await httpClient.request<unknown>(requestUrl, {
       headers: requestHeaders,
-      timeoutMs: 12000,
+      timeoutMs,
       retries: 1,
       signal,
       responseType: 'json',

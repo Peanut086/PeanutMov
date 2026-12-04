@@ -13,6 +13,8 @@ import { applyPalette, clearPalette, paletteForPoster, type PaletteSeed } from '
 export function useScopedPalette(
   rootRef: Ref<HTMLElement | null>,
   posterUrl: Ref<string | null | undefined>,
+  /** 海报所属源：带鉴权的源要靠它才知道该怎么出头取字节（D2），省略即按裸地址取 */
+  sourceId?: Ref<string | null | undefined>,
 ): { seed: Ref<PaletteSeed | null> } {
   const { resolved } = useTheme();
   /** 海报主色：详情页的分段主色切换要在它基础上偏色相，所以对外暴露 */
@@ -30,7 +32,7 @@ export function useScopedPalette(
     const current = ++token;
     seed.value = null;
     apply();
-    const next = await paletteForPoster(url);
+    const next = await paletteForPoster(url, sourceId?.value);
     if (current !== token) return;
     seed.value = next;
     apply();
