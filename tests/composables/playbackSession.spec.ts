@@ -12,6 +12,7 @@ import { computed, ref, type Ref } from 'vue';
 
 const h = vi.hoisted(() => ({
   toastInfo: vi.fn(),
+  logInfo: vi.fn(),
   detail: {
     item: null as unknown,
     lines: [] as unknown[],
@@ -26,7 +27,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/shared/logger', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  logger: { debug: vi.fn(), info: h.logInfo, warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ info: h.toastInfo, success: vi.fn(), error: vi.fn(), warn: vi.fn() }),
@@ -184,6 +185,7 @@ function setup(opts: { lines?: PlayLine[]; resolve?: () => Promise<boolean> } = 
 
 beforeEach(() => {
   h.toastInfo.mockClear();
+  h.logInfo.mockClear();
   __resetFailoverSession();
 });
 
@@ -323,7 +325,48 @@ describe('runFailover 的换线播报（B3③ 剩余条数）', () => {
     expect(c.resolveAndLoad).toHaveBeenCalledTimes(PLAYER_FAILOVER_MAX_LINES);
   });
 
+  /**
+   * #55：三条全死那支实测只自动换了 1 条线——本集起播那条线在会话构造时就记进已试集合，
+   * 健康度把它顶回队首时，旧写法用 `break` 让整条换链当场中止，剩下的线路一条都不试。
+   */
+  it('队首是本轮已试过的线路时：跳过它继续试后面的，且候选队列不再数它', async () => {
+    let loads = 0;
+    const c = setup({
+      resolve: async () => {
+        loads += 1;
+        // attempt1 那次真的起播了：真实 resolveAndLoad 成功即把播放器错误清掉
+        if (loads === 1) h.player.error = null;
+        return loads === 1;
+      },
+    });
+    const session = usePlaybackSession(c.deps);
+    openRound(session);
+
+    await session.runFailover(err('E_NETWORK'), 'player');
+    expect(switchToasts()).toEqual([
+      '起播失败，自动切换到线路「线路二」，后面还有 1 条…',
+    ]);
+    expect(c.lineId.value).toBe('L2');
+
+    // 同目标重进（换线引起的路由重建）：沿用上一轮预算，L1 仍在已试集合里
+    h.player.error = err('E_NETWORK');
+    session.noteFailoverLoad('S1|L2|L2-e3', 'resolveAndLoad');
+    h.logInfo.mockClear();
+    await session.runFailover(err('E_NETWORK'), 'player');
+
+    expect(h.logInfo).toHaveBeenCalledWith(
+      '兜底链：换线候选',
+      expect.objectContaining({ candidateNames: ['线路三'] }),
+    );
+    expect(switchToasts()).toEqual([
+      '起播失败，自动切换到线路「线路二」，后面还有 1 条…',
+      '起播失败，自动切换到线路「线路三」，这是本轮最后一条…',
+    ]);
+    expect(c.lineId.value).toBe('L3');
+  });
+
   it('离线时一条都不试（换线/换源都要网络），直接落错误面板', async () => {
+
     Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
     try {
       const c = setup({ resolve: async () => false });

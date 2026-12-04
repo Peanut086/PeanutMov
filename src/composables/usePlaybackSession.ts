@@ -631,9 +631,12 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
             buildKey: (line) => lineKey(it.sourceId, it.sourceItemId, line.name),
           })
         : lines.value;
+      // #55：本轮已试过的线路压根不进队列——顶在队首时它会把整条换链截断，且「后面还有 N 条」
+      // 的队列项会把不会真试的线路算进去
       const candidates = (skipLines ? [] : ranked)
         .filter((l) => l.id !== d.currentLineId.value)
-        .filter((l) => number === null || episodeOnLine(l.id, number) !== null);
+        .filter((l) => number === null || episodeOnLine(l.id, number) !== null)
+        .filter((l) => !opened.hasTriedLine(l.id));
       // 「这一轮到底有几条线可选」是判断空转与否的第一现场，生产日志必须看得见
       logger.info('兜底链：换线候选', {
         ...opened.snapshot(),
@@ -649,7 +652,12 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
       // ① 换线：额度与去重都由会话判定，超限/到点自动停
       for (const [index, candidate] of candidates.entries()) {
         const round = failoverHandle();
-        if (!round || !round.allowLine(candidate.id)) break;
+        if (!round) break;
+        if (!round.allowLine(candidate.id)) {
+          // 嵌套链路可能在中途把后面的候选记成已试：那只跳过这一条，额度与截止才是整链的止境
+          if (round.hasTriedLine(candidate.id)) continue;
+          break;
+        }
         if (!d.pageAlive()) return;
         const targetEpisode = episodeOnLine(candidate.id, number ?? 0);
         round.chargeLineAttempt(
