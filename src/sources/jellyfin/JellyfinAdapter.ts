@@ -131,6 +131,15 @@ function assertConfigured(source: Source): { apiKey: string; userId: string } {
 
 export class JellyfinAdapter extends BaseAdapter {
   readonly type: SourceType = 'jellyfin';
+  /**
+   * #87 同形：集合查询内层已经等 30s（上面的 `LIST_TIMEOUT_MS`），外层预算却仍取基线
+   * `TIMEOUT_SEARCH_MS`（5s，`BaseAdapter.ts:46`）——先到点的是外层，`search()` 里那句
+   * `timeoutMs: LIST_TIMEOUT_MS` 永远轮不到发言，万条目库的 `Items?Recursive=true`
+   * 依旧在 5s 被掐。B8 抬了内层没抬外层，这一行把两层窗口对齐。
+   * `withDetailBudget` 读同一字段，详情/选集侧那条同形链一起抬起。
+   * 钳制上限仍是 `SEARCH_BUDGET_MAX_MS = 30_000`，`source.ext.timeout` 仍优先（SO-05）。
+   */
+  override readonly searchTimeoutMs: number = LIST_TIMEOUT_MS;
 
   protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);

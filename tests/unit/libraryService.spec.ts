@@ -926,3 +926,48 @@ describe('#87 WebDAV 的搜索腿拿 30s 档而不是基线 5s', () => {
     expect(Math.max(...legMs), `搜索腿只等到 ${Math.max(...legMs)}ms`).toBeGreaterThanOrEqual(20_000);
   });
 });
+
+/**
+ * #87 同形（12-06）：Jellyfin 走的是与 WebDAV 一模一样的错配——B8 把内层集合查询抬到 30s，
+ * 外层预算仍取基线 `TIMEOUT_SEARCH_MS` 5s，于是万条目库的 `Items?Recursive=true`
+ * 照样在 5s 被掐，内层那句 30s 形同虚设。这里只钉「从搜索入口进去的那条腿 ≥ 20s」，
+ * 这样以后谁把 `searchTimeoutMs` 收回去、或在外层再加一道更紧的钳制，都能在这一层看到。
+ */
+describe('#87 Jellyfin 的搜索腿同样拿 30s 档而不是基线 5s', () => {
+  beforeEach(async () => {
+    await resetAll();
+    setOnline(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('在飞计时器按 30s 档装配（改动前是 5s，慢集合查询必被当场掐死）', async () => {
+    const source = await sourceService.create({
+      name: 'NAS Jellyfin',
+      type: 'jellyfin',
+      baseUrl: 'https://nas.example.com',
+      ext: { apiKey: 'jk', userId: 'u1' },
+    });
+    await sourceService.markHealth(source.id, 'ok');
+    vi.spyOn(sourceRegistry.get('jellyfin'), 'search').mockResolvedValue([]);
+
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const legMs: number[] = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      const id = realSetTimeout(fn, ms, ...rest);
+      if (typeof ms === 'number' && ms >= 1_000) legMs.push(ms);
+      return id;
+    }) as unknown as typeof setTimeout);
+
+    await libraryService.search({ keyword: '士兵突击', sourceIds: [source.id] });
+
+    expect(legMs.length, '没观察到任何秒级计时器说明这条腿根本没进').toBeGreaterThan(0);
+    expect(Math.max(...legMs), `搜索腿只等到 ${Math.max(...legMs)}ms`).toBeGreaterThanOrEqual(20_000);
+  });
+});

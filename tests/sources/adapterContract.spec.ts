@@ -426,9 +426,41 @@ describe('B8 大目录超时：列目录给 30s，探活不吃探测窗口', () 
     expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'patient')).toBe(30_000);
   });
 
+  /**
+   * #87 同形：Jellyfin 的搜索请求内层早已写 `LIST_TIMEOUT_MS`（B8），但外层预算没跟着抬——
+   * 先到点的是外层 5s，那句 30s 永远轮不到发言。这条同时钉住两层，缺一层都会红。
+   */
+  it('#87 Jellyfin：搜索请求仍显式 30s，并自报 30s 搜索预算', async () => {
+    const source = makeSource('jellyfin', {
+      auth: { mode: 'token', username: null, password: null, token: 'jk' },
+      ext: { apiKey: 'jk', userId: 'u1' },
+    });
+    const adapter = new JellyfinAdapter();
+
+    const searchSeen = spyOnRequest();
+    await adapter.search({
+      source,
+      keyword: 'iron',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(searchSeen.calls.length).toBeGreaterThan(0);
+    // 内层：搜索的 Items 请求必须带 30s（B8 立的档，被外层掐住过就是白写）
+    expect(searchSeen.calls.map((c) => c.options?.timeoutMs)).toEqual(
+      searchSeen.calls.map(() => 30_000),
+    );
+
+    // 外层：适配器自报同档预算，libraryService 与 withDetailBudget 读的就是这个字段
+    expect(adapter.searchTimeoutMs).toBe(30_000);
+    expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'standard')).toBe(30_000);
+    expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'fast')).toBe(18_000);
+    expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'patient')).toBe(30_000);
+  });
+
   it('#87 反证边界：Alist 未定读数，预算仍留在基线（改动前必须补读数）', () => {
-    // 这条不是在为 Alist 辩护，是把「本轮只修有读数的 WebDAV」钉成可回滚的断言：
-    // 谁要给 Alist 也抬到 30s，必须带着 /SlowBulk 同形的真机读数来。
+    // 这条不是在为 Alist 辩护，是把「只修内层已就位或有真机读数的源」钉成可回滚的断言：
+    // Jellyfin 有 B8 那句 30s 内层所以直接对齐，Alist 的列目录至今没有任何显式窗口，
+    // 谁要抬它必须带着 /SlowBulk 同形的真机读数来。
     expect(new AlistAdapter().searchTimeoutMs).toBe(TIMEOUT_SEARCH_MS);
   });
 });
