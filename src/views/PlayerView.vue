@@ -1923,13 +1923,16 @@ const titleText = computed(() => fallbackTitle.value);
  * 音频模式的背景层只是 `blur(28px)` 的色底，按原图请求纯属浪费；
  * 带鉴权的源（WebDAV / AList）还必须走 blob——`<img>` 没有注头通道，裸地址必 401。
  */
-const { authedUrl: authedPoster } = useAuthedPoster(
+const { authedUrl: authedPoster, pending: authedPosterPending } = useAuthedPoster(
   computed(() => item.value?.sourceId ?? null),
   computed(() => item.value?.posterUrl ?? null),
 );
-const audioBlurSrc = computed(
-  () => authedPoster.value ?? sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR),
-);
+// #86：字节还在飞时留空，先绑裸地址等于白送一条 401（`<img>` 没有注头通道）。
+const audioBlurSrc = computed(() => {
+  if (authedPoster.value) return authedPoster.value;
+  if (authedPosterPending.value) return null;
+  return sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR);
+});
 const episodeLabel = computed(() => {
   const identity = playingIdentity.value;
   if (!identity) return "";
