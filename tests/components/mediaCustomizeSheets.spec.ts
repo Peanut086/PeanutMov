@@ -143,6 +143,7 @@ describe('MergeSourcesSheet', () => {
         modelValue: false,
         currentTitle: '白鹿原 2019',
         candidates: CANDIDATES,
+        sameRootSiblings: [] as Array<{ label: string; year: number | null }>,
         members: [] as string[],
         foldedInto: null as string | null,
         ...overrides,
@@ -218,5 +219,33 @@ describe('MergeSourcesSheet', () => {
     // 2 个并入候选 + 拆出 + 拆回独立 + 取消整组
     expect(writers).toHaveLength(5);
     expect(writers.every((b) => b.attributes('disabled') !== undefined)).toBe(true);
+  });
+
+  it('#88 同根写法只读列出：卡看得见，但弹层不给它任何合并动作', async () => {
+    const wrapper = await mountMerge({ sameRootSiblings: [{ label: '归并丁 第二季', year: null }] });
+    const rows = wrapper.findAll('.merge-row');
+    // 2 个候选 + 1 个同根兄弟行；兄弟行排在「并入到」之前，因为它解释的是"为什么候选里没有它"
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.text()).toContain('归并丁 第二季');
+    expect(rows[0]!.text()).toContain('已算同一作品');
+    expect(wrapper.text()).toContain('这层分组是刻意的');
+    // 闸门：兄弟行里没有按钮。删掉这个约束，下一次就会有人给它加个"并入"，
+    // 而点了必然只弹提示（根相同，`merge` 拒写边）——那正是 #88 的现场。
+    expect(rows[0]!.findAll('button')).toHaveLength(0);
+    expect(wrapper.findAll('button').filter((b) => b.text() === '并入')).toHaveLength(2);
+  });
+
+  it('#88 没有同根兄弟卡时整块不渲染，避免空标题占位', async () => {
+    const wrapper = await mountMerge();
+    expect(wrapper.text()).not.toContain('同一部作品的其它卡片');
+  });
+
+  it('#88 手输区不再拿当前片名当示例，改为说明"当前作品是哪一部"', async () => {
+    const wrapper = await mountMerge();
+    await wrapper.find('.merge-block__wide').trigger('click');
+    const input = wrapper.find('input[aria-label="目标作品片名"]');
+    // 旧写法是 `目标片名，例如：${currentTitle}`——举的例子就是本片自己，填进去必定不生效
+    expect(input.attributes('placeholder')).toBe('另一部作品的片名');
+    expect(wrapper.text()).toContain('当前作品：白鹿原 2019');
   });
 });

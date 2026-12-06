@@ -16,6 +16,11 @@
  *
  * 候选来自当前搜索结果分组，所以「搜到两张卡 → 并成一张」这条主路径不需要联网；
  * 从历史/收藏进来的（没有搜索结果）时列表为空，靠「按片名合并」兜底，文案里也这么写。
+ *
+ * #88 补的第三类行（`sameRootSiblings`）与上面两类都不同：它**没有动作**，只是把「同根但被季/年
+ * 分层拆开的卡片」显式说明掉。合并发生在根层（`media.merge.<root>`），根相同就没有边可写，
+ * 而卡片是季/年层的产物——所以那种写法既不能进候选（点了只给提示不变化），也不能不提
+ * （卡就在眼前，弹层里查不到用户只会去手输，撞同一个坑）。
  */
 import { computed, ref, watch } from 'vue';
 
@@ -34,9 +39,16 @@ interface MergeTarget {
 
 const props = defineProps<{
   modelValue: boolean;
-  /** 当前作品片名，仅作手输占位提示 */
+  /** 当前作品片名（投影后的显示名），用于手输区说明「你在改哪一部」 */
   currentTitle: string;
   candidates: MergeTarget[];
+  /**
+   * #88：同一部作品、只是被季/年分层切成另一张卡的写法。
+   *
+   * 它们**不能**进 `candidates`（根层已同，写边会被 `merge` 拒掉），但也不能不提——用户看得见那些卡，
+   * 弹层里查不到就会去手输，正撞进「给了提示、什么都没变」那个坑。这里只读展示，不给按钮。
+   */
+  sameRootSiblings: Array<{ label: string; year: number | null }>;
   /** 已并进这部作品的其它写法（根标题口径） */
   members: string[];
   /** 这部作品自己被并进了谁（null 表示没并过） */
@@ -85,6 +97,9 @@ function submitManual(): void {
   <BottomSheet :model-value="modelValue" title="合并作品" @update:model-value="emit('update:modelValue', $event)">
     <div class="merge-block">
       <p class="merge-hint">合并只改「算不算同一部」，不删任何源的条目，随时可以拆回去。</p>
+      <!-- #88：手输目标时需要知道"起点"是哪一部——旧写法把当前片名放在 placeholder 的"例如"位置，
+           等于举了个必然不生效的目标当示例（填自己的片名 → 根层相同 → `merge` 拒写边） -->
+      <p class="merge-hint">当前作品：{{ currentTitle }}</p>
 
       <div v-if="foldedInto" class="merge-block">
         <h3 class="merge-block__title">已并入</h3>
@@ -107,6 +122,18 @@ function submitManual(): void {
         <button class="btn btn--ghost btn--sm merge-block__wide" type="button" :disabled="busy" @click="emit('split-class')">
           取消整组合并
         </button>
+      </div>
+
+      <div v-if="sameRootSiblings.length" class="merge-block">
+        <h3 class="merge-block__title">同一部作品的其它卡片</h3>
+        <div v-for="sib in sameRootSiblings" :key="`${sib.label}:${sib.year ?? 'na'}`" class="merge-row">
+          <span class="merge-row__name">
+            {{ sib.label }}
+            <span class="merge-row__meta">{{ sib.year ?? '未知年' }}</span>
+          </span>
+          <span class="merge-row__tag">已算同一作品</span>
+        </div>
+        <p class="merge-hint">这些卡片已经是同一部作品，只是按年份/季度分层各占一张。这层分组是刻意的（不同季是不同内容），合并改不了它。</p>
       </div>
 
       <div class="merge-block">
@@ -132,7 +159,7 @@ function submitManual(): void {
             v-model="manualTitle"
             class="merge-manual__input"
             type="text"
-            :placeholder="`目标片名，例如：${currentTitle}`"
+            placeholder="另一部作品的片名"
             aria-label="目标作品片名"
             @keyup.enter="submitManual"
           />
@@ -192,6 +219,13 @@ function submitManual(): void {
 }
 
 .merge-row__meta {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+/* 只读行的右侧标记：与「并入 / 拆出」按钮同宽同位，但不接受点击 */
+.merge-row__tag {
+  flex: none;
   font: var(--text-caption);
   color: var(--color-text-tertiary);
 }

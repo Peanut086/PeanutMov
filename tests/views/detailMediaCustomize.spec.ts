@@ -14,7 +14,9 @@ import type { MediaDetail, MediaItem, PlayLine } from '@/types';
  *    「点了合并，两张卡还是两张卡」，而且不报错，所以必须有这条；
  * 2. 候选只在弹层打开时算（渐进搜索下关着算它是白算）；
  * 3. 保存/还原走的是当前 mediaId，改完标题立刻反映到页面；
- * 4. 「取消合并（拆回独立）」只在真有边的时候出现。
+ * 4. 「取消合并（拆回独立）」只在真有边的时候出现；
+ * 5. #88：同根跨季的写法**不进候选**、但要作为只读说明传给弹层（真机现场是候选里没有它、
+ *    用户手输、toast 报「已在同一组」、卡片一张没少）。
  */
 
 const film = vi.hoisted(() => ({
@@ -41,6 +43,10 @@ vi.mock('@/services/castService', () => ({
   castService: { isSupported: vi.fn().mockResolvedValue(false) },
 }));
 
+/** #88：这个缺陷的用户可见面就是那句假提示，所以提示文案本身要能被断言 */
+const toastSpy = vi.hoisted(() => ({ success: vi.fn(), info: vi.fn(), error: vi.fn() }));
+vi.mock('@/composables/useToast', () => ({ useToast: () => toastSpy }));
+
 import DetailView from '@/views/DetailView.vue';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -56,6 +62,7 @@ const MergeStub = defineComponent({
     modelValue: { type: Boolean, default: false },
     currentTitle: { type: String, default: '' },
     candidates: { type: Array, default: () => [] },
+    sameRootSiblings: { type: Array, default: () => [] },
     members: { type: Array, default: () => [] },
     foldedInto: { type: String, default: null },
     busy: { type: Boolean, default: false },
@@ -134,12 +141,12 @@ async function settle(): Promise<void> {
 /** 挂过的详情页：`resetAll()` 只清库，不会清模块级缓存，残留实例的读写会把上一个用例的状态带进来 */
 const mounted = new Set<{ unmount: () => void }>();
 
-async function mountDetail() {
+async function mountDetail(title = '琅琊榜 2015', year: number | null = 2015) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const library = useLibraryStore();
   const detail: MediaDetail = {
-    item: makeItem('dav-1', 'dav-1:m1', '琅琊榜 2015', 2015),
+    item: makeItem('dav-1', 'dav-1:m1', title, year),
     lines: [LINE],
     episodes: [],
   } as MediaDetail;
@@ -169,6 +176,7 @@ async function pickMore(wrapper: Awaited<ReturnType<typeof mountDetail>>, label:
 beforeEach(async () => {
   await resetAll();
   setActivePinia(createPinia());
+  for (const fn of Object.values(toastSpy)) fn.mockReset();
   await mediaMergeService.refresh();
   await mediaOverlayService.refresh();
 });
@@ -288,5 +296,70 @@ describe('DetailView · 手动合并', () => {
     const wrapper = await mountDetail();
     await wrapper.find('button[aria-label="更多操作"]').trigger('click');
     expect(wrapper.findAll('.sheet-list__item').some((b) => b.text() === '取消合并（拆回独立）')).toBe(false);
+  });
+
+  /**
+   * #88 的现场：`归并丁` 与 `归并丁 第二季` 同根、分季各占一张卡。
+   *
+   * 真机 12-04 的失败形态是「候选里没有它 → 用户手输 → toast 说已在同一组 → 卡还是两张」。
+   * 这里钉的是详情页那一层的两个决定：候选**必须**没有它（写边会被根层拒掉），
+   * 但**必须**把它作为只读说明传下去（否则弹层对眼前的卡完全失声）。
+   */
+  it('#88 同根跨季的兄弟卡：不进候选，但作为只读说明传给弹层', async () => {
+    const wrapper = await mountDetail('归并丁', null);
+    const library = useLibraryStore();
+    library.searchKeyword = '归并丁';
+    library.searchResultsAll = [
+      makeItem('dav-1', 'dav-1:m1', '归并丁', null),
+      makeItem('dav-2', 'dav-2:m9', '归并丁 第二季', null),
+    ];
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_AGGREGATE_MERGE_MS + 50));
+    await pickMore(wrapper, '与其它作品合并…');
+
+    const merge = wrapper.findComponent(MergeStub);
+    // 分组确实算出来了（两张卡），否则下面两个断言只是"没数据"的假绿
+    expect(library.searchGroups.map((group) => group.title)).toEqual(['归并丁', '归并丁 第二季']);
+    expect(merge.props('candidates')).toEqual([]);
+    expect(merge.props('sameRootSiblings')).toEqual([{ label: '归并丁 第二季', year: null }]);
+  });
+
+  it('#88 手输同根写法：提示说清「分季不会因合并减少」，而不是「这两部已经在同一组」', async () => {
+    const wrapper = await mountDetail('归并丁', null);
+    const library = useLibraryStore();
+    library.searchKeyword = '归并丁';
+    library.searchResultsAll = [
+      makeItem('dav-1', 'dav-1:m1', '归并丁', null),
+      makeItem('dav-2', 'dav-2:m9', '归并丁 第二季', null),
+    ];
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_AGGREGATE_MERGE_MS + 50));
+    await pickMore(wrapper, '与其它作品合并…');
+
+    // 真机 12-04 就是这么按的：候选里没有它 → 改用「按片名合并…」手填同一个根
+    wrapper.findComponent(MergeStub).vm.$emit('merge', {
+      root: '归并丁 第二季',
+      label: '归并丁 第二季',
+      year: null,
+      itemCount: 1,
+    });
+    await settle();
+
+    expect(toastSpy.info).toHaveBeenCalledWith('这两本已算同一部作品，分季/分年的卡片不会因合并减少');
+    // 另外两个事实同时成立才叫「诚实」：确实没写边，弹层也确实留着
+    expect(await kvRepo.keys()).not.toContain('media.merge.归并丁');
+    expect(wrapper.findComponent(MergeStub).props('modelValue')).toBe(true);
+  });
+
+  it('#88 认不出自己那张卡时（从历史/收藏直接进详情）不列兄弟，免得把当前分组当成兄弟', async () => {
+    const wrapper = await mountDetail();
+    const library = useLibraryStore();
+    library.searchKeyword = '风起长林';
+    library.searchResultsAll = [makeItem('dav-2', 'dav-2:m9', '风起长林 2017', 2017)];
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_AGGREGATE_MERGE_MS + 50));
+    await pickMore(wrapper, '与其它作品合并…');
+
+    const merge = wrapper.findComponent(MergeStub);
+    // 候选照旧有值，说明分组在算；当前条目不在任何组里，兄弟必须是空
+    expect(merge.props('candidates')).toHaveLength(1);
+    expect(merge.props('sameRootSiblings')).toEqual([]);
   });
 });

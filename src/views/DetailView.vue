@@ -1286,6 +1286,7 @@ const mergeBusy = ref(false);
  * 目标用组的 `root`（归组折叠完的有效根），不用卡片显示名——显示名可能被自定义片名投影过，
  * 拿它写边会指向一个没有任何条目匹配得上的根，表现为「点了合并，两组还是两组」。
  * 只在弹层打开时算：搜索是渐进到达的，`searchGroups` 每批都重算，关着弹层算它是白算。
+ * 同根写法不在这里，走下面的 `sameRootSiblings`（#88）。
  */
 const mergeCandidates = computed(() => {
   const it = rawItem.value;
@@ -1298,6 +1299,27 @@ const mergeCandidates = computed(() => {
     out.push({ root, label: group.title, year: group.year, itemCount: group.items.length });
   }
   return out;
+});
+
+/**
+ * #88：与本片**同一个根、却被季/年分层切成另一张卡**的分组。
+ *
+ * 这类写法必须从「并入到」候选里剔掉（`merge` 在根层就拒写边，点了只给提示不改变化），
+ * 但不能只剔掉不说话：卡片就在用户眼前，弹层里却人间蒸发，他会改用「按片名合并」手输，
+ * 一头撞进同一个坑（真机 12-04：placeholder 举的例子恰好就是它自己的季变体）。
+ * 所以单独列一块只读说明。认不出自己那张卡时（从历史/收藏直接进详情，没有搜索结果分组）
+ * 整块不渲染，免得把当前分组当成「兄弟」列出来。
+ */
+const sameRootSiblings = computed(() => {
+  const it = rawItem.value;
+  if (!mergeSheetOpen.value || !it) return [];
+  const self = mediaMergeService.effectiveRootOf(it.title);
+  const groups = library.searchGroups;
+  const selfKey = groups.find((group) => group.items.some((entry) => entry.id === it.id))?.key;
+  if (!selfKey) return [];
+  return groups
+    .filter((group) => group.root === self && group.key !== selfKey)
+    .map((group) => ({ label: group.title, year: group.year }));
 });
 
 const mergeMembers = computed(() =>
@@ -1349,7 +1371,10 @@ async function mergeInto(target: { root: string; label: string }): Promise<void>
       toast.success(`已并入「${target.label}」`);
       mergeSheetOpen.value = false;
     } else {
-      toast.info('这两部已经在同一组');
+      // #88：`merge` 只在两端折叠到同一个有效根时返回 false（`mediaMerge.ts:118`），所以原来那句
+      // 「这两部已经在同一组」在这里是假的——同根写法早被候选列表剔掉，走到这一支必然是手输填了同一部
+      // 作品的别的写法，而那张卡真的还留在页面上（卡片按季/年分层拆，根层的合并边改不了它）。
+      toast.info('这两本已算同一部作品，分季/分年的卡片不会因合并减少');
     }
   } catch (e) {
     toast.error(toErrorShape(e).message);
@@ -1718,6 +1743,7 @@ async function splitMergeClass(): Promise<void> {
       v-model="mergeSheetOpen"
       :current-title="item?.title ?? ''"
       :candidates="mergeCandidates"
+      :same-root-siblings="sameRootSiblings"
       :members="mergeMembers"
       :folded-into="mergeFoldedInto"
       :busy="mergeBusy"
