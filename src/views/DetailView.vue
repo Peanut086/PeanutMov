@@ -123,13 +123,22 @@ const item = computed<MediaItem | null>(() => (rawItem.value ? mediaOverlayServi
  * 只在「取字节」这一步出头（见 `paletteService.decodeRemote`）。
  */
 const posterSourceId = computed(() => item.value?.sourceId ?? null);
-const { authedUrl: authedPoster } = useAuthedPoster(
+const { authedUrl: authedPoster, pending: authedPosterPending } = useAuthedPoster(
   posterSourceId,
   computed(() => item.value?.posterUrl ?? null),
 );
-const backdropSrc = computed(
-  () => authedPoster.value ?? sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR),
-);
+/**
+ * #86：`pending` 期间必须留空。写成 `authedPoster ?? 原地址` 的话，字节还在飞的那一刻
+ * 裸地址就已经进 `<img>` 并发出请求了——WebDAV / AList 的 `<img>` 通路没有注头入口，
+ * 那条请求必 401（真机 12-04 `dav-access-1.log` 07:37:40：带头 200 `.366` 之后 2 ms
+ * 就是裸地址 401 `.368`，同一个 `poster.png`）。取不到 blob（`pending` 已假）才退回原地址：
+ * AList 这类源的直链可能本就公开，那是另一条有意义的回退，与「还没取到」不是一回事。
+ */
+const backdropSrc = computed(() => {
+  if (authedPoster.value) return authedPoster.value;
+  if (authedPosterPending.value) return null;
+  return sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR);
+});
 
 /** 染色作用域根节点（只染本页子树，TabBar 与首页保持默认品牌色） */
 const rootRef = ref<HTMLElement | null>(null);

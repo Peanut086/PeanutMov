@@ -9,7 +9,9 @@ import { defineComponent, nextTick, ref, type Ref } from 'vue';
  * 这里只锁组合式函数那三件事——**渲染时机**与**作废**：
  * 1. 源不需要鉴权头时连 promise 都不产生（否则每张站海报都要等一拍才出图）；
  * 2. 需要时把 `blob:` 交出去，取不到就保持 `null` 让调用方退回原地址；
- * 3. 连续换图时旧结果不能盖掉新结果（详情页返程会连着改两次海报）。
+ * 3. 连续换图时旧结果不能盖掉新结果（详情页返程会连着改两次海报）；
+ * 4. #86：`pending` 要能把「还在路上」与「路上没有东西」分开——混成一种就会在鉴权源上
+ *    先发一条裸地址请求（真机读数：带头 200 与裸地址 401 只差 2 ms）。
  */
 
 const poster = vi.hoisted(() => ({ objectUrlOf: vi.fn(), needsHeaders: vi.fn() }));
@@ -29,6 +31,7 @@ const URL_B = 'https://dav.example.com/Movie/poster.jpg';
 
 interface Harness {
   authedUrl: Ref<string | null>;
+  pending: Ref<boolean>;
   sourceId: Ref<string | null | undefined>;
   url: Ref<string | null | undefined>;
 }
@@ -40,7 +43,7 @@ function harness(sourceId: string | null, url: string | null | undefined): Harne
     setup() {
       const api = { authedUrl: ref<string | null>(null), sourceId: ref(sourceId), url: ref(url) };
       const real = useAuthedPoster(api.sourceId, api.url);
-      exposed = { ...api, authedUrl: real.authedUrl };
+      exposed = { ...api, authedUrl: real.authedUrl, pending: real.pending };
       return () => null;
     },
   }));
@@ -130,5 +133,40 @@ describe('useAuthedPoster', () => {
     resolveSecond('blob:test/2');
     await settle();
     expect(box.authedUrl.value).toBe('blob:test/2');
+  });
+
+  /**
+   * #86：`authedUrl` 单值不足以让调用方做对——「还在路上」与「路上没有东西」都是 `null`，
+   * 而 `authedUrl ?? 原地址` 把两者混成一种，于是鉴权源每次进页都先发一条裸地址请求（必 401）。
+   */
+  it('#86 字节还在飞时 pending 为真：调用方据此留空，而不是先绑裸地址', async () => {
+    let resolveBlob: (value: string | null) => void = () => {};
+    poster.objectUrlOf.mockImplementation(
+      () => new Promise<string | null>((res) => { resolveBlob = res; }),
+    );
+    const box = harness('dav-1', URL_A);
+    expect(box.pending.value, '请求已发出，此刻必须被认成"在路上"').toBe(true);
+    expect(box.authedUrl.value).toBeNull();
+
+    resolveBlob('blob:test/1');
+    await settle();
+    expect(box.pending.value).toBe(false);
+    expect(box.authedUrl.value).toBe('blob:test/1');
+  });
+
+  it('#86 取不到 blob 时 pending 归假：允许调用方退回原地址（AList 直链可能本就公开）', async () => {
+    poster.objectUrlOf.mockResolvedValue(null);
+    const box = harness('dav-1', URL_A);
+    expect(box.pending.value).toBe(true);
+    await settle();
+    expect(box.pending.value).toBe(false);
+    expect(box.authedUrl.value).toBeNull();
+  });
+
+  it('#86 不需要鉴权头的源恒不 pending：一次多余的等待都不引入', () => {
+    poster.needsHeaders.mockReturnValue(false);
+    const box = harness('site-1', URL_A);
+    expect(box.pending.value).toBe(false);
+    expect(poster.objectUrlOf).not.toHaveBeenCalled();
   });
 });

@@ -25,6 +25,7 @@ import {
   type PeekFallback,
 } from '@/services/peekPreviewService';
 import { prefersReducedMotion } from '@/composables/useSpring';
+import { useAuthedPoster } from '@/composables/useAuthedPoster';
 import { isLowEndDevice } from '@/shared/deviceTier';
 import { IMG_W_CARD, sizedImage } from '@/shared/imageSize';
 
@@ -63,8 +64,23 @@ const fallback = ref<'loading' | PeekFallback | null>('loading');
 const frameIndex = ref(0);
 
 const motionOk = computed(() => !prefersReducedMotion());
-/** 海报沿用卡片那份已加载的地址：同一个 URL，放映台不再走一次网络 */
-const posterSrc = computed(() => sizedImage(props.item.posterUrl, IMG_W_CARD));
+/**
+ * 海报沿用卡片那份地址：非鉴权源同一个 URL，放映台不再走一次网络。
+ *
+ * #86：带鉴权的源（WebDAV / AList）这句话本来是不成立的——卡片渲染的是 `blob:`，
+ * 这里却仍按裸地址请求，于是放映台既不「复用」也拿不到图（`<img>` 没有注头通道，恒 401）。
+ * 接进 `useAuthedPoster` 之后与卡片命中同一个 blob 缓存键：地址到位时同步复用，
+ * 还在路上时宁可先显示「无图」态（下面那个 `v-else` 就是为这种情况准备的）。
+ */
+const { authedUrl: authedPoster, pending: authedPosterPending } = useAuthedPoster(
+  computed(() => props.item.sourceId ?? null),
+  computed(() => props.item.posterUrl ?? null),
+);
+const posterSrc = computed(() => {
+  if (authedPoster.value) return authedPoster.value;
+  if (authedPosterPending.value) return null;
+  return sizedImage(props.item.posterUrl, IMG_W_CARD);
+});
 const showingFrames = computed(() => clip.value !== null && clip.value.frames.length > 0);
 const currentFrame = computed<string | null>(() => {
   const frames = clip.value?.frames;

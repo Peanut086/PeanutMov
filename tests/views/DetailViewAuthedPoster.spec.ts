@@ -181,6 +181,28 @@ describe('DetailView 带鉴权源的顶部背景', () => {
     expect(wrapper.get('.detail__backdrop-img').attributes('src')).toBe(POSTER);
   });
 
+  /**
+   * #86：真机 12-04 那条裸地址 401 就出自这一帧——`authedPoster ?? 原地址` 分不清
+   * 「还在路上」与「路上没有东西」，于是带头那条还没回来，裸地址已经发出去了。
+   */
+  it('#86 blob 还在飞的窗口里不绑裸地址：宁可空一帧，也不换一条 401', async () => {
+    // 背景与主海报各自问过一遍取址（真服务按 URL 复用同一个 blob），所以持住全部 resolver
+    const resolvers: Array<(value: string | null) => void> = [];
+    poster.objectUrlOf.mockImplementation(
+      () => new Promise<string | null>((res) => { resolvers.push(res); }),
+    );
+    const wrapper = await mountDetail(makeItem());
+    expect(resolvers.length, '一条取址请求都没发出，说明这条链根本没进').toBeGreaterThan(0);
+
+    // 改动前这一帧背景 `src === POSTER`：带头那条（`.366`）与它只差 2 ms，裸地址（`.368`）必定 401
+    expect(wrapper.find('.detail__backdrop-img').exists()).toBe(false);
+    expect(wrapper.html(), '裸地址不该出现在任何一处 src 上').not.toContain('poster.jpg');
+
+    for (const resolve of resolvers) resolve('blob:authed/1');
+    await flushPromises();
+    expect(wrapper.get('.detail__backdrop-img').attributes('src')).toBe('blob:authed/1');
+  });
+
   it('海报迟到（详情是异步填的）：地址到位后背景才换，中途没有 img', async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

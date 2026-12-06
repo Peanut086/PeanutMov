@@ -24,6 +24,21 @@ vi.mock('@/services/peekPreviewService', async (importOriginal) => {
   return { ...actual, resolvePeekPreview: h.resolve };
 });
 
+/** #86：放映台的海报地址也要走鉴权通路，这里只接管那两个判定/取址口子 */
+const authed = vi.hoisted(() => ({ needsHeaders: vi.fn(), objectUrlOf: vi.fn() }));
+
+vi.mock('@/services/authedPosterService', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('@/services/authedPosterService')>();
+  return {
+    ...mod,
+    authedPosterService: {
+      ...mod.authedPosterService,
+      needsHeaders: (id: string | null | undefined) => (id ? authed.needsHeaders(id) : false),
+      objectUrlOf: (id: string | null | undefined, url: string | null) => authed.objectUrlOf(id, url),
+    },
+  };
+});
+
 const ANCHOR = { top: 120, left: 24, width: 120, height: 180 };
 /** 视口 400×800 时放映台的目标矩形（与组件里同一套算式，改动时这里会一起红） */
 const TARGET = { top: 257, left: 20, width: 360, height: 203 };
@@ -96,6 +111,9 @@ function mountPeek(props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   h.resolve.mockReset().mockResolvedValue(clipPreview(['F0', 'F1', 'F2']));
+  // 默认按「不需要鉴权头」的源测（既有断言都是这条通路）；鉴权场景在对应用例里翻真
+  authed.needsHeaders.mockReset().mockReturnValue(false);
+  authed.objectUrlOf.mockReset().mockResolvedValue(null);
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 400 });
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 });
   stubAnimate();
@@ -237,6 +255,31 @@ describe('PosterPeek · 画面来源与诚实降级', () => {
     expect(wrapper.find('.poster-peek__still').attributes('src')).toContain(
       'x-oss-process=image/resize,w_540',
     );
+  });
+
+  /**
+   * #86：「沿用卡片那份地址」这句话对带鉴权的源本来就不成立——卡片渲染的是 `blob:`，
+   * 这里按裸地址请求，`<img>` 没有注头通道 ⇒ 放映台拿不到图，还白送一条 401。
+   */
+  it('#86 鉴权源沿用卡片那个 blob，不在路上时不绑裸地址', async () => {
+    h.resolve.mockResolvedValue({ clip: null, fallback: 'no-download' });
+    authed.needsHeaders.mockReturnValue(true);
+    let resolveBlob: (value: string | null) => void = () => {};
+    authed.objectUrlOf.mockImplementation(
+      () => new Promise<string | null>((res) => { resolveBlob = res; }),
+    );
+
+    const { wrapper } = mountPeek();
+    await flushPromises();
+    // 在飞：先落「无图」态，而不是把裸地址发出去
+    expect(wrapper.find('.poster-peek__still').exists()).toBe(false);
+    expect(wrapper.find('.poster-peek__noimage').exists()).toBe(true);
+    expect(authed.objectUrlOf).toHaveBeenCalledWith('mock', 'https://example.test/p.jpg');
+
+    resolveBlob('blob:authed/9');
+    await flushPromises();
+    expect(wrapper.find('.poster-peek__still').attributes('src')).toBe('blob:authed/9');
+    expect(wrapper.find('.poster-peek__noimage').exists()).toBe(false);
   });
 
   it('没海报也没帧时用片名占位，不留一块黑', async () => {
