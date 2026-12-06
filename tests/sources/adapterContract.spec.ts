@@ -25,6 +25,8 @@ import { JellyfinAdapter } from '@/sources/jellyfin/JellyfinAdapter';
 import { SiteAdapter } from '@/sources/site/SiteAdapter';
 import { WebDavAdapter } from '@/sources/webdav/WebDavAdapter';
 import { httpClient } from '@/sources/base/httpClient';
+import { resolveSearchTimeoutMs } from '@/shared/searchBudget';
+import { TIMEOUT_SEARCH_MS } from '@/shared/constants';
 import type { ConnectionResult, Source, SourceAdapter, SourceType } from '@/types';
 
 const WEBDAV_XML_ONE = [
@@ -393,5 +395,40 @@ describe('B8 大目录超时：列目录给 30s，探活不吃探测窗口', () 
     const categorySeen = spyOnRequest();
     await adapter.listCategories(source, undefined);
     expect(categorySeen.calls[0]?.options?.timeoutMs).toBe(30_000);
+  });
+
+  /**
+   * #87：WebDAV 的搜索 = 列目录，所以搜索链的 PROPFIND 也必须显式 30s，且适配器要自报
+   * `searchTimeoutMs`——外层 `libraryService` 读的就是这个字段，过去它回落 5s，
+   * 真机 12-04 把 15s 才回包的 `/SlowBulk/` 在 4,982 / 4,999 ms 判死。
+   */
+  it('#87 WebDAV：搜索链（walk）显式 30s，并自报 30s 搜索预算', async () => {
+    const source = makeSource('webdav');
+    const adapter = new WebDavAdapter();
+
+    const searchSeen = spyOnRequest();
+    await adapter.search({
+      source,
+      keyword: 'iron',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(searchSeen.calls.length).toBeGreaterThan(0);
+    // walk 的每一层都必须带 30s：漏一层就等于把外层预算让给 httpClient 的 10s 默认
+    expect(searchSeen.calls.map((c) => c.options?.timeoutMs)).toEqual(
+      searchSeen.calls.map(() => 30_000),
+    );
+
+    expect(adapter.searchTimeoutMs).toBe(30_000);
+    // 档位语义不变：standard 顶格 30s，fast 收到 18s，patient 也被 MAX 钳在 30s
+    expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'standard')).toBe(30_000);
+    expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'fast')).toBe(18_000);
+    expect(resolveSearchTimeoutMs(adapter.searchTimeoutMs, 'patient')).toBe(30_000);
+  });
+
+  it('#87 反证边界：Alist 未定读数，预算仍留在基线（改动前必须补读数）', () => {
+    // 这条不是在为 Alist 辩护，是把「本轮只修有读数的 WebDAV」钉成可回滚的断言：
+    // 谁要给 Alist 也抬到 30s，必须带着 /SlowBulk 同形的真机读数来。
+    expect(new AlistAdapter().searchTimeoutMs).toBe(TIMEOUT_SEARCH_MS);
   });
 });

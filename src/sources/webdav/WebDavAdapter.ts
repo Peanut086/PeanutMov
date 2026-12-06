@@ -59,8 +59,8 @@ const NFO_TIMEOUT_MS = 4000;
  *
  * 千集剧集目录 NAS 首扫（要 stat 每个文件）常超 `httpClient` 的 10s 默认，一超就把整个源
  * 判成 `timeout`/可能被自动禁用——而服务端其实活着，只是这一页列得慢。
- * 只覆盖浏览/分类/详情这三条用户等结果的链路；**探活不调用它**，
- * 否则 30s 会吃掉 AC-15 的探测窗口（`sourceService` 在窗口内把默认超时收到 8s）。
+ * 覆盖浏览/分类/详情/搜索（`walk`）这四条用户等结果的链路（#87 把搜索接进来）；
+ * **探活不调用它**，否则 30s 会吃掉 AC-15 的探测窗口（`sourceService` 在窗口内把默认超时收到 8s）。
  */
 const LIST_TIMEOUT_MS = 30_000;
 
@@ -115,6 +115,18 @@ function naturalCompare(a: string, b: string): number {
 
 export class WebDavAdapter extends BaseAdapter {
   readonly type: SourceType = 'webdav';
+  /**
+   * #87：WebDAV 的「搜索」就是「列目录」，所以它必须自报与 `LIST_TIMEOUT_MS` 同档的搜索预算。
+   *
+   * 此前不报 ⇒ `libraryService.searchOneSource` 取 `TIMEOUT_SEARCH_MS`（5s，`constants.ts:130`）
+   * 经 `resolveSearchTimeoutMs` 掐在 5s：真机 12-04 把每次 PROPFIND 延迟 15s 的夹具目录
+   * （`/SlowBulk/`）在 **4,982 / 4,999 ms** 就 abort 掉，服务端 15.0 s 才写出的 207 + 371,400 B
+   * 永远收不到（`slow6/7/8.txt` + `dav-access-1204-slow.log`）。`withDetailBudget` 读同一个字段，
+   * 所以这一行同时把详情侧那条同形链从 5s 抬到 30s。
+   * 钳制上限仍是 `SEARCH_BUDGET_MAX_MS = 30_000`，「耐心」档也不会超过它；`source.ext.timeout`
+   * 仍然优先（SO-05），用户可显式收紧。
+   */
+  override readonly searchTimeoutMs: number = LIST_TIMEOUT_MS;
 
   protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
@@ -400,7 +412,9 @@ export class WebDavAdapter extends BaseAdapter {
     signal: AbortSignal | undefined,
     depthLeft: number,
   ): Promise<WebDavResource[]> {
-    const resources = await this.propfind(source, path, 1, signal);
+    // #87：搜索链的列目录同样要显式 30s，否则落回 `httpClient` 的 10s 默认——
+    // 外层预算抬到 30s 也白抬，内层先到点（真机读数见类上 `searchTimeoutMs` 注释）。
+    const resources = await this.propfind(source, path, 1, signal, LIST_TIMEOUT_MS);
     const out = resources.filter((resource) => !isSelfEntry(resource, path));
     if (depthLeft <= 0) return out;
     for (const dir of out.filter((resource) => resource.isDir)) {

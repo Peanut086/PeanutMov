@@ -880,3 +880,49 @@ describe('源忙分档、详情预算与预热让路（P1-3）', () => {
     expect(failed[0]!.fields).toMatchObject({ willRetry: false, foregroundInFlight: false });
   });
 });
+
+/**
+ * #87：慢列目录源的预算必须传到「搜索腿」这一层，而不只是适配器自己报个数。
+ *
+ * 真机 12-04 的 `/SlowBulk/` 每次 PROPFIND 要 15s 才回包，而这一层拿到的基线是 5s，
+ * 于是服务端写出的 207 + 371,400 B 永远收不到（读数见路线 §B8 实况）。
+ * 这里刻意不测 `WebDavAdapter`，只钉「从搜索入口进去的那条腿 ≥ 20s」——以后谁把
+ * `searchTimeoutMs` 收回去、或在外层再加一道更紧的钳制，适配器单测完全看不出来。
+ */
+describe('#87 WebDAV 的搜索腿拿 30s 档而不是基线 5s', () => {
+  beforeEach(async () => {
+    await resetAll();
+    setOnline(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('在飞计时器按 30s 档装配（改动前是 5s，慢列目录必被当场掐死）', async () => {
+    const source = await sourceService.create({
+      name: 'NAS 慢列目录',
+      type: 'webdav',
+      baseUrl: 'https://nas.example.com',
+    });
+    await sourceService.markHealth(source.id, 'ok');
+    vi.spyOn(sourceRegistry.get('webdav'), 'search').mockResolvedValue([]);
+
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const legMs: number[] = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      const id = realSetTimeout(fn, ms, ...rest);
+      if (typeof ms === 'number' && ms >= 1_000) legMs.push(ms);
+      return id;
+    }) as unknown as typeof setTimeout);
+
+    await libraryService.search({ keyword: '士兵突击', sourceIds: [source.id] });
+
+    expect(legMs.length, '没观察到任何秒级计时器说明这条腿根本没进').toBeGreaterThan(0);
+    expect(Math.max(...legMs), `搜索腿只等到 ${Math.max(...legMs)}ms`).toBeGreaterThanOrEqual(20_000);
+  });
+});
