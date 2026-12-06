@@ -80,23 +80,45 @@ public class MainApplication extends Application {
         // F2'：崩溃现场哨兵快照（clearAll 会清空磁盘，后台线程要用它做 jar 级隔离）
         final java.util.List<JSONObject> crashSentinels = new java.util.ArrayList<>();
         if (!sentinels.isEmpty()) {
-            // 取最新的（startedAt 最大）作为归因目标
-            JSONObject sentinel = sentinels.get(0);
-            AppLog.w(TAG, "found " + sentinels.size() + " uncleared sentinels, attributing to: " + sentinel.toString());
+            // #89：有崩溃现场章（fatal stamp）时以章为准，没章才退回「startedAt 最大的在途哨兵」。
+            // 旧口径把时间戳最近当凶手：12-04 那次真凶（异常链 DexPathList 明写的 a7fff367…）从未
+            // 进过哨兵集，被冷却 30 分钟的却是同现场无辜的 csp_Guanying（562b836d…）。
+            SpiderCrashAttribution.Outcome outcome = SpiderCrashAttribution.resolve(sentinels);
+            JSONObject sentinel = outcome.sentinel;
+            AppLog.w(TAG, "found " + sentinels.size() + " uncleared sentinels, attributing to: "
+                    + sentinel.toString() + " evidence=" + outcome.evidence);
 
             // G1：先问系统上次进程究竟怎么没的。哨兵只证明「死亡时该操作在途」，不证明因果；
             // ROM 后台清理/低内存杀进程也会留下未清除哨兵，照常隔离等于每次被清就随机冤枉一个好源。
             ExitVerdict verdict = classifyLastExit(sentinel.optInt("pid", -1));
             AppLog.w("CrashExit", "sentinel attribution: " + verdict.detail);
-            crashed = CrashResponse.isCrash(verdict.kind, false);
+            // #89：章由死亡现场自己写盘（未捕获 Java 异常），和 tombstone 一样比 ROM 的退出读数硬
+            crashed = outcome.stampFound || CrashResponse.isCrash(verdict.kind, false);
             verdictKind = verdict.kind;
             String appliedTier = "NONE";
 
             if (crashed) {
                 CrashSentinel.recordCrash(this, sentinel);
 
-                // 根据哨兵内容生成隔离签名
-                String signature = buildQuarantineSignature(sentinel);
+                // 根据哨兵内容生成隔离签名。章给出更强证据（按 jar 处置）或明确判「无归因」时，
+                // 不再走 api 粒度档位——后者正是误罚的来源。
+                boolean penalize = outcome.penalize && !outcome.jarQuarantine;
+                String signature = penalize ? buildQuarantineSignature(sentinel) : null;
+                if (outcome.jarQuarantine) {
+                    CrashSentinel.quarantineJar(this, outcome.jarMd5);
+                    appliedTier = CrashResponse.tierName(CrashResponse.TIER_QUARANTINE_JAR);
+                    AppLog.w("CrashExit", "crash response=" + appliedTier
+                            + " signature=spider:" + outcome.jarMd5 + ":*"
+                            + " evidence=" + outcome.evidence
+                            + " jarFileHash=" + sentinel.optString("jarFileHash", "")
+                            + " missingClass=" + sentinel.optString("missingClass", "")
+                            + " fatalClass=" + sentinel.optString("fatalClass", ""));
+                } else if (!outcome.penalize) {
+                    AppLog.w("CrashExit", "crash response=NONE evidence=" + outcome.evidence
+                            + " fatalThread=" + sentinel.optString("threadName", "?")
+                            + " fatalClass=" + sentinel.optString("fatalClass", "")
+                            + " (构件指纹拿不到、死亡线程也没有在途哨兵 → 不按时间戳顶罪)");
+                }
                 if (signature != null) {
                     // P0-1：处置只看证据强度，不再由「是不是爬虫」直接决定，也不再只看 api 粒度。
                     // 真机读数（同一份导出日志）：11-16 13:40 与 11-18 19:16/19:27/22:37 都是
@@ -578,11 +600,62 @@ public class MainApplication extends Application {
                 } catch (Exception ignored) {
                     // 崩溃处理器内部不能再崩
                 }
+                try {
+                    // #89：趁进程还活着写一枚归因章。漏写不影响日志链，写错才会——所以整段自吞。
+                    writeFatalStamp(throwable);
+                } catch (Throwable ignored) {
+                }
                 if (defaultHandler != null) {
                     defaultHandler.uncaughtException(thread, throwable);
                 }
             }
         });
+    }
+
+    /**
+     * #89：给「本次进程死于未捕获 Java 异常」写一枚哨兵章（{@link SpiderCrashAttribution#FATAL_ACTION}）。
+     *
+     * <p>三个用处：①下次启动 {@code checkLastExit} 知道这是真崩溃，不必再靠 AEI 读数猜；
+     * ②异常链里 {@code DexPathList} 明写的 jar 是现场唯一一条直指真凶的证据，趁盘还在换算成
+     * 隔离签名用的内容 md5；③章记录了死亡线程，未命中构件指纹时可以据此拒绝拿时间戳最近的
+     * 在途哨兵顶罪。
+     *
+     * <p>只有「栈里有构件代码」或「拿到了构件指纹」才写章——纯 UI 崩溃不该进爬虫归因，
+     * 更不该被算进安全模式的崩溃计数里。
+     */
+    private void writeFatalStamp(Throwable throwable) {
+        if (throwable == null) return;
+        String fileHash = SpiderCrashAttribution.messageJarFileHash(throwable);
+        String jarMd5 = "";
+        if (!fileHash.isEmpty()) {
+            try {
+                java.io.File jar = new java.io.File(new java.io.File(getFilesDir(), "spider-jars"),
+                        fileHash + ".jar");
+                // 文件名 hash = md5(下载 URL)，隔离签名用 md5(文件内容)，不换算的话处置永远命不中
+                if (jar.exists()) jarMd5 = SpiderPlugin.md5OfFile(jar);
+            } catch (Throwable ignored) {
+                // 换算失败就退回"只留证据不处置"，不能因为章写坏而丢日志
+            }
+        }
+        String missingClass = SpiderCrashAttribution.missingClass(throwable);
+        if (jarMd5.isEmpty() && missingClass.isEmpty()
+                && !SpiderCrashAttribution.stackNamesJarCode(throwable)) {
+            return;
+        }
+        try {
+            org.json.JSONObject details = new org.json.JSONObject();
+            details.put("jarMd5", jarMd5);
+            details.put("jarFileHash", fileHash);
+            details.put("fatalClass", throwable.getClass().getName());
+            details.put("missingClass", missingClass);
+            details.put("stackHead", SpiderCrashAttribution.stackHead(throwable));
+            CrashSentinel.begin(SpiderCrashAttribution.FATAL_ACTION, details);
+            AppLog.w("CrashExit", "fatal stamp: jarMd5=" + jarMd5 + " jarFileHash=" + fileHash
+                    + " fatalClass=" + throwable.getClass().getName()
+                    + " missingClass=" + missingClass
+                    + " thread=" + Thread.currentThread().getName());
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

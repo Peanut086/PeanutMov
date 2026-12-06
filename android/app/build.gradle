@@ -157,6 +157,11 @@ dependencies {
     // 会触发 jar 内 native 代码崩溃（真机 SIGSEGV，见 CrashSentinel crash_history）
     implementation "com.google.code.gson:gson:2.10.1"
     implementation "org.slf4j:slf4j-android:1.7.36"
+    // #89：zxing 也是 jar 运行期依赖——catvod 系 jar 用 com.google.zxing.EncodeHintType 生成登录二维码，
+    // 宿主不提供时 dex 里找不到类，jar 把它 post 到 main looper 的回调直接 FATAL 打死进程
+    // （真机 12-04 17:03:39，PID 2267，NoClassDefFoundError: Lcom/google/zxing/EncodeHintType;）。
+    // DexClassLoader 的 parent 是宿主 ClassLoader（SpiderPlugin.loadSpider），所以打进 APK 即可被 jar 解析到。
+    implementation "com.google.zxing:core:3.5.3"
     // CHG-16 drpy 运行时：QuickJS 引擎（纯 Java 绑定，同步 API，支持 ES2020/async）+ jsoup（pdfh/pdfa 选择器）
     implementation "wang.harlon.quickjs:wrapper-android:3.2.3"
     implementation "org.jsoup:jsoup:1.18.3"

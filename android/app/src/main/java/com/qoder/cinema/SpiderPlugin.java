@@ -2762,7 +2762,8 @@ public class SpiderPlugin extends Plugin {
         }
     }
 
-    private static String md5OfFile(File file) throws Exception {
+    /** 隔离签名用的构件指纹（md5 of 文件内容）。#89 的崩溃现场章也要用它把 jar 文件名 hash 换算过来。 */
+    static String md5OfFile(File file) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("MD5");
         try (InputStream in = new java.io.FileInputStream(file)) {
             byte[] buffer = new byte[16384];
