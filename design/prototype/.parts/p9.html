@@ -1,0 +1,265 @@
+<script>
+/* ================= 观看历史 ================= */
+function pushHistory(){
+  pushPage(`<div class="stack-body">
+    ${histGroup('今天',STATE.hist.slice(0,1))}
+    ${histGroup('昨天',STATE.hist.slice(1,3))}
+    ${histGroup('更早',STATE.hist.slice(3))}
+    <div style="height:20px"></div>
+  </div>`,{title:'观看历史',actions:`<button class="hact" onclick="pushReport()">${I('chart')}报告</button><button class="hact danger" onclick="clearHist()">清空</button>`});
+}
+function histGroup(day,list){
+  if(!list.length)return '';
+  return `<div class="h-day">${day}</div>`+list.map(h=>{
+    const w=WORK(h.w);
+    const p=w.seenTo&&w.ep?Math.min(95,Math.round(w.seenTo/w.ep*100)):w.dur?72:40;
+    return `<div class="r-row" data-hw="${h.w}"><div class="r-poster" style="--h:${w.h}"><span class="pc">${esc(w.t.slice(0,2))}</span></div>
+    <div class="r-main"><div class="r-t1"><h3>${esc(w.t)}</h3></div><div class="r-sub">${w.ep?`第 ${Math.max(1,h.ep)} 集 · 看到 ${p}%`:`看完 ${p}%`} · ${h.at}</div><div class="pbar thin" style="margin-top:6px"><i style="width:${p}%"></i></div></div>
+    <button class="icbtn" onclick="event.stopPropagation();histMenu('${h.w}')" aria-label="更多">${I('more')}</button></div>`;
+  }).join('');
+}
+function histMenu(id){
+  menuOv([
+    {icon:'download',label:'下载本片',run:()=>pickEpisodes(id)},
+    {icon:'file',label:'查看详情',run:()=>pushDetail(id)},
+    {icon:'trash',label:'删除这条记录',danger:true,run:()=>{
+      const i=STATE.hist.findIndex(h=>h.w===id);
+      const [h]=STATE.hist.splice(i,1);popPage();pushHistory();
+      toast('已删除这条记录','撤销',()=>{STATE.hist.splice(i,0,h);popPage();pushHistory()});
+    }},
+  ]);
+}
+async function clearHist(){
+  if(await confirmDlg('清空观看历史','将删除全部观看记录与续播进度，收藏与下载不受影响。',{danger:true,okText:'清空'})){
+    const old=[...STATE.hist];STATE.hist=[];popPage();pushHistory();
+    toast('已清空观看历史','撤销',()=>{STATE.hist=old;popPage();pushHistory()});
+  }
+}
+/* ================= 观影报告 ================= */
+function pushReport(){
+  const bars=[['剧情',86],['科幻',72],['战争',64],['古装',51],['悬疑',43],['综艺',22]];
+  const months=[['07',38],['08',52],['09',30],['10',66],['11',88],['12',47]];
+  pushPage(`<div class="stack-body">
+    <div class="rp-hero">
+      <div class="h-cap">本地放映报告 · 近 90 天 · 全部数据仅保存在本机</div>
+      <div class="h-big">42.6<small> 小时</small></div>
+      <div class="h-sub">估算观看时长 · 较上期 +12%</div>
+    </div>
+    <div class="stat-grid" style="margin-top:12px">
+      <div class="stat-card"><div class="st-k">看完的部</div><div class="st-v brand">6</div></div>
+      <div class="stat-card"><div class="st-k">活跃日</div><div class="st-v">23 天</div></div>
+      <div class="stat-card"><div class="st-k">连续观看</div><div class="st-v ok">4 天</div></div>
+      <div class="stat-card"><div class="st-k">最长连看</div><div class="st-v">7 天</div></div>
+    </div>
+    <div class="sg" style="margin-top:14px"><h3>完播率</h3>
+      <div style="display:flex;align-items:center;gap:16px;padding:6px 16px 14px">
+        <div class="rp-ring"><svg width="92" height="92" viewBox="0 0 92 92"><circle cx="46" cy="46" r="38" fill="none" stroke="var(--ov-track)" stroke-width="9"/><circle cx="46" cy="46" r="38" fill="none" stroke="var(--brand)" stroke-width="9" stroke-linecap="round" stroke-dasharray="239" stroke-dashoffset="72"/></svg><div class="rg-c">70%<small>完播</small></div></div>
+        <div style="flex:1"><div class="srow" style="padding:6px 0"><div class="sr-main"><div class="sr-t">10 部看过</div><div class="sr-d">7 部看完 · 3 部弃剧</div></div></div><div class="cap">口径：看到 90% 以上计为看完（可在设置调整）</div></div>
+      </div>
+    </div>
+    <div class="sg"><h3>口味画像 · 类型分布</h3><div style="padding:6px 16px 14px">${bars.map(b=>`<div class="bar-row"><span class="b-k">${b[0]}</span><div class="b-track"><i class="b-fill" style="width:${b[1]}%"></i></div><span class="b-n">${b[1]}</span></div>`).join('')}</div></div>
+    <div class="sg"><h3>观影节奏 · 近 6 个月</h3><div style="padding:6px 16px 14px"><div style="display:flex;gap:8px;align-items:flex-end;height:90px">${months.map(m=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:5px"><div style="width:100%;border-radius:6px 6px 3px 3px;background:var(--grad-brand);height:${m[1]}%" title="${m[0]}月 ${m[1]}"></div><span class="cap">${m[0]}</span></div>`).join('')}</div></div></div>
+    <div class="sg"><h3>差一点就看完</h3><div style="padding:4px 16px 14px">
+      ${['w11','w3'].map(id=>{const w=WORK(id);const p=Math.round((w.seenTo||1)/(w.ep||1)*100);return `<div class="r-row" onclick="pushDetail('${id}')"><div class="r-poster" style="--h:${w.h}"><span class="pc">${esc(w.t.slice(0,2))}</span></div><div class="r-main"><div class="r-t1"><h3>${esc(w.t)}</h3></div><div class="r-sub">已看 ${p}% · 还差 ${(w.ep||1)-(w.seenTo||1)} 集</div></div><span class="badge brand">${p}%</span></div>`}).join('')}
+    </div></div>
+    <div class="sg"><h3>常看的源</h3><div style="padding:6px 16px 14px">${SOURCES.slice(0,3).map(s=>`<div class="bar-row"><span class="b-k truncate" style="width:110px">${esc(s.n)}</span><div class="b-track"><i class="b-fill" style="width:${[62,24,14][s.id==='s1'?0:s.id==='s2'?1:2]}%"></i></div></div>`).join('')}<div class="cap" style="margin-top:6px">按观看时长占比统计</div></div></div>
+    <div class="sg"><h3>我的片单</h3><div style="padding:8px 16px 16px"><div class="chip-wrap">
+      <button class="chip on" onclick="toast('显示全部片单')">全部</button><button class="chip" onclick="toast('筛选：已看完')">已看完</button><button class="chip" onclick="toast('筛选：没看完')">没看完</button><button class="chip" onclick="toast('展开更多片单')">显示更多</button>
+    </div></div></div>
+    <div style="height:20px"></div>
+  </div>`,{title:'观影报告',actions:`<button class="hact" onclick="toast('已生成分享图，正在保存到相册…')">${I('share')}分享</button>`});
+}
+/* ================= 收藏 ================= */
+function pushFavorites(){
+  const favs=works.filter(w=>w.fav||['w2','w8','w11'].includes(w.id));
+  pushPage(`<div class="stack-body">
+    <div class="cap" style="margin-bottom:12px">共 ${favs.length} 个 · 按最近收藏排序</div>
+    <div class="f-grid">${favs.map(w=>posterCell(w,true)).join('')}</div>
+    <div style="height:16px"></div>
+  </div>`,{title:'我的收藏',actions:`<button class="hact" onclick="menuOv([{icon:'clock',label:'按最近收藏',run:()=>toast('已按最近收藏排序')},{icon:'list',label:'按标题排序',run:()=>toast('已按标题排序')}],'排序方式')">${I('swap')}排序</button>`});
+  bindLongPress($('#pageStack'),'.pcard',el=>posterPeek(WORK(el.dataset.w)));
+}
+/* ================= 豆瓣榜单 ================= */
+function pushDouban(){
+  const t=STATE.dbTab;
+  const list=DB_DATA[t]||DB_DATA['热门电影'];
+  pushPage(`<div class="stack-body">
+    <div class="db-rail">${DB_TABS.map(x=>`<button class="db-chip ${x===t?'on':''}" data-dt="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    <div class="db-head"><h2>${esc(t)}</h2><span class="n">${list.length} 部 · 数据更新于 12-02</span></div>
+    <div class="grid3" style="margin-top:14px">${list.map(([tt,sc,y])=>{
+      const h=[36,210,18,224,340,30,0,200][list.findIndex(x=>x[0]===tt)]||40;
+      return `<div class="pcard" onclick="toast('豆瓣条目：第三方源暂无播放线路，可在搜索页聚合')">
+      <div class="poster" style="--h:${h}"><span class="pc">${esc(tt.slice(0,2))}</span><span class="db-score">${I('star')}${sc}</span></div>
+      <div class="p-t truncate">${esc(tt)}</div><div class="p-m">${y}</div></div>`}).join('')}</div>
+    <div style="height:14px"></div>
+    <div class="empty" style="padding:26px 20px"><button class="btn ghost" onclick="toast('豆瓣榜单已刷新 · 今日第 2 次抓取')">${I('refresh')}刷新数据</button></div>
+  </div>`,{title:'豆瓣榜单'});
+  $('#pageStack').querySelectorAll('[data-dt]').forEach(b=>b.addEventListener('click',()=>{STATE.dbTab=b.dataset.dt;popPage();pushDouban()}));
+}
+/* ================= 直播 ================= */
+STATE.live={src:0,grp:'全部',ch:0,favOnly:false,paused:false};
+const LIVE_SRCS=['樱花 IPTV','央视聚合','地方台源'];
+const LIVE_GRPS=['全部','央视','卫视','港澳台'];
+function vLive(){
+  const c=$('#view'),L=STATE.live;
+  const chan=LIVE.chans[L.ch]||LIVE.chans[0];
+  const list=LIVE.chans.filter(x=>(L.grp==='全部'||x.g===L.grp)&&(!L.favOnly||x.fav));
+  c.innerHTML=`
+  <div class="page-head"><h1>直播</h1><button class="icbtn" onclick="liveSheets('src')" aria-label="直播源管理">${I('server')}</button></div>
+  <div class="lv-player">
+    <div style="position:absolute;inset:0;background:linear-gradient(160deg,#101722,#05070b);display:grid;place-items:center">
+      <div style="text-align:center;color:#fff">
+        <div style="font-size:34px;font-weight:700;opacity:.9;letter-spacing:.08em">${esc(chan.n.slice(0,6))}</div>
+        <div style="font-size:12px;color:rgba(255,255,255,.55);margin-top:6px">1080P · 50fps · H.265</div>
+      </div>
+      <span class="film-perf t"></span><span class="film-perf b"></span>
+    </div>
+    <div class="lv-top"><span class="lv-live">LIVE</span><span class="l-t">${esc(LIVE.src)} · ${esc(chan.n)}</span>
+      <span class="icbtn" style="width:36px;height:36px" onclick="toast('已锁定屏幕，轻点任意处解除')" aria-label="锁定">${I('lock')}</span></div>
+    <div class="lv-ctl">
+      <button class="icbtn" style="width:36px;height:36px" onclick="toast('回看：请先在直播源里启用回看')" aria-label="回看">${I('history')}</button>
+      <button class="icbtn" style="width:40px;height:40px" onclick="LIVE.paused=!LIVE.paused;toast(LIVE.paused?'已暂停':'正在播放')" aria-label="暂停">${I(LIVE.paused?'play':'pause')}</button>
+      <button class="icbtn" style="width:36px;height:36px" onclick="toast('已静音')" aria-label="静音">${I('mute')}</button>
+      <span class="l-x">21:07:42</span>
+      <button class="icbtn" style="width:36px;height:36px" onclick="pushEpg()" aria-label="节目单">${I('list')}</button>
+    </div>
+  </div>
+  <div class="src-chips">${LIVE_SRCS.map((s,i)=>`<button class="src-chip ${i===L.src?'on':''}" data-lsrc="${i}">${I('signal')}${esc(s)}</button>`).join('')}
+    <button class="src-chip" onclick="liveSheets('src')">${I('gear')}管理</button></div>
+  <div class="epg-card">
+    <div class="e-head"><span class="e-t">节目单 · ${esc(chan.n)}</span><a class="e-link" onclick="pushEpg()">完整节目单 ›</a></div>
+    <div class="epg-now"><span class="n-b">正在播</span><span class="n-t">${esc(LIVE.programme)}</span><span class="n-p">剩余 34 分钟</span></div>
+    <div class="pbar"><i style="width:${LIVE.p}%"></i></div>
+    <div class="epg-next"><span class="n-time">09:00</span><span>${esc(LIVE.next)}</span><button class="btn xs" style="margin-left:auto" onclick="toast('已设置提醒：09:00 新闻直播间')">${I('bell')}提醒</button></div>
+  </div>
+  <div class="ch-search">${I('search')}<input id="chQ" placeholder="搜索频道，如 cctv1 / 卫视"></div>
+  <div class="scope-chips hscroll" style="margin-top:10px">
+    ${LIVE_GRPS.map(g=>`<button class="chip ${L.grp===g?'on':''}" data-lgrp="${esc(g)}">${esc(g)}</button>`).join('')}
+    <button class="chip ${L.favOnly?'on':''}" data-lfav>${I('star')}收藏</button>
+    <button class="chip" onclick="liveSheets('sort')">${I('swap')}排序</button>
+    <button class="chip" onclick="liveSheets('grp')">${I('list')}分组管理</button>
+  </div>
+  <div class="ch-grid">${list.map(x=>{
+    const i=LIVE.chans.indexOf(x);
+    return `<div class="ch-card ${x.playing?'playing':''}" data-ch="${i}" onclick="switchCh(${i})">
+      ${x.playing?'<span class="c-bar"></span>':''}
+      <div class="c-t truncate">${esc(x.n)}</div>
+      <div class="c-m">${esc(x.g)} · 1080P</div>
+      <button class="fav ${x.fav?'on':''}" data-chfav="${i}" aria-label="收藏频道">${I('star')}</button>
+      ${x.dead?'<span class="dead">失效</span>':''}
+    </div>`}).join('')}</div>
+  <div style="height:10px"></div>`;
+  c.querySelectorAll('[data-lsrc]').forEach(b=>b.addEventListener('click',()=>{L.src=+b.dataset.lsrc;LIVE.src=LIVE_SRCS[L.src];vLive()}));
+  c.querySelectorAll('[data-lgrp]').forEach(b=>b.addEventListener('click',()=>{L.grp=b.dataset.lgrp;vLive()}));
+  const lf=c.querySelector('[data-lfav]');
+  if(lf)lf.addEventListener('click',()=>{L.favOnly=!L.favOnly;vLive()});
+  c.querySelectorAll('[data-chfav]').forEach(b=>b.addEventListener('click',e=>{e.stopPropagation();const x=LIVE.chans[+b.dataset.chfav];x.fav=!x.fav;toast(x.fav?'已收藏频道':'已取消收藏');vLive()}));
+  c.querySelectorAll('[data-ch]').forEach(el=>bindLongPress(el,'',()=>liveChMenu(+el.dataset.ch)));
+  $('#chQ').addEventListener('input',e=>{
+    const q=e.target.value.trim().toLowerCase();
+    c.querySelectorAll('[data-ch]').forEach(el=>{const x=LIVE.chans[+el.dataset.ch];el.hidden=!!q&&!x.n.toLowerCase().includes(q)});
+  });
+}
+function switchCh(i){
+  STATE.live.ch=i;
+  vLive();
+  toast(`已切换到 ${esc(LIVE.chans[i].n)}`);
+}
+function liveChMenu(i){
+  const x=LIVE.chans[i];
+  menuOv([
+    {icon:'star',label:x.fav?'取消收藏':'收藏',run:()=>{x.fav=!x.fav;vLive()}},
+    {icon:'list',label:'添加到分组',run:()=>liveSheets('grp')},
+    {icon:'swap',label:'频道排序',run:()=>liveSheets('sort')},
+    {icon:'history',label:'回看设置',run:()=>liveSheets('replay')},
+    {icon:'clock',label:'节目单',run:()=>pushEpg()},
+  ],x.n);
+}
+function liveSheets(kind){
+  if(kind==='src'){
+    menuOv([
+      {icon:'server',label:'樱花 IPTV',note:'38 个频道',run:()=>toast('已切换直播源')},
+      {icon:'server',label:'央视聚合',note:'21 个频道',run:()=>toast('已切换直播源')},
+      {icon:'server',label:'地方台源',note:'16 个频道 · 2 个失效',run:()=>toast('已切换直播源')},
+      {icon:'plus',label:'添加直播源',run:()=>openOv(`<div class="sh-head"><h2>添加直播源</h2></div><div class="sh-body">
+        <div class="field"><label>名称</label><input class="inp" placeholder="如：我家机顶盒"></div>
+        <div class="field"><label>地址（M3U / TVBox）</label><input class="inp" placeholder="https://…/live.m3u"></div>
+        <div class="field"><label>回看</label><label class="srow" style="border:0"><span class="sr-main"><span class="sr-t">启用源级回看</span><span class="sr-d">按模板回放过往节目</span></span><span class="sw on"></span></label>
+        <input class="inp" style="margin-top:8px" value="{date}_{ch}-{start}-{end}.ts" aria-label="回看模板"><div class="cap" style="margin-top:6px">回看模板 · {date} {ch} {start} {end} 占位符</div></div>
+        </div><div class="sh-foot"><button class="btn" onclick="closeOv()">取消</button><button class="btn primary" onclick="closeOv();toast('直播源已添加，开始探测频道…')">添加</button></div>`)},
+      {icon:'refresh',label:'重新探测全部频道',run:()=>toast('探测中：已恢复 3 个失效频道')},
+    ],'直播源管理');
+  }else if(kind==='replay'){
+    openOv(`<div class="sh-head"><h2>回看设置 · 樱花 IPTV</h2></div><div class="sh-body">
+      <label class="srow"><span class="sr-main"><span class="sr-t">启用回看</span><span class="sr-d">对该直播源开启时移回放</span></span><span class="sw on"></span></label>
+      <div class="field" style="margin-top:12px"><label>回看模板</label><input class="inp" value="{date}_{ch}-{start}-{end}.ts"><div class="cap" style="margin-top:6px">源侧 URL 模板，支持 {date} {ch} {start} {end}</div></div>
+      <div class="field"><label>可回看天数</label><select class="sel"><option>1 天</option><option selected>3 天</option><option>5 天</option><option>7 天</option></select></div>
+    </div><div class="sh-foot"><button class="btn" onclick="closeOv()">取消</button><button class="btn primary" onclick="closeOv();toast('回看设置已保存')">保存</button></div>`);
+  }else if(kind==='sort'){
+    openOv(`<div class="sh-head"><h2>频道排序</h2></div><div class="sh-body">
+      <div class="cap" style="margin-bottom:8px">拖动或用箭头调整频道在分组内的顺序</div>
+      ${LIVE.chans.slice(0,6).map((x,i)=>`<div class="menu-item" style="cursor:default"><span class="cap" style="width:20px">${i+1}</span><span>${esc(x.n)}</span><span style="margin-left:auto;display:flex;gap:4px"><button class="icbtn" style="width:34px;height:34px" onclick="toast('已上移')">${I('back')}</button><button class="icbtn" style="width:34px;height:34px;transform:rotate(180deg)" onclick="toast('已下移')">${I('back')}</button></span></div>`).join('')}
+    </div>`);
+  }else{
+    openOv(`<div class="sh-head"><h2>分组管理</h2></div><div class="sh-body">
+      ${LIVE_GRPS.slice(1).map(g=>`<div class="menu-item" style="cursor:default">${I('list')}<span>${esc(g)}</span><span class="m-a">${LIVE.chans.filter(x=>x.g===g).length} 个频道</span></div>`).join('')}
+      <button class="menu-item" onclick="closeOv();toast('新建分组：请输入分组名')">${I('plus')}<span>新建分组</span></button>
+    </div>`);
+  }
+}
+/* ================= EPG 节目单 ================= */
+function pushEpg(){
+  const today=new Date();
+  const days=Array.from({length:7},(_,i)=>{const d=new Date(today);d.setDate(d.getDate()+i-1);return d});
+  pushPage(`<div class="stack-body">
+    <div class="epg-datebar">
+      <button class="icbtn" style="width:36px;height:36px" onclick="toast('前一天')" aria-label="前一天">${I('back')}</button>
+      ${days.map((d,i)=>{const wd=['周日','周一','周二','周三','周四','周五','周六'][d.getDay()];return `<button class="epg-date ${i===2?'on':''}" data-day="${i}"><span class="d-w">${i===2?'今天':wd}</span><span class="d-n">${d.getMonth()+1}/${d.getDate()}</span></button>`}).join('')}
+      <button class="icbtn" style="width:36px;height:36px" onclick="toast('后一天')" aria-label="后一天">${I('chevR')}</button>
+    </div>
+    <div class="s-meta"><span>来源：樱花 IPTV EPG · 频道 CCTV-1 综合</span></div>
+    <div>${EPG.map((p,i)=>{
+      const past=i<1,now=p.cur,later=i>3;
+      return `<div class="epg-row ${now?'cur':''}">
+        <span class="epg-time">${p.t}</span>
+        <div class="epg-main"><div class="epg-title">${esc(p.name)}${now?'<span class="nowb">正在播</span>':''}</div>
+        ${p.desc?`<div class="epg-desc">${esc(p.desc)}</div>`:''}
+        ${p.dur?`<div class="cap" style="margin-top:3px">时长约 ${p.dur} 分钟</div>`:''}
+        ${now?'<div class="pbar thin" style="margin-top:7px"><i style="width:62%"></i></div>':''}</div>
+        <div class="epg-acts">
+          ${past?`<button class="a-b" onclick="pushReplay('${esc(p.name)}')">${I('history')}回看</button><button class="a-b miss">已错过</button>`
+          :now?`<button class="a-b on" onclick="toast('回看探测中：该源回看窗口 3 天')">${I('history')}探测中</button><button class="a-b" onclick="toast('节目已开始，无需提醒')">${I('bell')}已提醒</button>`
+          :later?`<button class="a-b on" onclick="this.classList.toggle('on');toast(this.classList.contains('on')?'已设置提醒：${esc(p.t)} ${esc(p.name)}':'已取消提醒')">${I('bell')}提醒</button>`
+          :`<button class="a-b past" onclick="pushReplay('${esc(p.name)}')">${I('history')}回看</button>`}
+        </div></div>`}).join('')}</div>
+    <div style="height:20px"></div>
+  </div>`,{title:'节目单'});
+}
+/* ================= 回看播放 ================= */
+function pushReplay(name){
+  pushPage(`<div class="stack-body">
+    <div class="lv-player">
+      <div style="position:absolute;inset:0;background:linear-gradient(160deg,#0d1420,#04060a);display:grid;place-items:center;color:#fff;text-align:center">
+        <div><div style="font-size:20px;font-weight:600">${esc(name||'朝闻天下')}</div><div class="cap" style="color:rgba(255,255,255,.5);margin-top:6px">回看 · 昨天 06:00 – 07:30</div></div>
+        <span class="film-perf t"></span><span class="film-perf b"></span>
+      </div>
+      <div class="lv-ctl">
+        <button class="icbtn" style="width:36px;height:36px" onclick="toast('快退 15s')" aria-label="快退">${I('prev')}</button>
+        <button class="icbtn" style="width:40px;height:40px" onclick="toast('播放 / 暂停')" aria-label="播放暂停">${I('pause')}</button>
+        <button class="icbtn" style="width:36px;height:36px" onclick="toast('快进 15s')" aria-label="快进">${I('next')}</button>
+        <span class="l-x">12:36 / 90:00</span>
+      </div>
+    </div>
+    <div class="rp-meta">
+      <div class="rm-row"><span class="rm-k">频道</span><span>CCTV-1 综合</span></div>
+      <div class="rm-row"><span class="rm-k">节目</span><span>${esc(name||'朝闻天下')}</span></div>
+      <div class="rm-row"><span class="rm-k">时段</span><span>昨天 06:00 – 07:30</span></div>
+      <div class="rm-row"><span class="rm-k">回看窗口</span><span>3 天（源级配置）</span></div>
+    </div>
+    <div class="sg" style="margin-top:14px"><h3>时间轴</h3><div style="padding:6px 16px 14px">
+      <div class="prow" onclick="toast('跳转到所选时间')"><div class="track"><i class="fill" style="width:42%"></i><span class="skipzone" style="left:12%;width:20%"></span><span class="knob" style="left:42%"></span></div></div>
+      <div class="legend"><span><i style="background:var(--brand)"></i>已播</span><span><i style="background:repeating-linear-gradient(-45deg,rgba(255,255,255,.4) 0 3px,transparent 3px 6px)"></i>新闻段（可跳过）</span></div>
+    </div></div>
+  </div>`,{title:'回看'});
+}
+</script>

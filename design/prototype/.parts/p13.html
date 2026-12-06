@@ -1,0 +1,626 @@
+<style>
+/* ================= 播放器补充样式 ================= */
+#player.portrait-mode .pl-stage{flex:none;height:56.25vw}
+#player.portrait-mode .pl-info{flex:1;min-height:0;overflow-y:auto;padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+#player.fs .pl-info{display:none!important}
+@media(min-width:760px){
+  #player.portrait-mode .pl-stage{height:min(56.25vw,540px)}
+  #player.portrait-mode .pl-video.portrait{height:100%}
+}
+#player .skip-pill{display:none}
+#player .skip-pill.show{display:inline-flex}
+#player.locked.hinthide .pl-locklayer{display:none}
+.dm-layer{--dmfs:18px}
+.dm-layer .dm-row{font-size:var(--dmfs)}
+.pl-next .n-acts .btn{min-height:34px;flex:1;font-size:13px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);color:#fff}
+.pl-next .n-acts .btn.primary{background:var(--grad-brand);border:0;color:var(--brand-ink);box-shadow:none}
+.pl-err .e-acts .btn,.pl-black .b-acts .btn{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);color:#fff;min-height:38px}
+.pl-err .e-acts .btn.primary,.pl-black .b-acts .btn.primary{background:var(--grad-brand);border:0;color:var(--brand-ink)}
+.p-time{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:rgba(255,255,255,.72);padding:5px 2px 0}
+.pl-titlewrap{flex:1;min-width:0}
+.pi-head{font-size:18px;font-weight:700;margin:2px 0 4px}
+.pi-meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx3)}
+</style>
+<script>
+/* ================= 播放器 ================= */
+const DM_POOL=['前方高能预警！','这段BGM一响眼泪就下来了','不抛弃不放弃','许三多：好好活就是做有意义的事','班长别走啊','名场面+1','导演太会拍了','钢七连！','这画质绝了','来了来了','弹幕护体','史今班长退役这段哭死','666','三多又逃跑啦','老七脸红了哈哈哈'];
+const PL={open:false,id:null,ep:1,dur:2712,cur:0,speed:1,vol:.7,bright:1,mute:false,dm:true,dmOp:1,dmFs:18,dmSpd:1,dmArea:'all',locked:false,fit:'',line:0,seeking:false,nextShown:false,skipOff:false,intro:[32,178]};
+STATE.gestSeen=false;
+let uiTimer=null,lockTimer=null,hudTimer=null,nextTimer=null;
+const PLAYER_SEL='#player';
+function buildPlayer(){
+  $('#player').innerHTML=`
+  <div class="pl-stage" id="plStage">
+    <video class="pl-video portrait" id="plVideo"></video>
+    <span class="film-perf t"></span><span class="film-perf b"></span>
+    <div class="dm-layer" id="dmLayer"></div>
+    <div class="pl-center" id="plCenter">
+      <div class="pl-gest" id="gestL"></div>
+      <div class="pl-gest vol" id="gestR"></div>
+    </div>
+    <div class="pl-top" id="plTop">
+      <button class="icbtn" onclick="closePlayer()" aria-label="退出播放">${I('back')}</button>
+      <div class="pl-titlewrap"><div class="pl-title" id="plTitle"></div><div class="pl-sub" id="plSub"></div></div>
+      <div class="pl-chips" id="plChips"></div>
+    </div>
+    <button class="pl-lock" id="plLockBtn" onclick="unlock()" aria-label="解锁">${I('unlock')}</button>
+    <div class="pl-locklayer"><div class="pl-lockcard">${I('lock')}<div class="l-t">已锁定</div><div class="l-d">点击右上角锁形按钮解锁操作</div></div></div>
+    <div class="pl-flash" id="plFlash"></div>
+    <div class="pl-hud" id="plHud"></div>
+    <div class="pl-load" id="plLoad"><div class="spin"></div><div class="l-st" id="plLoadT">正在取址…</div><div class="l-st2" id="plLoadS">线路 · 樱花动漫CMS</div><div class="l-steps">取址 → 解析直链 → 起播</div></div>
+    <div class="pl-err" id="plErr">
+      <span class="e-ic">${I('error')}</span>
+      <div class="e-t">播放失败 · 拉流超时</div>
+      <div class="e-d">该线路的分片请求连续 3 次超时（12s），可能是源临时不可用或直链过期（HTTP 402）。</div>
+      <div class="e-acts">
+        <button class="btn primary" onclick="errRetry()">重试</button>
+        <button class="btn" onclick="playerLineMenu()">换线路</button>
+        <button class="btn" onclick="errProbe(this)">重新探测</button>
+        <button class="btn" onclick="toast('诊断信息已复制：appErr=timeout seg=3/12')">${I('copy')}复制诊断</button>
+      </div>
+    </div>
+    <div class="pl-black" id="plBlack">
+      ${I('eye')}
+      <div class="b-t">画面是黑的？</div>
+      <div class="b-d">若声音正常，可能是解码兼容问题或亮度被手势调低</div>
+      <div class="b-acts">
+        <button class="btn primary" onclick="blackCheck()">画面自检</button>
+        <button class="btn" onclick="blackDecoder()">切换解码器</button>
+        <button class="btn" onclick="hideBlack()">知道了</button>
+      </div>
+    </div>
+    <div class="pl-backfg" id="plBackfg"><div class="b-t">已从后台恢复</div><div class="cap" style="color:rgba(255,255,255,.6)">继续播放 · ${fmtT(0)}</div></div>
+    <div class="pl-next" id="plNext">
+      <div class="n-t">自动连播</div>
+      <div class="n-d" id="plNextD"></div>
+      <div class="n-acts"><button class="btn primary" onclick="playNext()">立即播放</button><button class="btn" onclick="hideNext()">取消</button></div>
+    </div>
+    <button class="skip-pill" id="skipPill" onclick="doSkip()"><span id="skipTxt"></span><span class="sk-x" onclick="event.stopPropagation();PL.skipOff=true;updateSkip()">${I('close')}</span></button>
+    <div class="dm-pop" id="dmPop">
+      <div class="p-it" onclick="dmPopAct('已复制弹幕文本')">${I('copy')}复制文本</div>
+      <div class="p-it" onclick="dmPopAct('已举报该弹幕')">${I('warn')}举报</div>
+      <div class="p-it" onclick="dmPopAct('将屏蔽该用户 24 小时')">${I('eye')}不想看到TA</div>
+    </div>
+    <div class="gest-guide" id="gestGuide"><div class="gg-card">
+      <div class="g-t">触屏手势</div>
+      <div class="gg-row">${I('bright')}左侧上下滑动 · 调节亮度</div>
+      <div class="gg-row">${I('volume')}右侧上下滑动 · 调节音量</div>
+      <div class="gg-row">${I('clock')}左右滑动 · 快进快退</div>
+      <div class="gg-row">${I('zap')}双击 · 快进快退 10 秒</div>
+      <div class="gg-row">${I('danmaku')}长按画面 · 弹幕互动菜单</div>
+      <button class="btn primary block" style="margin-top:12px" onclick="$('#gestGuide').classList.remove('show');STATE.gestSeen=true">知道了</button>
+    </div></div>
+    <div class="pl-mini"><i id="plMiniBar"></i></div>
+    <div class="pl-bottom" id="plBottom">
+      <div class="prow" id="prow">
+        <div class="track"><div class="buf" id="pBuf"></div><div class="fill" id="pFill"></div><div class="skipzone" id="pSkipzone"></div><div class="knob" id="pKnob"></div></div>
+        <div class="tprobe" id="pProbe">00:00</div>
+        <div class="filmprobe"><div class="fp-frames"><i class="fp-frame"></i><i class="fp-frame"></i><i class="fp-frame"></i><i class="fp-frame"></i></div><div class="fp-t" id="pFilmT">00:00</div></div>
+      </div>
+      <div class="p-time"><span id="tCur">00:00</span><span id="tDur">-00:00</span></div>
+      <div class="ctlrow">
+        <button class="ctl" id="ctlPrev" onclick="prevEp()" aria-label="上一集">${I('prev')}</button>
+        <button class="ctl play" id="ctlPlay" onclick="togglePlay()" aria-label="播放/暂停">${I('play')}</button>
+        <button class="ctl" id="ctlNext" onclick="nextEp()" aria-label="下一集">${I('next')}</button>
+      </div>
+      <div class="xrow">
+        <button class="x-btn" id="xDm" onclick="toggleDm()" aria-label="弹幕开关">${I('danmaku')}</button>
+        <button class="x-btn" onclick="toggleDmInput()" aria-label="发弹幕">${I('send')}</button>
+        <button class="x-btn" id="xSpeed" onclick="toggleSpeed()" aria-label="倍速">1.0x</button>
+        <button class="x-btn" onclick="epsSheet()" aria-label="选集">${I('list')}选集</button>
+        <button class="x-btn" onclick="playerLineMenu()" aria-label="线路">${I('swap')}</button>
+        <button class="x-btn" id="xFs" onclick="toggleFs()" aria-label="全屏">${I('fullscreen')}</button>
+        <span class="spacer"></span>
+      </div>
+      <div class="insheet speed" id="spSheet">
+        <div class="i-t">倍速播放</div>
+        <div class="sp-grid" id="spGrid"></div>
+      </div>
+      <div class="insheet" id="sleepSheet">
+        <div class="i-t">睡眠定时 · 到时暂停播放</div>
+        <div class="sp-grid">
+          ${['15 分钟','30 分钟','60 分钟','90 分钟','关闭'].map(x=>`<button class="sp-opt" data-sleep="${x}" onclick="setSleep('${x}')">${x}</button>`).join('')}
+        </div>
+      </div>
+    </div>
+    <input class="dm-input" id="dmInputVal" placeholder="发条友善的弹幕见证当下" maxlength="60">
+    <button class="dm-send" onclick="sendDm()">发送</button>
+  </div>
+  <div class="pl-info" id="plInfo"></div>`;
+  $('#spGrid').innerHTML=['0.5','0.75','1.0','1.25','1.5','2.0','2.5','3.0'].map(x=>`<button class="sp-opt ${x==='1.0'?'on':''}" data-sp="${x}" onclick="setSpeed('${x}')">${x}x</button>`).join('');
+  bindPlayerEvents();
+}
+function renderPlayerChrome(w){
+  const lines=lineList(),L=lines[PL.line]||lines[0];
+  $('#plTitle').textContent=w.t;
+  $('#plSub').textContent=`第 ${PL.ep} 集 · ${L?L.n:'—'} · ${['1080P','720P','4K'][PL.line]||'1080P'}`;
+  $('#plLoadS').textContent=`线路 · ${L?L.n:'—'}`;
+  $('#plChips').innerHTML=`
+    <button class="pl-chip" onclick="playerLineMenu()">${I('swap')}${esc(L?L.n.slice(0,5):'线路')}</button>
+    <button class="pl-chip" onclick="audioMenu()">${I('volume')}国语</button>
+    <button class="pl-chip" onclick="qualityMenu()">1080P</button>
+    <button class="pl-chip" onclick="lock()">${I('lock')}锁定</button>
+    <button class="pl-chip" onclick="playerMore()">${I('more')}更多</button>`;
+  const total=epTotal(w);
+  const single=total<=1;
+  $('#ctlPrev').classList.toggle('ctl-single',single);
+  $('#ctlNext').classList.toggle('ctl-single',single);
+  $('#xSpeed').textContent=(PL.speed<1?PL.speed.toFixed(2).replace(/0$/,''):PL.speed.toFixed(1).replace(/\.0$/,''))+'x';
+  $('#xDm').classList.toggle('on',PL.dm);
+  $('#player').classList.toggle('nodm',!PL.dm);
+  $('#dmLayer').style.opacity=PL.dmOp;
+  $('#dmLayer').style.setProperty('--dmfs',PL.dmFs+'px');
+  $('#tDur').textContent='-'+fmtT(PL.dur);
+  const iz=PL.intro;
+  $('#pSkipzone').style.left=(iz[0]/PL.dur*100)+'%';
+  $('#pSkipzone').style.width=((iz[1]-iz[0])/PL.dur*100)+'%';
+  $('#plInfo').innerHTML=`
+    <div class="pi-row"><span class="mono">第 ${PL.ep} 集 / ${total} 集</span><span class="audio-flag">${I('volume')}国语 5.1</span><span class="popcorn">${I('zap')}连看 ${Math.max(1,w.seenTo||1)} 天</span></div>
+    <div class="pi-head">${esc(w.t)}</div>
+    <div class="pi-meta"><span>${w.y} · ${esc(w.genre)}</span><span>${'★'.repeat(Math.round(w.score/2))} ${w.score}</span></div>
+    <p class="sub clamp2" style="margin-top:6px">${esc(w.demo||'一部值得反复观看的经典作品。')}</p>
+    <div class="pi-acts">
+      <button class="pi-act" onclick="epsSheet()">${I('list')}<span>选集</span></button>
+      <button class="pi-act" onclick="playerLineMenu()">${I('swap')}<span>线路</span></button>
+      <button class="pi-act" id="piFav" onclick="this.classList.toggle('on');toast(this.classList.contains('on')?'已加入收藏':'已取消收藏')">${I('heart')}<span>收藏</span></button>
+      <button class="pi-act" onclick="pickEpisodes('${w.id}')">${I('download')}<span>下载</span></button>
+      <button class="pi-act" onclick="toast('分享面板（原型模拟）')">${I('share')}<span>分享</span></button>
+    </div>`;
+}
+/* ---- 进度 ---- */
+function updateProgress(){
+  const pct=PL.cur/PL.dur*100;
+  $('#pFill').style.width=pct+'%';
+  $('#pKnob').style.left=pct+'%';
+  $('#pBuf').style.width=Math.min(100,pct+12)+'%';
+  $('#tCur').textContent=fmtT(PL.cur);
+  $('#plMiniBar').style.width=pct+'%';
+}
+function seekTo(t){
+  PL.cur=Math.max(0,Math.min(PL.dur,t));
+  if(PL.dur-PL.cur>26&&PL.nextShown)hideNext();
+  PL.skipOff=false;
+  updateProgress();updateSkip();
+}
+function updateSkip(){
+  const pill=$('#skipPill');
+  const inIntro=PL.cur>=PL.intro[0]&&PL.cur<PL.intro[1];
+  const inOutro=PL.cur>=PL.dur-90&&PL.cur<PL.dur-14;
+  if((inIntro||inOutro)&&!PL.skipOff){
+    pill.classList.add('show');
+    $('#skipTxt').textContent=inIntro?`跳过片头 · ${fmtT(PL.intro[1]-PL.cur)}`:'跳过片尾';
+  }else pill.classList.remove('show');
+}
+function doSkip(){
+  if(PL.cur<PL.intro[1]){seekTo(PL.intro[1]);toast('已跳过片头')}
+  else{seekTo(PL.dur-2);toast('已跳过片尾')}
+  updateSkip();
+}
+/* ---- 连播 ---- */
+function showNext(){
+  if(PL.nextShown)return;
+  PL.nextShown=true;
+  const w=WORK(PL.id),total=epTotal(w);
+  const next=$('#plNext');
+  if(PL.ep>=total){$('#plNextD').textContent='本集已播完 · 已是大结局';next.querySelector('.n-acts .primary').disabled=true}
+  else{$('#plNextD').textContent=`即将播放：第 ${PL.ep+1} 集 · ${w.t}`}
+  next.classList.add('show');
+  let cd=5;
+  const upd=()=>{if(PL.ep<total)$('#plNextD').textContent=`${cd} 秒后自动播放：第 ${PL.ep+1} 集`};
+  upd();
+  clearInterval(nextTimer);
+  nextTimer=setInterval(()=>{cd--;if(cd<=0){clearInterval(nextTimer);playNext()}else upd()},1000);
+}
+function hideNext(){PL.nextShown=false;clearInterval(nextTimer);$('#plNext').classList.remove('show')}
+function playNext(){
+  hideNext();
+  const w=WORK(PL.id);
+  if(PL.ep>=epTotal(w)){toast('已是大结局 · 看看别的片吧');return}
+  openPlayer(PL.id,PL.ep+1);
+  toast(`已自动连播 · 第 ${PL.ep} 集`);
+}
+function prevEp(){const w=WORK(PL.id);if(PL.ep<=1){toast('已是第一集');return}openPlayer(PL.id,PL.ep-1)}
+function nextEp(){const w=WORK(PL.id);if(PL.ep>=epTotal(w)){toast('已是大结局');return}openPlayer(PL.id,PL.ep+1)}
+/* ---- 打开 / 关闭 ---- */
+function openPlayer(id,n){
+  const w=WORK(id);if(!w)return;
+  const total=epTotal(w);
+  const ep=Math.max(1,Math.min(total,n||((w.seenTo||0)<total?(w.seenTo||0)+1:1)));
+  const resume=(w.seenTo||0)>0&&ep===(w.seenTo||0)+1;
+  Object.assign(PL,{id,ep,dur:w.dur||2712,cur:resume?Math.floor((w.dur||2712)*.42):0,speed:1,nextShown:false,seeking:false,skipOff:false,line:0,locked:false});
+  clearInterval(nextTimer);
+  $('#plNext').classList.remove('show');
+  const p=$('#player');
+  p.classList.add('open');
+  p.classList.remove('locked','hideui','hinthide','nodm','dminput');
+  $('#plLockBtn').classList.remove('show');
+  document.body.style.overflow='hidden';
+  renderPlayerChrome(w);
+  $('#dmLayer').innerHTML='';
+  $('#dmInputVal').value='';
+  if(innerWidth>760)enterFs();else exitFs(true);
+  PL.open=true;
+  updateProgress();updateSkip();
+  hidePanels();
+  startLoad();
+  showUI();
+  if(resume)setTimeout(()=>toast(`已恢复到上次位置 ${fmtT(PL.cur)}`),1500);
+  if(!STATE.gestSeen)setTimeout(()=>$('#gestGuide').classList.add('show'),1500);
+}
+function closePlayer(){
+  PL.open=false;PL.playing=false;
+  hideNext();
+  const p=$('#player');
+  p.classList.remove('open','locked','hideui','hinthide','dminput');
+  document.body.style.overflow='';
+  hidePanels();
+  $('#dmLayer').innerHTML='';
+  clearTimeout(lockTimer);
+}
+function hidePanels(){
+  ['#plErr','#plBlack','#plNext','#plBackfg','#dmPop','#gestGuide','#spSheet','#sleepSheet','#skipPill'].forEach(s=>{const el=$(s);if(el)el.classList.remove('show')});
+}
+function startLoad(){
+  const load=$('#plLoad');
+  $('#plErr').classList.remove('show');$('#plBlack').classList.remove('show');
+  PL.playing=false;
+  $('#ctlPlay').innerHTML=I('play');
+  load.classList.add('show');
+  $('#plLoadT').textContent='正在取址…';
+  setTimeout(()=>{if(!PL.open)return;$('#plLoadT').textContent='解析直链…'},450);
+  setTimeout(()=>{if(!PL.open)return;$('#plLoadT').textContent='连接 CDN…'},900);
+  setTimeout(()=>{
+    if(!PL.open)return;
+    load.classList.remove('show');
+    PL.playing=true;
+    $('#ctlPlay').innerHTML=I('pause');
+    showUI();
+  },1400);
+}
+/* ---- 播放控制 ---- */
+function togglePlay(){
+  PL.playing=!PL.playing;
+  $('#ctlPlay').innerHTML=I(PL.playing?'pause':'play');
+  flash(PL.playing?'pause':'play');
+  if(PL.playing)showUI();
+  else{clearTimeout(uiTimer);$('#player').classList.remove('hideui')}
+}
+function flash(name){
+  const el=$('#plFlash');
+  el.innerHTML=I(name);
+  el.classList.remove('show');void el.offsetWidth;el.classList.add('show');
+}
+function setSpeed(v){
+  PL.speed=parseFloat(v);
+  $$('#spGrid .sp-opt').forEach(b=>b.classList.toggle('on',b.dataset.sp===v));
+  $('#xSpeed').textContent=(PL.speed<1?PL.speed.toFixed(2).replace(/0$/,''):PL.speed.toFixed(1).replace(/\.0$/,''))+'x';
+  toast(`倍速 ${PL.speed}x`);
+}
+function toggleSpeed(){hidePanels();$('#spSheet').classList.toggle('show')}
+function setSleep(x){toast(x==='关闭'?'已关闭睡眠定时':`睡眠定时：${x}后暂停`);$('#sleepSheet').classList.remove('show')}
+function toggleDm(){
+  PL.dm=!PL.dm;
+  $('#player').classList.toggle('nodm',!PL.dm);
+  $('#xDm').classList.toggle('on',PL.dm);
+  toast(PL.dm?'弹幕已开启':'弹幕已关闭');
+}
+function toggleDmInput(){
+  const p=$('#player');
+  p.classList.toggle('dminput');
+  if(p.classList.contains('dminput')){showUI();setTimeout(()=>$('#dmInputVal').focus(),80)}
+}
+function sendDm(){
+  const v=$('#dmInputVal').value.trim();
+  if(!v){toast('先写点什么吧');return}
+  spawnDm(v,true);
+  $('#dmInputVal').value='';
+  $('#player').classList.remove('dminput');
+  toast('弹幕已发送');
+  showUI();
+}
+function toggleMute(){PL.mute=!PL.mute;showHud(PL.mute?'mute':'volume',PL.mute?'已静音':`音量 ${Math.round(PL.vol*100)}%`)}
+/* ---- HUD ---- */
+function showHud(icon,text){
+  const el=$('#plHud');
+  el.innerHTML=`${I(icon)}<span>${esc(text)}</span>`;
+  el.classList.add('show');
+  clearTimeout(hudTimer);
+  hudTimer=setTimeout(()=>el.classList.remove('show'),750);
+}
+/* ---- 全屏 ---- */
+function enterFs(){
+  const p=$('#player');
+  p.classList.add('fs');p.classList.remove('portrait-mode');
+  $('#plStage').classList.add('landscape');
+  $('#plVideo').classList.remove('portrait');
+  syncPill();
+}
+function exitFs(boot){
+  const p=$('#player');
+  p.classList.remove('fs');p.classList.add('portrait-mode');
+  $('#plStage').classList.remove('landscape');
+  $('#plVideo').classList.add('portrait');
+}
+function toggleFs(){const p=$('#player');p.classList.contains('fs')?(exitFs(),toast('已退出全屏')):(enterFs(),toast('已进入全屏'))}
+/* ---- 锁定 ---- */
+function lock(){
+  $('#player').classList.add('locked');
+  clearTimeout(lockTimer);
+  lockTimer=setTimeout(()=>$('#player').classList.add('hinthide'),1500);
+  toast('已锁定屏幕，防止误触');
+}
+function unlock(){
+  $('#player').classList.remove('locked','hinthide');
+  clearTimeout(lockTimer);
+  toast('已解锁');
+  showUI();
+}
+/* ---- UI 显隐 ---- */
+function showUI(){
+  $('#player').classList.remove('hideui');
+  clearTimeout(uiTimer);
+  if(PL.playing&&!$('#player').classList.contains('dminput')&&!PL.locked)
+    uiTimer=setTimeout(()=>$('#player').classList.add('hideui'),3500);
+}
+function toggleUI(){
+  const p=$('#player');
+  if(p.classList.contains('hideui'))showUI();
+  else{clearTimeout(uiTimer);p.classList.add('hideui')}
+}
+/* ---- 弹幕 ---- */
+function spawnDm(text,own){
+  const layer=$('#dmLayer'),st=$('#plStage');
+  if(!layer||layer.children.length>14)return;
+  const lanes=PL.dmArea==='top'?[0,1,2]:PL.dmArea==='bottom'?[3,4,5]:[0,1,2,3,4,5];
+  const lane=lanes[Math.floor(Math.random()*lanes.length)];
+  const el=document.createElement('div');
+  el.className='dm-row'+(Math.random()<.18?' lowop':'');
+  el.textContent=text;
+  if(own)el.style.color='var(--pl-ok)';
+  el.style.top=(8+lane*30)+'px';
+  layer.appendChild(el);
+  const w=st.clientWidth,tw=el.offsetWidth;
+  const dur=(9/PL.dmSpd)*(0.85+Math.random()*.3);
+  el.style.transform=`translateX(${w}px)`;
+  el.getBoundingClientRect();
+  el.style.transition=`transform ${dur}s linear`;
+  el.style.transform=`translateX(-${tw+40}px)`;
+  setTimeout(()=>el.remove(),dur*1000+300);
+}
+function dmPopAct(msg){$('#dmPop').classList.remove('show');toast(msg)}
+/* ---- 手势 ---- */
+function bindPlayerEvents(){
+  const stage=$('#plStage'),center=$('#plCenter'),prow=$('#prow');
+  let g=null,lastTap=0,lpTimer=null,tapTimer=null;
+  center.addEventListener('pointerdown',e=>{
+    if(PL.locked)return;
+    g={x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY,cur0:PL.cur,mode:null,moved:false,t0:Date.now()};
+    lpTimer=setTimeout(()=>{
+      if(g&&!g.moved){
+        const pop=$('#dmPop'),r=stage.getBoundingClientRect();
+        pop.style.left=Math.max(8,Math.min(r.width-140,e.clientX-r.left))+'px';
+        pop.style.top=Math.max(8,e.clientY-r.top-10)+'px';
+        pop.classList.add('show');
+        g=null;
+      }
+    },480);
+    $('#dmPop').classList.remove('show');
+    ['#spSheet','#sleepSheet'].forEach(s=>$(s).classList.remove('show'));
+  });
+  center.addEventListener('pointermove',e=>{
+    if(!g)return;
+    const dx=e.clientX-g.x0,dy=e.clientY-g.y0;
+    if(!g.moved&&Math.hypot(dx,dy)<10)return;
+    g.moved=true;clearTimeout(lpTimer);
+    if(!g.mode)g.mode=Math.abs(dx)>Math.abs(dy)?'seek':(g.x0<center.getBoundingClientRect().left+center.getBoundingClientRect().width/2?'bright':'vol');
+    if(g.mode==='seek'){
+      const target=g.cur0+dx*(PL.dur/stage.clientWidth)/2.6;
+      const t=Math.max(0,Math.min(PL.dur,target));
+      showHud('clock',`${t>=g.cur0?'快进':'快退'} → ${fmtT(t)}`);
+      g.target=t;
+    }else if(g.mode==='bright'){
+      if(g.b0===undefined)g.b0=PL.bright;
+      const bb=Math.max(.15,Math.min(1,g.b0-dy/220));
+      PL.bright=bb;
+      $('#plVideo').style.filter=`brightness(${bb})`;
+      showHud('bright',`亮度 ${Math.round(bb*100)}%`);
+    }else{
+      if(g.v0===undefined)g.v0=PL.mute?0:PL.vol;
+      const v=Math.max(0,Math.min(1,g.v0-dy/220));
+      PL.vol=v;PL.mute=v===0;
+      showHud(v===0?'mute':'volume',`音量 ${Math.round(v*100)}%`);
+    }
+  });
+  const endG=e=>{
+    clearTimeout(lpTimer);
+    if(!g)return;
+    const dt=Date.now()-g.t0;
+    if(g.moved&&g.mode==='seek'&&g.target!==undefined)seekTo(g.target);
+    else if(!g.moved&&dt<400){
+      const now=Date.now();
+      const r=center.getBoundingClientRect();
+      const xr=(e.clientX-r.left)/r.width;
+      if(now-lastTap<300){
+        clearTimeout(tapTimer);
+        if(xr<.38){seekTo(PL.cur-10);flash('prev');showHud('clock','-10 秒')}
+        else if(xr>.62){seekTo(PL.cur+10);flash('next');showHud('clock','+10 秒')}
+        else togglePlay();
+        lastTap=0;g=null;return;
+      }
+      lastTap=now;
+      tapTimer=setTimeout(()=>{if(Date.now()-lastTap>=280)toggleUI()},290);
+    }
+    g=null;
+  };
+  center.addEventListener('pointerup',endG);
+  center.addEventListener('pointercancel',()=>{clearTimeout(lpTimer);g=null});
+  /* 进度条 */
+  const pctOf=e=>{const r=prow.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))};
+  prow.addEventListener('pointerdown',e=>{PL.seeking=true;prow.setPointerCapture(e.pointerId);const p=pctOf(e);$('#pFill').style.width=p*100+'%';$('#pKnob').style.left=p*100+'%';$('#tCur').textContent=fmtT(p*PL.dur)});
+  prow.addEventListener('pointermove',e=>{
+    const p=pctOf(e);
+    $('#pProbe').style.left=p*100+'%';$('#pProbe').textContent=fmtT(p*PL.dur);
+    $('.filmprobe',prow).style.left=p*100+'%';$('#pFilmT').textContent=fmtT(p*PL.dur);
+    if(PL.seeking){$('#pFill').style.width=p*100+'%';$('#pKnob').style.left=p*100+'%';$('#tCur').textContent=fmtT(p*PL.dur)}
+  });
+  prow.addEventListener('pointerup',e=>{if(!PL.seeking)return;PL.seeking=false;seekTo(pctOf(e)*PL.dur)});
+  prow.addEventListener('pointercancel',()=>{PL.seeking=false;updateProgress()});
+}
+/* ---- 播放器菜单 ---- */
+function playerLineMenu(){
+  const lines=lineList();
+  menuOv(lines.map((l,i)=>({icon:'swap',label:l.n,note:(['极速 123ms','快速 480ms','普通 1.2s','较慢'][i]||'—')+(['1080P','720P','4K','1080P'][i]||''),run:()=>{
+    PL.line=i;const w=WORK(PL.id);renderPlayerChrome(w);startLoad();toast(`已切换到 ${l.n}`);
+  }})),'选择线路');
+}
+function audioMenu(){
+  menuOv([
+    {icon:'volume',label:'国语 5.1',run:()=>toast('已切换音轨：国语 5.1')},
+    {icon:'volume',label:'粤语 2.0',run:()=>toast('已切换音轨：粤语 2.0')},
+    {icon:'volume',label:'导演评论音轨',run:()=>toast('已切换音轨：评论音轨')},
+  ],'音轨');
+}
+function qualityMenu(){
+  menuOv([
+    {icon:'badge',label:'1080P · 高码率',run:()=>toast('已切换 1080P 高码率')},
+    {icon:'badge',label:'720P',run:()=>toast('已切换 720P')},
+    {icon:'badge',label:'智能自适应',run:()=>toast('已切换智能自适应')},
+  ],'画质');
+}
+function playerMore(){
+  menuOv([
+    {icon:'cast',label:'投屏到电视',run:()=>toast('正在搜索附近设备…（原型模拟）')},
+    {icon:'pip',label:'画中画',run:()=>toast('已进入画中画（原型模拟）')},
+    {icon:'moon',label:'睡眠定时',run:()=>{hidePanels();$('#sleepSheet').classList.add('show')}},
+    {icon:'layers',label:'画面比例',run:()=>ratioMenu()},
+    {icon:'subtitle',label:'字幕选择',run:()=>subMenu()},
+    {icon:'danmaku',label:'弹幕设置',run:()=>danmakuSheet(true)},
+    {icon:'info',label:'播放信息',run:()=>infoModal()},
+    {icon:'eye',label:'模拟后台恢复',run:()=>{const b=$('#plBackfg');b.classList.add('show');setTimeout(()=>b.classList.remove('show'),1500)}},
+    {icon:'error',label:'模拟播放错误',run:()=>$('#plErr').classList.add('show')},
+    {icon:'warn',label:'举报片源',run:()=>toast('举报已提交，感谢反馈')},
+  ]);
+}
+function ratioMenu(){
+  menuOv([
+    {icon:'film',label:'适应（保持比例）',run:()=>setFit('')},
+    {icon:'film',label:'拉伸（铺满）',run:()=>setFit('fit-stretch')},
+    {icon:'film',label:'裁剪（填充）',run:()=>setFit('fit-cover')},
+  ],'画面比例');
+}
+function setFit(c){PL.fit=c;const v=$('#plVideo');v.className=v.className.replace(/fit-\w+/g,'').trim();if(c)v.classList.add(c);toast('画面比例已调整')}
+function subMenu(){
+  menuOv([
+    {icon:'subtitle',label:'关闭字幕',run:()=>toast('字幕已关闭')},
+    {icon:'subtitle',label:'中文（简体）',run:()=>toast('字幕：中文简体')},
+    {icon:'subtitle',label:'English',run:()=>toast('字幕：English')},
+    {icon:'subtitle',label:'双语（中英）',run:()=>toast('字幕：双语')},
+  ],'字幕');
+}
+function infoModal(){
+  openOv(`<div class="m-head"><h2>播放信息</h2></div><div class="m-body">
+    ${[['引擎','ExoPlayer（硬解）'],['解码器','video/avc1 · h264'],['分辨率','1920 × 1080 @ 24fps'],['码率','4.2 Mbps'],['缓冲','60 s · 健康度 92%'],['线路',lineList()[PL.line]?lineList()[PL.line].n:'—'],['延迟','首帧 412 ms'],['会话','诊断 ID pl-20261203-0842']].map(([k,v])=>`<div class="rm-row" style="display:flex;gap:10px;padding:6px 0;font-size:13px"><span class="rm-k" style="color:var(--tx3);width:64px;flex:none">${k}</span><span>${v}</span></div>`).join('')}
+  </div><div class="m-foot"><button class="btn primary" onclick="closeOv()">好的</button></div>`,{sheet:false});
+}
+function errRetry(){$('#plErr').classList.remove('show');startLoad();toast('正在重试…')}
+function errProbe(btn){
+  btn.disabled=true;const old=btn.textContent;btn.textContent='探测中…';
+  setTimeout(()=>{btn.disabled=false;btn.textContent=old;$('#plErr').classList.remove('show');startLoad();toast('探测完成：已恢复可用')},1200);
+}
+function blackCheck(){$('#plBlack').classList.remove('show');toast('自检完成：解码正常 · 亮度正常 · 无黑帧')}
+function blackDecoder(){$('#plBlack').classList.remove('show');startLoad();toast('已切换到软解码')}
+function hideBlack(){$('#plBlack').classList.remove('show')}
+/* ---- 选集 / 弹幕设置 ---- */
+function epsSheet(){
+  const w=WORK(PL.id),total=epTotal(w);
+  const s=openOv(`<div class="sh-head"><h2>选集 · ${esc(w.t)}</h2><span class="badge">${total} 集</span></div><div class="sh-body">
+    <div class="cap" style="margin-bottom:8px">✓ 已看完 · 圆点为当前集 · 灰色为未下载</div>
+    <div class="q-grid">${Array.from({length:total},(_,i)=>i+1).map(n=>`
+      <button class="q-ep ${n===PL.ep?'on':''}" data-epn="${n}" ${epDled(w,n)?'':'style="opacity:.45"'}>${n}${epSeen(w,n)?`<span class="ck">${I('check')}</span>`:''}</button>`).join('')}
+    </div>
+  </div>`);
+  s.addEventListener('click',e=>{
+    const b=e.target.closest('[data-epn]');if(!b)return;
+    const n=+b.dataset.epn;closeOv();
+    if(n!==PL.ep)openPlayer(PL.id,n);
+  });
+}
+function danmakuSheet(inPlayer){
+  const s=openOv(`<div class="sh-head"><h2>弹幕设置</h2></div><div class="sh-body">
+    <label class="srow" style="border:0;padding:6px 0"><span class="sr-main"><span class="sr-t">显示弹幕</span></span><span class="sw ${PL.dm?'on':''}" id="dmSw"></span></label>
+    <div class="field"><label>显示区域</label><select class="sel" id="dmAreaSel"><option value="all" ${PL.dmArea==='all'?'selected':''}>全部屏宽</option><option value="top" ${PL.dmArea==='top'?'selected':''}>上半屏</option><option value="bottom" ${PL.dmArea==='bottom'?'selected':''}>下半屏</option></select></div>
+    <div class="field"><label>不透明度 ${Math.round(PL.dmOp*100)}%</label><input type="range" class="sld" id="dmOpR" min="30" max="100" value="${Math.round(PL.dmOp*100)}"></div>
+    <div class="field"><label>字号</label><div class="seg" id="dmFsSeg">${[['小',14],['标准',18],['大',22]].map(([t,v])=>`<button class="${PL.dmFs===v?'on':''}" data-fs="${v}">${t}</button>`).join('')}</div></div>
+    <div class="field"><label>弹幕速度</label><input type="range" class="sld" id="dmSpdR" min="50" max="200" value="${PL.dmSpd*100}"></div>
+    <div class="field"><label>屏蔽关键词</label><div class="chip-wrap"><span class="chip">剧透<span class="cnt">×</span></span><span class="chip">广告<span class="cnt">×</span></span><span class="chip">引战<span class="cnt">×</span></span></div><div class="hint">关键词命中后该弹幕将隐藏 · 屏蔽等级按平台共享</div></div>
+  </div><div class="sh-foot"><button class="btn" onclick="dmReset()">恢复默认</button><button class="btn primary" onclick="closeOv()">完成</button></div>`);
+  $('#dmSw',s).addEventListener('click',function(){PL.dm=!PL.dm;this.classList.toggle('on',PL.dm);$('#player').classList.toggle('nodm',!PL.dm);$('#xDm').classList.toggle('on',PL.dm)});
+  $('#dmAreaSel',s).addEventListener('change',function(){PL.dmArea=this.value});
+  $('#dmOpR',s).addEventListener('input',function(){PL.dmOp=this.value/100;$('#dmLayer').style.opacity=PL.dmOp});
+  $('#dmSpdR',s).addEventListener('input',function(){PL.dmSpd=this.value/100});
+  $('#dmFsSeg',s).addEventListener('click',e=>{
+    const b=e.target.closest('[data-fs]');if(!b)return;
+    PL.dmFs=+b.dataset.fs;
+    $('#dmLayer').style.setProperty('--dmfs',PL.dmFs+'px');
+    $$('#dmFsSeg button',s).forEach(x=>x.classList.toggle('on',x===b));
+  });
+}
+function dmReset(){
+  Object.assign(PL,{dmOp:1,dmFs:18,dmSpd:1,dmArea:'all',dm:true});
+  $('#dmLayer').style.opacity=1;
+  $('#dmLayer').style.setProperty('--dmfs','18px');
+  $('#player').classList.remove('nodm');
+  $('#xDm').classList.add('on');
+  toast('弹幕设置已恢复默认');
+  closeOv();
+}
+/* ================= 下载批量 ================= */
+function dlPickAll(){DL.forEach(t=>STATE.dl.picked.add(t.id));vDownloads()}
+function dlPickInv(){DL.forEach(t=>{STATE.dl.picked.has(t.id)?STATE.dl.picked.delete(t.id):STATE.dl.picked.add(t.id)});vDownloads()}
+async function dlDelPicked(){
+  const n=STATE.dl.picked.size;
+  if(!n){toast('先点选要删除的任务');return}
+  if(await confirmDlg('删除所选任务',`将移除 ${n} 个下载任务，已完成任务的本地文件一并删除。`,{danger:true,okText:'删除'})){
+    for(const id of [...STATE.dl.picked]){const i=DL.findIndex(t=>t.id===id);if(i>-1)DL.splice(i,1)}
+    STATE.dl.picked.clear();
+    vDownloads();renderTabbar();
+    toast(`已删除 ${n} 个任务`);
+  }
+}
+/* ================= 全局时钟 / 键盘 ================= */
+setInterval(()=>{
+  if(!PL.open||!PL.playing||PL.seeking)return;
+  PL.cur=Math.min(PL.dur,PL.cur+.5*PL.speed);
+  updateProgress();updateSkip();
+  if(!PL.nextShown&&PL.dur-PL.cur<=25&&PL.dur-PL.cur>19)showNext();
+},500);
+setInterval(()=>{
+  if(PL.open&&PL.playing&&PL.dm&&!document.hidden&&!$('#player').classList.contains('dminput'))
+    spawnDm(DM_POOL[Math.floor(Math.random()*DM_POOL.length)]);
+},1700);
+addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(ovStack.length)closeOv();
+    else if(PL.open){PL.locked?unlock():closePlayer()}
+    else if(STATE.stack.length)popPage();
+    return;
+  }
+  if(!PL.open)return;
+  if(e.target&&e.target.matches&&e.target.matches('input,textarea,select'))return;
+  switch(e.key){
+    case ' ':e.preventDefault();togglePlay();break;
+    case 'ArrowLeft':seekTo(PL.cur-5);showHud('clock',`-5 秒 · ${fmtT(PL.cur)}`);break;
+    case 'ArrowRight':seekTo(PL.cur+5);showHud('clock',`+5 秒 · ${fmtT(PL.cur)}`);break;
+    case 'ArrowUp':e.preventDefault();PL.vol=Math.min(1,PL.vol+.1);PL.mute=false;showHud('volume',`音量 ${Math.round(PL.vol*100)}%`);break;
+    case 'ArrowDown':e.preventDefault();PL.vol=Math.max(0,PL.vol-.1);showHud(PL.vol===0?'mute':'volume',`音量 ${Math.round(PL.vol*100)}%`);break;
+    case 'f':case 'F':toggleFs();break;
+    case 'm':case 'M':toggleMute();break;
+    case 'd':case 'D':toggleDm();break;
+    case 'l':case 'L':PL.locked?unlock():lock();break;
+  }
+});
+/* ================= 启动 ================= */
+buildPlayer();
+$('#pageStack').style.display='none';
+setTab('home');
+</script>

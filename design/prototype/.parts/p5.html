@@ -1,0 +1,147 @@
+<script>
+'use strict';
+/* ================= 工具 ================= */
+const $=(s,r)=>(r||document).querySelector(s);
+const $$=(s,r)=>Array.from((r||document).querySelectorAll(s));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const fmtT=s=>{s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h>0?`${h}:${pad(m)}:${pad(x)}`:`${m}:${pad(x)}`};
+const gb=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':(n/1048576).toFixed(1)+' MB';
+const REDUCED=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let toastTimer=null;
+function toast(msg,undoLabel,onUndo){
+  const host=$('#toastHost');
+  host.innerHTML=`<div class="toast show">${esc(msg)}${undoLabel?`<span class="undo" role="button" tabindex="0">${esc(undoLabel)}</span>`:''}</div>`;
+  if(undoLabel)$('.undo',host).addEventListener('click',()=>{host.innerHTML='';onUndo&&onUndo()});
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{host.innerHTML=''},undoLabel?6000:3200);
+}
+/* ================= 弹层框架 ================= */
+let ovStack=[];
+function closeOv(){
+  const top=ovStack.pop();
+  if(!top)return;
+  const done=()=>{top.el.remove();if(ovStack.length===0)$('#ovHost').classList.remove('on')};
+  top.el.classList.add('out');
+  REDUCED?done():setTimeout(done,220);
+  top.onClose&&top.onClose();
+}
+function openOv(html,{sheet=true,onClose}={}){
+  const host=$('#ovHost');
+  host.classList.add('on');
+  const wrap=document.createElement('div');
+  wrap.className=sheet?'ov':'ov center';
+  wrap.innerHTML=sheet?`<div class="sheet"><div class="sh-grip"></div>${html}</div>`:`<div class="modal">${html}</div>`;
+  wrap.addEventListener('click',e=>{if(e.target===wrap)closeOv()});
+  host.appendChild(wrap);
+  ovStack.push({el:wrap,onClose});
+  return sheet?$('.sheet',wrap):$('.modal',wrap);
+}
+function confirmDlg(title,msg,{danger=false,okText='确定'}={}){
+  return new Promise(res=>{
+    const m=openOv(`<div class="confirm"><h2>${esc(title)}</h2><p>${esc(msg)}</p></div>
+      <div class="m-foot"><button class="btn" data-x="0">取消</button><button class="btn ${danger?'danger':'primary'}" data-x="1">${esc(okText)}</button></div>`,{sheet:false});
+    m.addEventListener('click',e=>{
+      const b=e.target.closest('[data-x]');
+      if(!b)return;
+      res(b.dataset.x==='1');closeOv();
+    });
+  });
+}
+function menuOv(items,title){
+  const html=(title?`<div class="sh-head" style="padding-bottom:2px"><h2>${esc(title)}</h2></div>`:'<div class="sh-grip"></div>')+
+    `<div class="sh-body" style="padding-top:4px">`+
+    items.map((it,i)=>`<button class="menu-item ${it.danger?'danger':''}" data-i="${i}">${I(it.icon||'more')}<span>${esc(it.label)}</span>${it.note?`<span class="m-a">${esc(it.note)}</span>`:''}</button>`).join('')+`</div>`;
+  const s=openOv(html);
+  s.addEventListener('click',e=>{
+    const b=e.target.closest('[data-i]');
+    if(!b)return;
+    const it=items[+b.dataset.i];
+    closeOv();setTimeout(()=>it.run&&it.run(),60);
+  });
+}
+/* ================= 图标 ================= */
+const I=(name,cls='')=>`<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||''}</svg>`;
+const ICONS={
+  search:'<path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z"/><path d="m20 20-3.2-3.2"/>',
+  back:'<path d="m14.5 5-7 7 7 7"/>',
+  chevD:'<path d="m6 9 6 6 6-6"/>',
+  chevR:'<path d="m9 6 6 6-6 6"/>',
+  close:'<path d="M6 6l12 12M18 6 6 18"/>',
+  home:'<path d="M3.5 10.6 12 3.6l8.5 7v9.1a1.3 1.3 0 0 1-1.3 1.3H4.8a1.3 1.3 0 0 1-1.3-1.3Z"/><path d="M9.4 21V14h5.2v7"/>',
+  grid:'<rect x="3.6" y="3.6" width="7" height="7" rx="1.6"/><rect x="13.4" y="3.6" width="7" height="7" rx="1.6"/><rect x="3.6" y="13.4" width="7" height="7" rx="1.6"/><rect x="13.4" y="13.4" width="7" height="7" rx="1.6"/>',
+  live:'<rect x="3.2" y="6.4" width="17.6" height="13" rx="2"/><path d="m8.4 3.2 3.6 3.2 3.6-3.2"/><path d="m10.4 10.6 4.4 2.3-4.4 2.3Z"/>',
+  download:'<path d="M12 3.6v11"/><path d="m7.8 10.4 4.2 4.2 4.2-4.2"/><path d="M4.6 19.4h14.8"/>',
+  me:'<circle cx="12" cy="8.4" r="3.9"/><path d="M4.4 20.6c0-3.8 3.4-5.8 7.6-5.8s7.6 2 7.6 5.8"/>',
+  play:'<path d="M7.6 5.4v13.2L18.4 12 7.6 5.4Z"/>',
+  pause:'<path d="M8 5.5v13M16 5.5v13"/>',
+  next:'<path d="M5.6 5.4v13.2L15.4 12 5.6 5.4Z"/><path d="M18.2 5.6v12.8"/>',
+  prev:'<path d="M18.4 5.4v13.2L8.6 12l9.8-6.6Z"/><path d="M5.8 5.6v12.8"/>',
+  heart:'<path d="M12 20.2S4 15.1 4 9.6C4 6.9 6 5 8.4 5c1.5 0 2.9.8 3.6 2 .7-1.2 2.1-2 3.6-2C18 5 20 6.9 20 9.6c0 5.5-8 10.6-8 10.6Z"/>',
+  star:'<path d="m12 4 2.4 5 5.6.7-4.1 3.9 1.1 5.4-5-2.8-5 2.8 1.1-5.4L4 9.7 9.6 9 12 4Z"/>',
+  more:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  gear:'<circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4L9.7 5.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12"/>',
+  refresh:'<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v4h-4"/>',
+  filter:'<path d="M4 6h16M7 12h10M10 18h4"/>',
+  lock:'<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
+  unlock:'<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2"/>',
+  speed:'<path d="M12 5a9 9 0 0 0-9 9"/><path d="M12 5a9 9 0 0 1 9 9"/><path d="m12 14 4.4-4.4"/><circle cx="12" cy="14" r="1.6"/>',
+  volume:'<path d="M4 9.5v5h3.4L12 18.6V5.4L7.4 9.5H4Z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/>',
+  mute:'<path d="M4 9.5v5h3.4L12 18.6V5.4L7.4 9.5H4Z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
+  fullscreen:'<path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9"/><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9"/><path d="M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/>',
+  danmaku:'<path d="M4 6h16v9.5H12.8L8.6 19v-3.5H4V6Z"/><path d="M8 9.5h8M8 12h5"/>',
+  subtitle:'<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M7 14.5h5M14.5 14.5h2.5"/>',
+  track:'<path d="M4 18.5V9.2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9.3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="m8 18 3.5-8.8M15.9 18l-3.4-8.8"/>',
+  cast:'<path d="M3.5 8V6.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H13"/><path d="M3.5 18.5a3 3 0 0 1 3 3M3.5 15a6.5 6.5 0 0 1 6.5 6.5"/><circle cx="3.8" cy="21.6" r=".9"/>',
+  pip:'<rect x="3.5" y="5" width="17" height="14" rx="2"/><rect x="11.5" y="11" width="7" height="5.5" rx="1"/>',
+  moon:'<path d="M20 13.5A8 8 0 1 1 10.5 4 6.5 6.5 0 0 0 20 13.5Z"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
+  db:'<path d="M12 20.2S4 15.1 4 9.6C4 6.9 6 5 8.4 5c1.5 0 2.9.8 3.6 2 .7-1.2 2.1-2 3.6-2C18 5 20 6.9 20 9.6c0 5.5-8 10.6-8 10.6Z" fill="currentColor" stroke="none"/>',
+  trash:'<path d="M4.5 7h15M9.5 7V5.4A1.4 1.4 0 0 1 10.9 4h2.2a1.4 1.4 0 0 1 1.4 1.4V7"/><path d="M6.5 7l.8 12a1.6 1.6 0 0 0 1.6 1.5h6.2a1.6 1.6 0 0 0 1.6-1.5l.8-12"/>',
+  edit:'<path d="m14.5 5 4.5 4.5L9 19.5l-4.9.9L5 15.5 14.5 5Z"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  ok:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  warn:'<path d="M12 4 2.8 20h18.4L12 4Z"/><path d="M12 10v4.5"/><path d="M12 17.4v.2"/>',
+  info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><path d="M12 8v.2"/>',
+  error:'<circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6M15 9l-6 6"/>',
+  history:'<path d="M3.5 12a8.5 8.5 0 1 1 2.6 6.1"/><path d="M3.5 12v-5M3.5 12h5"/><path d="M12 8v4.3l3.2 1.9"/>',
+  clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  bell:'<path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 2.5H4.5L6 16Z"/><path d="M10 21a2 2 0 0 0 4 0"/>',
+  film:'<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 4.5v15M16.5 4.5v15M3.5 9h4M3.5 15h4M16.5 9h4M16.5 15h4"/>',
+  layers:'<path d="m12 4 8 4.2-8 4.2-8-4.2L12 4Z"/><path d="m4 13.4 8 4.2 8-4.2"/>',
+  swap:'<path d="M7 4 4 7l3 3"/><path d="M4 7h13"/><path d="m17 20 3-3-3-3"/><path d="M20 17H7"/>',
+  shield:'<path d="M12 3.5 5 6v6c0 4.6 3 7.6 7 8.5 4-.9 7-3.9 7-8.5V6l-7-2.5Z"/><path d="m9.2 12 2 2 3.6-3.8"/>',
+  chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" transform="translate(0 -.5)"/>',
+  book:'<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20"/>',
+  cloud:'<path d="M7 18a4 4 0 0 1-.6-8A5.5 5.5 0 0 1 17 8.6 4 4 0 0 1 16.8 18H7Z"/>',
+  upload:'<path d="M12 15.5V4.5"/><path d="m7.8 8.6 4.2-4.2 4.2 4.2"/><path d="M4.6 19.4h14.8"/>',
+  link:'<path d="m9.5 13.5 5-5"/><path d="M7 11 4.6 13.4a3.6 3.6 0 0 0 5.1 5.1L12 16.2"/><path d="M17 13l2.4-2.4a3.6 3.6 0 0 0-5.1-5.1L12 7.8"/>',
+  server:'<rect x="3.5" y="4.5" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13" width="17" height="6.5" rx="1.5"/><path d="M7 7.8h.2M7 16.2h.2"/>',
+  wifi:'<path d="M4 9.8a12.5 12.5 0 0 1 16 0"/><path d="M7 13a8.5 8.5 0 0 1 10 0"/><path d="M10 16a4.8 4.8 0 0 1 4 0"/><circle cx="12" cy="18.8" r=".9" fill="currentColor"/>',
+  copy:'<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
+  share:'<path d="M12 15V4"/><path d="m8 7.5 4-3.5 4 3.5"/><path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13"/>',
+  pausec:'<circle cx="12" cy="12" r="8.5"/><path d="M10 9v6M14 9v6"/>',
+  playc:'<circle cx="12" cy="12" r="8.5"/><path d="M10.2 8.6v6.8l5.6-3.4-5.6-3.4Z"/>',
+  zap:'<path d="M13 3 5 13.5h6L11 21l8-10.5h-6L13 3Z"/>',
+  palette:'<circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="10" r="1.1" fill="currentColor"/><circle cx="13.5" cy="8.5" r="1.1" fill="currentColor"/><circle cx="15.5" cy="12.5" r="1.1" fill="currentColor"/>',
+  key:'<circle cx="8" cy="14.5" r="4"/><path d="m11 11.5 8.5-8.5M17 6l2.5 2.5M14.5 8.5 17 11"/>',
+  eye:'<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6Z"/><circle cx="12" cy="12" r="2.6"/>',
+  scan:'<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8"/><path d="M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8"/><path d="M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16"/><path d="M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M4 12h16"/>',
+  file:'<path d="M6 3.5h7.5L19 9v11.5H6V3.5Z"/><path d="M13.5 3.5V9H19"/>',
+  gift:'<rect x="4" y="9" width="16" height="11" rx="1.5"/><path d="M4 13h16M12 9v11"/><path d="M12 9c-2 0-4.5-.6-4.5-2.8C7.5 4.5 9 4 10 4.5c1.3.7 2 4.5 2 4.5Zm0 0c2 0 4.5-.6 4.5-2.8C16.5 4.5 15 4 14 4.5c-1.3.7-2 4.5-2 4.5Z"/>',
+  badge:'<circle cx="12" cy="9" r="4.5"/><path d="m8.8 12.8-1.6 7 4.8-2.8 4.8 2.8-1.6-7"/>',
+  signal:'<path d="M5 19V13M10 19v-8M15 19V7M20 19V4"/>',
+  timer:'<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.8M9.5 3h5"/>',
+  send:'<path d="M21 4 3 11l6.5 2.5L12 20l9-16Z"/><path d="M9.5 13.5 21 4"/>',
+  list:'<path d="M8.5 6h12M8.5 12h12M8.5 18h12"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>',
+  bright:'<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M18.5 5.5l-1.4 1.4M6.9 17.1l-1.4 1.4"/>',
+  cloudup:'<path d="M7 18a4 4 0 0 1-.6-8A5.5 5.5 0 0 1 17 8.6 4 4 0 0 1 16.8 18H7Z"/><path d="M12 15.5v-6"/><path d="m9.5 11.5 2.5-2.5 2.5 2.5"/>',
+  sound:'<path d="M4 9.5v5h3.4L12 18.6V5.4L7.4 9.5H4Z"/><path d="M15.5 8.5a5.5 5.5 0 0 1 0 7M18 6a9 9 0 0 1 0 12"/>',
+  offline:'<path d="m3 3 18 18"/><path d="M8.5 16.5a4.5 4.5 0 0 1 .4-8.4M15 8.6A5.5 5.5 0 0 1 17 17.4H7a4 4 0 0 1-1.6-7.7"/>',
+  net:'<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c-4.7 4.7-4.7 12.3 0 17M12 3.5c4.7 4.7 4.7 12.3 0 17"/>',
+  storage:'<path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5v-9Z"/><path d="m3.5 7.5 8.5 4.5 8.5-4.5M12 12v9"/>',
+  thumb:'<rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
+  giftbox:'<path d="M12 21c-5 0-8.5-2.8-8.5-8 0-4.5 3.5-9.5 8.5-9.5S20.5 8.5 20.5 13c0 5.2-3.5 8-8.5 8Z"/><path d="M8.5 9.5c1.5-2.5 5.5-2.5 7 0"/>',
+};
+</script>

@@ -1,0 +1,220 @@
+<script>
+/* ================= 下载页 ================= */
+STATE.dl={tab:'全部',batch:false,picked:new Set()};
+const DL_TABS=[['全部',''],['下载中','run|mux|queue|wait'],['已完成','done'],['失败','fail'],['不完整','warn']];
+const STB={run:['下载中','run'],mux:['转封装中','mux'],queue:['排队中','queue'],wait:['等待网络','wait'],pause:['已暂停','pause'],fail:['失败','fail'],done:['已完成','done'],cancel:['已取消','cancel']};
+function dlTask(id){return DL.find(t=>t.id===id)}
+function dlWork(t){return WORK(t.w)}
+function dlFiltered(){
+  const map=DL_TABS.find(x=>x[0]===STATE.dl.tab)[1];
+  if(!map)return DL;
+  return DL.filter(t=>map.split('|').some(k=>t.st===k||t.warn&&k==='warn'));
+}
+function dlRow(t){
+  const w=dlWork(t),[sl,sc]=STB[t.st];
+  return `<div class="dl-task" data-tid="${t.id}">
+    <div class="dl-ep">${t.st==='done'||t.st==='mux'?`<span class="e-ic">${I('film')}</span>`:`<span class="e-n">EP${t.ep>0?t.ep:0}</span>`}</div>
+    <div class="dl-main">
+      <div class="dl-t truncate">${esc(w.t)} ${t.ep>0?`· 第 ${t.ep} 集`:''} <span class="badge">${t.q}</span>${t.warn?'<span class="stb warn">疑似不完整</span>':''}</div>
+      <div class="dl-sub"><span class="stb ${sc}">${sl}</span>${t.note?`<span>${esc(t.note)}</span>`:''}<span class="mono">${gb(t.size)}${t.done<100?`· 已下 ${Math.round(t.done)}%`:''}</span>${t.speed?`<span class="mono">${(t.speed/1048576).toFixed(1)} MB/s · 剩余 ${t.left}</span>`:''}</div>
+      <div class="pbar thin"><i style="width:${t.done}%"></i></div>
+    </div>
+    <div class="dl-acts">
+      ${STATE.dl.batch?`<button class="a-b ${STATE.dl.picked.has(t.id)?'play':''}" data-pick="${t.id}" aria-label="选择">${I(STATE.dl.picked.has(t.id)?'ok':'plus')}</button>`
+      :t.st==='run'?`<button class="a-b" data-act="pause" data-tid="${t.id}" aria-label="暂停">${I('pause')}</button><button class="a-b" data-act="detail" data-tid="${t.id}" aria-label="详情">${I('info')}</button>`
+      :t.st==='pause'||t.st==='queue'||t.st==='wait'?`<button class="a-b play" data-act="resume" data-tid="${t.id}" aria-label="继续">${I('play')}</button><button class="a-b" data-act="detail" data-tid="${t.id}" aria-label="详情">${I('info')}</button>`
+      :t.st==='fail'?`<button class="a-b retry" data-act="retry" data-tid="${t.id}" aria-label="重试">${I('refresh')}</button><button class="a-b" data-act="detail" data-tid="${t.id}" aria-label="详情">${I('info')}</button>`
+      :t.st==='mux'?`<button class="a-b" disabled>${I('refresh')}</button>`
+      :`<button class="a-b play" data-act="play" data-tid="${t.id}" aria-label="播放">${I('play')}</button><button class="a-b" data-act="detail" data-tid="${t.id}" aria-label="详情">${I('info')}</button>`}
+    </div>
+  </div>`;
+}
+function vDownloads(){
+  const c=$('#view'),S=STATE.dl;
+  const all=DL,pend=DL.filter(t=>['run','mux','queue','wait','pause'].includes(t.st));
+  const totalPct=Math.round(pend.reduce((a,t)=>a+t.done,0)/Math.max(1,pend.length));
+  const doneN=DL.filter(t=>t.st==='done').length;
+  const failN=DL.filter(t=>t.st==='fail').length;
+  const groups=[
+    ['进行中',DL.filter(t=>['run','mux','queue','wait','pause'].includes(t.st))],
+    ['需处理',DL.filter(t=>t.st==='fail'||t.warn)],
+    ['已完成',DL.filter(t=>t.st==='done'&&true)],
+  ];
+  const vis=dlFiltered();
+  c.innerHTML=`
+  <div class="page-head"><h1>下载</h1>
+    <button class="icbtn" onclick="dlMoreMenu()" aria-label="更多">${I('more')}</button>
+    <button class="icbtn" id="batchBtn" aria-label="批量管理">${I('list')}</button></div>
+  <div class="dl-sum">
+    <div class="s-top"><span class="s-big">${pend.length?totalPct+'%':'—'}</span><span class="s-sub">总进度 · 已完成 ${doneN}/${all.length} 项</span></div>
+    <div class="pbar"><i style="width:${pend.length?totalPct:0}%"></i></div>
+    <div class="s-meta"><span>存储 62.4 GB / 128 GB</span><span><b>${doneN}</b> 已完成</span><span><b>${pend.length}</b> 进行中</span><span><b>${failN}</b> 失败</span></div>
+  </div>
+  <div class="dl-tabs">${DL_TABS.map(([k])=>`<button class="dl-tab ${S.tab===k?'on':''}" data-dtab="${k}">${k}${k==='下载中'?`<span class="n">${DL.filter(t=>['run','mux'].includes(t.st)).length}</span>`:k==='失败'?`<span class="n">${failN}</span>`:''}</button>`).join('')}</div>
+  <div class="dl-limit" onclick="dlLimitSheet()">${I('speed')}<span>下载限速</span><span class="l-v">不限速 ${I('chevR')}</span></div>
+  ${S.batch?`<div class="hint-box" style="margin-top:12px">${I('check')}批量模式：点选任务后可批量删除或暂停</div>`:''}
+  ${vis.length?groups.filter(([t,list])=>list.length&&S.tab==='全部'||list.length&&S.tab!=='全部')
+    .map(([name,list])=>{
+      const shown=S.tab==='全部'?list:vis.filter(t=>list.includes(t));
+      if(!shown.length)return '';
+      return `<div class="dl-group"><span class="g-t">${name} ${shown.length}</span>
+        ${name==='已完成'?`<span class="g-right"><button onclick="clearDoneToast()">清除已完成</button></span>`:''}</div>
+        ${shown.map(dlRow).join('')}`;
+    }).join(''):`<div class="empty">${I('download')}<h3>没有${S.tab==='全部'?'下载任务':'处于「'+S.tab+'」的任务'}</h3><p>到详情页选集开始下载，支持批量与预检</p><button class="btn primary" onclick="setTab('home')">去首页找片</button></div>`}
+  ${S.batch?`<div style="height:80px"></div><div class="batch-bar"><span class="sel-t">已选 ${S.picked.size} 项</span><button class="btn sm" onclick="dlPickAll()">全选</button><button class="btn sm" onclick="dlPickInv()">反选</button><button class="btn sm danger" onclick="dlDelPicked()">删除</button><button class="btn sm ghost" onclick="STATE.dl.batch=false;STATE.dl.picked.clear();vDownloads()">退出</button></div>`:''}
+  <div style="height:12px"></div>`;
+  c.querySelectorAll('[data-dtab]').forEach(b=>b.addEventListener('click',()=>{STATE.dl.tab=b.dataset.dtab;vDownloads()}));
+  c.querySelectorAll('[data-act]').forEach(b=>b.addEventListener('click',()=>{
+    const t=dlTask(b.dataset.tid);
+    if(b.dataset.act==='pause'){t.st='pause';toast('任务已暂停')}
+    else if(b.dataset.act==='resume'){t.st='run';t.speed=8.4e6;t.left='06:40';toast('已继续下载')}
+    else if(b.dataset.act==='retry'){t.st='run';t.done=Math.max(t.done,38);toast('已重新排队，正在重试…')}
+    else if(b.dataset.act==='play'){openPlayer(t.w,t.ep||1);return}
+    else if(b.dataset.act==='detail'){dlTaskSheet(t.id);return}
+    vDownloads();renderTabbar();
+  }));
+  c.querySelectorAll('[data-pick]').forEach(b=>b.addEventListener('click',()=>{
+    const id=b.dataset.pick;
+    STATE.dl.picked.has(id)?STATE.dl.picked.delete(id):STATE.dl.picked.add(id);
+    vDownloads();
+  }));
+  $('#batchBtn').addEventListener('click',()=>{STATE.dl.batch=!STATE.dl.batch;STATE.dl.picked.clear();vDownloads()});
+  bindLongPress(c,'.dl-task',el=>dlTaskSheet(el.dataset.tid));
+}
+function clearDoneToast(){
+  const done=DL.filter(t=>t.st==='done');
+  toast(`已清除 ${done.length} 条完成记录`,'撤销',()=>toast('已恢复'));
+  DL.forEach(t=>{if(t.st==='done')t.st='cancel'});
+  setTimeout(vDownloads,600);
+}
+function dlMoreMenu(){
+  menuOv([
+    {icon:'pause',label:'全部暂停',run:()=>{DL.forEach(t=>{if(t.st==='run')t.st='pause'});vDownloads();toast('已暂停全部下载')}},
+    {icon:'play',label:'全部继续',run:()=>{DL.forEach(t=>{if(t.st==='pause'||t.st==='wait')t.st='run'});vDownloads();toast('已恢复全部下载')}},
+    {icon:'trash',label:'清除已完成记录',run:clearDoneToast},
+    {icon:'error',label:'清理失败任务',run:()=>{const n=DL.filter(t=>t.st==='fail').length;DL.forEach(t=>{if(t.st==='fail')t.st='cancel'});vDownloads();toast(`已清理 ${n} 个失败任务`)}},
+    {icon:'refresh',label:'刷新',run:()=>{vDownloads();toast('已刷新')}},
+  ],'下载管理');
+}
+function dlLimitSheet(){
+  openOv(`<div class="sh-head"><h2>下载限速</h2></div><div class="sh-body">
+    <div class="opt-row">${['不限速','512 KB/s','1 MB/s','2 MB/s','5 MB/s'].map((x,i)=>`<button class="chip ${i===0?'on':''}" data-lm="${x}">${x}</button>`).join('')}</div>
+    <div class="cap">限速对全部任务生效；仅 Wi-Fi 下载可在「我的 → 下载」里开启</div>
+  </div>`);
+  $('#ovHost').querySelectorAll('[data-lm]').forEach(b=>b.addEventListener('click',()=>{closeOv();toast(`已设为 ${b.dataset.lm}`)}));
+}
+function dlTaskSheet(id){
+  const t=dlTask(id),w=dlWork(t),[sl,sc]=STB[t.st];
+  openOv(`<div class="sh-head"><h2>${esc(w.t)} ${t.ep>0?`· 第 ${t.ep} 集`:''}</h2><button class="icbtn" data-close>${I('close')}</button></div>
+  <div class="sh-body">
+    <div class="sheet-sec"><div class="sc-t">${I('info')}状态</div>
+      <div class="sc-v"><span class="stb ${sc}">${sl}</span> · ${t.q}</div>
+      <div class="pbar" style="margin-top:9px"><i style="width:${t.done}%"></i></div>
+      <div class="sc-d">${t.speed?`速度 ${(t.speed/1048576).toFixed(1)} MB/s · 剩余 ${t.left} · `:''}大小 ${gb(t.size)} · 完成 ${Math.round(t.done)}%</div></div>
+    <div class="sheet-sec"><div class="sc-t">${I('film')}转封装</div>
+      <div class="sc-v">${t.st==='mux'?'正在转封装为 MP4':'已完成（TS → MP4，无损流转封装）'}</div>
+      <div class="sc-d">转封装结论：视频流直接拷贝，无重编码；音频 AAC 拷贝。可在「我的 → 下载」关闭。</div></div>
+    <div class="sheet-sec"><div class="sc-t">${I('shield')}完整性</div>
+      <div class="sc-v">${t.warn?'疑似不完整':'通过'}</div>
+      <div class="sc-d">${t.warn?'末段分片哈希与清单不符，拖动可能异常。建议「重新扫描并修复」或「安全重新下载」。':'全部分片哈希校验通过，可正常拖动与跳转。'}</div></div>
+    <div class="sheet-sec">
+      <button class="menu-item" data-op="pause">${I('pause')}<span>暂停</span></button>
+      <button class="menu-item" data-op="resume">${I('play')}<span>继续</span></button>
+      <button class="menu-item" data-op="top">${I('badge')}<span>置顶到队列前面</span></button>
+      <button class="menu-item" data-op="retry">${I('refresh')}<span>重试</span></button>
+      <button class="menu-item" data-op="play">${I('playc')}<span>播放</span></button>
+      <button class="menu-item" data-op="fix">${I('scan')}<span>重新扫描并修复拖动索引</span></button>
+      <button class="menu-item" data-op="safe">${I('download')}<span>安全重新下载</span><span class="m-a">校验后仅补缺</span></button>
+      <button class="menu-item danger" data-op="redl">${I('refresh')}<span>重新下载</span></button>
+      <button class="menu-item danger" data-op="del">${I('trash')}<span>删除任务与文件</span></button>
+    </div>
+  </div>`);
+  const s=$('#ovHost').lastElementChild;
+  s.querySelector('[data-close]').addEventListener('click',closeOv);
+  s.addEventListener('click',async e=>{
+    const b=e.target.closest('[data-op]');
+    if(!b)return;
+    const op=b.dataset.op;
+    if(op==='del'){
+      if(await confirmDlg('删除任务与文件','将同时删除已下载的视频文件与下载记录，此操作不可撤销。',{danger:true,okText:'删除'})){
+        const i=DL.findIndex(x=>x.id===id);DL.splice(i,1);
+        closeOv();vDownloads();renderTabbar();toast('已删除任务与文件');
+      }
+      return;
+    }
+    closeOv();
+    if(op==='pause')t.st='pause';
+    if(op==='resume'){t.st='run';t.speed=8.4e6;t.left='06:40'}
+    if(op==='top')toast('已置顶到队列前面');
+    if(op==='retry'){t.st='run';toast('已重新排队')}
+    if(op==='fix')toast('扫描完成：已重建拖动索引（3 处修复）');
+    if(op==='safe')toast('安全重新下载：已开始校验缺段…');
+    if(op==='play'){openPlayer(t.w,t.ep||1);return}
+    vDownloads();renderTabbar();
+  });
+}
+/* ================= 选集下载 / 预检 ================= */
+function pickEpisodes(id){
+  const w=WORK(id),total=epTotal(w);
+  if(total===1&&!w.ep){return preflight(w,[1])}
+  const eps=Array.from({length:total},(_,i)=>i+1);
+  const picked=new Set();
+  const s=openOv(`<div class="sh-head"><h2>选集下载 · ${esc(w.t)}</h2><span class="badge">共 ${total} 集 · 已下载 ${eps.filter(n=>epDled(w,n)).length} 集</span><button class="icbtn" data-close>${I('close')}</button></div>
+  <div class="sh-body">
+    <div class="pick-tools">
+      <button class="chip" id="pkAll">全选</button>
+      <label style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:12.5px;color:var(--tx2)">清晰度
+        <select class="sel" style="height:34px;width:110px" id="pkQ"><option>最高</option><option>1080P</option><option>720P</option></select></label>
+    </div>
+    <div class="q-grid">${eps.map(n=>`<button class="q-ep ${epDled(w,n)?'has':''}" data-ep="${n}">${n}${epDled(w,n)?`<span class="ck">${I('ok')}</span>`:''}</button>`).join('')}</div>
+    <div class="cap" style="margin-top:10px">单批最多下载 50 集；灰底为已下载</div>
+  </div>
+  <div class="sh-foot"><button class="btn ghost" id="pkCancel">取消</button><button class="btn primary" id="pkGo">开始下载</button></div>`);
+  s.querySelector('[data-close]').addEventListener('click',closeOv);
+  s.querySelector('#pkCancel').addEventListener('click',closeOv);
+  s.querySelectorAll('.q-ep').forEach(b=>b.addEventListener('click',()=>{
+    const n=+b.dataset.ep;
+    if(b.classList.contains('has')){toast(`第 ${n} 集已下载`);return}
+    picked.has(n)?picked.delete(n):picked.add(n);
+    b.classList.toggle('on',picked.has(n));
+    s.querySelector('#pkGo').textContent=`开始下载（${picked.size}）`;
+  }));
+  s.querySelector('#pkAll').addEventListener('click',()=>{
+    s.querySelectorAll('.q-ep:not(.has)').forEach(b=>{picked.add(+b.dataset.ep);b.classList.add('on')});
+    s.querySelector('#pkGo').textContent=`开始下载（${picked.size}）`;
+  });
+  s.querySelector('#pkGo').addEventListener('click',()=>{
+    const list=[...picked].sort((a,b)=>a-b);
+    if(!list.length){toast('先选几集再开始');return}
+    closeOv();preflight(w,list);
+  });
+}
+function preflight(w,list){
+  const size=list.length*8.6e8;
+  const s=openOv(`<div class="sh-head"><h2>下载预检</h2><span class="cap" id="pfSpin">正在检查地址、空间与网络…</span></div>
+  <div class="sh-body">
+    <div class="pf-sum">
+      <div class="pf-box"><div class="v">${list.length}</div><div class="k">选中集数</div></div>
+      <div class="pf-box"><div class="v" style="color:var(--ok)">${list.length}</div><div class="k">可下载</div></div>
+      <div class="pf-box"><div class="v">${gb(size)}</div><div class="k">预计大小</div></div>
+      <div class="pf-box"><div class="v" style="color:${size<6e9?'var(--ok)':'var(--warn)'}">44.6 GB</div><div class="k">可用空间</div></div>
+    </div>
+    <div style="height:12px"></div>
+    <div class="pf-item ok">${I('ok')}<span>网络：Wi-Fi「Home-5G」，符合「仅 Wi-Fi 下载」策略</span></div>
+    <div class="pf-item warn">${I('warn')}<span>第 ${list[0]} 集分片探测异常：3 个分片超时，将在下载中自动重试</span></div>
+    <div class="pf-item bad">${I('error')}<span> DRM 受保护：第 ${list[list.length-1]} 集为 DRM 加密，无法下载（已从列表移除）</span></div>
+    <div class="pf-item ok">${I('ok')}<span>封装：TS/H.264 → 将无损转封装为 MP4（可关闭）</span></div>
+  </div>
+  <div class="sh-foot"><button class="btn" id="pfCancel">取消</button><button class="btn" id="pfForce">仍要下载</button><button class="btn primary" id="pfGo">开始下载（${list.length-1}）</button></div>`);
+  s.querySelector('#pfCancel').addEventListener('click',closeOv);
+  s.querySelector('#pfForce').addEventListener('click',()=>{closeOv();startDownload(w,list,true)});
+  s.querySelector('#pfGo').addEventListener('click',()=>{closeOv();startDownload(w,list.filter((_,i)=>true),false)});
+  setTimeout(()=>{const sp=s.querySelector('#pfSpin');if(sp){sp.textContent='预检完成';sp.style.color='var(--ok)'}},900);
+}
+function startDownload(w,list,force){
+  list.slice(0,3).forEach((n,i)=>DL.unshift({id:'n'+Date.now()+i,w:w.id,ep:n,q:'1080P',st:i===0?'run':'queue',size:8.4e8,done:i===0?4:0,speed:i===0?10.2e6:0,left:'12:30'}));
+  setTab('downloads');
+  renderTabbar();
+  toast(`已加入队列：${w.t} 共 ${list.length} 集`,'查看',()=>setTab('downloads'));
+}
+</script>

@@ -1,0 +1,244 @@
+<script>
+/* ================= 外壳：TabBar / 路由栈 ================= */
+const WORK=id=>works.find(w=>w.id===id);
+const TABS=[
+  {k:'home',l:'首页',ic:'home'},
+  {k:'library',l:'媒体库',ic:'grid'},
+  {k:'live',l:'直播',ic:'live'},
+  {k:'downloads',l:'下载',ic:'download'},
+  {k:'me',l:'我的',ic:'me'},
+];
+function pendingCount(){return DL.filter(t=>['run','queue','pause'].includes(t.st)).length}
+function setTab(k){
+  STATE.tab=k;
+  renderTabbar();renderTab();
+}
+function renderTabbar(){
+  const n=$('#tabbar');
+  n.innerHTML=TABS.map(t=>`<button class="tab-i ${STATE.tab===t.k?'on':''}" data-tab="${t.k}" ${STATE.tab===t.k?'aria-current="page"':''}>${I(t.ic)}<span>${t.l}</span>${t.k==='downloads'&&pendingCount()>0?`<span class="tab-badge">${pendingCount()>99?'99+':pendingCount()}</span>`:''}</button>`).join('')+`<span id="tabPill"></span>`;
+  requestAnimationFrame(syncPill);
+}
+function syncPill(){
+  const nav=$('#tabbar'),pill=$('#tabPill');
+  if(!nav||!pill)return;
+  const el=$('.tab-i.on',nav);
+  if(!el)return;
+  const nr=nav.getBoundingClientRect(),r=el.getBoundingClientRect();
+  pill.style.width=r.width+'px';
+  pill.style.transform=`translate(${r.left-nr.left}px,-50%)`;
+}
+addEventListener('resize',syncPill);
+$('#tabbar').addEventListener('click',e=>{
+  const b=e.target.closest('[data-tab]');
+  if(!b)return;
+  const k=b.dataset.tab;
+  if(k===STATE.tab){scrollTo({top:0,behavior:REDUCED?'auto':'smooth'});return}
+  setTab(k);
+});
+function renderTab(){
+  ({home:vHome,library:vLibrary,live:vLive,downloads:vDownloads,me:vMine})[STATE.tab]();
+}
+/* 二级页栈 */
+function pushPage(html,{title='',actions='',transparent=false,onClose}={}){
+  const host=$('#pageStack');
+  const head=(title||actions||!transparent)?`<div class="stack-head"${transparent?' style="background:transparent;border-bottom:0;backdrop-filter:none;-webkit-backdrop-filter:none"':''}><button class="backb" data-back aria-label="返回">${I('back')}</button>${title?`<h1 class="h-t">${esc(title)}</h1>`:''}${actions}</div>`:'';
+  host.innerHTML=`<div class="spage">${head}${html}</div>`;
+  host.style.display='block';
+  host.classList.add('entering');
+  host.scrollTop=0;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>host.classList.remove('entering')));
+  const back=host.querySelector('[data-back]');
+  if(back)back.addEventListener('click',popPage);
+  STATE.stack.push({onClose});
+}
+function popPage(){
+  const host=$('#pageStack');
+  if(!STATE.stack.length)return;
+  const top=STATE.stack.pop();
+  top.onClose&&top.onClose();
+  host.classList.add('entering');
+  setTimeout(()=>{host.innerHTML='';host.style.display='none';host.classList.remove('entering')},REDUCED?0:320);
+}
+/* 长按（触屏 + 右键兜底） */
+function bindLongPress(root,selector,fn){
+  const els=selector?root.querySelectorAll(selector):[root];
+  els.forEach(el=>{
+    let t=null;
+    const fire=()=>{t=null;fn(el)};
+    el.addEventListener('touchstart',()=>{t=setTimeout(fire,480)},{passive:true});
+    el.addEventListener('touchmove',()=>clearTimeout(t),{passive:true});
+    el.addEventListener('touchend',()=>clearTimeout(t));
+    el.addEventListener('touchcancel',()=>clearTimeout(t));
+    el.addEventListener('contextmenu',e=>{e.preventDefault();fn(el)});
+  });
+}
+/* ================= 公共卡片 ================= */
+function posterCell(w,fav){
+  return `<div class="pcard" data-w="${w.id}" onclick="pushDetail('${w.id}')">
+    <div class="poster" style="--h:${w.h}">
+      <span class="pc">${esc(w.t.slice(0,2))}</span>
+      ${w.dled?`<span class="dmark">${I('ok')}</span>`:''}
+      ${w.demo?`<span class="demo">演示</span>`:''}
+      ${fav?`<button class="fav-h on" onclick="event.stopPropagation();toast('已从收藏移除《${esc(w.t)}》')" aria-label="取消收藏">${I('heart')}</button>`:''}
+    </div>
+    <div class="p-t truncate">${esc(w.t)}</div>
+    <div class="p-m truncate">${esc(w.sub||`${w.y}·${w.genre}`)}</div>
+  </div>`;
+}
+function posterPeek(w){
+  menuOv([
+    {icon:'play',label:w.cur?`播放 · 第 ${w.cur+1} 集`:'播放',run:()=>openPlayer(w.id)},
+    {icon:'heart',label:'收藏',run:()=>toast(`已收藏《${w.t}》`)},
+    {icon:'download',label:'下载',run:()=>pickEpisodes(w.id)},
+    {icon:'file',label:'查看详情',run:()=>pushDetail(w.id)},
+  ],w.t);
+}
+/* ================= 首页 ================= */
+function contCard(c){
+  const w=WORK(c.w);
+  return `<div class="cont-card" onclick="pushDetail('${c.w}')">
+    <div class="cont-thumb"><span class="pc">${esc(w.t.slice(0,1))}</span>${c.dl?`<span class="pbadge">已下载</span>`:''}</div>
+    <div class="cont-main"><div class="cont-t truncate">${esc(w.t)}</div><div class="cont-m">第 ${c.ep} 集 · 剩余 ${fmtT(c.left)}</div></div>
+    <div class="pbar thin" style="left:104px;right:26px;bottom:8px"><i style="width:${c.p}%"></i></div>
+    <button class="cont-x" onclick="event.stopPropagation();removeCont('${c.w}')" aria-label="从继续观看移除">${I('close')}</button>
+  </div>`;
+}
+function removeCont(id){
+  const i=CONT.findIndex(c=>c.w===id);
+  if(i<0)return;
+  const [c]=CONT.splice(i,1);
+  vHome();
+  toast(`已移除《${WORK(id).t}》的继续观看`,'撤销',()=>{CONT.splice(i,0,c);vHome()});
+}
+function vHome(){
+  const c=$('#view');
+  c.innerHTML=`
+  <div class="home-head"><h1>PeanutMov</h1><button class="icbtn" onclick="pushSearch()" aria-label="搜索">${I('search')}</button></div>
+  ${navigator.onLine?'':`<div class="wifi-bar" style="margin-top:10px">${I('offline')}<span>当前离线：仅显示已下载内容与缓存数据</span></div>`}
+  <div class="banner" onclick="pushDouban()" role="button" tabindex="0">
+    ${I('db')}<div style="flex:1;min-width:0"><div class="b-t">豆瓣榜单 · 热门电影</div><div class="b-d">编辑部每周精选，看看大家都在看什么</div></div>${I('chevR','chev')}
+  </div>
+  <div class="binge" role="button" tabindex="0" onclick="toast('连看会话：本季已连看 3 集，看完第 12 集解锁「一气呵成」成就')">
+    ${I('zap')}<div><div class="b-t">连看 3 集</div><div class="b-d">《士兵突击》连续观看中</div></div>
+  </div>
+  <div class="sec-title">继续观看<a class="more" onclick="pushHistory()">全部历史 ›</a></div>
+  <div class="rail-c">${CONT.map(contCard).join('')}</div>
+  <div class="sec-title">最近添加<a class="more" onclick="setTab('library')">全部内容 ›</a></div>
+  <div class="grid3">${works.slice(0,6).map(w=>posterCell(w)).join('')}</div>
+  <div style="height:10px"></div>`;
+  bindLongPress(c,'.pcard',el=>posterPeek(WORK(el.dataset.w)));
+}
+/* ================= 媒体库 ================= */
+const LIB_CATS=['全部','电影','剧集','动漫','综艺'];
+const ERAS=[['','不限'],['2020s','2020年后'],['2010s','2010–2019'],['2000s','2000–2009'],['old','2000年前']];
+const AREAS=['大陆','美国','日本','英国','韩国'];
+function libFiltered(){
+  const L=STATE.lib;
+  let list=works.filter(w=>L.cat==='全部'||w.type===L.cat);
+  if(L.type)list=list.filter(w=>w.type===L.type);
+  if(L.era){
+    list=list.filter(w=>L.era==='2020s'?w.y>=2020:L.era==='2010s'?(w.y>=2010&&w.y<2020):L.era==='2000s'?(w.y>=2000&&w.y<2010):w.y<2000);
+  }
+  if(L.area)list=list.filter(w=>w.area===L.area);
+  if(L.hue)list=[...list].sort((a,b)=>a.h-b.h);
+  return list;
+}
+function filterCount(){
+  const L=STATE.lib;
+  return ['type','era','area'].filter(k=>L[k]).length;
+}
+function selectedChips(){
+  const L=STATE.lib,out=[];
+  if(L.type)out.push(['type',`类型：${L.type}`]);
+  if(L.era)out.push(['era',`年代：${(ERAS.find(e=>e[0]===L.era)||['','自定义'])[1]}`]);
+  if(L.area)out.push(['area',`地区：${L.area}`]);
+  if(L.src)out.push(['src',`源：${(SOURCES.find(s=>s.id===L.src)||{n:''}).n}`]);
+  return out.map(([k,l])=>`<button class="chip-x" data-unchip="${k}">${esc(l)}${I('close')}</button>`).join('');
+}
+function vLibrary(){
+  const c=$('#view');
+  const L=STATE.lib;
+  const list=libFiltered();
+  const shown=list.slice(0,L.page*9);
+  const more=shown.length<list.length?'more':(list.length>9?'end':'');
+  c.innerHTML=`
+  <div class="page-head"><h1>媒体库</h1><button class="icbtn" onclick="setTab('me')" aria-label="设置">${I('gear')}</button><button class="icbtn" onclick="pushSearch()" aria-label="搜索">${I('search')}</button></div>
+  <div class="hscroll">${LIB_CATS.map(x=>`<button class="chip ${L.cat===x?'on':''}" data-cat="${x}">${x}</button>`).join('')}</div>
+  <div class="lib-tools">
+    <button class="tool" id="libSrc">${I('server')}<span>源</span><b>${L.src?esc((SOURCES.find(s=>s.id===L.src)||{n:''}).n):'未选择'}</b>${I('chevD')}</button>
+    <button class="tool" id="libFilter">${I('filter')}<span>筛选</span>${filterCount()?`<span class="fcnt">${filterCount()}</span>`:''}${I('chevD')}</button>
+    <span class="spacer"></span>
+    <button class="tool" id="libRefresh">${I('refresh')}<span>刷新</span></button>
+  </div>
+  <div class="hue-row" id="hueToggle">${I('palette')}<span>按海报主色重排（色相墙）</span><span class="sw ${L.hue?'on':''}" id="hueSw" role="switch" aria-label="色相墙"></span></div>
+  ${L.hue?`<div class="hue-panel"><div class="hue-bar"></div><div class="hue-stat">命中 ${list.length} · 窗外 0 · 未取色 0</div></div>`:''}
+  ${selectedChips()?`<div class="chips-rows">${selectedChips().join('')}</div>`:''}
+  ${list.length===0?emptyLib():`
+  <div class="pgrid">${shown.map(w=>posterCell(w)).join('')}</div>
+  <div class="loadmore ${more==='retry'?'retry':''}" id="loadMore">${more==='more'?'加载更多':more==='end'?'没有更多了':`离线仅显示缓存内容 · 已加载 ${shown.length}/${list.length}`}</div>`}`;
+  c.querySelectorAll('[data-cat]').forEach(b=>b.addEventListener('click',()=>{STATE.lib.cat=b.dataset.cat;STATE.lib.page=1;vLibrary()}));
+  c.querySelectorAll('[data-unchip]').forEach(b=>b.addEventListener('click',()=>{STATE.lib[b.dataset.unchip]='';STATE.lib.page=1;vLibrary()}));
+  $('#libSrc').addEventListener('click',libSrcSheet);
+  $('#libFilter').addEventListener('click',libFilterSheet);
+  $('#libRefresh').addEventListener('click',()=>{toast(`已重新扫描 ${SOURCES.filter(s=>s.on).length} 个源`)});
+  $('#hueToggle').addEventListener('click',()=>{STATE.lib.hue=!STATE.lib.hue;vLibrary()});
+  const lm=$('#loadMore');
+  if(lm&&more==='more')lm.addEventListener('click',()=>{STATE.lib.page++;vLibrary();toast(`已加载第 ${STATE.lib.page} 页`)});
+  bindLongPress(c,'.pcard',el=>posterPeek(WORK(el.dataset.w)));
+}
+function emptyLib(){
+  const L=STATE.lib;
+  if(!SOURCES.some(s=>s.on))return `<div class="empty">${I('net')}<h3>没有启用的源</h3><p>先添加或启用一个视频源，才能填充媒体库</p><button class="btn primary" onclick="pushSources()">去源管理</button></div>`;
+  return `<div class="empty">${I('search')}<h3>没有符合条件的内容</h3><p>试试放宽筛选条件，或换一个分类</p><button class="btn" onclick="STATE.lib={...STATE.lib,type:'',era:'',area:''};vLibrary()">清除筛选</button></div>`;
+}
+function libSrcSheet(){
+  const L=STATE.lib;
+  const s=openOv(`<div class="sh-head"><h2>选择源</h2><button class="icbtn" data-close>${I('close')}</button></div>
+    <div class="sh-body">
+    <div class="ch-search"><span class="ic">${I('search')}</span><input id="srcQ" placeholder="搜索源名称…"></div>
+    <div style="height:8px"></div>
+    <button class="menu-item" data-src=""><span class="dot"></span><span>全部已启用源</span>${!L.src?'<span class="m-a">当前</span>':''}</button>
+    ${SOURCES.map(x=>`<button class="menu-item ${x.on?'':'is-off'}" data-src="${x.id}"><span class="dot ${x.on?'ok':''}"></span><span>${esc(x.n)}</span>${x.built?'<span class="badge brand">内置</span>':''}${x.disabled?'<span class="badge bad">已禁用</span>':''}${L.src===x.id?'<span class="m-a">当前</span>':''}</button>`).join('')}
+    </div>`);
+  s.querySelector('[data-close]').addEventListener('click',closeOv);
+  s.addEventListener('click',e=>{
+    const b=e.target.closest('[data-src]');
+    if(!b)return;
+    const id=b.dataset.src;
+    if(id){
+      const src=SOURCES.find(x=>x.id===id);
+      if(!src.on){toast('该源已禁用，请先在源管理中启用','去启用',()=>{closeOv();pushSources()});return}
+      STATE.lib.src=id;
+    }else STATE.lib.src='';
+    STATE.lib.page=1;
+    closeOv();vLibrary();
+  });
+  s.querySelector('#srcQ').addEventListener('input',e=>{
+    const q=e.target.value.trim();
+    s.querySelectorAll('[data-src]').forEach(b=>{
+      const x=SOURCES.find(y=>y.id===b.dataset.src);
+      b.hidden=!!q&&x&&!x.n.includes(q);
+    });
+  });
+}
+function libFilterSheet(){
+  const tmp={type:STATE.lib.type,era:STATE.lib.era,area:STATE.lib.area};
+  const chip=(k,v,label)=>`<button class="chip ${tmp[k]===v?'on':''}" data-fk="${k}" data-fv="${v}">${esc(label)}</button>`;
+  const s=openOv(`<div class="sh-head"><h2>筛选</h2><button class="icbtn" data-close>${I('close')}</button></div>
+    <div class="sh-body">
+      <div class="field"><label>类型</label><div class="opt-row">${[['','全部'],['电影','电影'],['剧集','剧集'],['动漫','动漫'],['综艺','综艺'],['其它','其它']].map(([v,l])=>chip('type',v,l)).join('')}</div></div>
+      <div class="field"><label>年代</label><div class="opt-row">${ERAS.map(([v,l])=>chip('era',v,l)).join('')}</div></div>
+      <div class="field"><label>地区</label><div class="opt-row">${chip('area','','全部')}${AREAS.map(a=>chip('area',a,a)).join('')}</div></div>
+    </div>
+    <div class="sh-foot"><button class="btn" id="fReset">重置</button><button class="btn primary" id="fApply">应用</button></div>`);
+  s.querySelector('[data-close]').addEventListener('click',closeOv);
+  s.addEventListener('click',e=>{
+    const b=e.target.closest('[data-fk]');
+    if(!b)return;
+    tmp[b.dataset.fk]=b.dataset.fv;
+    s.querySelectorAll(`[data-fk="${b.dataset.fk}"]`).forEach(x=>x.classList.toggle('on',x.dataset.fv===tmp[b.dataset.fk]));
+  });
+  s.querySelector('#fReset').addEventListener('click',()=>{tmp.type='';tmp.era='';tmp.area='';s.querySelectorAll('[data-fk]').forEach(x=>x.classList.toggle('on',x.dataset.fv===''))});
+  s.querySelector('#fApply').addEventListener('click',()=>{Object.assign(STATE.lib,tmp);STATE.lib.page=1;closeOv();vLibrary()});
+}
+</script>

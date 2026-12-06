@@ -1,0 +1,278 @@
+<script>
+/* ================= 网盘账号 ================= */
+const PLATS=[
+  ['夸克','已有账号，导入即可用','🔵','Cookie 已保存','ok'],
+  ['UC 网盘','','🟢','已登录 · 用户 peanut','ok'],
+  ['123 云盘','','🟡','未登录',''],
+  ['天翼云盘','','🔴','权限异常','warn'],
+  ['阿里云盘','','⚪','已保存未验证','info'],
+  ['百度网盘','','🟦','Cookie 已保存','ok'],
+  ['迅雷','','🟧','检测中…',''],
+  ['光鸭网盘','','🟪','状态读取失败','bad'],
+];
+function pushNetdisk(){
+  pushPage(`<div class="stack-body">
+    <div class="hint-box warn" style="display:flex;align-items:flex-start;gap:10px">${I('warn')}<div style="flex:1"><b>需要「所有文件访问」权限</b><div class="cap" style="margin-top:3px">网盘 Cookie 存储在应用私有目录，跨应用读取需要该权限；缺失时播放会失败。</div><button class="btn xs" style="margin-top:8px" onclick="toast('已跳转系统授权页（原型模拟）')">去授权</button></div></div>
+    ${PLATS.map(([n,d,logo,st,cls])=>`<div class="plat-card" onclick="platSheet('${n}','${st}')">
+      <span class="p-logo" style="background:var(--brand-soft)">${logo}</span>
+      <div style="flex:1;min-width:0"><div class="p-n">${n}</div><div class="p-d">${d||'Cookie 能力分级 · 部分能力受限'}</div></div>
+      ${st?`<span class="badge ${cls}">${st}</span>`:'<span class="badge">—</span>'}
+    </div>`).join('')}
+    <div class="cap" style="margin:10px 2px">网盘源依赖 Cookie 登录态；未登录的平台点入后可扫码或手动粘贴。</div>
+    <div class="link-line" onclick="toast('已打开手动粘贴登录态指引')">${I('file')}网页打不开？手动粘贴登录态</div>
+    <div class="sg"><h3>高级配置 · 夸克</h3>
+      <div style="padding:6px 16px 14px">
+        <div class="field"><label>画质偏好</label><select class="sel"><option>自动</option><option>1080P</option><option>720P</option><option>480P</option></select></div>
+        <div class="field"><label>下载线程数</label><input type="range" class="sld" min="1" max="8" value="4"><div class="cap" style="margin-top:6px">4 / 8 · 过高可能触发风控</div></div>
+        <div class="cap">凭据按平台共享存储，删除网盘源不会清除 Cookie。</div>
+      </div></div>
+    <div style="height:12px"></div>
+  </div>`,{title:'网盘账号',actions:`<button class="hact" onclick="toast('使用说明：先在对应 App 登录 → 分享 Cookie → 粘贴到本页')">帮助</button>`});
+}
+function platSheet(name,st){
+  menuOv([
+    {icon:'refresh',label:'检测登录状态',run:()=>toast(`${name}：已重新检测（${st||'未登录'}）`)},
+    {icon:'file',label:'备份 / 粘贴 Cookie',run:()=>openOv(`<div class="sh-head"><h2>${esc(name)} · 登录态</h2></div><div class="sh-body"><textarea class="inp" placeholder="粘贴导出的 Cookie 文本"></textarea><div class="cap" style="margin-top:6px">支持从浏览器扩展导出的 JSON / Netscape 格式</div></div><div class="sh-foot"><button class="btn" onclick="closeOv()">取消</button><button class="btn primary" onclick="closeOv();toast('Cookie 已保存，正在验证…')">保存并验证</button></div>`)},
+    {icon:'download',label:'导出备份',run:()=>toast(`${name} Cookie 已导出（已脱敏）`)},
+    {icon:'trash',label:'退出登录',danger:true,run:()=>confirmDlg('退出登录',`将删除 ${name} 的本地 Cookie，网盘源将无法播放。`,{danger:true,okText:'退出'}).then(ok=>ok&&toast(`${name} 已退出登录`))},
+  ],name);
+}
+/* ================= 数据备份 ================= */
+function pushBackup(){
+  pushPage(`<div class="stack-body">
+    <div class="sg"><h3>导出</h3><div style="padding:6px 16px 14px">
+      <label class="srow" style="border:0;padding-left:0"><span class="sr-main"><span class="sr-t">包含密码与 Token</span><span class="sr-d">导出文件将含明文凭据，请妥善保管</span></span><span class="sw on"></span></label>
+      <button class="btn primary block" style="margin-top:10px" onclick="toast('备份已导出：PeanutMov-backup-1203.json（含 6 源 · 12 收藏 · 4 历史）')">${I('share')}导出备份文件</button>
+      <div class="cap" style="margin-top:8px">导出为 v5 格式 · 含 SHA-256 摘要校验</div>
+    </div></div>
+    <div class="sg"><h3>导入</h3><div style="padding:6px 16px 14px">
+      <button class="btn ghost block" onclick="importPreview()">${I('file')}选择备份 JSON 文件</button>
+      <div id="impPrev" hidden style="margin-top:12px">
+        <div class="pf-sum"><div class="pf-box"><div class="v">6</div><div class="k">源</div></div><div class="pf-box"><div class="v">12</div><div class="k">收藏</div></div><div class="pf-box"><div class="v">4</div><div class="k">历史</div></div><div class="pf-box"><div class="v">3</div><div class="k">下载</div></div></div>
+        <div class="s-meta" style="margin-top:10px"><span>差异：新增 2 · 覆盖 4 · 删除 0</span></div>
+        <div class="field" style="margin-top:8px"><label>导入方式</label><div class="seg"><button class="on">合并</button><button>覆盖</button><button>替换</button></div></div>
+        <div class="hint-box">${I('shield')}导入前会自动创建快照，可在「备份版本」中回退。</div>
+        <button class="btn primary block" style="margin-top:10px" onclick="toast('导入完成 · 已创建导入前快照')">开始导入</button>
+      </div>
+    </div></div>
+    <div class="sg"><h3>自动备份</h3><div style="padding:6px 16px 14px">
+      <div class="field"><label>频率</label><select class="sel"><option>关闭</option><option selected>每天</option><option>每周</option></select></div>
+      <div class="field"><label>时间</label><select class="sel"><option selected>03:00</option><option>09:00</option><option>21:00</option></select></div>
+      <div class="field"><label>保留版本</label><select class="sel"><option selected>3 份</option><option>5 份</option></select></div>
+      <div style="display:flex;gap:9px"><button class="btn" style="flex:1" onclick="toast('已备份到本机')">${I('shield')}立即备份</button><button class="btn" style="flex:1" onclick="toast('已上传到云端 WebDAV')">${I('cloudup')}备份到云端</button></div>
+      <label class="srow" style="border:0;padding-left:0;margin-top:6px"><span class="sr-main"><span class="sr-t">加密备份</span><span class="sr-d">AES-256-GCM · 密码另存</span></span><span class="sw on"></span></label>
+    </div></div>
+    <div class="sg"><h3>备份版本</h3><div style="padding:4px 16px 14px">
+      ${[['12-02 03:00','定时 · 本机 · 已加密 🔒'],['11-30 21:12','手动 · 本机'],['11-28 03:00','定时 · 云端 · 已加密 🔒']].map(([t,d])=>`<button class="srow" onclick="toast('恢复 ${t}（先创建当前快照）')"><span class="sr-main"><span class="sr-t">${t}</span><span class="sr-d">${d}</span></span><span class="sr-val">恢复 ${I('chevR')}</span></button>`).join('')}
+      <div class="link-line" style="padding-left:0">${I('cloud')}WebDAV 云备份：已连接 · my-webdav.example${I('chevR')}</div>
+      <div class="field"><input class="inp" placeholder="服务器 https://dav.example/dav"><input class="inp" style="margin-top:8px" placeholder="用户名"><input class="inp" style="margin-top:8px" placeholder="密码" type="password"><input class="inp" style="margin-top:8px" placeholder="目录 /peanutmov"></div>
+      <div style="display:flex;gap:8px"><button class="btn" style="flex:1" onclick="toast('WebDAV 连接成功')">测试连接</button><button class="btn" style="flex:1" onclick="toast('已保存')">保存配置</button><button class="btn" style="flex:1" onclick="toast('已上传到云端')">上传</button><button class="btn" style="flex:1" onclick="toast('云端 3 份备份已刷新')">刷新列表</button></div>
+    </div></div>
+    <div style="height:12px"></div>
+  </div>`,{title:'数据备份'});
+}
+function importPreview(){$('#impPrev').hidden=false;toast('备份校验通过（SHA-256 ✓）')}
+/* ================= 运行日志 ================= */
+const LOGS=Array.from({length:24},(_,i)=>({t:`21:${pad(i)}:${pad((i*13)%60)}`,lv:i%7===3?'error':i%3===0?'warn':i%2?'info':'debug',tag:['spider','player','download','danmaku'][i%4],msg:['搜索扇出完成 6/6 · 用时 27.4s','线路探测：樱花CMS 极速 123ms','分片重试 3 次后恢复','弹幕匹配：按标题+季集命中 98%','jar 加载成功 · 12 个爬虫','缓冲健康度 92%','源超时 12s · 已跳过（记入跳过明细）'][i%7]}));
+STATE.log={tab:'日志',lv:'全部',q:''};
+function pushLogs(){
+  pushPage(`<div class="stack-body">
+    <div class="seg" id="logTab"><button class="${STATE.log.tab==='日志'?'on':''}" data-lt="日志">日志</button><button class="${STATE.log.tab==='崩溃'?'on':''}" data-lt="崩溃">崩溃 <span class="badge bad">2</span></button></div>
+    ${STATE.log.tab==='崩溃'?`
+    <div class="src-card" style="margin-top:14px"><div class="sc-top"><span class="dot bad"></span><span class="sc-n">11-30 21:14 · MediaCodec init 失败</span></div>
+      <div class="sc-url">java.lang.IllegalStateException at ExoPlayerImpl…</div>
+      <div class="sc-m"><span>华为 HarmonyOS 4.2 · 播放引擎崩溃</span><button class="btn xs" style="margin-left:auto" onclick="toast('崩溃证据已复制')">复制</button><button class="btn xs" onclick="toast('已分享崩溃报告')">分享</button></div></div>
+    <div class="src-card"><div class="sc-top"><span class="dot bad"></span><span class="sc-n">11-28 08:02 · OOM · 弹幕位图缓存</span></div>
+      <div class="sc-url">OutOfMemoryError: bitmap LRU 超限 256MB</div>
+      <div class="sc-m"><span>已在上个版本降级修复</span></div></div>
+    <div class="cap" style="margin-top:8px">崩溃证据保留 3 天 · 分享不依赖电脑连接</div>`
+    :`
+    <div class="log-filters">
+      <label class="srow" style="border:0;padding:0;min-height:34px"><span class="cap">详细日志</span><span class="sw on" style="margin-left:6px"></span></label>
+      <select class="sel" style="width:auto;flex:1" id="logLv">${['全部','警告+','仅错误'].map(x=>`<option ${STATE.log.lv===x?'selected':''}>${x}</option>`).join('')}</select>
+      <input class="inp" id="logQ" placeholder="搜索" style="flex:1">
+    </div>
+    <div class="sg"><h3>文件 · 3 个 · 4.6 MB · 保留 7 天</h3><div style="padding:6px 16px 12px">
+      ${['app-1203.log · 2.1 MB','app-1202.log · 1.8 MB','crash-1130.log · 0.7 MB'].map(f=>`<button class="srow" onclick="toast('${f} 已选中')"><span class="sr-t">${f}</span><span class="sr-val">${I('file')}</span></button>`).join('')}
+    </div></div>
+    <div class="sg"><h3>24h 分布</h3><div style="padding:8px 16px 14px"><div class="log-hist">${LOGS.map(l=>`<i style="height:${20+Math.random()*80}%" title="${l.t} ${l.lv}"></i>`).join('')}</div>
+      <div class="legend"><span><i style="background:var(--brand)"></i>信息</span><span><i style="background:var(--warn)"></i>警告</span><span><i style="background:var(--bad)"></i>错误</span></div></div></div>
+    <div id="logRows">${logRows()}</div>
+    <div style="height:60px"></div>
+    <button class="float-btn" id="logFloat" onclick="toast('已定位到最新一条')">${I('back')}8 条新日志</button>
+    <div class="batch-bar" style="gap:8px">
+      <button class="btn sm" onclick="toast('第 1 / 240 条')">${I('back')}</button>
+      <span class="sel-t" style="flex:1;text-align:center">第 12 / 240 条 · error 着色已启用</span>
+      <button class="btn sm" onclick="toast('第 13 / 240 条')">${I('chevR')}</button>
+      <button class="btn sm" onclick="toast('已复制到剪贴板')">${I('copy')}复制</button>
+      <button class="btn sm primary" onclick="logExport()">分享</button>
+    </div>`}
+    <div style="height:70px"></div>
+  </div>`,{title:'运行日志',actions:`<button class="hact" onclick="logExport()">${I('share')}导出</button>`});
+  $('#logTab').addEventListener('click',e=>{const b=e.target.closest('[data-lt]');if(b){STATE.log.tab=b.dataset.lt;popPage();pushLogs()}});
+  const lv=$('#logLv');
+  if(lv)lv.addEventListener('change',()=>{STATE.log.lv=lv.value;refreshLogRows()});
+  const q=$('#logQ');
+  if(q)q.addEventListener('input',()=>{STATE.log.q=q.value;refreshLogRows()});
+  setTimeout(()=>{const f=$('#logFloat');if(f)f.classList.add('show')},1200);
+}
+function logRows(){
+  const lvF=STATE.log.lv,q=STATE.log.q;
+  return LOGS.filter(l=>{
+    if(lvF==='警告+'&&l.lv==='debug')return false;
+    if(lvF==='仅错误'&&l.lv!=='error')return false;
+    if(q&&!(l.msg+l.tag).toLowerCase().includes(q.toLowerCase()))return false;
+    return true;
+  }).map(l=>`<div class="log-line"><span class="l-t">${l.t}</span><span class="l-tag ${l.lv==='info'?'info':l.lv==='warn'?'warn':l.lv==='error'?'error':'debug'}">${l.lv.toUpperCase()}</span><span class="l-tag">${l.tag}</span><span class="l-msg">${esc(l.msg)}</span></div>`).join('');
+}
+function refreshLogRows(){const el=$('#logRows');if(el)el.innerHTML=logRows()}
+function logExport(){
+  menuOv([
+    {icon:'file',label:'全部日志',run:()=>toast('已打包 3 个文件，正在分享…')},
+    {icon:'error',label:'仅崩溃证据',run:()=>toast('崩溃证据已导出（含设备信息）')},
+    {icon:'clock',label:'今天的日志',run:()=>toast('今日日志已导出 · 2.1 MB')},
+    {icon:'history',label:'最近 1 小时',run:()=>toast('最近 1 小时日志已导出')},
+  ],'导出范围');
+}
+/* ================= 片头片尾标记 ================= */
+function pushSkipMarks(){
+  pushPage(`<div class="stack-body">
+    <div class="cap">12 条标记 · 4 部作品 · 校准 2 个版本 · 线路经验 6 条</div>
+    <div class="hint-box" style="margin-top:10px">${I('info')}标记按「作品身份键」存储，跨源换线仍然生效；置信分层的投影优先级：手动 &gt; 校准 &gt; 机器学习。</div>
+    ${[['士兵突击','30 集','已标',11,'2:31','45:20'],['甄嬛传','76 集','复用',33,'2:40','44:55'],['漫长的季节','12 集','待确认',4,'—','—'],['狂飙','39 集','冲突',39,'2:35 / 2:50','—']].map(([n,ep,st,cur,intro,out])=>`
+    <div class="sg"><div style="display:flex;align-items:center;gap:8px;padding:12px 16px 4px"><b style="font-size:14.5px">${n}</b><span class="badge">${ep}</span><span class="badge ${st==='已标'?'ok':st==='复用'?'info':st==='冲突'?'bad':'warn'}">${st}</span><span style="margin-left:auto;display:flex;gap:6px"><input type="checkbox" aria-label="选择"></span></div>
+      <button class="srow" onclick="toast('打开「${n}」第 ${cur+1} 集标记面板')"><span class="sr-main"><span class="sr-t">第 ${cur+1} 集 · 片头 ${intro} · 片尾 ${out}</span><span class="sr-d">点击进入本集标记面板，拖动进度条打点</span></span><span class="chev">${I('chevR')}</span></button>
+      <div style="padding:4px 16px 12px;display:flex;gap:8px"><button class="btn xs" onclick="toast('已重算整季标记（按同指纹复用）')">${I('refresh')}重算整季</button><button class="btn xs" onclick="toast('已清空本作线路经验')">${I('trash')}清线路经验</button><button class="btn xs" onclick="toast('已导出本作标记 JSON')">${I('share')}导出</button></div>
+      <div style="padding:0 16px 12px" class="cap">线路系统性偏移：已生效（+1.8s）· 按版本校准：相似度 0.91 · 置信 高</div>
+    </div>`).join('')}
+    <div style="display:flex;gap:9px"><button class="btn" style="flex:1" onclick="toast('已导出全部标记')">导出全部标记</button><button class="btn" style="flex:1" onclick="toast('导入标记：校验通过 12 条')">导入标记</button></div>
+    <div style="height:12px"></div>
+  </div>`,{title:'片头 / 片尾标记'});
+}
+/* ================= 健康中心 ================= */
+function pushHealth(){
+  const pts='0,86 14,80 28,84 42,72 56,76 70,64 84,58 98,66 112,54 126,48 140,52 154,40';
+  pushPage(`<div class="stack-body">
+    <div class="stat-grid">
+      <div class="stat-card"><div class="st-k">总源数</div><div class="st-v">${SOURCES.length}</div></div>
+      <div class="stat-card"><div class="st-k">健康</div><div class="st-v ok">${SOURCES.filter(s=>s.on&&!s.disabled).length}</div></div>
+      <div class="stat-card"><div class="st-k">失败</div><div class="st-v bad">2</div></div>
+      <div class="stat-card"><div class="st-k">未检测</div><div class="st-v">1</div></div>
+    </div>
+    <div class="sg" style="margin-top:14px"><h3>健康趋势 · 7 日</h3><div style="padding:8px 16px 14px">
+      <svg class="trend-svg" viewBox="0 0 160 100" preserveAspectRatio="none">
+        <polyline points="${pts}" fill="none" stroke="var(--brand)" stroke-width="2.5" stroke-linejoin="round"/>
+        <polyline points="${pts} 160,100 0,100" fill="var(--brand-soft)" stroke="none"/>
+      </svg>
+      <div class="legend"><span><i style="background:var(--brand)"></i>健康源占比 · 最近更新 21:07</span></div>
+    </div></div>
+    <div class="sg"><h3>失败原因分布</h3><div style="padding:6px 16px 14px">
+      ${[['连接超时',46,'var(--warn)'],['jar 不执行',24,'var(--violet)'],['解析异常',18,'var(--bad)'],['HTTP 402/403',12,'var(--info)']].map(([k,v,c])=>`<div class="bar-row"><span class="b-k">${k}</span><div class="b-track"><i class="b-fill" style="width:${v}%;background:${c}"></i></div><span class="b-n">${v}%</span></div>`).join('')}
+    </div></div>
+    <div class="sg"><h3>批量治理</h3><div style="padding:8px 16px 14px;display:flex;flex-direction:column;gap:9px">
+      <button class="btn" onclick="batchFix(this)">${I('refresh')}复检失败源（2）</button>
+      <button class="btn" onclick="toast('已清理 2 个失败源的缓存与队列')">${I('trash')}清理失败源</button>
+      <button class="btn" onclick="toast('已恢复 1 个禁用源')">${I('play')}恢复已禁用</button>
+      <button class="btn ghost" onclick="toast('已取消批量任务')">取消</button>
+    </div></div>
+    <div class="sg"><h3>崩溃隔离名单 · 隔离 7 天</h3><div style="padding:4px 16px 14px">
+      <button class="srow" onclick="toast('老狐狸采集：连续崩溃 3 次，11-30 起隔离')"><span class="sr-main"><span class="sr-t">老狐狸采集</span><span class="sr-d">连续崩溃 3 次 · 11-30 起隔离</span></span><span class="badge bad">隔离中</span></button>
+      <button class="srow" onclick="toast('某云盘爬虫：加载即崩，已隔离')"><span class="sr-main"><span class="sr-t">某云盘爬虫</span><span class="sr-d">加载即崩 · 11-28 起隔离</span></span><span class="badge bad">隔离中</span></button>
+    </div></div>
+    <div class="sg"><h3>已跳过的确定性坏源</h3><div style="padding:4px 16px 14px">
+      <button class="srow" onclick="toast('DRM 全集 · 无法本地播放')"><span class="sr-main"><span class="sr-t">某 4K 站</span><span class="sr-d">DRM 全集 · 确定性跳过</span></span><span class="badge warn">跳过</span></button>
+    </div></div>
+    <div class="cap" style="padding:4px 2px 0">趋势快照保存在本机，最多保留 30 天</div>
+    <div style="height:12px"></div>
+  </div>`,{title:'源健康中心',actions:`<button class="hact" onclick="toast('已刷新 · 21:07 更新')">${I('refresh')}</button>`});
+}
+function batchFix(btn){
+  btn.disabled=true;let n=0;
+  const t=setInterval(()=>{n++;btn.innerHTML=`${I('refresh')}复检中 ${n}/2`;if(n>=2){clearInterval(t);btn.disabled=false;btn.innerHTML=`${I('refresh')}复检失败源（2）`;toast('复检完成：1 个恢复健康，1 个仍失败')}},600);
+}
+/* ================= 导入诊断 ================= */
+function pushImportDiag(){
+  pushPage(`<div class="stack-body">
+    <div class="field"><label>订阅地址</label><input class="inp" value="https://sub.example.com/nightcat.json"></div>
+    <div class="field"><label>同名源处理</label><div class="seg"><button class="on">跳过</button><button>覆盖</button><button>询问</button></div></div>
+    <div style="display:flex;gap:9px">
+      <button class="btn" style="flex:1" onclick="toast('诊断完成 · 详见下方步骤')">${I('scan')}开始诊断</button>
+      <button class="btn" style="flex:1" onclick="toast('已取消')">取消</button>
+      <button class="btn" style="flex:1" onclick="toast('已开始重新诊断')">${I('refresh')}重新诊断</button>
+    </div>
+    <div class="steps" style="margin-top:18px">
+      ${[['1','解析订阅','done'],['2','探测 jar','done'],['3','写入源','cur'],['4','完成','']].map(([n,t,st])=>`<div class="step ${st}"><div class="s-dot">${st==='done'?'✓':st==='cur'?'⋯':n}</div><div class="s-t">${t}</div></div>`).join('')}
+    </div>
+    <div class="sg"><h3>预计导入耗时</h3><div style="padding:6px 16px 14px"><div class="cap">解析 1.2s + jar 探测 8.5s（并发 4）+ 写入 0.8s ≈ 11 秒</div></div></div>
+    <div class="sg"><h3>源状态 · 38</h3><div style="padding:4px 16px 14px">
+      ${[['樱花动漫CMS','已写入','ok'],['星星资源','已写入','ok'],['木鱼TV','jar 不可达','bad'],['老狐狸采集','配置无效','bad'],['蓝光仓库','重复跳过','warn'],['某站点','未勾选','']].map(([n,st,cls])=>`<button class="srow" onclick="toast('${n}：${st}')"><span class="sr-main"><span class="sr-t">${n}</span><span class="sr-d">站点源 · https://…</span></span><span class="badge ${cls}">${st}</span></button>`).join('')}
+    </div></div>
+    <button class="btn primary block" onclick="toast('导入完成：36 写入 · 2 跳过')">开始导入 36 个源</button>
+    <div style="height:12px"></div>
+  </div>`,{title:'导入诊断',actions:`<button class="hact" onclick="toast('诊断报告已导出 JSON')">${I('share')}报告</button>`});
+}
+/* ================= 关于 / 合规 / 欢迎 ================= */
+function pushAbout(){
+  pushPage(`<div class="stack-body">
+    <div style="text-align:center;padding:26px 0 10px">
+      <div style="width:72px;height:72px;margin:0 auto 12px;border-radius:var(--r3);background:var(--grad-brand);display:grid;place-items:center;color:var(--brand-ink);font-size:30px;font-weight:800;box-shadow:var(--sh-brand)">P</div>
+      <div style="font-size:20px;font-weight:700">PeanutMov</div>
+      <button class="chip" style="margin-top:8px" onclick="checkUpdate()">v2.4.1 (2411) · 构建号 2026.11.28 · 点击检查更新</button>
+    </div>
+    <div class="sg"><h3>通用</h3>
+      <button class="srow" onclick="checkUpdate()">${I('download')}<span class="sr-main"><span class="sr-t">检查更新</span><span class="sr-d">托管于 GitHub Releases，无需自备服务器</span></span><span class="chev">${I('chevR')}</span></button>
+      <button class="srow" onclick="pushCompliance()">${I('shield')}<span class="sr-main"><span class="sr-t">合规声明</span><span class="sr-d">已同意 v3 · 2026-11-02</span></span><span class="chev">${I('chevR')}</span></button>
+      <button class="srow" onclick="toast('开源许可：MIT · 依赖清单见仓库')">${I('file')}<span class="sr-main"><span class="sr-t">开源许可</span></span><span class="chev">${I('chevR')}</span></button>
+      <button class="srow" onclick="toast('投屏说明：使用系统级 Cast / DLNA 会话，视频直链不经中转')">${I('cast')}<span class="sr-main"><span class="sr-t">投屏能力说明</span></span><span class="chev">${I('chevR')}</span></button>
+      <button class="srow" onclick="toast('反馈邮箱：feedback@peanutmov.example')">${I('send')}<span class="sr-main"><span class="sr-t">反馈方式</span><span class="sr-d">邮件反馈 · 附运行日志更佳</span></span><span class="chev">${I('chevR')}</span></button>
+    </div>
+    <div class="sg"><h3>投屏说明</h3><div style="padding:10px 16px 14px" class="cap">点播投屏依赖设备端解析能力；DRM 内容与部分网盘直链不支持投屏。回看 / 直播投屏走同一直链会话。</div></div>
+    <div class="sg"><h3>调试信息</h3><div style="padding:8px 16px 14px" class="cap">
+      平台 Android 14（HarmonyOS 4.2）· WebView 130<br>
+      应用版本 2.4.1 · DB v9 · 构建日期 2026-11-28<br>
+      离线状态 ${navigator.onLine?'在线':'离线'} · 存储持久化 已授予
+    </div></div>
+    <div class="foot-note" id="eggZone">本 App 不提供任何影视片源<br>© 2026 PeanutMov · 连点有彩蛋</div>
+    <div style="height:8px"></div>
+  </div>`,{title:'关于'});
+  let eggs=0;
+  $('#eggZone').addEventListener('click',()=>{
+    eggs++;
+    if(eggs>=5){toast('🎬 NG 场记板：第 42 次拍摄 · 「场记板音效」已解锁');eggs=0}
+    else if(eggs>=3)toast(`再点 ${5-eggs} 次有惊喜`);
+  });
+}
+function checkUpdate(){
+  openOv(`<div class="sh-head"><h2>发现新版本 v2.5.0</h2></div><div class="sh-body">
+    <div class="cap">更新内容：弹幕样式预设 · 下载预检提速 · 修复华为后台强杀误报</div>
+    <div class="pbar" style="margin-top:12px"><i style="width:36%"></i></div>
+    <div class="cap" style="margin-top:6px">下载中 36% · 24.6 MB</div>
+    <div class="hint-box warn" style="margin-top:12px">${I('shield')}安装需要「安装未知应用」权限；APK 由 GitHub Releases 签名分发。</div>
+  </div><div class="sh-foot"><button class="btn" onclick="closeOv()">稍后</button><button class="btn primary" onclick="closeOv();toast('已开始安装（原型模拟）')">安装更新</button></div>`);
+}
+function pushCompliance(){
+  pushPage(`<div class="stack-body">
+    <div class="hint-box">${I('shield')}本应用为本地媒体聚合工具，不内置、不提供、不存储任何影视片源；所有内容来自用户自行添加的源与网盘。</div>
+    <div class="sg" style="margin-top:14px"><h3>条款 v3 · 2026-11-02 生效</h3><div class="cap" style="padding:8px 16px 16px;line-height:1.8">
+      一、用户需确保添加的源具备合法授权。<br>
+      二、应用内下载与弹幕能力仅对用户可见内容生效。<br>
+      三、应用不收集、不上传任何用户数据；诊断信息仅在用户主动分享时离开设备。<br>
+      四、源合规提示：请在使用前确认当地法规与平台条款。
+    </div></div>
+    <button class="btn primary block" onclick="popPage();toast('合规状态已记录')">我已阅读并同意</button>
+  </div>`,{title:'合规声明'});
+}
+function pushWelcome(){
+  pushPage(`<div class="stack-body" style="display:flex;flex-direction:column;min-height:76dvh;justify-content:center;text-align:center">
+    <div style="width:88px;height:88px;margin:0 auto 18px;border-radius:var(--r4);background:var(--grad-brand);display:grid;place-items:center;color:var(--brand-ink);font-size:36px;font-weight:800;box-shadow:var(--sh-brand)">P</div>
+    <h1 style="font-size:26px;font-weight:700">PeanutMov</h1>
+    <p class="sub" style="margin-top:8px">本地优先观影 · 聚合你自己的源<br>弹幕 · 下载 · 直播 · 报告，全部数据只在本机</p>
+    <div class="chip-wrap" style="justify-content:center;margin-top:18px">
+      <span class="chip">${I('film')}媒体库</span><span class="chip">${I('danmaku')}弹幕</span><span class="chip">${I('download')}离线</span><span class="chip">${I('live')}直播</span>
+    </div>
+    <div style="height:28px"></div>
+    <button class="btn primary block" onclick="popPage();setTab('home')">开始使用</button>
+    <button class="btn ghost block" style="margin-top:10px" onclick="pushCompliance()">阅读合规声明</button>
+  </div>`,{transparent:true});
+}
+</script>

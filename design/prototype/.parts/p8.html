@@ -1,0 +1,279 @@
+<style>
+/* 详情页悬浮返回/更多 */
+.d-back,.d-morebtn{position:absolute;top:12px;z-index:5;width:40px;height:40px;border-radius:50%;background:rgba(0,0,0,.35);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;place-items:center;color:#fff;border:1px solid rgba(255,255,255,.14)}
+.d-back{left:14px}.d-morebtn{right:14px}
+/* 收藏爆米花粒子 */
+.pop-burst{position:fixed;z-index:1300;width:8px;height:8px;border-radius:50%;background:var(--brand);pointer-events:none;animation:popfly .6s var(--ease-dec) forwards}
+@keyframes popfly{to{transform:translate(var(--dx),var(--dy)) scale(.2);opacity:0}}
+/* 搜索骨架行 */
+.s-skel{display:flex;gap:11px;padding:10px 0}
+.s-skel .sk{height:69px;border-radius:8px;flex:none;width:46px}
+.s-skel .l1{height:14px;width:38%;margin-top:6px}
+.s-skel .l2{height:11px;width:62%;margin-top:8px}
+</style>
+<script>
+/* ================= 搜索页 ================= */
+STATE.search={q:'',phase:'idle',scope:'全部',picked:[],view:'聚合',playableOnly:false,done:0,total:6};
+const HOT=['士兵突击','流浪地球2','漫长的季节','甄嬛传','星际穿越','狂飙'];
+let searchHist=['三体','边水往事'];
+const relBadge=q=>t=>t===q?['精确','brand']:t.startsWith(q)?['前缀','ok']:t.includes(q)?['包含','info']:['分词',''];
+function pushSearch(){
+  STATE.search.phase='idle';STATE.search.q='';
+  pushPage('',{transparent:true});
+  renderSearch();
+}
+function renderSearch(){
+  const host=$('#pageStack');
+  const S=STATE.search;
+  const scopeChips=['全部','站点','爬虫','豆瓣'].map(x=>`<button class="chip ${S.scope===x?'on':''}" data-scope="${x}">${x}${x==='豆瓣'?'':''}</button>`).join('')+
+    (S.picked.length?`<button class="chip on" data-scope="__pick">选定${S.picked.length}</button>`:`<button class="chip" data-scope="__pick">选定…</button>`);
+  let main='';
+  if(S.phase==='idle'){
+    main=`
+    <div class="sec-title" style="margin-top:6px">搜索历史<a class="more" id="histClear">清空</a></div>
+    <div>${searchHist.map(h=>`<div class="hist-row" data-hq="${esc(h)}">${I('history')}<span>${esc(h)}</span><button class="del" data-hdel="${esc(h)}" aria-label="删除该条">${I('close')}</button></div>`).join('')||'<div class="cap" style="padding:8px 2px">还没有搜索记录</div>'}</div>
+    <div class="sec-title">热门搜索</div>
+    <div class="chip-wrap">${HOT.map(h=>`<button class="hot-chip" data-hq="${esc(h)}">${I('zap')}${esc(h)}</button>`).join('')}</div>
+    <div class="sec-title">观影口令</div>
+    <div class="hint-box">${I('key')} 输入好友分享的观影口令，直达影片与集数（如「#PeanutMov1」）</div>
+    <div style="display:flex;gap:9px;margin-top:10px"><input class="inp" id="passInp" placeholder="输入或粘贴口令"><button class="btn primary" id="passGo">提交</button></div>`;
+  }else if(S.phase==='loading'){
+    main=`
+    <div class="s-progress"><i style="width:${Math.round(S.done/S.total*100)}%"></i><div class="s-prog-t">仍在搜索其它源（${S.done}/${S.total}）· 约 8 秒内收口</div></div>
+    ${[0,1,2].map(()=>`<div class="s-skel"><div class="skel sk"></div><div style="flex:1"><div class="skel l1"></div><div class="skel l2"></div></div></div>`).join('')}`;
+  }else if(S.phase==='done'){
+    const q=S.q;
+    const hit=works.filter(w=>w.t.includes(q)||w.genre.includes(q));
+    const near=works.filter(w=>!hit.includes(w)&&(w.sub||'').includes(q));
+    const list=S.playableOnly?hit.filter(w=>SOURCES.some(s=>s.on)):hit;
+    main=`
+    <div class="s-progress"><i style="width:100%"></i><div class="s-prog-t">已完成（${S.done}/${S.total} 个源）</div></div>
+    ${failPanel()}
+    <div class="s-meta"><span>${list.length} 部${near.length?` · 另有 ${near.length} 部仅沾边`:''} · 来源 3 条</span>
+      <span class="vmode">${['聚合','平铺'].map(v=>`<button class="chip ${S.view===v?'on':''}" data-view="${v}" style="min-height:28px">${v}</button>`).join('')}</span></div>
+    ${S.view==='聚合'?`<label class="s-meta" style="margin-top:0"><span class="sw ${S.playableOnly?'on':''}" id="playSw" role="switch" aria-label="仅看可播"></span><span>仅看可播</span></label>
+    <div>${list.map(r=>aggRow(r,q)).join('')}</div>
+    ${near.length?`<button class="btn ghost block" id="nearBtn" style="margin-top:12px">其它匹配（${near.length}）${I('chevD')}</button><div id="nearBox" hidden>${near.map(r=>aggRow(r,q,true)).join('')}</div>`:''}`
+    :`<div>${hit.flatMap(w=>SOURCES.filter(s=>s.on).slice(0,2).map(s=>flatRow(w,s,q))).join('')}</div>`}`;
+  }else{
+    main=`<div class="empty">${I('search')}<h3>没找到「${esc(S.q)}」</h3><p>换个关键词试试，或强制搜索全部源（包括被跳过的）</p>
+      <div style="display:flex;gap:9px;margin-top:14px;flex-wrap:wrap;justify-content:center">
+      <button class="btn" onclick="STATE.search.phase='loading';startSearch(true)">仍要搜索全部源</button>
+      <button class="btn" onclick="closeAllPages();pushSources()">被跳过的源有 2 个 · 打开源管理检查</button></div></div>`;
+  }
+  host.querySelector('.spage').innerHTML=`
+  <div class="s-search">
+    <div class="s-inp">${I('search')}<input id="sInp" placeholder="搜索片名、演员…" value="${esc(S.q)}" enterkeyhint="search">${S.q?`<button class="clr" id="sClr" aria-label="清空">${I('close')}</button>`:''}</div>
+    <button class="s-cancel" id="sCancel">取消</button>
+  </div>
+  <div class="stack-body">
+    ${S.phase!=='idle'?`<div class="scope-chips hscroll">${scopeChips}</div>`:''}
+    ${main}
+    <div style="height:30px"></div>
+  </div>`;
+  bindSearchEvents();
+}
+function aggRow(w,q,near){
+  const [rl,rc]=relBadge(q)(w.t);
+  return `<div class="r-row" onclick="pushDetail('${w.id}')">
+    <div class="r-poster" style="--h:${w.h}"><span class="pc">${esc(w.t.slice(0,2))}</span><span class="playdot ${w.dled?'':'check'}"></span></div>
+    <div class="r-main">
+      <div class="r-t1"><h3>${esc(w.t)}</h3><span class="badge ${rc}">${rl}</span>${w.score?`<span class="badge">${w.score} 分</span>`:''}</div>
+      <div class="r-sub">${esc(w.sub||`${w.y}·${w.genre}`)} · 3 个来源</div>
+      <div class="r-tags"><span class="badge ${w.dled?'ok':''}">${w.ep?`全 ${w.ep} 集`:w.dur+'分钟'}</span>${w.ep&&w.y>=2020?'<span class="badge info">连载中</span>':''}</div>
+    </div>
+    <button class="r-sw" onclick="event.stopPropagation();switchSource('${w.id}')">切换${I('swap')}</button>
+  </div>`;
+}
+function flatRow(w,s,q){
+  return `<div class="r-row" onclick="pushDetail('${w.id}')">
+    <div class="r-poster" style="--h:${w.h}"><span class="pc">${esc(w.t.slice(0,2))}</span></div>
+    <div class="r-main">
+      <div class="r-t1"><h3>${esc(w.t)}</h3><span class="badge brand">${esc(s.n)}</span></div>
+      <div class="r-sub">${esc(s.url)}</div>
+    </div>
+    <span class="dot ok" style="align-self:center"></span>
+  </div>`;
+}
+function failPanel(){
+  return `<div class="fail-panel"><div class="f-t">${I('error')}2 个源本次搜索失败</div>
+    <div class="f-d">木鱼TV · 连接超时（12s）｜老狐狸采集 · 源返回格式异常。结果可能不完整。</div>
+    <div class="f-acts"><button class="btn xs" id="retryFail">${I('refresh')}只重试失败源</button><button class="btn xs ghost" onclick="toast('已展开跳过明细：2 个连续失败被隔离的源已按设置跳过')">跳过明细</button></div></div>`;
+}
+function switchSource(id){
+  menuOv(SOURCES.filter(s=>s.on).slice(0,3).map(s=>({icon:'server',label:s.n,note:'123ms',run:()=>toast(`已切换到 ${s.n}`)})),'切换来源');
+}
+function bindSearchEvents(){
+  const host=$('#pageStack'),S=STATE.search;
+  const inp=$('#sInp');
+  inp.addEventListener('input',()=>{S.q=inp.value});
+  inp.addEventListener('keydown',e=>{if(e.key==='Enter'){inp.blur();startSearch()}});
+  const clr=$('#sClr');
+  if(clr)clr.addEventListener('click',()=>{S.q='';S.phase='idle';renderSearch();$('#sInp').focus()});
+  $('#sCancel').addEventListener('click',()=>{if(S.phase==='loading'){S.phase='idle'}popPage()});
+  host.querySelectorAll('[data-hq]').forEach(b=>b.addEventListener('click',e=>{
+    if(e.target.closest('[data-hdel]'))return;
+    S.q=b.dataset.hq;startSearch();
+  }));
+  host.querySelectorAll('[data-hdel]').forEach(b=>b.addEventListener('click',e=>{e.stopPropagation();searchHist=searchHist.filter(x=>x!==b.dataset.hdel);renderSearch()}));
+  const hc=$('#histClear');
+  if(hc)hc.addEventListener('click',async()=>{if(await confirmDlg('清空搜索历史','将删除全部本地搜索记录，此操作不可撤销。',{danger:true,okText:'清空'})){searchHist=[];renderSearch();toast('已清空搜索历史')}});
+  host.querySelectorAll('[data-scope]').forEach(b=>b.addEventListener('click',()=>{
+    const v=b.dataset.scope;
+    if(v==='__pick')return pickSrcSheet();
+    S.scope=v;if(S.phase==='done')renderSearch();
+  }));
+  const pg=$('#passGo');
+  if(pg)pg.addEventListener('click',()=>{
+    const v=$('#passInp').value.trim();
+    if(!v){toast('请先输入观影口令');return}
+    closeAllPages();pushDetail('w1',`口令已解析：定位到第 8 集 · 播放位置 12:30`);
+  });
+  host.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>{S.view=b.dataset.view;renderSearch()}));
+  const psw=$('#playSw');
+  if(psw)psw.addEventListener('click',()=>{S.playableOnly=!S.playableOnly;renderSearch()});
+  const nb=$('#nearBtn');
+  if(nb)nb.addEventListener('click',()=>{const box=$('#nearBox');box.hidden=!box.hidden;nb.lastChild.textContent=box.hidden?`其它匹配（${box.children.length}）`:'收起其它匹配'});
+  const rf=$('#retryFail');
+  if(rf)rf.addEventListener('click',()=>{rf.disabled=true;rf.textContent='重试中…';setTimeout(()=>{toast('木鱼TV 重试成功，已并入结果');S.total=6;renderSearch()},900)});
+}
+function closeAllPages(){while(STATE.stack.length)popPage()}
+function startSearch(force){
+  const S=STATE.search;
+  if(!S.q.trim()){toast('先输入想找的片名');return}
+  if(!searchHist.includes(S.q))searchHist.unshift(S.q);
+  S.phase='loading';S.done=0;S.total=force?6:4;
+  renderSearch();
+  const tick=()=>{S.done++;if(S.done<S.total){renderSearch();setTimeout(tick,320)}else{S.phase=works.some(w=>w.t.includes(S.q))?'done':'none';renderSearch()}};
+  setTimeout(tick,420);
+}
+function pickSrcSheet(){
+  const S=STATE.search;
+  const s=openOv(`<div class="sh-head"><h2>选定搜索源</h2><button class="icbtn" data-close>${I('close')}</button></div>
+    <div class="sh-body">
+    ${SOURCES.filter(x=>x.on).map(x=>`<button class="menu-item" data-pk="${x.id}"><span class="dot ok"></span><span>${esc(x.n)}</span><span class="m-a" style="color:var(--brand);font-weight:600">${S.picked.includes(x.id)?'已选':''}</span></button>`).join('')}
+    </div>
+    <div class="sh-foot"><button class="btn" id="pkAll">全选</button><button class="btn" id="pkNone">清空</button><button class="btn primary" id="pkGo">搜索选定的 ${S.picked.length} 个源</button></div>`);
+  s.querySelector('[data-close]').addEventListener('click',closeOv);
+  s.addEventListener('click',e=>{const b=e.target.closest('[data-pk]');if(!b)return;const id=b.dataset.pk;S.picked=S.picked.includes(id)?S.picked.filter(x=>x!==id):[...S.picked,id];b.querySelector('.m-a').textContent=S.picked.includes(id)?'已选':'';s.querySelector('#pkGo').textContent=`搜索选定的 ${S.picked.length} 个源`});
+  s.querySelector('#pkAll').addEventListener('click',()=>{S.picked=SOURCES.filter(x=>x.on).map(x=>x.id);closeOv();renderSearch()});
+  s.querySelector('#pkNone').addEventListener('click',()=>{S.picked=[];closeOv();renderSearch()});
+  s.querySelector('#pkGo').addEventListener('click',()=>{closeOv();toast(`将只在选定的 ${S.picked.length} 个源内搜索`);if(S.phase==='done')renderSearch()});
+}
+/* ================= 详情页 ================= */
+STATE.detail={film:false,line:0};
+function epTotal(w){return w.ep||1}
+function epSeen(w,n){return !!w.seenTo&&n<=w.seenTo}
+function epDled(w,n){return w.dled&&(n===w.cur||n===1||(w.id==='w1'&&n<=11)||(w.id==='w5'&&n<=33))}
+function pushDetail(id,afterToast){
+  const w=WORK(id);
+  if(!w)return;
+  STATE.detail={film:false,line:0};
+  const actions=`<button class="hact" onclick="detailMore('${id}')">${I('more')}</button>`;
+  pushPage('',{actions,transparent:true});
+  renderDetail(id);
+  if(afterToast)setTimeout(()=>toast(afterToast),350);
+}
+function lineList(){return SOURCES.filter(s=>s.on&&s.id!=='s4').slice(0,4)}
+function renderDetail(id){
+  const w=WORK(id),host=$('#pageStack'),D=STATE.detail;
+  const total=epTotal(w),cur=w.cur&&w.seenTo<total?w.seenTo+1:(w.seenTo>=total?0:1);
+  const lines=lineList();
+  const line=lines[Math.min(D.line,lines.length-1)]||{n:'演示源',id:'s4'};
+  const eps=Array.from({length:total},(_,i)=>i+1);
+  const filmOK=w.dled&&total>1;
+  host.querySelector('.spage').innerHTML=`
+  <div class="stack-body" style="padding-top:0">
+    <div class="d-hero" style="--h:${w.h}">
+      <div class="d-bgimg"></div><div class="d-bgfade"></div>
+      <button class="d-back" data-back2 aria-label="返回">${I('back')}</button>
+      <button class="d-morebtn" onclick="detailMore('${id}')" aria-label="更多">${I('more')}</button>
+      <div class="d-hero-in">
+        <div class="d-poster"><span class="pc">${esc(w.t.slice(0,2))}</span></div>
+        <div style="flex:1;min-width:0">
+          <div class="d-ht">${esc(w.t)}</div>
+          <div class="d-origin">${esc(w.origin||'No original title')}</div>
+          <div class="d-meta">${w.y} · ${esc(w.area)} · ${esc(w.genre)}${w.score?` · ${w.score} 分`:''}${w.dur?` · ${w.dur} 分钟`:''}</div>
+          ${w.seenTo?`<div class="d-prog">${I('check')} ${w.seenTo>=total?'已看完':`看到 第 ${w.cur} 集：xx:xx · ${Math.round(w.seenTo/total*100)}%`}</div>`:''}
+        </div>
+      </div>
+    </div>
+    <div class="sec-title" style="margin-top:16px">简介</div>
+    <p class="synopsis ${D.fold?'fold':''}" id="syn">${esc(w.syn||`${w.t}是一部${w.y}年上映的${w.genre}作品。故事围绕普通人的选择与成长展开，在时代洪流中呈现个体的坚持与温度。全片节奏克制、表演扎实，是同类型中口碑与完成度兼具的一部。`)}</p>
+    <button class="exp-btn" id="synBtn">${D.fold?'展开':'收起'}</button>
+    ${lines.length?`
+    <div class="sec-title">选集<a class="more" id="epToggle">${D.film?'列表视图':'胶片墙'}</a></div>
+    <div class="ep-tools">
+      <span class="cap">共 ${total} 集</span>
+      ${total>4?`<button class="chip" id="linePick">${I('server')}线路：${esc(line.n)}${I('chevD')}</button>`
+      :`<div class="seg" style="flex:1">${lines.map((l,i)=>`<button class="${i===D.line?'on':''}" data-line="${i}">${esc(l.n)}</button>`).join('')}</div>`}
+    </div>
+    <div class="lrow"><span class="dot ok"></span><span>来源：${esc(line.n)}</span><span class="l-badges"><span class="badge ok">可播 · 123ms</span><span class="badge brand">推荐</span></span><span class="l-ms">1080P</span></div>
+    ${filmOK?`<div class="line-quality">${I('film')}胶片墙：抽帧展示已下载集（${total} 集中 ${eps.filter(n=>epDled(w,n)).length} 集有画面）</div>`:''}
+    <div class="eps ${D.film&&filmOK?'film':''}" id="eps">
+      ${eps.map(n=>{
+        if(D.film&&filmOK)return `<button class="ep ${n===cur?'cur':''}" data-ep="${n}" style="--i:${n}"><span class="frame"><span class="pc">${epDled(w,n)?'▶':''}</span></span><span class="no">${n}</span>${epSeen(w,n)?`<span class="seen">${I('check')}</span>`:''}${!epDled(w,n)?'<span class="dl" style="background:var(--txd)"></span>':''}</button>`;
+        return `<button class="ep ${n===cur?'cur':''} ${epSeen(w,n)?'':' '}" data-ep="${n}">${n}${epSeen(w,n)?`<span class="seen">${I('check')}</span>`:''}${epDled(w,n)?'<span class="dl"></span>':''}</button>`;
+      }).join('')}
+    </div>`
+    :`<div class="empty" style="padding:34px 20px">${I('offline')}<h3>暂无可播放的线路</h3><p>该作品在当前启用的源里没有可用线路</p><div style="display:flex;gap:9px"><button class="btn" onclick="switchSource('${id}')">切换来源</button><button class="btn" onclick="closeAllPages();pushSources()">去源管理</button></div></div>`}
+    ${navigator.onLine?`<div class="wifi-bar" style="margin-top:16px" id="wifiBar">${I('wifi')}<span id="wifiTxt">预加载下一集（约 210MB），流量 Wi-Fi 再下载</span><button class="btn xs" id="wifiBtn">预加载</button></div>`:''}
+    <div class="compliance">本页面信息来自第三方源 · <a onclick="toast('已打开合规声明')">合规声明</a></div>
+    <div style="height:86px"></div>
+  </div>
+  <div class="d-bottom">
+    <button class="icbtn" id="favBtn" style="position:relative" aria-label="收藏">${I('heart')}${w.fav?`<span class="favn">1</span>`:''}</button>
+    <button class="icbtn" onclick="pickEpisodes('${id}')" aria-label="下载">${I('download')}</button>
+    <button class="icbtn" onclick="toast('正在搜索附近可用的投屏设备…')" aria-label="投屏">${I('cast')}</button>
+    <button class="btn primary" id="playBtn" ${lines.length?'':'disabled'}>${!lines.length?'暂无可播放':w.seenTo>=total?'重新播放 第 1 集':w.seenTo?`继续观看 第 ${w.cur} 集`:'播放'}</button>
+  </div>`;
+  host.querySelector('[data-back2]').addEventListener('click',popPage);
+  const sb=$('#synBtn');
+  sb.addEventListener('click',()=>{D.fold=!D.fold;renderDetail(id)});
+  const et=$('#epToggle');
+  if(et)et.addEventListener('click',()=>{D.film=!D.film;renderDetail(id)});
+  host.querySelectorAll('[data-line]').forEach(b=>b.addEventListener('click',()=>{D.line=+b.dataset.line;renderDetail(id)}));
+  const lp=$('#linePick');
+  if(lp)lp.addEventListener('click',()=>lineSheet(id));
+  host.querySelectorAll('[data-ep]').forEach(b=>b.addEventListener('click',()=>{
+    const n=+b.dataset.ep;
+    if(b.classList.contains('off')){toast('该集已在源中下线，无法播放');return}
+    openPlayer(id,n);
+  }));
+  const wb=$('#wifiBtn');
+  if(wb)wb.addEventListener('click',()=>{wb.disabled=true;$('#wifiTxt').textContent='预加载中…（已完成 34%）';setTimeout(()=>{$('#wifiBar').remove();toast(`已预加载 第 ${cur+1} 集 · 约 210MB，离线也能看`)},1400)});
+  $('#favBtn').addEventListener('click',e=>{
+    w.fav=!w.fav;
+    if(w.fav){
+      toast(`已收藏《${w.t}》`);
+      const r=e.currentTarget.getBoundingClientRect();
+      for(let i=0;i<7;i++){
+        const p=document.createElement('i');
+        p.className='pop-burst';
+        const a=Math.PI*2*i/7;
+        p.style.left=r.left+r.width/2+'px';p.style.top=r.top+r.height/2+'px';
+        p.style.setProperty('--dx',Math.cos(a)*34+'px');p.style.setProperty('--dy',Math.sin(a)*34+'px');
+        document.body.appendChild(p);setTimeout(()=>p.remove(),650);
+      }
+    }else toast(`已取消收藏《${w.t}》`);
+    renderDetail(id);
+  });
+  $('#playBtn').addEventListener('click',()=>openPlayer(id,cur));
+}
+function lineSheet(id){
+  const w=WORK(id);
+  const rows=lineList().map((l,i)=>`<button class="lrow" data-ln="${i}"><span class="dot ${i===0?'ok':i===1?'warn':'bad'}"></span><span>${esc(l.n)}</span><span class="l-badges"><span class="badge">${['1080P','720P','4K'][i]||'1080P'}</span>${i===0?'<span class="badge brand">推荐</span>':''}</span><span class="l-ms">${['可播 · 123ms','可播 · 480ms','失败 · 超时'][i]||''}</span></button>`).join('');
+  const s=openOv(`<div class="sh-head"><h2>线路 · ${esc(w.t)}</h2><button class="icbtn" data-close>${I('close')}</button></div><div class="sh-body">${rows}</div>`);
+  s.querySelector('[data-close]').addEventListener('click',closeOv);
+  s.addEventListener('click',e=>{const b=e.target.closest('[data-ln]');if(!b)return;STATE.detail.line=+b.dataset.ln;closeOv();renderDetail(id)});
+}
+function detailMore(id){
+  const w=WORK(id);
+  menuOv([
+    {icon:'copy',label:'复制标题',run:()=>{navigator.clipboard&&navigator.clipboard.writeText(w.t);toast('标题已复制')}},
+    {icon:'server',label:'在源中查看',note:'樱花动漫CMS',run:()=>toast('正在打开源内页面…')},
+    {icon:'key',label:'生成观影口令',run:()=>openOv(`<div class="passcard"><div class="p-d">把口令发给朋友，对方粘贴后直达本片</div><div class="p-code">#PeanutMov1·${w.id}·ep${w.cur||1}</div><button class="btn sm" onclick="closeOv();toast('口令已复制')">复制口令</button></div>`)},
+    {icon:'trash',label:'删除本地缓存',note:'12.4 GB',danger:true,run:async()=>{if(await confirmDlg('删除本地缓存',`将删除《${w.t}》已下载的 ${epDled(w,0)?'全部':'部分'}文件（12.4 GB），下载记录一并清除。`,{danger:true,okText:'删除'})){toast('已删除本地缓存','撤销',()=>toast('已恢复缓存'))}}},
+  ],w.t);
+}
+</script>

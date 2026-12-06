@@ -1,0 +1,81 @@
+<script>
+/* ================= Mock 数据 ================= */
+const BRAND='PeanutMov';
+const M=(h)=>`--h:${h}`;
+const works=[
+  {id:'w1',t:'士兵突击',h:36,y:2006,area:'大陆',type:'剧集',genre:'战争',ep:30,demo:false,dled:true,score:9.1,sub:'2006·战争·30集',cur:12,seenTo:11,dur:45},
+  {id:'w2',t:'流浪地球2',h:210,y:2023,area:'大陆',type:'电影',genre:'科幻',demo:false,dled:true,score:8.3,sub:'2023·科幻·146分钟',dur:146},
+  {id:'w3',t:'漫长的季节',h:18,y:2023,area:'大陆',type:'剧集',genre:'悬疑',ep:12,demo:false,dled:false,score:9.4,cur:5,seenTo:4,dur:50},
+  {id:'w4',t:'星际穿越',h:224,y:2014,area:'美国',type:'电影',genre:'科幻',demo:true,dled:false,score:9.4,dur:169},
+  {id:'w5',t:'甄嬛传',h:340,y:2011,area:'大陆',type:'剧集',genre:'古装',ep:76,demo:false,dled:true,score:9.4,sub:'2011·古装·76集',cur:34,seenTo:33,dur:45},
+  {id:'w6',t:'奥本海默',h:30,y:2023,area:'美国',type:'电影',genre:'传记',demo:false,dled:false,score:8.8,dur:180},
+  {id:'w7',t:'狂飙',h:0,y:2023,area:'大陆',type:'剧集',genre:'犯罪',ep:39,demo:false,dled:true,score:8.5,sub:'2023·犯罪·39集',cur:39,seenTo:39,dur:45},
+  {id:'w8',t:'千与千寻',h:200,y:2001,area:'日本',type:'动漫',genre:'奇幻',demo:false,dled:true,score:9.4,dur:125},
+  {id:'w9',t:'繁花',h:40,y:2023,area:'大陆',type:'剧集',genre:'剧情',ep:30,demo:true,dled:false,score:8.7,cur:8,seenTo:7,dur:45},
+  {id:'w10',t:'沙丘2',h:36,y:2024,area:'美国',type:'电影',genre:'科幻',demo:false,dled:false,score:8.2,dur:166},
+  {id:'w11',t:'琅琊榜',h:160,y:2015,area:'大陆',type:'剧集',genre:'古装',ep:54,demo:false,dled:false,score:9.4,cur:20,seenTo:19,dur:46},
+  {id:'w12',t:'奥本海默之谜',h:60,y:2019,area:'英国',type:'综艺',genre:'真人秀',demo:false,dled:false,score:7.5},
+];
+const CONT=[
+  {w:'w1',ep:12,left:812,p:34,dl:true},
+  {w:'w5',ep:34,left:1490,p:44,dl:true},
+  {w:'w3',ep:5,left:2340,p:10,dl:false},
+];
+const SOURCES=[
+  {id:'s1',n:'樱花动漫CMS',url:'https://api.sakura-cms.example/vod',on:true,built:false,dft:true,lines:{fast:3,quick:5,norm:2,slow:1,bad:0},jar:true},
+  {id:'s2',n:'星星资源',url:'https://caiji.xingxing.example/api.php',on:true,built:false,lines:{fast:1,quick:2,norm:4,slow:2,bad:1},jar:true},
+  {id:'s3',n:'木鱼TV',url:'https://www.muyu-tv.example',on:true,built:false,lines:{fast:0,quick:1,norm:3,slow:3,bad:2},jar:false},
+  {id:'s4',n:'内置演示源',url:'local://demo',on:true,built:true,lines:{fast:1,quick:0,norm:0,slow:0,bad:0},jar:false},
+  {id:'s5',n:'老狐狸采集',url:'https://api.oldfox.example',on:false,disabled:true,lines:{fast:0,quick:0,norm:0,slow:0,bad:6},jar:false},
+  {id:'s6',n:'蓝光仓库',url:'https://caiji.brgc.example/api.php',on:true,built:false,lines:{fast:2,quick:3,norm:1,slow:0,bad:1},jar:true},
+];
+const SUBS=[
+  {n:'夜猫子合集',url:'https://sub.example.com/nightcat.json',total:38,on:35,dead:2,jardead:1,at:'2 小时前',st:'ok'},
+  {n:'4K 仓库订阅',url:'https://sub.example.com/4k.json',total:22,on:18,dead:4,jardead:3,at:'昨天 23:41',st:'warn'},
+  {n:'备份订阅（停用）',url:'https://sub.example.com/backup.json',total:12,on:0,dead:12,jardead:0,at:'3 天前',st:'bad'},
+];
+const LIVE={src:'樱花 IPTV',ch:'CCTV-1 综合',programme:'朝闻天下',next:'9:00 新闻直播间',p:62,
+  chans:[
+    {n:'CCTV-1 综合',g:'央视',playing:true,fav:true},
+    {n:'CCTV-2 财经',g:'央视',fav:true},
+    {n:'CCTV-3 综艺',g:'央视'},
+    {n:'CCTV-5 体育',g:'央视',dead:true},
+    {n:'CCTV-6 电影',g:'央视'},
+    {n:'湖南卫视',g:'卫视',playing:false},
+    {n:'浙江卫视',g:'卫视'},
+    {n:'东方卫视',g:'卫视'},
+    {n:'江苏卫视',g:'卫视',dead:true},
+    {n:'北京卫视',g:'卫视'},
+    {n:'广东卫视',g:'卫视'},
+    {n:'凤凰中文台',g:'港澳台'},
+    {n:'凤凰资讯台',g:'港澳台',dead:true},
+    {n:'翡翠台',g:'港澳台'},
+    {n:'CCTV-13 新闻',g:'央视'},
+    {n:'CCTV-15 音乐',g:'央视'},
+  ]};
+const EPG=[
+  {t:'06:00',name:'朝闻天下',desc:'梳理昨夜今晨的国内外要闻，出行提示与天气服务。',cur:true},
+  {t:'08:35',name:'生活提示',desc:'日常生活小百科，健康小贴士。'},
+  {t:'08:50',name:'《人世间》第 12 集',desc:'周家三兄妹的人生际遇，横跨五十年的平民史诗。',dur:46},
+  {t:'09:46',name:'新闻直播间',desc:'滚动播报最新新闻动态。'},
+  {t:'11:00',name:'《典籍里的中国》',desc:'聚焦享誉中外、流传千古的典籍，讲述从典籍中走来的故事。',dur:90},
+  {t:'12:30',name:'新闻30分',desc:'午间新闻节目。'},
+];
+const DL=[
+  {id:'t1',w:'w5',ep:34,q:'1080P',st:'run',size:894e6,done:62,speed:12.4e6,left:'04:12'},
+  {id:'t2',w:'w1',ep:12,q:'1080P',st:'mux',size:1.2e9,done:100},
+  {id:'t3',w:'w8',ep:0,q:'1080P',st:'done',size:1.6e9,done:100},
+  {id:'t4',w:'w1',ep:11,q:'720P',st:'queue',size:8.4e8,done:0,note:'等待网络'},
+  {id:'t5',w:'w3',ep:5,q:'1080P',st:'fail',size:5.6e8,done:38,note:'地址暂时无法访问'},
+  {id:'t6',w:'w5',ep:33,q:'1080P',st:'pause',size:9.1e8,done:47},
+  {id:'t7',w:'w7',ep:0,q:'1080P',st:'done',size:3.1e9,done:100},
+  {id:'t8',w:'w1',ep:10,q:'1080P',st:'done',size:1.1e9,done:100,warn:true},
+];
+const SETTING={theme:'dark',demo:true,speed:'1.0x',fit:'适应',autoNext:true,autoSkip:false,limit:'不限速',wifi:true,resume:true,conc:2,seg:6,mux:true,haptic:true,bgplay:false,pip:true,magnet:15,skipGuide:true,preload:true,probe:true,keepLocal:true,exp:false,engine:'Media3 ExoPlayer',netdiskQ:'自动',netdiskThreads:4};
+const STATE={tab:'home',stack:[],lib:{cat:'全部',src:'',type:'',era:'',area:'',hue:false,page:1,sort:'手动'},batchMode:false,dls:'全部',curWork:null,curEP:null,dbTab:'热门电影',hist:[{w:'w1',ep:11,at:'昨天 21:42'},{w:'w5',ep:33,at:'昨天 20:10'},{w:'w3',ep:4,at:'12-01 22:35'},{w:'w2',ep:0,at:'11-30 19:08'}]};
+const DB_TABS=['热门电影','热播剧集','热播综艺','电影筛选','电视筛选','电影榜单','电视榜单'];
+const DB_DATA={'热门电影':[['奥本海默',8.8,2023],['沙丘2',8.2,2024],['周处除三害',8.1,2023],['坠落的审判',8.5,2023],['霉霉时代巡回演唱会',8.9,2023],['灌篮高手',9.1,2023]],
+'热播剧集':[['繁花',8.7,2023],['漫长的季节',9.4,2023],['狂飙',8.5,2023],['三体',8.7,2023],['边水往事',8.1,2024],['唐朝诡事录2',8.6,2024]],
+'热播综艺':[['歌手2024',7.8,2024],['种地吧2',9.0,2024],['大侦探9',8.8,2024],['乘风2024',7.2,2024]],
+};
+</script>

@@ -1,0 +1,296 @@
+<script>
+/* ================= 我的 / 设置 ================= */
+function swEl(key,label,on){return `<span class="sw ${on?'on':''}" data-set="${key}" role="switch" aria-checked="${!!on}" aria-label="${esc(label)}"></span>`}
+function vMine(){
+  const c=$('#view'),S=SETTING;
+  const rows={
+    data:[
+      srow('server','片源管理',`${SOURCES.filter(s=>s.on).length} 个启用 · ${SOURCES.length} 个源`,'chevR','pushSources()'),
+      srow('history','观看历史',`${STATE.hist.length} 条`,'chevR','pushHistory()'),
+      srow('chart','观影报告','时长、口味、节奏，全部本地统计','chevR','pushReport()'),
+      srow('heart','我的收藏','12 个','chevR','pushFavorites()'),
+      srow('cloud','网盘账号','支持 8 家网盘登录','chevR','pushNetdisk()'),
+      srow('clock','搜索超时预算','28 秒','chevR','searchBudget()','sel'),
+    ],
+    play:[
+      srow('speed','默认倍速',S.speed,'chevR','setPick("默认倍速",["0.5x","0.75x","1.0x","1.25x","1.5x","2.0x"],"speed")','sel'),
+      srow('fullscreen','画面比例',S.fit,'chevR','setPick("画面比例",["适应","铺满","拉伸","16:9","4:3"],"fit")','sel'),
+      swrow('pip','双指捏合切画幅','双指开合在适应/铺满间切换','pinch',S.fit==='适应'),
+      swrow('next','自动连播下一集','本集结束 3 秒后自动播下一集','autoNext',S.autoNext),
+      swrow('zap','自动跳过片头片尾','关掉后只出提示胶囊，点了才跳','autoSkip',S.autoSkip),
+      srow('scan','片头片尾标记','12 部作品 · 38 条标记','chevR','pushSkipMarks()'),
+      srow('eye','手势灵敏度','中','chevR','setPick("手势灵敏度",["低","中","高"],"sens")','sel'),
+      srow('next','快进 / 快退秒数','15 秒','chevR','setPick("快进退秒数",["5 秒","10 秒","15 秒","30 秒"],"magnet")','sel'),
+      srow('signal','进度条磁吸','80%','chevR','setPick("进度条磁吸",["关","30%","60%","80%","100%"],"skipGuide")','sel'),
+      swrow('bright','触觉反馈','操作确认与连播提示震动','haptic',S.haptic),
+      swrow('sound','后台播放','切到后台继续放声音','bgplay',S.bgplay),
+      srow('subtitle','字幕设置','字号 中 · 白字黑边 · 偏移 0s','chevR','subSheet()'),
+      srow('danmaku','弹幕设置','字号 18px · 全屏显示','chevR','danmakuSheet(false)'),
+    ],
+    dl:[
+      srow('speed','下载限速',S.limit,'chevR','setPick("下载限速",["不限速","512 KB/s","1 MB/s","2 MB/s","5 MB/s"],"limit")','sel'),
+      swrow('wifi','仅 Wi-Fi 下载','移动网络下新任务自动排队','wifi',S.wifi),
+      swrow('refresh','启动自动续传','打开 App 自动继续未完成任务','resume',S.resume),
+      srow('layers','同时下载数','2 个','chevR','setPick("同时下载数",["1 个","2 个","3 个"],"conc")','sel'),
+      srow('layers','分片并发','6','chevR','setPick("分片并发",["3","4","6","8"],"seg")','sel'),
+      swrow('subtitle','字幕随片下载','下载时同时保存字幕文件','subdl',true),
+      srow('thumb','默认清晰度','1080P','chevR','setPick("默认清晰度",["最高","1080P","720P"],"dq")','sel'),
+      srow('list','队列上限','100 个','chevR','setPick("队列上限",["50 个","100 个","200 个","500 个"],"qcap")','sel'),
+      swrow('film','自动转封装 MP4','TS 无损流转封装，方便投屏','mux',S.mux),
+      srow('trash','看完自动清理','关闭','chevR','setPick("看完自动清理",["关闭","3 天","7 天","30 天"],"clean")','sel'),
+    ],
+    look:[
+      srow(S.theme==='dark'?'moon':'sun','主题',{dark:'深色',light:'浅色',system:'跟随系统'}[S.theme],'chevR','setPick("主题",["跟随系统","深色","浅色"],"theme")','sel'),
+      swrow('eye','隐藏演示内容','关闭后不再展示内置演示片单','demo',S.demo),
+      swrow('gift','趣味彩蛋','连点彩蛋与音效','egg',true),
+    ],
+    storage:[
+      srow('cloud','数据备份与恢复','上次备份：昨天 23:41','chevR','pushBackup()'),
+      swrow('zap','智能预加载','按观看习惯预取下一集','preload',S.preload),
+      swrow('signal','后台线路探测','空闲时探测线路质量','probe',S.probe),
+      srow('storage','预加载上限','2 GB','chevR','setPick("预加载上限",["500 MB","1 GB","2 GB","5 GB"],"plimit")','sel'),
+      swrow('shield','存储持久化','申请系统持久存储，防清理','keepLocal',S.keepLocal),
+      srow('trash','清理缓存','图片与弹幕缓存 1.2 GB','chevR',`cleanCache()`),
+      swrow('pause','暂停历史记录','开启后不再记录观看进度','pauseHist',false),
+      srow('warn','清空全部数据','删除片源、收藏、历史与下载记录','chevR','wipeAll()','danger'),
+      swrow('file','详细日志','记录调试级日志，便于排查','verbose',true),
+    ],
+    exp:[
+      swrow('gift','显示推荐订阅','设置页顶部展示内置推荐清单','reco',true),
+      srow('play','播放引擎',S.engine,'chevR','setPick("播放引擎",["Media3 ExoPlayer","WebView 引擎"],"engine")','sel'),
+    ],
+    about:[
+      srow('info','关于',`PeanutMov · 版本 2.4.1 (2411)`,'chevR','pushAbout()'),
+      srow('shield','合规声明','已同意 v3 · 2026-11-02','chevR','pushCompliance()'),
+      srow('file','源合规提示','本 App 不提供任何影视片源','chevR',"toast('仅聚合用户提供或自建的合法源，请遵守当地法规')"),
+    ],
+  };
+  c.innerHTML=`
+  <div class="page-head"><h1>我的</h1></div>
+  <div class="me-card">
+    <div class="v-t">PeanutMov</div>
+    <div class="v-d">v2.4.1 · 本地优先 · 数据仅保存在本机</div>
+    <div class="v-stats">
+      <div class="v-s"><div class="n">${works.length}</div><div class="k">片源</div></div>
+      <div class="v-s"><div class="n">12</div><div class="k">收藏</div></div>
+      <div class="v-s"><div class="n">${STATE.hist.length}</div><div class="k">历史</div></div>
+    </div>
+    <div class="dl-use">${I('storage')} 下载占用 62.4 GB · <button onclick="pushDownloadsUsage()" style="text-decoration:underline;font:inherit;color:inherit">查看详情</button></div>
+  </div>
+  ${sg('数据',rows.data)}
+  ${sg('播放',rows.play)}
+  ${sg('下载',rows.dl)}
+  ${sg('外观',rows.look)}
+  ${sg('存储与隐私',rows.storage)}
+  ${sg('推荐与实验性',rows.exp)}
+  ${sg('关于',rows.about)}
+  <div class="foot-note">本 App 不提供任何影视片源<br>所有数据仅保存在本机</div>
+  <div style="height:8px"></div>`;
+  c.querySelectorAll('[data-set]').forEach(b=>b.addEventListener('click',()=>{
+    const on=!b.classList.contains('on');
+    b.classList.toggle('on',on);
+    b.setAttribute('aria-checked',on);
+    toast('已保存设置');
+  }));
+}
+function sg(t,rows){return `<div class="sg"><h3>${t}</h3>${rows.join('')}</div>`}
+function srow(ic,t,v,chev,fn,extra){
+  return `<button class="srow ${extra==='danger'?'danger':''}" ${fn?`onclick="${fn}"`:''}>
+    ${I(ic)}<span class="sr-main"><span class="sr-t">${esc(t)}</span>${v?`<span class="sr-d">${esc(v)}</span>`:''}</span>
+    ${v&&extra==='sel'?`<span class="sr-val">${esc(v)}${I('chevD')}</span>`:''}${chev&&extra!=='sel'?`<span class="chev">${I('chevR')}</span>`:''}
+  </button>`;
+}
+function swrow(ic,t,d,key,on){
+  return `<button class="srow" data-set="${key}">${I(ic)}<span class="sr-main"><span class="sr-t">${esc(t)}</span>${d?`<span class="sr-d">${esc(d)}</span>`:''}</span>${swEl(key,t,on)}</button>`;
+}
+function searchBudget(){
+  openOv(`<div class="sh-head"><h2>搜索超时预算</h2></div><div class="sh-body">
+    <div class="field"><label>整体收口时长</label><select class="sel"><option>20 秒</option><option selected>28 秒</option><option>40 秒</option><option>60 秒</option></select></div>
+    <div class="cap">到时未完成的源会被跳过并记入跳过明细，可在结果页强制搜索全部源</div>
+  </div>`);
+}
+function setPick(name,opts,key){  openOv(`<div class="sh-head"><h2>${esc(name)}</h2></div><div class="sh-body"><div class="opt-row">${opts.map(o=>`<button class="chip" data-pk="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`);
+  $('#ovHost').querySelectorAll('[data-pk]').forEach(b=>b.addEventListener('click',()=>{
+    const v=b.dataset.pk;
+    if(key==='theme'){
+      SETTING.theme=v==='跟随系统'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):v==='深色'?'dark':'light';
+      document.documentElement.dataset.theme=SETTING.theme;
+    }else if(key==='speed')SETTING.speed=v;
+    else if(key==='fit')SETTING.fit=v;
+    else if(key==='limit')SETTING.limit=v;
+    else if(key==='engine')SETTING.engine=v;
+    closeOv();toast(`${name}：${v}`);
+    if(STATE.tab==='me')vMine();
+  }));
+}
+function cleanCache(){
+  toast('正在清理图片与弹幕缓存…');
+  setTimeout(()=>toast('已释放 1.2 GB'),900);
+}
+async function wipeAll(){
+  if(await confirmDlg('清空全部数据','将删除片源配置、收藏、历史与全部下载文件。这是不可撤销的操作。',{danger:true,okText:'全部删除'})){
+    if(await confirmDlg('保留演示源？','可勾选保留内置演示片单以便重新上手。',{okText:'保留演示源'})){
+      toast('已清空全部数据（演示源已保留）');
+    }
+  }
+}
+function pushDownloadsUsage(){
+  pushPage(`<div class="stack-body">
+    <div class="sg"><h3>按作品</h3>${works.filter(w=>w.dled).map(w=>`<button class="srow" onclick="toast('${esc(w.t)}：占位')">${I('film')}<span class="sr-main"><span class="sr-t">${esc(w.t)}</span><span class="sr-d">${{w5:'31.7 GB · 33 集',w1:'12.4 GB · 11 集',w8:'1.6 GB · 电影',w7:'16.7 GB · 39 集'}[w.id]||'—'}</span></span><span class="chev">${I('chevR')}</span></button>`).join('')}</div>
+    <div class="hint-box warn">${I('warn')}「下载记录」估算体积来自分片统计，与磁盘实际占用可能有少量出入。</div>
+  </div>`,{title:'下载占用'});
+}
+function subSheet(){
+  openOv(`<div class="sh-head"><h2>字幕设置</h2></div><div class="sh-body">
+    <div class="field"><label>字号</label><div class="seg" id="subFs">${['小','中','大','特大'].map((x,i)=>`<button class="${i===1?'on':''}">${x}</button>`).join('')}</div></div>
+    <div class="field"><label>颜色</label><div class="opt-row">${['白字黑边','黄字黑边','白字描边','自定义'].map((x,i)=>`<button class="chip ${i===0?'on':''}">${x}</button>`).join('')}</div></div>
+    <div class="field"><label>时间偏移</label><input type="range" class="sld" min="-5" max="5" value="0"><div class="cap" style="margin-top:6px">±5 秒，负值提前</div></div>
+    <div class="field"><label>轨道</label><select class="sel"><option>简体中文（内置）</option><option>English</option><option>关闭字幕</option></select></div>
+  </div><div class="sh-foot"><button class="btn primary" onclick="closeOv();toast('字幕设置已保存')">完成</button></div>`);
+  $('#ovHost').querySelectorAll('#subFs button').forEach(b=>b.addEventListener('click',()=>{$$('#subFs button').forEach(x=>x.classList.remove('on'));b.classList.add('on')}));
+}
+/* ================= 源管理 ================= */
+function pushSources(){
+  const q={fast:'极速',quick:'快速',norm:'一般',slow:'较慢',bad:'异常'};
+  const colors={fast:'var(--violet)',quick:'var(--ok)',norm:'var(--brand)',slow:'var(--warn)',bad:'var(--bad)'};
+  const total=Object.values(q);
+  const sum=Object.values(SOURCES.reduce((a,s)=>{for(const k in s.lines)a[k]=(a[k]||0)+s.lines[k];return a},{}));
+  pushPage(`<div class="stack-body">
+    <div class="grid2">
+      <button class="op-card" onclick="pushSourceForm()">${I('plus')}<span class="o-t">新增源</span><span class="o-d">站点 / 采集 / Jellyfin…</span></button>
+      <button class="op-card" onclick="pushImport()">${I('link')}<span class="o-t">导入订阅</span><span class="o-d">TVBox / 简化 JSON</span></button>
+      <button class="op-card" onclick="pushSubs()">${I('refresh')}<span class="o-t">订阅管理</span><span class="o-d">${SUBS.length} 个订阅</span></button>
+      <button class="op-card" onclick="toast('重新检测中 3/6…')">${I('scan')}<span class="o-t">重新检测</span><span class="o-d" id="recheck">检测中 3/6</span></button>
+    </div>
+    <button class="btn ghost block" style="margin-top:12px" onclick="toast('已恢复内置演示源')">${I('gift')}恢复演示源</button>
+    <div class="sg" style="margin-top:14px"><h3>排序</h3>
+      <div class="seg" style="margin:4px 16px 12px"><button class="on">手动</button><button onclick="toast('已按线路质量排序')">按线路质量</button></div>
+    </div>
+    <div class="sg"><h3>质量总览</h3><div style="padding:6px 16px 14px">
+      <div class="cap" style="margin-bottom:6px">共 ${sum.reduce((a,b)=>a+b,0)} 条线路</div>
+      ${Object.entries(q).map(([k,v])=>`<div class="bar-row"><span class="b-k">${v}</span><div class="b-track"><i class="b-fill" style="width:${Math.round((SOURCES.reduce((a,s)=>a+(s.lines[k]||0),0)/Math.max(1,sum.reduce((a,b)=>a+b,0)))*100)}%;background:${colors[k]}"></i></div><span class="b-n">${SOURCES.reduce((a,s)=>a+(s.lines[k]||0),0)}</span></div>`).join('')}
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn xs" onclick="toast('已禁用 1 个失效源')">${I('pause')}禁用 1 个失效源</button>
+        <button class="btn xs danger-ghost" onclick="toast('已删除已禁用源')">${I('trash')}删除已禁用</button>
+      </div></div></div>
+    ${SOURCES.map(s=>{
+      const on=s.on&&!s.disabled;
+      return `<div class="src-card">
+        <div class="sc-top"><span class="dot ${on?'ok':''}"></span><span class="sc-n">${esc(s.n)}</span>
+          ${s.built?'<span class="badge brand">内置</span>':''}${s.dft?'<span class="badge info">默认</span>':''}${s.on?'':'<span class="badge warn">仅 App 可用</span>'}${s.disabled?'<span class="badge bad">已禁用</span>':''}
+          <button class="icbtn" style="width:36px;height:36px" onclick="srcMenu('${s.id}')" aria-label="更多">${I('more')}</button></div>
+        <div class="sc-url">${esc(s.url)}</div>
+        <div class="sc-m">${Object.entries(s.lines).filter(([k,v])=>v>0).map(([k,v])=>`<span class="q-dot"><i style="background:${colors[k]}"></i>${q[k]} ${v}</span>`).join('')||'<span>无可用线路</span>'}
+          ${s.jar?'<span class="badge violet">jar</span>':''}</div>
+      </div>`}).join('')}
+    <div style="height:16px"></div>
+  </div>`,{title:'源管理',actions:`<button class="hact" onclick="pushHealth()">${I('shield')}健康中心</button>`});
+}
+function srcMenu(id){
+  const s=SOURCES.find(x=>x.id===id);
+  menuOv([
+    {icon:'edit',label:'编辑源',run:()=>pushSourceForm(id)},
+    {icon:'badge',label:'设为默认源',run:()=>{SOURCES.forEach(x=>x.dft=false);s.dft=true;popPage();pushSources();toast(`已将 ${s.n} 设为默认源`)}},
+    {icon:'back',label:'上移',run:()=>toast('已上移')},
+    {icon:'chevR',label:'下移',run:()=>toast('已下移')},
+    {icon:s.on?'pause':'play',label:s.on?'禁用源':'启用源',run:()=>{s.on=!s.on;if(s.on)s.disabled=false;popPage();pushSources();toast(s.on?'已启用':'已禁用')}},
+    {icon:'trash',label:'删除源',danger:true,note:s.built?'内置不可删除':'',run:async()=>{
+      if(s.built){toast('内置源不可删除');return}
+      const ok=await confirmDlg('删除源',`将删除「${s.n}」及其缓存数据，订阅中的同名源不受影响。`,{danger:true,okText:'删除'});
+      if(ok){SOURCES.splice(SOURCES.indexOf(s),1);popPage();pushSources();toast('源已删除')}
+    }},
+  ],s.n);
+}
+function pushSourceForm(id){
+  const s=id?SOURCES.find(x=>x.id===id):null;
+  pushPage(`<div class="stack-body">
+    <div class="hint-box">${I('zap')}采集接口快捷添加：粘贴 api.php?ac=list 类地址，自动识别类型</div>
+    <div class="field" style="margin-top:14px"><label>源类型</label>
+      <div class="grid2">${[['AList','网盘聚合'],['WebDAV','直连挂载'],['Jellyfin','家庭媒体服'],['站点','网页源'],['采集接口','CMS 采集']].map(([k,d],i)=>`<button class="op-card ${i===4?'':''}" onclick="toast('${k}')"><span class="o-t">${k}</span><span class="o-d">${d}</span></button>`).join('')}</div></div>
+    <div class="field"><label>名称 <span class="req">*</span></label><input class="inp" value="${esc(s?s.n:'')}" placeholder="如：樱花动漫CMS"></div>
+    <div class="field"><label>服务器地址 <span class="req">*</span></label><input class="inp" value="${esc(s?s.url:'')}" placeholder="https://…"></div>
+    <div class="field"><label>子路径</label><input class="inp" placeholder="可选，如 /vod"></div>
+    <div class="field"><label>认证方式</label><div class="seg"><button class="on">无认证</button><button>Basic</button><button>Token</button></div>
+      <input class="inp" style="margin-top:9px" placeholder="API Key（Jellyfin）"><input class="inp" style="margin-top:9px" placeholder="用户 ID（Jellyfin）"></div>
+    <div style="height:8px"></div>
+    <div class="sh-foot" style="position:static;border:0;padding:0">
+      <button class="btn" onclick="popPage()">取消</button>
+      <button class="btn" onclick="toast('连接成功 · 探测到 12 条线路 · 全部可播')" style="flex:1">${I('scan')}测试连接</button>
+      <button class="btn primary" onclick="popPage();toast('源已保存')">保存</button>
+    </div>
+  </div>`,{title:s?'编辑源':'新增源'});
+}
+/* ================= 订阅管理 ================= */
+function pushSubs(){
+  pushPage(`<div class="stack-body">
+    <button class="btn primary block" onclick="refreshAllSubs(this)">${I('refresh')}全部刷新</button>
+    <div class="cap" style="margin:8px 2px 0">24 小时内已自动刷新过，再点会跳过（可长按强制）</div>
+    ${SUBS.map((s,i)=>`<div class="src-card">
+      <div class="sc-top"><span class="dot ${s.st==='ok'?'ok':s.st==='warn'?'warn':'bad'}"></span><span class="sc-n">${esc(s.n)}</span><span class="m-a cap" style="margin-left:auto">${s.at}</span></div>
+      <div class="sc-url">${esc(s.url)}</div>
+      <div class="sc-m"><span>${s.total} 个源</span><span class="q-dot"><i style="background:var(--ok)"></i>启用 ${s.on}</span><span class="q-dot"><i style="background:var(--bad)"></i>失效 ${s.dead}</span><span class="q-dot"><i style="background:var(--violet)"></i>jar 失活 ${s.jardead}</span>
+        <button class="btn xs" style="margin-left:auto" onclick="toast('「${esc(s.n)}」刷新完成：无变化')">立即刷新</button>
+        <button class="btn xs danger-ghost" onclick="delSub(${i})">删除</button></div>
+      ${s.dead>0?`<div class="sc-m" style="color:var(--warn)">${I('warn')}已自动禁用 ${Math.min(s.dead,2)} 个连续体检失败的源 · <button onclick="toast('已恢复')">恢复</button></div>`:''}
+    </div>`).join('')}
+    <div style="height:12px"></div>
+  </div>`,{title:'订阅管理'});
+}
+function refreshAllSubs(btn){
+  btn.disabled=true;btn.innerHTML=`${I('refresh')}刷新中…`;
+  setTimeout(()=>{btn.disabled=false;btn.innerHTML=`${I('refresh')}全部刷新`;toast('全部刷新完成：38 源 · 3 个体检失败已标记')},1200);
+}
+function delSub(i){
+  confirmDlg('删除订阅',`将移除「${SUBS[i].n}」；已导入的源保留，可选择同时清理。`,{danger:true,okText:'删除'}).then(ok=>{
+    if(ok){SUBS.splice(i,1);popPage();pushSubs();toast('订阅已删除')}
+  });
+}
+/* ================= 导入订阅 ================= */
+function pushImport(){
+  pushPage(`<div class="stack-body">
+    <div class="seg" id="impSeg"><button class="on">从链接导入</button><button>从文件导入</button></div>
+    <div style="height:14px"></div>
+    <div class="field"><label>订阅链接</label><input class="inp" id="impUrl" placeholder="https://…/tvbox.json"></div>
+    <button class="btn primary block" id="impFetch">${I('download')}获取</button>
+    <div class="link-line" onclick="pushEval()">${I('zap')}手里有一批订阅？→ 批量评测排行</div>
+    <div class="sg" style="margin-top:6px"><h3>推荐订阅 · 随版本内置</h3>
+      <div style="padding:4px 16px 14px">${[['影视聚合精选','28 源'],['4K 电影仓','14 源'],['直播 + 点播混合','22 源']].map(([n,d])=>`<button class="srow" onclick="toast('已导入推荐订阅：「${n}」')"><span class="sr-main"><span class="sr-t">${n}</span><span class="sr-d">${d}</span></span><button class="btn xs" onclick="event.stopPropagation();toast('已导入推荐订阅：「${n}」')">导入</button></button>`).join('')}</div></div>
+    <div class="sg"><h3>解析预览</h3><div style="padding:6px 16px 14px">
+      <div class="s-meta"><span>共 38 个源 · 可导入 36 · 跳过 2（重复）</span></div>
+      <div class="pf-item warn" style="border:0">${I('warn')}<span>将跳过：樱花动漫CMS（同名重复）· 老狐狸采集（格式无效）</span></div>
+      <div class="field" style="margin-top:8px"><label>同名源处理</label><div class="seg"><button class="on">跳过</button><button>覆盖</button><button>询问</button></div></div>
+      <label class="srow" style="border:0;padding-left:0"><span class="sr-main"><span class="sr-t">覆盖时清理旧缓存</span><span class="sr-d">删除被覆盖源的下载索引缓存</span></span><span class="sw"></span></label>
+      <button class="btn primary block" style="margin-top:12px" onclick="closeAllPages();pushImportDiag()">导入 36 个源</button>
+    </div></div>
+  </div>`,{title:'导入订阅',actions:`<button class="hact" onclick="pushEval()">批量评测</button>`});
+  $('#impSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;$$('#impSeg button').forEach(x=>x.classList.remove('on'));b.classList.add('on');toast(b.textContent==='从文件导入'?'支持 .json（≤2MB），将替换链接导入':'已切换为链接导入')});
+  $('#impFetch').addEventListener('click',()=>{
+    const b=$('#impFetch');b.disabled=true;b.innerHTML=`${I('refresh')}获取中…`;
+    setTimeout(()=>{b.disabled=false;b.innerHTML=`${I('download')}获取`;toast('解析完成：38 个源（可导入 36）')},1100);
+  });
+}
+/* ================= 批量评测 ================= */
+function pushEval(){
+  pushPage(`<div class="stack-body">
+    <div class="field"><label>订阅地址（每行一个）</label><textarea class="inp" id="evalTa" placeholder="https://sub1.example/tvbox.json&#10;https://sub2.example/tvbox.json">https://sub.example.com/nightcat.json
+https://sub.example.com/4k.json
+https://sub.example.com/backup.json</textarea></div>
+    <button class="btn primary block" id="evalGo">评测（3 条）</button>
+    <div style="height:14px"></div>
+    <div class="cap" id="evalStat">待评测</div>
+    <div style="height:10px"></div>
+    ${SUBS.map((s,i)=>`<div class="src-card">
+      <div class="sc-top"><span class="cap" style="width:22px;font-weight:700;color:var(--brand)">#${i+1}</span><span class="sc-n">${esc(s.n)}</span>
+      ${s.st==='bad'?'<span class="badge bad">失败</span>':'<span class="badge ok">完成</span>'}</div>
+      <div class="sc-m"><span>站点 ${s.on}/${s.total} 活</span><span>爬虫 jar ${s.total-s.jardead}/${s.total} 活</span><span>JS 爬虫 ${Math.max(0,s.on-2)} 不执行</span></div>
+      <div class="sc-m" style="justify-content:flex-end"><button class="btn xs" onclick="toast('已展开评测仓库明细')">展开评测仓库</button></div>
+    </div>`).join('')}
+    <button class="btn primary block" onclick="closeAllPages();pushImport()">导入最优 3 源</button>
+  </div>`,{title:'批量订阅评测'});
+  $('#evalGo').addEventListener('click',()=>{
+    const b=$('#evalGo');b.disabled=true;
+    let n=0;const total=SUBS.length;
+    const t=setInterval(()=>{n++;$('#evalStat').textContent=`评测中 ${n}/${total} · 站点探测 + jar 可达性预检`;if(n>=total){clearInterval(t);b.disabled=false;$('#evalStat').textContent='评测完成 · 建议导入：夜猫子合集'}},500);
+  });
+}
+</script>
