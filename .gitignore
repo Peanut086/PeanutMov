@@ -90,3 +90,6 @@ vibe_images/
 
 # 本地 AI 工作目录（记忆/会话数据，不入库）
 .workbuddy-ai/
+
+# JetBrains OpenIdea 插件的本地变更列表/搁置状态（IDE 私有，不入库）
+.openidea/
