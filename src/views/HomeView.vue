@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /**
- * 首页（页面蓝图 §2）
+ * 首页（HM-01：本地片库工作台 UI 壳）
  *
- * 信息层级：继续观看（compact 水平条，无数据整块不渲染）→ 最近添加（3 列网格）。
- * 不做运营位/Banner/推荐算法——本产品是工具。
+ * 信息层级：本地片库准备状态 → 继续观看（compact 水平条）→ 豆瓣等可选片源入口 → 最近内容。
+ * 当前批只完成首页结构、事件生命周期和首屏叙事调整；本地目录授权、扫描、文件索引与
+ * 修复队列由 IM-01 / IM-02 / IM-04 接入，本页面不伪造本地统计。
+ *
  * 四态：loading 骨架 / empty 引导 / error 顶部错误卡（缓存内容仍展示）/ offline 横幅。
- *
- * P0-4：「最近添加」读跨源缓存（library.homeRecent，毫秒级、离线可用），
+ * P0-4：「最近内容」暂读跨源缓存（library.homeRecent，毫秒级、离线可用），
  * 当前源首页由 store 后台预热；本页被 KeepAlive 缓存，回 tab 静默刷新不重闪骨架。
  */
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue';
@@ -23,6 +24,9 @@ import ContinueWatchingRow from '@/components/media/ContinueWatchingRow.vue';
 import SkeletonPoster from '@/components/media/SkeletonPoster.vue';
 import PullToRefresh from '@/components/common/PullToRefresh.vue';
 import BingeCelebration from '@/components/player/BingeCelebration.vue';
+import DoubanEntryCard from '@/components/home/DoubanEntryCard.vue';
+import HomeSectionHeader from '@/components/home/HomeSectionHeader.vue';
+import LocalLibraryReadinessCard from '@/components/home/LocalLibraryReadinessCard.vue';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -41,7 +45,7 @@ import {
   resumeLocalPathOf,
 } from '@/services/resumeFrameService';
 import { playDing } from '@/services/sfxService';
-import { appEvents } from '@/services/events';
+import { useEventSubscriptions } from '@/composables/useEventSubscriptions';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { beginSharedCover } from '@/composables/useSharedElement';
 import { toErrorShape } from '@/shared/errors';
@@ -152,10 +156,11 @@ const TTL_MS = 30_000;
 let lastLoadTime = 0;
 let isDirty = true;
 
-// 监听失效事件
-appEvents.on('downloads:changed', () => { isDirty = true; });
-appEvents.on('favorites:changed', () => { isDirty = true; });
-appEvents.on('history:changed', () => { isDirty = true; });
+useEventSubscriptions((on) => {
+  on('downloads:changed', () => { isDirty = true; });
+  on('favorites:changed', () => { isDirty = true; });
+  on('history:changed', () => { isDirty = true; });
+});
 
 async function load(): Promise<void> {
   const now = Date.now();
@@ -280,7 +285,7 @@ async function onPullRefresh(): Promise<void> {
 
 <template>
   <SafeArea tabbar data-route="home">
-    <AppHeader title="PeanutMov" brand search @search="openSearch" />
+    <AppHeader title="我的片库" brand search @search="openSearch" />
 
     <PullToRefresh :loading="pullRefreshing" @refresh="onPullRefresh">
     <div class="home-body" data-scroll="page">
@@ -300,32 +305,19 @@ async function onPullRefresh(): Promise<void> {
         </button>
       </div>
 
-      <!-- 豆瓣榜单入口：首页首屏优先展示 -->
-      <section class="home-section home-douban-section" aria-labelledby="home-douban">
-        <button class="home-douban-banner" type="button" @click="openDouban">
-          <span class="home-douban-banner__icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22">
-              <path d="M12 2.4l2.95 6.03 6.6.96-4.78 4.7 1.13 6.6L12 17.77l-5.9 3.02 1.13-6.6L2.45 9.39l6.6-.96L12 2.4z" />
-            </svg>
-          </span>
-          <span class="home-douban-banner__text">
-            <span id="home-douban" class="home-douban-banner__title">豆瓣榜单</span>
-            <span class="home-douban-banner__desc">热门电影 · 电影榜单 · 热播剧集</span>
-          </span>
-          <span class="home-douban-banner__arrow" aria-hidden="true">›</span>
-        </button>
-      </section>
+      <!-- 本地片库：当前批只展示真实接入状态，不伪造统计 -->
+      <LocalLibraryReadinessCard />
 
       <!-- loading 骨架 -->
       <template v-if="initialLoading">
-        <section class="home-section">
-          <h2 class="section-title">继续观看</h2>
+        <section class="home-section" aria-labelledby="home-continue-skeleton">
+          <HomeSectionHeader title="继续观看" title-id="home-continue-skeleton" />
           <div class="home-skeleton-compact">
             <div v-for="n in 3" :key="`sk-cw-${n}`" class="home-skeleton-compact__item skeleton" />
           </div>
         </section>
-        <section class="home-section">
-          <h2 class="section-title">最近添加</h2>
+        <section class="home-section" aria-labelledby="home-recent-skeleton">
+          <HomeSectionHeader title="最近内容" title-id="home-recent-skeleton" />
           <div class="home-grid">
             <div v-for="n in 6" :key="`sk-${n}`" class="home-grid__item">
               <SkeletonPoster />
@@ -336,12 +328,12 @@ async function onPullRefresh(): Promise<void> {
 
       <!-- empty -->
       <div v-else-if="isEmpty" class="home-empty">
-        <h2 class="home-empty__title">{{ sourceLooksBroken ? '当前源没有内容' : '还没有内容' }}</h2>
+        <h2 class="home-empty__title">{{ sourceLooksBroken ? '当前源没有内容' : '还没有可展示的片库内容' }}</h2>
         <p class="home-empty__desc">
           {{
             sourceLooksBroken
               ? '当前源可能已失效或没有可浏览的内容。可以切换到其他源，或到源管理检查该源状态。'
-              : '添加一个你自己的源（NAS / AList / Jellyfin / 站点）后，内容会出现在这里。'
+              : '本地目录导入尚未接入；当前可先通过媒体库使用已有源缓存，接入后这里会展示本地扫描结果。'
           }}
         </p>
         <div class="home-empty__actions">
@@ -373,12 +365,18 @@ async function onPullRefresh(): Promise<void> {
           </button>
         </section>
 
-        <!-- 继续观看：紧凑水平条模式（OPT-04） -->
-        <section v-if="continueItems.length > 0" class="home-section" aria-labelledby="home-continue">
-          <div class="home-section__head">
-            <h2 id="home-continue" class="section-title">继续观看</h2>
-            <RouterLink class="home-section__link" to="/history">全部历史</RouterLink>
-          </div>
+        <section
+          v-if="continueItems.length > 0"
+          class="home-section"
+          aria-labelledby="home-continue"
+          data-home-section="continue"
+        >
+          <HomeSectionHeader
+            title="继续观看"
+            title-id="home-continue"
+            to="/history"
+            link-label="全部历史"
+          />
           <ContinueWatchingRow
             :items="continueItems"
             :frames="resumeFrames"
@@ -388,11 +386,15 @@ async function onPullRefresh(): Promise<void> {
           />
         </section>
 
-        <section class="home-section" aria-labelledby="home-recent">
-          <div class="home-section__head">
-            <h2 id="home-recent" class="section-title">最近添加</h2>
-            <RouterLink class="home-section__link" to="/library">全部内容</RouterLink>
-          </div>
+        <DoubanEntryCard data-home-section="douban" @open="openDouban" />
+
+        <section class="home-section" aria-labelledby="home-recent" data-home-section="recent">
+          <HomeSectionHeader
+            title="最近内容"
+            title-id="home-recent"
+            to="/library"
+            link-label="全部内容"
+          />
           <div class="home-grid">
             <div
               v-for="(item, idx) in recentRow"
@@ -471,22 +473,7 @@ async function onPullRefresh(): Promise<void> {
   margin-top: var(--space-6);
 }
 
-.home-section__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.home-section__link {
-  font: var(--text-caption);
-  color: var(--color-brand-text);
-  min-height: 32px;
-  display: inline-flex;
-  align-items: center;
-}
-
-/* ---------- 最近添加 3 列网格（OPT-04） ---------- */
+/* ---------- 最近内容 3 列网格（OPT-04） ---------- */
 .home-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -573,69 +560,6 @@ async function onPullRefresh(): Promise<void> {
   font: var(--text-caption);
   color: var(--color-text-tertiary);
   padding: var(--space-2);
-}
-
-/* ---------- 豆瓣榜单入口横幅 ---------- */
-.home-douban-section {
-  margin-top: 0;
-}
-
-.home-douban-banner {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  width: 100%;
-  min-height: 68px;
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-card);
-  background: linear-gradient(135deg, var(--color-douban-soft) 0%, var(--color-douban-gradient-start) 100%);
-  border: 1px solid var(--color-douban-border);
-  transition: transform var(--duration-fast) var(--ease-standard), background-color var(--duration-fast);
-  text-align: left;
-}
-
-.home-douban-banner:active {
-  transform: scale(0.985);
-  background: linear-gradient(135deg, var(--color-douban-press) 0%, var(--color-douban-soft) 100%);
-}
-
-.home-douban-banner__icon {
-  flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-md);
-  background-color: var(--color-douban);
-  color: #fff;
-}
-
-.home-douban-banner__text {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.home-douban-banner__title {
-  font: var(--text-title-3);
-  color: var(--color-text-primary);
-}
-
-.home-douban-banner__desc {
-  font: var(--text-caption);
-  color: var(--color-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-douban-banner__arrow {
-  flex: 0 0 auto;
-  font: var(--font-weight-semibold) 24px / 1 var(--font-family-number);
-  color: var(--color-douban);
 }
 
 /* ---------- F2：连看成就徽章入口 ---------- */
