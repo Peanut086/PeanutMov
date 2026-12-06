@@ -13,12 +13,16 @@
 - [src/stores/historyStore.ts](file://src/stores/historyStore.ts)
 - [src/stores/favoriteStore.ts](file://src/stores/favoriteStore.ts)
 - [src/stores/settingsStore.ts](file://src/stores/settingsStore.ts)
+- [src/views/SearchView.vue](file://src/views/SearchView.vue)
+- [src/components/search/SearchSkippedDisclosure.vue](file://src/components/search/SearchSkippedDisclosure.vue)
+- [src/services/searchAggregate.ts](file://src/services/searchAggregate.ts)
 - [src/components/media/useVirtualGrid.ts](file://src/components/media/useVirtualGrid.ts)
 - [tests/components/virtualGridColumns.spec.ts](file://tests/components/virtualGridColumns.spec.ts)
 - [src/shared/logBus.ts](file://src/shared/logBus.ts)
 - [tests/unit/logBus.spec.ts](file://tests/unit/logBus.spec.ts)
 - [src/components/common/PosterImage.vue](file://src/components/common/PosterImage.vue)
 - [src/stores/cacheStore.ts](file://src/stores/cacheStore.ts)
+- [tests/unit/searchAutoSkippedRound.spec.ts](file://tests/unit/searchAutoSkippedRound.spec.ts)
 </cite>
 
 ## 目录
@@ -26,23 +30,25 @@
 2. [项目结构](#项目结构)
 3. [启动装配层 bootstrap](#启动装配层-bootstrap)
 4. [核心 Store 职责边界](#核心-store-职责边界)
-5. [路由与会话恢复](#路由与会话恢复)
-6. [App.vue 全局主题、Toast、TabBar 与导航元信息](#appvue-全局主题toasttabbar-与导航元信息)
-7. [事件总线模式](#事件总线模式)
-8. [虚拟网格列数单一来源](#虚拟网格列数单一来源)
-9. [JS 日志总线 logBus](#js-日志总线-logbus)
-10. [依赖关系分析](#依赖关系分析)
-11. [最佳实践：新增路由、Store 与通用组件](#最佳实践新增路由store-与通用组件)
-12. [性能与可观测性](#性能与可观测性)
-13. [故障排查](#故障排查)
-14. [结论](#结论)
+5. [搜索扩展状态与自动补搜](#搜索扩展状态与自动补搜)
+6. [路由与会话恢复](#路由与会话恢复)
+7. [App.vue 全局主题、Toast、TabBar 与导航元信息](#appvue-全局主题toasttabbar-与导航元信息)
+8. [事件总线模式](#事件总线模式)
+9. [虚拟网格列数单一来源](#虚拟网格列数单一来源)
+10. [JS 日志总线 logBus](#js-日志总线-logbus)
+11. [依赖关系分析](#依赖关系分析)
+12. [最佳实践：新增路由、Store 与通用组件](#最佳实践新增路由store-与通用组件)
+13. [性能与可观测性](#性能与可观测性)
+14. [故障排查](#故障排查)
+15. [结论](#结论)
 
 ## 引言
 本文聚焦前端应用的状态管理、路由与 UI 组织方式，说明：
 
 - `bootstrap.ts` 如何在 `main.ts` 中集中装配 store、后台服务与生命周期。
 - 六大业务 store（`libraryStore`、`sourceStore`、`downloadStore`、`playerStore`、`historyStore`、`favoriteStore`）以及配置存储 `settingsStore` 的职责边界。
-- `vue-router` 的合规守卫、`meta` 语义、全屏/沉浸式页面控制、方向感知过渡动画。
+- **搜索扩展状态**：B1 变更后，`libraryStore` 新增 `searchAutoSkipped`、`searchSkippedIds`、`searchLocalTruncated`、`searchTailSuggestions`、`searchExpandedNote` 等状态；`SearchView.vue` 通过 `SearchSkippedDisclosure` 的 `autoRunning` 分支区分用户手动补搜与系统自动补搜。
+- `vue-router` 的合规守卫、`meta` 语义、全屏/沉浸式/横竖屏控制和页面过渡。
 - `App.vue` 的全局 theme、Toast、TabBar、左边缘手势返回和错误边界。
 - 全局事件总线 `services/events.ts` 的使用约束。
 - `useVirtualGrid` 的列数单一来源设计：不再以 CSS 变量作为切分依据，统一由渲染后的网格轨道数决定列数。
@@ -62,18 +68,21 @@ graph TB
     A --> E["src/router/index.ts<br/>路由表、合规门禁、守卫"]
     E --> F["src/views/*<br/>页面视图"]
     F --> G["src/components/*<br/>UI 组件"]
-    G --> H["src/layout/<br/>AppTabBar 等布局组件"]
+    G --> H["components/layout/<br/>AppTabBar 等布局组件"]
     G --> I["components/common/<br/>ToastHost、ConfirmDialog、PosterImage"]
     G --> K["components/media/<br/>useVirtualGrid 等媒体交互"]
-    G --> L["player/<br/>播放器相关组件"]
-    F --> M["views/LogsView.vue<br/>Web 环境查看缓冲日志"]
+    G --> L["components/search/<br/>SearchSkippedDisclosure"]
+    G --> M["player/<br/>播放器相关组件"]
+    F --> N["views/LogsView.vue<br/>Web 环境查看缓冲日志"]
 ```
 
 - **`src/stores/bootstrap.ts`**：集中暴露“只读入口”——合规门禁、设置预热、演示数据种子、下载队列、会话恢复、订阅自动刷新、爬虫预热、缓存清扫、豆瓣运行时、Toast 桥接。
 - **`src/router/index.ts`**：定义所有 `RouteRecordRaw`，并通过 `ComplianceGateLike` 接口隔离对 settings 实现的直接引用。
 - **`src/App.vue`**：根组件挂载全局交互能力，如主题、网络状态、左边缘返回、错误边界、分享封面共享元素、提醒通知。
 - **`src/services/events.ts`**：类型化的轻量事件总线，由服务和 store 在写操作后发出，页面或 store 订阅变化。
-- **`src/shared/logBus.ts`**：P1 级 JS 日志总线，负责 console 日志聚合、全局错误与 CSP 事件采集、2000 条环形缓冲、按 `scheduleBatch` 批量转存原生日志、URL 与敏感字段脱敏。
+- **`src/services/searchAggregate.ts`**：纯函数跨源聚合检索；分组视图数据源在 libraryStore 内，按窗口合并再发布，避免每次渐进结果都全量重算归组、去重与三级排序。
+- **`src/views/SearchView.vue`**：展示搜索结果与跳过源披露；把 `library.searchSkippedIds`、`library.searchAutoSkipped`、`library.searchTailSuggestions`、`library.searchExpandedNote` 等传给 UI 子组件。
+- **`src/components/search/SearchSkippedDisclosure.vue`**：跳过源披露卡片，根据 `autoRunning` 在「正在自动补搜」与「请用户继续搜索剩余」两条文案之间切换。
 - **`src/components/media/useVirtualGrid.ts`**：虚拟网格 composable，负责海报墙与直播列表中的虚拟化滚动、可视条目切片、占位高度与按索引跳转。
 - **`src/components/common/PosterImage.vue`**：懒加载海报图组件，支持骨架态、失败占位、title 兜底图，以及在传入 `sourceId` 时对可鉴权源走「带头取字节 → blob」通路。
 - **`src/stores/cacheStore.ts`**：本地缓存清理能力，删除磁盘上的媒体/线路/剧集/分类缓存；同时调用 `authedPosterService.clear()` 释放进程内 poster blob。
@@ -82,6 +91,9 @@ graph TB
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
 - [src/router/index.ts:1-200](file://src/router/index.ts#L1-L200)
 - [src/App.vue:1-200](file://src/App.vue#L1-L200)
+- [src/services/searchAggregate.ts:1-200](file://src/services/searchAggregate.ts#L1-L200)
+- [src/views/SearchView.vue:120-160](file://src/views/SearchView.vue#L120-L160)
+- [src/components/search/SearchSkippedDisclosure.vue:1-76](file://src/components/search/SearchSkippedDisclosure.vue#L1-L76)
 - [src/shared/logBus.ts:1-252](file://src/shared/logBus.ts#L1-L252)
 - [src/components/media/useVirtualGrid.ts:1-60](file://src/components/media/useVirtualGrid.ts#L1-L60)
 - [src/components/common/PosterImage.vue:1-197](file://src/components/common/PosterImage.vue#L1-L197)
@@ -139,13 +151,13 @@ flowchart TD
 ### libraryStore：媒体库与聚合搜索
 | 维度 | 说明 |
 |---|---|
-| 状态主体 | 分类、筛选条件、当前列表、分页、加载中状态、错误、详情页、搜索结果组、搜索范围、可播性缓存 |
+| 状态主体 | 分类、筛选条件、当前列表、分页、加载中状态、错误、详情页、搜索结果组、搜索范围、可播性缓存、搜索扩展诊断状态 |
 | 数据来源 | `libraryService.list`、`loadDetail`、`playabilityService.statusOf`、`lineHealthService`、`searchAggregate` |
 | 事件参与 | 通过 `useSourceStore` 获取源健康与延迟；结果聚合完成后由可播性服务批量预检 |
 | 复杂计算 | 渐进式结果窗口合并、可播性过滤代表条目、健康优先排序、最近添加、分类与聚合分组 |
-| 边界 | 不直接写库；请求与写逻辑在 service；这里维护“展示态 + 分页 + 搜索结果聚合视图” |
+| 边界 | 不直接写库；请求与写逻辑在 service；这里维护“展示态 + 分页 + 搜索结果聚合视图 + 搜索扩展状态” |
 
-典型职责拆分参考路径：
+典型参考路径：
 - [libraryStore:1-60](file://src/stores/libraryStore.ts#L1-L60)
 - [libraryStore:120-220](file://src/stores/libraryStore.ts#L120-L220)
 - [libraryStore:220-360](file://src/stores/libraryStore.ts#L220-L360)
@@ -294,6 +306,112 @@ flowchart TD
 **章节来源**
 - [src/stores/settingsStore.ts:1-159](file://src/stores/settingsStore.ts#L1-L159)
 
+## 搜索扩展状态与自动补搜
+
+### B1 引入的五项搜索扩展状态
+`libraryStore` 在搜索流程之外新增了一组“搜索结果未能覆盖全部候选源”的诊断与补救状态，使空态和结果态都能解释“为什么结果可能不完整”，并把后续动作交还给用户。
+
+| 状态 | 类型 | 含义 | 写入点 |
+|---|---|---|---|
+| `searchSkippedIds` | `string[]` | 全局截止（约 28s）后因超时仍未启动远程搜索的源 ID | `searchScrape` 结果回填、局部重试追加、自动补搜追加 |
+| `searchAutoSkipped` | `boolean` | 当前是否在“首轮收口后自动补搜”那一批没启动的源 | 自动补搜入口置真，收尾置假 |
+| `searchLocalTruncated` | `boolean` | 本地库的子串扫描被时间预算截断，靠后的整片源没扫到 | `searchScrape` 结果回填、补搜结果回填 |
+| `searchTailSuggestions` | `string[]` | 原词 0 结果时按后缀拆出的尾词建议芯片 | 空态时调用 `buildTailSuggestions(trimmed)` |
+| `searchExpandedNote` | `string \| null` | 原词 0 结果时用某扩展词救回结果，显示“已按『××』扩展查找” | 选中某个扩展变体后填入对应 variant |
+
+这些状态的职责是互相解耦的：`searchSkippedIds` 表示“远程还有源没试”，`searchLocalTruncated` 表示“本地只扫了前面一段记录”。两者下一步动作不同，合并在一起只会让两条信息互相干扰，因此各自维护独立布尔与数组。
+
+重置入口 `searchReset()` 会清空 `searchSkippedIds`、`searchLocalTruncated`、`searchTailSuggestions`、`searchExpandedNote`，保证换词或进入新一轮搜索时不残留上一轮的提示。
+
+**章节来源**
+- [src/stores/libraryStore.ts:70-95](file://src/stores/libraryStore.ts#L70-L95)
+- [src/stores/libraryStore.ts:550-580](file://src/stores/libraryStore.ts#L550-L580)
+- [src/stores/libraryStore.ts:590-630](file://src/stores/libraryStore.ts#L590-L630)
+- [src/stores/libraryStore.ts:700-720](file://src/stores/libraryStore.ts#L700-L720)
+- [src/stores/libraryStore.ts:850-870](file://src/stores/libraryStore.ts#L850-L870)
+
+### searchAutoSkipped：自动补搜的生命周期
+`searchAutoSkipped` 与 `searchRetrying` 分开表达两种意图：
+
+| 标记 | 谁触发 | 界面语义 |
+|---|---|---|
+| `searchRetrying` | 用户点击“重试/补搜” | 禁用“继续搜索剩余”按钮 |
+| `searchAutoSkipped` | 系统在首轮收口后发现 `skippedSourceIds` 非空 | 把披露卡改为“正在自动补搜剩余 N 个”，并发起只有这批源的追加搜索 |
+
+自动补搜的完整流程：
+
+1. 首轮 `searchScrape` 返回后，如果 `result.skippedSourceIds.length > 0`，立即进入自动补搜分支。
+2. 在补搜函数内部把 `searchAutoSkipped.value = true`，并在 finally 中确保最终置 `false`；即使中途 abort 也不会悬停。
+3. 补搜参数为 `{ sourceIds: searchSkippedIds, forceAll: true, keyword, signal }`，即只带上轮没有启动的源，但用全部搜索策略重新执行。
+4. 补搜结果汇入 `searchResultsAll`，从而触发窗口合并与 groupSearchResults 重算；同时累积新的 `skippedSourceIds` 与可能的 `localTruncated`。
+5. 如果补搜结束仍留下缺口，`searchSkippedIds` 保持非空，披露卡片仍然显示“剩余 N 个”，用户可以继续手工触发下一轮。
+
+测试 `tests/unit/searchAutoSkippedRound.spec.ts` 覆盖了以下关键行为：
+
+| 场景 | 期望 |
+|---|---|
+| 首轮留下 skipped：自动追加一轮 | 第二调用只带未启动源，`forceAll=true` |
+| 补搜结果并入当前列表 | 缺口清零后不再报 skipped |
+| 多轮依次收窄 | 每轮都只附加上轮留下的缺口 |
+| 用户手动触发 vs 自动触发 | 补搜函数仍能被外部显式调用 |
+| abort 信号可用 | 页面切换或新搜索时自动补搜能被取消 |
+| 同一关键字重复补搜 | 每次都能拿到新的 aborted signal |
+
+**章节来源**
+- [src/stores/libraryStore.ts:850-870](file://src/stores/libraryStore.ts#L850-L870)
+- [tests/unit/searchAutoSkippedRound.spec.ts:100-365](file://tests/unit/searchAutoSkippedRound.spec.ts#L100-L365)
+
+### SearchView.vue 如何使用这些状态
+SearchView 把这些状态分别用于空态描述、顶部诊断区、尾部提示、扩展词救回提示以及两个位置的 Skip 披露卡片：
+
+| 位置 | 消费的状态 | 表现 |
+|---|---|---|
+| `emptyDescription` | `hasSkipped`（由 `searchSkippedIds.length > 0` 推导） | 空态下输出“仅搜索了 X / N 个源，剩余 Y 个因超时未搜索” |
+| 本地诊断条 | `searchLocalTruncated` | 输出“本地缓存只扫描了前面一部分记录…” |
+| 跳过源披露 | `searchSkippedIds.length` + `searchAutoSkipped` | 通过 `autoRunning` prop 区分两段文案 |
+| 扩展词救回提示 | `searchExpandedNote` | “原词没搜到，已按『××』扩展查找” |
+| 尾词建议芯片 | `searchTailSuggestions` | 一组可点击 chip 重新搜索 |
+
+Skip 披露卡片会在默认分组视图和按源平铺视图中各出现一次，因此测试断言模板中出现 `:skipped-count` 与 `:auto-running="library.searchAutoSkipped"` 的次数都是 3（含一处只在特定条件下渲染的片段）。
+
+**章节来源**
+- [src/views/SearchView.vue:120-160](file://src/views/SearchView.vue#L120-L160)
+- [src/views/SearchView.vue:470-485](file://src/views/SearchView.vue#L470-L485)
+- [src/views/SearchView.vue:640-750](file://src/views/SearchView.vue#L640-L750)
+- [tests/unit/searchAutoSkippedRound.spec.ts:355-365](file://tests/unit/searchAutoSkippedRound.spec.ts#L355-L365)
+
+### SearchSkippedDisclosure：autoRunning 分支
+`SearchSkippedDisclosure` 是一个无状态提示卡，只接受四个 props，其中 `autoRunning` 是 B1 新增的关键分歧点：
+
+| prop | 类型 | 语义 |
+|---|---|---|
+| `candidates` | `number` | 实际参与搜索的源数量 |
+| `skippedCount` | `number` | 未启动的源数量 |
+| `busy` | `boolean` | 是否正处于任何搜索进行中 |
+| `retrying` | `boolean` | 用户是否正在手动触发补搜 |
+| `autoRunning` | `boolean`（B1 新增） | 系统是否在自动补搜这批未启动的源 |
+
+文案分支：
+
+- **`autoRunning === true`**：`剩余 N 个源正在自动补搜（超时窗口 X / N 个已出结果）`。按钮保持可点，因为用户仍可强制触发下一次“补剩余”；不过此时主要目的是告知，而不是催促操作。
+- **`autoRunning === false`**：`仅搜索了 X / N 个源，剩余 N 个因超时未搜索`，按钮文案是 `继续搜索剩余 N 个源`。
+
+这个分支的存在是为了弥补一个体验缺陷：全局截止时间只阻止“新源启动”，所以真正发起的爬虫搜索远小于候选源数，此前这条信息只在空态出现，结果态永远看不到；现在空态与结果态都渲染，而“已经在跑了”与“需要用户动手”必须能用同一条卡片表达清楚，否则会让用户以为结果是最终的。
+
+注意：当前文案仍通过字符串拼接 `skippedCount`、`candidates`、`(candidates - skippedCount)` 得出数字，因此 `skippedCount <= candidates` 的不变式来自调用方；`searchAutoSkipped` 并不改变这两个值的计算，只改变“这段结果是否已被系统接管”的声明。
+
+**章节来源**
+- [src/components/search/SearchSkippedDisclosure.vue:1-76](file://src/components/search/SearchSkippedDisclosure.vue#L1-L76)
+
+### 关于 group 与 hasSkippedSearchResults
+需要澄清的是：本仓库当前的 `SearchResultGroup` 定义位于 `src/types/index.ts`，只包含 `key`、`root`、`title`、`year`、`items` 五个字段，**没有 `hasSkippedSearchResults` 字段**。跳过源信息在搜索流程中属于 `libraryStore` 的顶层展示状态（`searchSkippedIds`、`searchAutoSkipped`、`searchLocalTruncated`），而不是每个组的属性。`groupSearchResults` 在 `src/services/searchAggregate.ts` 中只关心分组、去重、组内排序与相关度计算；`hasSkippedSearchResults` 并非当前实体的字段，也不应在该层承担“本次搜索结果是否有缺失”的诊断职责。
+
+如果需要把“分组级是否需要补充说明”的信息带到 UI，应先在类型与聚合函数中加入明确的新字段，并以 `types/index.ts` 与 `searchAggregate.ts` 为唯一证据落地，而不是沿用已有的展示状态反向塞入组内。
+
+**章节来源**
+- [src/types/index.ts:447-458](file://src/types/index.ts#L447-L458)
+- [src/services/searchAggregate.ts:390-440](file://src/services/searchAggregate.ts#L390-L440)
+
 ## 路由与会话恢复
 
 ### 路由结构与 meta 语义
@@ -414,7 +532,7 @@ flowchart TD
 ### layout 与 common 的组织原则
 - **`components/layout`**：承载全局框架级组件，如 `AppTabBar`。
 - **`components/common`**：跨页面复用的基础控件，如 `ToastHost`、`ConfirmDialog`、`SafeModeBanner`、`PosterImage`。
-- **其他 feature 目录**：`download`、`player`、`media`、`source`、`live`、`settings` 等，存放功能域专属 UI 片段。
+- **其他 feature 目录**：`download`、`player`、`media`、`source`、`live`、`settings`、`search` 等，存放功能域专属 UI 片段。
 - **组合方式**：页面组合布局与通用组件；store 不负责渲染逻辑；service 不负责 UI。
 
 **章节来源**
@@ -903,6 +1021,7 @@ sequenceDiagram
 graph TB
     Views["views/*<br/>页面"] --> Stores["stores/*<br/>业务 store"]
     Views --> LogBus["shared/logBus"]
+    Views --> SearchComp["components/search/*"]
     Stores --> Services["services/*<br/>领域服务"]
     Stores --> Events["services/events.ts"]
     Stores --> Shared["shared/*<br/>日志/错误/ID/常量"]
@@ -928,6 +1047,7 @@ graph TB
 - **bootstrap.ts 的特殊地位**：它是唯一允许同时面向 store 和 service 的装配层，但不是运行时高频代码，不应被当成通用业务模块引入。
 - **PosterImage 的新依赖**：只有在 `authedPosterService.needsHeaders(sourceId)` 为真时才会发起对象字节请求；不传 `sourceId` 时行为与旧版完全一致，不会增加额外依赖开销。
 - **useVirtualGrid** 属于 UI 交互层 composable；它与 store/service 解耦，由页面传入 `items`、`columns` 等描述符后自行管理可视化滚动坐标。
+- **SearchSkippedDisclosure** 是一个纯 UI 呈现组件，不直接引用 store；`SearchView.vue` 负责把 `searchSkippedIds`、`searchAutoSkipped` 等状态投影成 props，符合“store 只读、UI 只消费”的原则。
 
 ### 循环依赖规避建议
 1. 不要把另一个 store 当作 state 的来源来 import；改发事件或抽取共用 service。
@@ -938,6 +1058,7 @@ graph TB
 6. 不要通过 DOM token 隐式耦合列数和切片逻辑；对网格类渲染，优先测量最终渲染结果或在 composable 内部确定列数/步长，并在测试里覆盖多列断点和 fallback 情况。
 7. 不要把业务错误格式化成日志字符串后反向依赖 store；logBus 只关心可序列化的 tag、message、level，以及 URL/密钥等敏感字段脱敏。
 8. 不要让 UI 组件成为缓存清理的唯一入口：`PosterImage.vue` 只负责渲染和临时 blob URL，真正清理持久化与进程内缓存的责任应放在 `cacheStore` 等运维型 store 中，避免组件间双向依赖。
+9. 把搜索结果扩展诊断（skipped、truncated、tail suggestions、expanded note、auto running）留在 store 层，UI 只通过 props 向下传递，避免跨层级直接 import 同一个 store。
 
 **章节来源**
 - [src/stores/bootstrap.ts:1-200](file://src/stores/bootstrap.ts#L1-L200)
@@ -946,6 +1067,8 @@ graph TB
 - [src/components/media/useVirtualGrid.ts:1-60](file://src/components/media/useVirtualGrid.ts#L1-L60)
 - [src/components/common/PosterImage.vue:1-60](file://src/components/common/PosterImage.vue#L1-L60)
 - [src/stores/cacheStore.ts:1-120](file://src/stores/cacheStore.ts#L1-L120)
+- [src/views/SearchView.vue:640-750](file://src/views/SearchView.vue#L640-L750)
+- [src/components/search/SearchSkippedDisclosure.vue:1-40](file://src/components/search/SearchSkippedDisclosure.vue#L1-L40)
 
 ## 最佳实践：新增路由、Store 与通用组件
 
@@ -985,7 +1108,7 @@ graph TB
 推荐做法：
 1. 若属全局布局框架：放入 `components/layout`。
 2. 若为可跨页面复用的基础控件：放入 `components/common`。
-3. 若强关联某业务模块：放入对应 feature 目录，例如 `components/player`、`components/download`、`components/media`。
+3. 若强关联某业务模块：放入对应 feature 目录，例如 `components/player`、`components/download`、`components/media`、`components/search`。
 4. 组件应避免直接操作第三方 service；输入输出尽量以 props 和 emit 为主。
 5. 需要全局提示时使用 `useToast()`，需要弹窗时使用 store 提供的 confirm；不要 new 新的全局宿主。
 6. 若需访问用户设置，通过对应的 store getters，如 `useSettingsStore().settings.theme`，不要直接读 localStorage。
@@ -996,6 +1119,22 @@ graph TB
 - [src/App.vue:1-60](file://src/App.vue#L1-L60)
 - [src/components/common/PosterImage.vue:12-19](file://src/components/common/PosterImage.vue#L12-L19)
 - [src/components/common/PosterImage.vue:36-48](file://src/components/common/PosterImage.vue#L36-L48)
+
+### 添加搜索结果诊断状态的最佳实践
+B1 变更展示了在 store 中新增“诊断 + 补救”状态的标准模式，后续类似需求可参照：
+
+1. **诊断与补救分离**：`searchSkippedIds`（还有什么没搜）、`searchLocalTruncated`（本地没扫完）与 `searchAutoSkipped`（系统是否已经接手）三条状态互不覆盖，避免合成一句后两头都说不清。
+2. **生命周期变量放在副作用附近**：`searchAutoSkipped` 的置真、补搜函数调用、finally 归零集中在补搜入口周围，阅读时不必跨越整个文件。
+3. **UI 只消费状态，不直接调用补齐逻辑**：`SearchView.vue` 把 `searchAutoSkipped` 投影成 `autoRunning` prop，`SearchSkippedDisclosure` 只根据该布尔打印不同文案，不感知 store。
+4. **对容易遗漏的用户反馈用独立 flag**：`searchTailSuggestions`、`searchExpandedNote` 分别对应“换词补命中的候选”和“换词真的命中等候”，重置时在 `searchReset()` 一起清空。
+5. **测试结果以“调用参数”和“状态变化”为断言主体**：`tests/unit/searchAutoSkippedRound.spec.ts` 用 `calls[1].sourceIds`、`signal` 确认自动补搜没有扩大范围，而不是只断言界面文字。
+
+**章节来源**
+- [src/stores/libraryStore.ts:70-95](file://src/stores/libraryStore.ts#L70-L95)
+- [src/stores/libraryStore.ts:850-870](file://src/stores/libraryStore.ts#L850-L870)
+- [src/views/SearchView.vue:120-160](file://src/views/SearchView.vue#L120-L160)
+- [src/components/search/SearchSkippedDisclosure.vue:1-76](file://src/components/search/SearchSkippedDisclosure.vue#L1-L76)
+- [tests/unit/searchAutoSkippedRound.spec.ts:100-365](file://tests/unit/searchAutoSkippedRound.spec.ts#L100-L365)
 
 ### 添加日志相关能力
 如果使用 logBus 的新特性：
@@ -1019,6 +1158,7 @@ graph TB
 - `sourceStore`：批量治理使用并发上限 4，单项失败不中断，最终统一刷新。
 - `libraryStore`：搜索结果通过窗口定时器聚合再发布，降低重复分组计算；性能超过阈值才记录 `searchPerf`。
 - `downloadStore`：事件驱动增量更新，避免轮询。
+- **搜索扩展现状的成本很低**：`searchSkippedIds`、`searchLocalTruncated`、`searchTailSuggestions`、`searchExpandedNote` 均为浅层 array/ref，重置时整体覆写；分组计算的唯一重算点是 `searchGroups` computed，由 `searchResultsBatch` 的窗口快照驱动，不受这几个诊断字段影响。
 
 ### 启动阶段性能
 - `Promise.all(initLineHealth(), ensureDemoData())` 并发减少冷启动 IDB 往返。
@@ -1050,14 +1190,28 @@ graph TB
 | 丢弃过期结果 | `authSeq` 只认最后一次调用，防止 URL 快速变化后旧 blob URL 覆盖新图。 |
 | 失败短路 | blob URL 在 `<img>` 上解不开时直接标记 `failed`，不走二次兜底，避免频繁失败重试。 |
 
+### 自动补搜性能边界
+自动补搜是“首轮收口”的配套动作，不是无限回溯：
+
+| 方面 | 行为 |
+|---|---|
+| 触发条件 | 首轮 `searchScrape` 结果中 `skippedSourceIds.length > 0` |
+| 补搜范围 | 只带上轮未启动的源，不扩大为全部源 |
+| 策略参数 | `forceAll=true`，即沿用当前关键字和检索范围的完整策略 |
+| 中止 | 传入 `AbortSignal`，页面切换或新搜索时可取消 |
+| UI 成本 | 只在 `SearchSkippedDisclosure` 中按布尔分支切换文案，不增加计算 |
+| 失败收敛 | `finally` 保证 `searchAutoSkipped` 归零，避免状态悬挂 |
+
 **章节来源**
 - [src/stores/playerStore.ts:1-178](file://src/stores/playerStore.ts#L1-L178)
 - [src/stores/historyStore.ts:40-120](file://src/stores/historyStore.ts#L40-L120)
 - [src/stores/sourceStore.ts:1-100](file://src/stores/sourceStore.ts#L1-L100)
 - [src/stores/libraryStore.ts:120-220](file://src/stores/libraryStore.ts#L120-L220)
+- [src/stores/libraryStore.ts:850-870](file://src/stores/libraryStore.ts#L850-L870)
 - [src/components/media/useVirtualGrid.ts:1-120](file://src/components/media/useVirtualGrid.ts#L1-L120)
 - [src/shared/logBus.ts:128-252](file://src/shared/logBus.ts#L128-L252)
 - [src/components/common/PosterImage.vue:61-120](file://src/components/common/PosterImage.vue#L61-L120)
+- [src/components/search/SearchSkippedDisclosure.vue:20-45](file://src/components/search/SearchSkippedDisclosure.vue#L20-L45)
 
 ## 故障排查
 
@@ -1085,19 +1239,30 @@ graph TB
 | 鉴权封面加载失败后一直卡 skeleton | `onImgError` 没有走到 `authedSrc` 分支 | 最终 `shownSrc` 是否为 `authedSrc` | 确认 `authedPosterService.objectUrlOf` 已成功返回但不匹配 `authSeq`，或最终由失败分支标记 `failed` |
 | 清理缓存后磁盘空间没下降 | 浏览器不支持 `navigator.storage.estimate` 或差值为负 | `freedBytes=null` | 清理条数仍可靠；释放字节只在支持估计时展示 |
 | 清理缓存后内存仍有 poster 大图残留 | 只清了磁盘缓存，未释放进程内 blob | `authedPosterService.clear()` | 确认 `cacheStore.clearMetadataCache()` 已调用 `authedPosterService.clear()` |
+| 搜索结果始终说“剩余 N 个源未搜索” | `searchAutoSkipped` 未归零或首轮从未留下 skipped | `library.searchAutoSkipped`、`library.searchSkippedIds` | 检查补搜 finally 是否执行；首轮 `skippedSourceIds` 是否为空 |
+| 自动补搜后披露卡不更新文案 | SearchSkippedDisclosure 没有收到 `autoRunning` | `SearchView` 模板里的 `:auto-running` | 确认两处 skip 披露都传入 `library.searchAutoSkipped` |
+| 补搜没有缩小范围 | 补搜参数不是只带未启动源 | `auto.sourceIds` | 断言 `calls[1].sourceIds`，应是 `searchSkippedIds` 的当前快照 |
+| 换词后还残留“已按『××』扩展查找” | `searchReset()` 没有清空 `searchExpandedNote` | `library.searchExpandedNote` | 确保重置入口对这四个诊断状态都做 reset |
+| `groups?.length === 0` 却仍显示 skipped 卡片 | 结果态的空态判定只读 `searchResults.length` | `SearchView.emptyDescription` | 这是预期：跳过源提示独立于结果是否命中 |
+| 本地 truncation 提示反复出现 | 每次 `searchScrape` 都可能回填 `localTruncated` | `library.searchLocalTruncated` | 属于诊断信息，应由重置入口统一消除，而非在每个结果分支单独判断 |
 
 **章节来源**
 - [src/stores/bootstrap.ts:65-95](file://src/stores/bootstrap.ts#L65-L95)
 - [src/stores/downloadStore.ts:40-120](file://src/stores/downloadStore.ts#L40-L120)
 - [src/stores/favoriteStore.ts:30-88](file://src/stores/favoriteStore.ts#L30-L88)
 - [src/stores/historyStore.ts:60-140](file://src/stores/historyStore.ts#L60-L140)
+- [src/stores/libraryStore.ts:70-95](file://src/stores/libraryStore.ts#L70-L95)
+- [src/stores/libraryStore.ts:550-580](file://src/stores/libraryStore.ts#L550-L580)
+- [src/stores/libraryStore.ts:850-870](file://src/stores/libraryStore.ts#L850-L870)
 - [src/router/index.ts:25-80](file://src/router/index.ts#L25-L80)
 - [src/App.vue:70-160](file://src/App.vue#L70-L160)
+- [src/views/SearchView.vue:120-160](file://src/views/SearchView.vue#L120-L160)
+- [src/views/SearchView.vue:640-750](file://src/views/SearchView.vue#L640-L750)
 - [src/components/media/useVirtualGrid.ts:61-200](file://src/components/media/useVirtualGrid.ts#L61-L200)
+- [src/components/search/SearchSkippedDisclosure.vue:20-45](file://src/components/search/SearchSkippedDisclosure.vue#L20-L45)
 - [tests/components/virtualGridColumns.spec.ts:120-217](file://tests/components/virtualGridColumns.spec.ts#L120-L217)
-- [src/shared/logBus.ts:96-126](file://src/shared/logBus.ts#L96-L126)
-- [src/shared/logBus.ts:201-252](file://src/shared/logBus.ts#L201-L252)
 - [tests/unit/logBus.spec.ts:1-194](file://tests/unit/logBus.spec.ts#L1-L194)
+- [tests/unit/searchAutoSkippedRound.spec.ts:100-365](file://tests/unit/searchAutoSkippedRound.spec.ts#L100-L365)
 - [src/components/common/PosterImage.vue:61-120](file://src/components/common/PosterImage.vue#L61-L120)
 - [src/components/common/PosterImage.vue:121-155](file://src/components/common/PosterImage.vue#L121-L155)
 - [src/stores/cacheStore.ts:140-170](file://src/stores/cacheStore.ts#L140-L170)
@@ -1113,5 +1278,6 @@ graph TB
 - **可观测层**：`logBus.ts` 把 console、全局异常、未处理 Promise 拒绝和未来 CSP 策略违规收拢到同一条缓冲与脱敏管道中；桥镜像降为 W 级，CSP 采用指令+被拦地址+页面地址指纹的指数去重，避免诊断数据自我放大。
 - **图片加载层**：`PosterImage.vue` 默认沿用既有行为，只在显式传入 `sourceId` 时才走「带头取字节 → blob」通路；`authPending`、`authedSrc`、`authSeq` 协同避免骨架态闪烁和过时 blob 覆盖。
 - **缓存运维层**：`cacheStore.clearMetadataCache()` 不仅删除磁盘上的媒体/线路/剧集/分类缓存，还调用 `authedPosterService.clear()` 释放进程内 poster blob，保证显示层资源与持久化缓存一致。
+- **搜索扩展诊断层**：B1 变更把“还有哪些源没搜到、本地有没有扫完、系统是否在自动补搜、是否曾用扩展词救回结果、有没有尾词建议”分解为 `searchSkippedIds`、`searchLocalTruncated`、`searchAutoSkipped`、`searchExpandedNote`、`searchTailSuggestions` 五个独立状态；`SearchView.vue` 负责把这些状态投影成 props，`SearchSkippedDisclosure` 仅基于 `autoRunning` 在两条文案之间切换；自动补搜只带上轮未启动的源、支持 abort、并在 finally 中归零。
 
-维护这条边界的核心价值是：store 是“可读、可观察、可测试”的数据契约；service 是“编排外部系统”的可控单元；UI 只消费前者，不直接耦合后者；事件总线在不增加紧耦合的前提下，支撑起跨模块状态同步；logBus 在保证日志可用性的同时克制地写入原生后端、限制缓冲规模并进行脱敏；虚拟化网格则通过单一可信来源减少跨端断点下的滚动错位问题；海报加载与缓存清理在显式声明源身份与释放进程内资源之后，让带鉴权源图片和元数据清理具备可预测的行为。按照本文的新增路由、新 store、新组件规范以及日志采集契约，可以在现有架构下安全扩展下载、搜索、播放器、设置、健康和源管理等能力。
+维护这条边界的核心价值是：store 是“可读、可观察、可测试”的数据契约；service 是“编排外部系统”的可控单元；UI 只消费前者，不直接耦合后者；事件总线在不增加紧耦合的前提下，支撑起跨模块状态同步；logBus 在保证日志可用性的同时克制地写入原生后端、限制缓冲规模并进行脱敏；虚拟化网格则通过单一可信来源减少跨端断点下的滚动错位问题；海报加载与缓存清理在显式声明源身份与释放进程内资源之后，让带鉴权源图片和元数据清理具备可预测的行为；搜索结果扩展诊断则用一组正交状态取代模糊的“可能不全”提示，让用户明确知道缺在哪一步、系统做了什么、接下来还能做什么。按照本文的新增路由、新 store、新组件规范以及日志采集契约，可以在现有架构下安全扩展下载、搜索、播放器、设置、健康和源管理等能力。

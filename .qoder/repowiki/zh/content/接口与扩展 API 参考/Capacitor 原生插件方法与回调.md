@@ -13,6 +13,11 @@
 - [android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java](file://android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java)
 - [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java)
 - [android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java](file://android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java)
+- [android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java](file://android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java)
+- [android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java)
+- [android/app/src/main/java/com/qoder/cinema/MainApplication.java](file://android/app/src/main/java/com/qoder/cinema/MainApplication.java)
+- [android/app/src/test/java/com/qoder/cinema/SpiderCrashAttributionTest.java](file://android/app/src/test/java/com/qoder/cinema/SpiderCrashAttributionTest.java)
+- [android/app/build.gradle](file://android/app/build.gradle)
 - [src/native/exoPlayerPlugin.ts](file://src/native/exoPlayerPlugin.ts)
 - [src/player/NativeEngine.ts](file://src/player/NativeEngine.ts)
 </cite>
@@ -23,15 +28,16 @@
 3. [核心插件概览](#核心插件概览)
 4. [架构总览](#架构总览)
 5. [下载插件 API 参考](#下载插件-api-参考)
-6. [DRPY JS 规则插件 API 参考](#drpy-js-规则插件-api-参考)
+6. [DRPY 与 Spider 爬虫插件 API 参考](#drpy-与-spider-爬虫插件-api-参考)
 7. [媒体嗅探插件 API 参考](#媒体嗅探插件-api-参考)
-8. [MediaTool 媒体工具插件 API 参考](#mediatool-媒体工具插件-api-参考)
+8. [MediaTool 媒体工具插件 API 参考](#mediatool-媒体工具-plugin-api-参考)
 9. [网盘账号插件 API 参考](#网盘账号插件-api-参考)
 10. [ExoPlayer 播放器插件 API 参考](#exoplayer-播放器插件-api-参考)
-11. [依赖关系分析](#依赖关系分析)
-12. [性能考虑](#性能考虑)
-13. [故障排查](#故障排查)
-14. [结论](#结论)
+11. [爬虫崩溃归因与隔离契约](#爬虫崩溃归因与隔离契约)
+12. [依赖关系分析](#依赖关系分析)
+13. [性能考虑](#性能考虑)
+14. [故障排查](#故障排查)
+15. [结论](#结论)
 
 ## 简介
 本文面向前端开发者与 Android 插件实现者，以“前端 JS 封装 → Capacitor 插件调用 → Android 原生实现”的契约为统一视角，文档化以下六个原生插件方法：`downloadPlugin`、`drpyPlugin`、`snifferPlugin`、`mediaToolPlugin`、`netdiskPlugin`、`exoPlayerPlugin`。
@@ -70,11 +76,13 @@ graph TB
     AndMed["MediaTool"]
     AndNdk["NetdiskPlatform<br/>NetdiskAuthService<br/>NetdiskCredentials"]
     AndExo["ExoPlayer"]
+    SpiderRt["SpiderPlugin<br/>TVBox jar 运行时"]
   end
 
   DownSvc --> Dlp
   Spider --> Drp
   Spider --> Sni
+  Spider --> SpiderRt
   DownSvc --> Med
   NetCfg --> Ndk
   PlayerEng --> Exo
@@ -85,6 +93,7 @@ graph TB
   Med --> AndMed
   Ndk --> AndNdk
   Exo --> AndExo
+  SpiderRt --> Spider
 ```
 
 **图表来源**   
@@ -97,21 +106,13 @@ graph TB
 - [src/native/exoPlayerPlugin.ts:1-25](file://src/native/exoPlayerPlugin.ts#L1-L25)
 - [src/player/NativeEngine.ts:1-17](file://src/player/NativeEngine.ts#L1-L17)
 
-**章节来源**   
-- [src/native/downloadPlugin.ts:1-30](file://src/native/downloadPlugin.ts#L1-L30)
-- [src/native/drpyPlugin.ts:1-12](file://src/native/drpyPlugin.ts#L1-L12)
-- [src/native/snifferPlugin.ts:1-16](file://src/native/snifferPlugin.ts#L1-L16)
-- [src/native/mediaToolPlugin.ts:1-30](file://src/native/mediaToolPlugin.ts#L1-L30)
-- [src/native/netdiskPlugin.ts:1-20](file://src/native/netdiskPlugin.ts#L1-L20)
-- [src/native/exoPlayerPlugin.ts:1-25](file://src/native/exoPlayerPlugin.ts#L1-L25)
-- [src/player/NativeEngine.ts:1-17](file://src/player/NativeEngine.ts#L1-L17)
-
 ## 核心插件概览
 
 | 插件 | JS 模块 | 原生插件名 | Android 主要能力 | 平台兼容性 | 主要调用方 |
 |---|---|---|---|---|---|
 | 下载插件 | `src/native/downloadPlugin.ts` | `Download` | 后台 OkHttp 下载、暂停/恢复/取消、进度事件、断点续传 | Android（Web 不可用，调用方回退） | `src/services/downloadEngine.ts` |
 | DRPY 插件 | `src/native/drpyPlugin.ts` | `Drpy` | QuickJS 规则加载、编排式 `home/category/detail/search/play` | Android（Web 应拒绝或降级） | `src/sources/spider/SpiderAdapter.ts` |
+| Spider 运行时 | 由 `SpiderAdapter` 间接调用 | `Spider` | TVBox jar 加载、DexClassLoader、反射爬虫方法、jar 级隔离与崩溃哨兵 | Android（Web 不可用） | `src/sources/spider/SpiderAdapter.ts` |
 | 嗅探插件 | `src/native/snifferPlugin.ts` | `Sniffer` | 离屏 WebView 捕获 `jx` 解析页的真实媒体直链 | Android（Web 返回 null 保留原语义） | `src/sources/spider/SpiderAdapter.ts` |
 | MediaTool 插件 | `src/native/mediaToolPlugin.ts` | `MediaTool` | 转封装、限速、探针检测、TS 扫描、预览帧抽取 | Android/Web 降级 | `src/services/downloadSink.ts`、播放与诊断链路 |
 | 网盘插件 | `src/native/netdiskPlugin.ts` | `Netdisk` | 全屏登录、Cookie 读写、备份恢复、所有文件权限、八平台登录态处理 | Android/Web Web 替代实现 | `src/stores/**` 与网盘功能视图 |
@@ -126,7 +127,7 @@ graph TB
 - [src/native/exoPlayerPlugin.ts:1-30](file://src/native/exoPlayerPlugin.ts#L1-L30)
 
 ## 架构总览
-下图说明三类关键消息流：任务提交、规则调用与播放器控制。
+下图说明三类关键消息流：任务提交、规则调用与播放器控制；Spider 插件还承担构建期无 zxing 时的 FATAL 归因。
 
 ```mermaid
 sequenceDiagram
@@ -134,7 +135,8 @@ sequenceDiagram
     participant DL as "DownloadEngine"
     participant NP as "native.downloadPlugin"
     participant AND as "Android Download"
-    participant DR as "SpiderAdapter"
+    participant SA as "SpiderAdapter"
+    participant SP as "SpiderPlugin (TVBox jar)"
     participant ND as "native.drpyPlugin"
     participant QJ as "Android QuickJS"
     participant NE as "NativeEngine"
@@ -145,10 +147,11 @@ sequenceDiagram
     NP-->>DL: 进度事件 completed/error
     DL->>FE: 更新 UI / 落库
 
-    DR->>ND: load(ruleUrl/ruleText)
-    DR->>ND: invoke(method,arg)
-    ND-->>DR: json(JSON 字符串)+logs
-    DR->>NE: 拿到播放地址后发起播放流程
+    SA->>SP: load/invoke Spider jar
+    SP-->>SA: JSON / 失败 + CrashSentinel 现场章
+    SA->>ND: load(ruleUrl/ruleText), invoke(method,arg)
+    ND-->>SA: json(JSON 字符串)+logs
+    SA->>NE: 拿到播放地址后发起播放流程
 
     NE->>EX: prepare(url,mime,headers,rect,sessionId)
     NE->>EX: play()/pause()/seek()
@@ -212,20 +215,20 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Start(["DownloadEngine.run"]) --> CheckFormat{"格式是否为 HLS？"}
-    CheckFormat -->|是| RunHls["走 HlsDownloader<br/>JS 分片下载"]
-    CheckFormat -->|否| CheckNative{"sink 是否为 filesystem 且原生可用？"}
-    CheckNative -->|否| JsFallback["JS fetch 流式下载"]
-    CheckNative -->|是| InitSpeed["下发原生令牌桶限速"]
-    InitSpeed --> NativeStart["nativeDownloadStart"]
-    NativeStart --> Events["监听 progress/completed/error"]
-    Events --> Success{"收到 completed？"}
-    Success -->|是| PersistDone["落库 completedAt/filePath"]
-    Success -->|否| ErrorF{"收到 error 或 abort？"}
-    ErrorF -->|pause| PauseNative["nativeDownloadPause"]
-    ErrorF -->|cancel| CancelNative["nativeDownloadCancel"]
-    PauseNative --> FallbackOrContinue["根据业务继续或回退"]
-    CancelNative --> FallbackOrContinue
+  Start(["DownloadEngine.run"]) --> CheckFormat{"格式是否为 HLS？"}
+  CheckFormat -->|是| RunHls["走 HlsDownloader<br/>JS 分片下载"]
+  CheckFormat -->|否| CheckNative{"sink 是否为 filesystem 且原生可用？"}
+  CheckNative -->|否| JsFallback["JS fetch 流式下载"]
+  CheckNative -->|是| InitSpeed["下发原生令牌桶限速"]
+  InitSpeed --> NativeStart["nativeDownloadStart"]
+  NativeStart --> Events["监听 progress/completed/error"]
+  Events --> Success{"收到 completed？"}
+  Success -->|是| PersistDone["落库 completedAt/filePath"]
+  Success -->|否| ErrorF{"收到 error 或 abort？"}
+  ErrorF -->|pause| PauseNative["nativeDownloadPause"]
+  ErrorF -->|cancel| CancelNative["nativeDownloadCancel"]
+  PauseNative --> FallbackOrContinue["根据业务继续或回退"]
+  CancelNative --> FallbackOrContinue
 ```
 
 **图表来源**   
@@ -258,14 +261,18 @@ flowchart TD
 - [src/services/downloadEngine.ts:86-143](file://src/services/downloadEngine.ts#L86-L143)
 - [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
 
-## DRPY JS 规则插件 API 参考
+## DRPY 与 Spider 爬虫插件 API 参考
 
-### 设计目标
+本节合并两类同源但运行环境不同的爬虫入口：`drpyPlugin` 用于 JS 规则，`SpiderPlugin` 通过 `SpiderAdapter` 调用 TVBox jar。
+
+### DRPY 规则插件 API 参考
+
+#### 设计目标
 - DRPY 规则必须在 Android 原生 QuickJS 环境中执行；
 - JS 侧只提供参数转换、句柄管理、URL 候选和结果解析；
 - Web 环境下 `isSupported()` 应为 false，`SpiderAdapter` 应拒绝或使用其他爬虫协议（jar/CatVod）。
 
-### 公开 API
+#### 公开 API
 
 | 方法 | 目的 | 入参 | 成功返回值 | 异常/错误 | 平台 |
 |---|---|---|---|---|---|
@@ -294,7 +301,7 @@ flowchart TD
 | `json` | `string|null` | TVBox JSON 结果，`play` 时对应播放内容 |
 | `logs` | `string[]` 可选 | 规则运行期日志，用于排查请求、DOM 或模板失败 |
 
-### 调用方职责
+#### 调用方职责
 - `SpiderAdapter` 负责：
   - 选择 drpy 地址候选；
   - 将上层 `SpiderMethod` 映射为 `DrpyMethod`；
@@ -304,44 +311,34 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant Adapter as "SpiderAdapter"
-    participant Plugin as "native.drpyPlugin"
-    participant Runtime as "Android QuickJS"
-    participant Rule as "规则脚本"
+  participant Adapter as "SpiderAdapter"
+  participant Plugin as "native.drpyPlugin"
+  participant Runtime as "Android QuickJS"
+  participant Rule as "规则脚本"
 
-    Adapter->>Plugin: load({ ruleUrl/ruleText, initExt })
-    Plugin->>Runtime: 初始化实例并加载脚本
-    Runtime-->>Plugin: { handle }
-    Plugin-->>Adapter: handle
+  Adapter->>Plugin: load({ ruleUrl/ruleText, initExt })
+  Plugin->>Runtime: 初始化实例并加载脚本
+  Runtime-->>Plugin: { handle }
+  Plugin-->>Adapter: handle
 
-    Adapter->>Plugin: invoke({ handle, method, arg=JSON.stringify(params) })
-    Plugin->>Runtime: __drpyCall(method,arg)
-    Runtime->>Rule: 执行 home/category/detail/search/play
-    Rule-->>Runtime: TVBox JSON
-    Runtime-->>Plugin: { json, logs }
-    Plugin-->>Adapter: JSON 字符串 + 可选 logs
+  Adapter->>Plugin: invoke({ handle, method, arg=JSON.stringify(params) })
+  Plugin->>Runtime: __drpyCall(method,arg)
+  Runtime->>Rule: 执行 home/category/detail/search/play
+  Rule-->>Runtime: TVBox JSON
+  Runtime-->>Plugin: { json, logs }
+  Plugin-->>Adapter: JSON 字符串 + 可选 logs
 ```
 
 **图表来源**   
 - [src/native/drpyPlugin.ts:15-48](file://src/native/drpyPlugin.ts#L15-L48)
 - [src/sources/spider/SpiderAdapter.ts:900-979](file://src/sources/spider/SpiderAdapter.ts#L900-L979)
 
-### 典型调用示例（描述性）
-1. **搜索**：
-   - 先将搜索结果关键词按适配器约定编码；
-   - 调用 `invoke({ handle, method:'search', arg:JSON.stringify(...) })`；
-   - 若返回 `json=null` 且 `logs` 不为空，优先展示规则日志而非“未知错误”。
-
-2. **播放**：
-   - `play` 结果通常是可直接交给播放器或二次解析的地址；
-   - 如果返回播放 URL，后续交由 `NativeEngine` 或 WebView 播放器。
-
-### Web 环境处理
+#### Web 环境处理
 - `drpyPlugin.ts` 直接通过 `registerPlugin('Drpy')` 注册；
 - Web 上不应把任意规则代码交给浏览器执行；
 - 建议在上层先检查 `isDrpyAvailable()`，失败时使用 jar 爬虫、内置源或提示“该规则仅支持 App 环境”。
 
-### 安全注意事项
+#### 安全注意事项
 - 规则来源于远端，存在任意 JS 执行风险；本项目将其限定在 Android QuickJS，但也不能因此放松对规则地址、体积、来源和版本校验。
 - `logs` 可能包含请求 URL、域名或部分响应片段，应谨慎显示给用户，避免泄露 Cookie、Token 或密钥。
 - 规则执行是同步耗时操作，`SpiderAdapter` 已体现线程队列与冷却逻辑，避免并发重入。
@@ -349,6 +346,49 @@ sequenceDiagram
 **章节来源**   
 - [src/native/drpyPlugin.ts:15-58](file://src/native/drpyPlugin.ts#L15-L58)
 - [src/sources/spider/SpiderAdapter.ts:900-979](file://src/sources/spider/SpiderAdapter.ts#L900-L979)
+
+### Spider TVBox jar 爬虫运行时
+
+`SpiderPlugin` 通过 `@CapacitorPlugin(name = "Spider")` 提供 jar 爬虫运行时：下载 jar、校验 `md5;hash` 后缀、用 `DexClassLoader` 按 `com.github.catvod.spider.{api}` 类名实例化爬虫，然后反射调用 `homeContent`、`categoryContent`、`detailContent`、`searchContent`、`playerContent`。
+
+| 能力 | 说明 |
+|---|---|
+| jar 缓存 | 下载到 `filesDir/spider-jars`，并按 `md5(下载 URL)` 命名文件名 |
+| 最大 jar | `MAX_JAR_BYTES = 8MB`，超过即拒绝 |
+| 下载重试 | `JAR_DOWNLOAD_ATTEMPTS = 3`，带 800ms 退避基数 |
+| 执行线程池 | core/max 均为 8，LinkedBlockingQueue 容量 32，线程名 `spider-worker`，超出队列丢弃 |
+| 调用超时 | 加载上限 75s；invoke 30s；proxy 25s；排队等待上限 30s |
+| 块原因 | `spider:<jarMd5>:<api>` 与 `spider:<jarMd5>:*` 两种隔离签名 |
+| 崩溃记录 | `SpiderExitLedger.enter(...)`、`noteJavaExitIfInFlight(...)`、`exit()` |
+
+#### 入参与出参要点
+- jar 地址允许形如 `...;md5;<32 位十六进制>;hash<...>` 的附加元信息，用于校验与追踪；
+- `load` 成功后返回 jar、api、dex 目录和由 `md5(文件内容)` 计算出的 `jarMd5`；
+- `unload` 释放 classloader；重复 unload 应保持幂等；
+- 同一 jar 只下载一次，多源共用；
+- `runSpider` 通过 `watchdog` 在桥线程上 reject，任务线程无法强中断，因此超时会把 `abandoned` 标志置位，避免后续结果误投。
+
+#### 错误分支
+| 场景 | 行为 |
+|---|---|
+| 包类不匹配 | 按“方法名 + 参数个数 + 参数可赋值”的反射规则降级匹配 |
+| 加载超时 | `爬虫load 超时（XX 秒），请重试或更换源` |
+| 调用超时 | `爬虫invoke 超时（XX 秒），请重试或更换源` |
+| 排队等待过长 | `爬虫排队超时，请重试` |
+| 本地代理存活 | `SpiderProxyServer.ensureAlive()` 执行前先确保 `127.0.0.1:9978` 可用 |
+| 未捕获 Java 异常 | 记录 `SpiderExitLedger.noteJavaExitIfInFlight(e, ...)` 并把异常转为 call.reject 与 `describeFailure(e)` 摘要 |
+
+#### 安全注意事项
+- jar 下载必须限制大小、超时与镜像源；
+- jar 内的 HTTP 请求也可能打到本地代理，因此代理生命周期要受控；
+- 隔离签名的 `jarMd5` 由 `md5(文件内容)` 计算，避免“同名 jar 换内容后隔离键不变”；
+- jar 崩溃不会立即终止进程，需要 FATAL 钩子才写入“章”，再由下次启动时的归因决定处置。
+
+**章节来源**   
+- [android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java:418-434](file://android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java#L418-L434)
+- [android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java:883-957](file://android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java#L883-L957)
+- [android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java:1027-1036](file://android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java#L1027-L1036)
+- [android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java:1380-1405](file://android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java#L1380-L1405)
 
 ## 媒体嗅探插件 API 参考
 
@@ -376,22 +416,22 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant Caller as "调用方（如 SpiderAdapter）"
-    participant Bridge as "snifferPlugin"
-    participant Cap as "Sniffer(Capacitor)"
-    participant And as "Android 离屏 WebView"
+  participant Caller as "调用方（如 SpiderAdapter）"
+  participant Bridge as "snifferPlugin"
+  participant Cap as "Sniffer(Capacitor)"
+  participant And as "Android 离屏 WebView"
 
-    Caller->>Bridge: sniffPlayUrl(url, headers, timeout)
-    Bridge->>Bridge: isNative()
-    alt Web 或非原生
-      Bridge-->>Caller: null
-    else Android 且支持
-      Bridge->>Cap: sniff({ url, headers, timeoutMs })
-      Cap->>And: 加载 URL 并拦截媒体请求
-      And-->>Cap: 第一个媒体 URL 或 null
-      Cap-->>Bridge: { url }
-      Bridge-->>Caller: url 或 null
-    end
+  Caller->>Bridge: sniffPlayUrl(url, headers, timeout)
+  Bridge->>Bridge: isNative()
+  alt Web 或非原生
+    Bridge-->>Caller: null
+  else Android 且支持
+    Bridge->>Cap: sniff({ url, headers, timeoutMs })
+    Cap->>And: 加载 URL 并拦截媒体请求
+    And-->>Cap: 第一个媒体 URL 或 null
+    Cap-->>Bridge: { url }
+    Bridge-->>Caller: url 或 null
+  end
 ```
 
 **图表来源**   
@@ -448,16 +488,16 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Entry["调用 remuxMp4(inputPath, outputPath, container,...)"] --> Avail{"MediaTool 可用？"}
-    Avail -->|否| ReturnNull["返回跳过或降级结果"]
-    Avail -->|是| CallNative["调用原生转封装"]
-    CallNative --> Success{"转封装完成？"}
-    Success -->|是| Verify["可选 verifyMedia 复检"]
-    Success -->|否| Err{"错误码/原因？”}
-    Verify --> Pass{"probeVerdict 为 pass？"}
-    Pass -->|是| DeleteInput["可按策略删除输入"]
-    Pass -->|否| RetainInput["保留输入和输出"]
-    Err --> Report["记录 reason/code/inputRetained"]
+  Entry["调用 remuxMp4(inputPath, outputPath, container,...)"] --> Avail{"MediaTool 可用？"}
+  Avail -->|否| ReturnNull["返回跳过或降级结果"]
+  Avail -->|是| CallNative["调用原生转封装"]
+  CallNative --> Success{"转封装完成？"}
+  Success -->|是| Verify["可选 verifyMedia 复检"]
+  Success -->|否| Err{"错误码/原因？"}
+  Verify --> Pass{"probeVerdict 为 pass？"}
+  Pass -->|是| DeleteInput["可按策略删除输入"]
+  Pass -->|否| RetainInput["保留输入和输出"]
+  Err --> Report["记录 reason/code/inputRetained"]
 ```
 
 **图表来源**   
@@ -535,13 +575,13 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    UI["网盘设置/登录页面"] --> JSP["netdiskPlugin.loginWebView<br/>{ platform, loginUrl }"]
-    JSP --> Plat["NetdiskPlatform.of(platform)<br/>注册表查找"]
-    Plat --> Auth["NetdiskAuthService.build(platform, cookie, storage)"]
-    Auth --> Extract["NetdiskCredentials.extract(storage)"]
-    Extract --> WriteFile["buildTokenFile(...)<br/>写入 aliyun.txt/cloud123.txt/xunlei.txt/guangya.txt 等"]
-    Auth --> Result["AuthResult<br/>{ content/rawContent/verified/nickname/memberType/note }"]
-    Result --> UI
+  UI["网盘设置/登录页面"] --> JSP["netdiskPlugin.loginWebView<br/>{ platform, loginUrl }"]
+  JSP --> Plat["NetdiskPlatform.of(platform)<br/>注册表查找"]
+  Plat --> Auth["NetdiskAuthService.build(platform, cookie, storage)"]
+  Auth --> Extract["NetdiskCredentials.extract(storage)"]
+  Extract --> WriteFile["buildTokenFile(...)<br/>写入 aliyun.txt/cloud123.txt/xunlei.txt/guangya.txt 等"]
+  Auth --> Result["AuthResult<br/>{ content/rawContent/verified/nickname/memberType/note }"]
+  Result --> UI
 ```
 
 #### NetdiskPlatform：八平台注册表
@@ -639,14 +679,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Storage["storage JSON<br/>任意嵌套 depth≤6"] --> Extract["NetdiskCredentials.extract()"]
-    Extract --> Fields["标准化字段：<br/>access_token/refresh_token/<br/>default_drive_id/nickname/<br/>device_id/username/signature..."]
-    Fields --> Decision{"平台决定写入哪种文件？"}
-    Decision -->|ali| Ali["aliyun.txt:<br/>user/oauth/drive 结构"]
-    Decision -->|123| C123["cloud123.txt:<br/>AccessToken+expire+refresh_token_expire_time"]
-    Decision -->|xunlei| Xl["xunlei.txt:<br/>token_resp+deviceid"]
-    Decision -->|guangya| Gy["guangya.txt:<br/>token_resp+deviceid"]
-    Decision -->|其他| NoWT["抛出：该平台不使用 Web Token"]
+  Storage["storage JSON<br/>任意嵌套 depth≤6"] --> Extract["NetdiskCredentials.extract()"]
+  Extract --> Fields["标准化字段：<br/>access_token/refresh_token/<br/>default_drive_id/nickname/<br/>device_id/username/signature..."]
+  Fields --> Decision{"平台决定写入哪种文件？"}
+  Decision -->|ali| Ali["aliyun.txt:<br/>user/oauth/drive 结构"]
+  Decision -->|123| C123["cloud123.txt:<br/>AccessToken+expire+refresh_token_expire_time"]
+  Decision -->|xunlei| Xl["xunlei.txt:<br/>token_resp+deviceid"]
+  Decision -->|guangya| Gy["guangya.txt:<br/>token_resp+deviceid"]
+  Decision -->|其他| NoWT["抛出：该平台不使用 Web Token"]
 ```
 
 **图表来源**   
@@ -676,26 +716,26 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant UI as "网盘设置页面"
-    participant NS as "netdiskPlugin"
-    participant NDK as "Netdisk(原生)"
-    participant WV as "原生 WebView"
-    participant Plat as "NetdiskPlatform"
-    participant Auth as "NetdiskAuthService"
-    participant Cred as "NetdiskCredentials"
+  participant UI as "网盘设置页面"
+  participant NS as "netdiskPlugin"
+  participant NDK as "Netdisk(原生)"
+  participant WV as "原生 WebView"
+  participant Plat as "NetdiskPlatform"
+  participant Auth as "NetdiskAuthService"
+  participant Cred as "NetdiskCredentials"
 
-    UI->>NS: loginWebView(platform, loginUrl)
-    NS->>NDK: loginWebView({ platform, loginUrl })
-    NDK->>WV: 打开登录页并等待关闭
-    WV-->>NDK: success, verified, nickname, memberType, note
-    Note over NDK: matchesAutoSuccess(origin/url)
-    NDK->>Plat: of(platform)
-    NDK->>Auth: build(platform, cookie, storage)
-    Auth->>Cred: extract(storage)
-    Cred-->>Auth: 标准化凭证 JSON
-    Auth-->>NDK: AuthResult(content/rawContent/verified/nickname/memberType/note)
-    NDK-->>NS: LoginWebViewResult
-    NS-->>UI: 归一化 result
+  UI->>NS: loginWebView(platform, loginUrl)
+  NS->>NDK: loginWebView({ platform, loginUrl })
+  NDK->>WV: 打开登录页并等待关闭
+  WV-->>NDK: success, verified, nickname, memberType, note
+  Note over NDK: matchesAutoSuccess(origin/url)
+  NDK->>Plat: of(platform)
+  NDK->>Auth: build(platform, cookie, storage)
+  Auth->>Cred: extract(storage)
+  Cred-->>Auth: 标准化凭证 JSON
+  Auth-->>NDK: AuthResult(content/rawContent/verified/nickname/memberType/note)
+  NDK-->>NS: LoginWebViewResult
+  NS-->>UI: 归一化 result
 ```
 
 **图表来源**   
@@ -788,17 +828,17 @@ ExoPlayer 通过 `addListener('exostate', cb)` 发布大量播放事件，包括
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Prepared : "prepare"
-    Prepared --> Playing : "play"
-    Prepared --> Paused : "pause"
-    Playing --> Buffering : "缓冲/卡顿"
-    Buffering --> Playing : "缓冲完成"
-    Playing --> Ended : "自然结束"
-    Played --> Error : "致命错误"
-    Buffering --> Error : "不可恢复错误"
-    Error --> Released : "release"
-    Ended --> Released : "release"
-    Paused --> Released : "release"
+  [*] --> Prepared : "prepare"
+  Prepared --> Playing : "play"
+  Prepared --> Paused : "pause"
+  Playing --> Buffering : "缓冲/卡顿"
+  Buffering --> Playing : "缓冲完成"
+  Playing --> Ended : "自然结束"
+  Played --> Error : "致命错误"
+  Buffering --> Error : "不可恢复错误"
+  Error --> Released : "release"
+  Ended --> Released : "release"
+  Paused --> Released : "release"
 ```
 
 **图表来源**   
@@ -808,25 +848,25 @@ stateDiagram-v2
 
 ```mermaid
 sequenceDiagram
-    participant View as "PlayerView / usePlayerController"
-    participant Ctrl as "PlayerController"
-    participant Eng as "NativeEngine"
-    participant Plg as "exoPlayerPlugin"
-    participant JNI as "Android ExoPlayer"
+  participant View as "PlayerView / usePlayerController"
+  participant Ctrl as "PlayerController"
+  participant Eng as "NativeEngine"
+  participant Plg as "exoPlayerPlugin"
+  participant JNI as "Android ExoPlayer"
 
-    View->>Ctrl: 开始播放(item)
-    Ctrl->>Eng: create(engine='native')
-    Eng->>Plg: getExoPlayerStatus()
-    alt 支持且非安全模式
-      Eng->>Plg: prepare({ url,mime,rect,sessionId,... })
-      Eng->>Plg: play()
-      Plg-->>Eng: exostate buffer/ready/playing
-      Eng-->>Ctrl: ready
-      Ctrl-->>View: 渲染播放器界面
-      Note over Eng,JNI: rect 随尺寸变化调用 setRect
-    else 不可用
-      Eng->>View: 回退 WebView 播放链路
-    end
+  View->>Ctrl: 开始播放(item)
+  Ctrl->>Eng: create(engine='native')
+  Eng->>Plg: getExoPlayerStatus()
+  alt 支持且非安全模式
+    Eng->>Plg: prepare({ url,mime,rect,sessionId,... })
+    Eng->>Plg: play()
+    Plg-->>Eng: exostate buffer/ready/playing
+    Eng-->>Ctrl: ready
+    Ctrl-->>View: 渲染播放器界面
+    Note over Eng,JNI: rect 随尺寸变化调用 setRect
+  else 不可用
+    Eng->>View: 回退 WebView 播放链路
+  end
 ```
 
 **图表来源**   
@@ -853,6 +893,102 @@ sequenceDiagram
 - [src/native/exoPlayerPlugin.ts:1-235](file://src/native/exoPlayerPlugin.ts#L1-L235)
 - [src/player/NativeEngine.ts:329-563](file://src/player/NativeEngine.ts#L329-L563)
 
+## 爬虫崩溃归因与隔离契约
+
+本节针对 #89 的变更更新 Spider 插件的崩溃处理契约。
+
+### 背景
+当某个 TVBox jar 缺少宿主所需的依赖（如 `com.google.zxing.EncodeHintType`）时，Jar 内部会 post 到 main Looper 的回调中直接 `FATAL` 杀死进程。由于它可能没有进入当前“在途”哨兵集，之前的实现只能靠最新哨兵推断凶手，容易出现“漏罚真凶、误罚另一 jar”的问题。本次改进引入 `SpiderCrashAttribution` 三档证据机制，同时在 `build.gradle` 内联引入 `com.google.zxing:core:3.5.3`。
+
+### 三个证据档位
+
+| 档位 | evidence 值 | 触发条件 | 处置 |
+|---|---|---|---|
+| `fatal-dex-path` | 异常链第 6 层之内出现 `spider-jars/<32 位十六进制>.jar` | 能确定产生崩溃的具体 jar 文件 | `penalize=true`，`jarQuarantine=true`，使用签名里的 `jarMd5` 做整 jar 隔离 |
+| `fatal-thread` | 没有 dex path，但死亡线程 pid/threadId 与某个在途爬虫哨兵相同 | 因果可限定到实际崩溃的那根爬虫线程 | `penalize=true`，`jarQuarantine=false`，沿用既有档位但不按整 jar 隔离 |
+| `legacy` | 没有 `spider.fatal` 章 | 未捕获的 FATAL 尚未写章，或是 native 直接杀进程、来不及落盘 | 保持旧行为：`penalize=true`，取 `unclearedDesc` 最新的哨兵，`jarQuarantine=false` |
+| `fatal-unattributed` | 有章且栈含构件代码，但找不到 dex path 也没有匹配的 in-flight 哨兵 | 证据不足 | `penalize=false`，**只留证据不处置**，防止“拿最近的好源顶罪” |
+
+`Outcome.sentinel` 始终是有章时优先用章哨兵，否则回退到最新的未清除哨兵；`Evidence` 字段通过日志和测试共同约束可读语义。
+
+### 命名空间陷阱
+- `SpiderPlugin.ensureJarFile` 以 `md5(下载 URL)` 作为 `spider-jars/<hash>.jar` 的文件名；
+- `SpiderPlugin.loadSpider` 以 `md5(文件内容)` 计算 `jarMd5`，后者才是 `crash_history` 和 `CrashSentinel.quarantineJar` 使用的隔离签名命名空间；
+- 二者通常不相等，因此不能直接用异常链里的文件名 hash 做隔离；
+- 写入“章”时由 `MainApplication.writeFatalStamp` 调用 `SpiderPlugin.md5OfFile(jar)`，先把文件内容 hash 写入 `stamp.jarMd5`，`SpiderCrashAttribution.resolve` 只消费这个已经换算好的字段。
+
+`resolve` 的主要判定顺序为：**先搜 `action == spider.fatal` 的章 → 若章含 `jarMd5` 则 `fatal-dex-path` → 否则按 pid+threadId 在同进程爬虫哨兵中找最接近的匹配 → 最后退为 `fatal-unattributed`**。
+
+### `MainApplication` 中的 FATAL 章写入
+`MainApplication` 在 FATAL 路径调用 `writeFatalStamp(throwable)`，步骤如下：
+1. 调用 `SpiderCrashAttribution.missingClass(...)` 提取缺类名；
+2. 调用 `SpiderCrashAttribution.messageJarFileHash(...)` 提取文件名 hash；
+3. 若找到 `spider-jars/<hash>.jar`，再用 `SpiderPlugin.md5OfFile(jar)` 计算内容 md5；
+4. 组装字段 `action=spider.fatal`、`jarMd5`、`jarFileHash`、`missingClass`、`pid`、`threadId` 等；
+5. 写入 `CrashSentinel.begin(FATAL_ACTION, details)`，并记录 `CrashExit` 警告日志。
+
+### 集成关系
+
+```mermaid
+flowchart TD
+  Fatal["FATAL 未捕获异常"] --> Stamp["MainApplication.writeFatalStamp()"]
+  Stamp --> Missing["SpiderCrashAttribution.missingClass()"]
+  Stamp --> FileHash["SpiderCrashAttribution.messageJarFileHash()"]
+  FileHash --> JarMd5["SpiderPlugin.md5OfFile()<br/>jarMd5 = md5(文件内容)"]
+  Stamp --> Sentinel["CrashSentinel.begin(spider.fatal)"]
+  Next["下次应用启动"] --> Read["CrashSentinel.readUnclearedAll()"]
+  Read --> Resolve["SpiderCrashAttribution.resolve()"]
+  Resolve --> Decision{"evidence 档位"}
+  Decision -->|fatal-dex-path| Quarantine["quarantineJar(jarMd5)<br/>整 jar 隔离 7 天"]
+  Decision -->|fatal-thread| Penalty["按既有档位冷却 api/jar"]
+  Decision -->|fatal-unattributed| Keep["只保留 chlog，不做处罚"]
+  Decision -->|legacy| Legacy["按最新哨兵继续旧行为"]
+```
+
+**图表来源**   
+- [android/app/src/main/java/com/qoder/cinema/MainApplication.java:626-653](file://android/app/src/main/java/com/qoder/cinema/MainApplication.java#L626-L653)
+- [android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java:86-125](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L86-L125)
+- [android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java:140-196](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L140-L196)
+
+### build.gradle 依赖契约
+`android/app/build.gradle` 已内联引入：
+- `com.squareup.okhttp3:okhttp:4.9.3`
+- `com.google.code.gson:gson:2.10.1`
+- `org.slf4j:slf4j-android:1.7.36`
+- `com.google.zxing:core:3.5.3`（#89）
+- `wang.harlon.quickjs:wrapper-android:3.2.3`
+- `org.jsoup:jsoup:1.18.3`
+- `androidx.media3:*` 系列
+- `com.iqiyi.xcrash:xcrash-android-lib:3.1.0`
+
+zxing 由 SpiderPlugin 的 parent ClassLoader（`SpiderPlugin.loadSpider` 处的宿主页）共享。新增 jar 如果依赖新符号，应按同样方式加入 Gradle，而不能让它在运行时因 `NoClassDefFoundError` 直接打死进程。
+
+### 测试覆盖
+`SpiderCrashAttributionTest` 覆盖了以下行为：
+- `messageJarFileHash` 能从 `Didn't find class ... on path: DexPathList[[zip file ".../spider-jars/a7fff367....jar"]]` 提取 `a7fff367...`；
+- `missingClass` 同时识别 ART `Failed resolution of: L...;` 与 `Didn't find class "..."` 两种格式；
+- `stackNamesJarCode` 能区分 `com.github.catvod.*` 构件帧和 Host/UI 框架帧；
+- `jarFileHashInText` 要求 32 位十六进制 + `.jar`，且不会把 `base.apk`、`.zip`、31 位截断串误判为构件；
+- `resolve(stampWithContentMd5)` 得到 `fatal-dex-path`、`penalize=true`、`jarQuarantine=true`；
+- `resolve(fatal-thread)` 按同一 pid+threadId 的新est in-flight 哨兵处罚，但不是整 jar 隔离；
+- `resolve(fatal-unattributed)` 不处罚；
+- 不同 pid 残留哨兵不算本次现场；
+- 同一死亡线程上有多个哨兵时取 newest。
+
+这些用例表明：改动 `resolve` 判定时必须同步改测试；“罚错一个源的代价远高于漏罚一个坏构件”，因此 `fatal-unattributed` 必须保守地保持 `penalize=false`。
+
+### 调用影响与维护建议
+- 对调用方而言，Spider 插件本身不保证每次 FATAL 都产生隔离；`MainApplication.checkLastExit` 只在下次启动按归档哨兵做处置。
+- 新增 spider 报错信息时，应优先确认日志中是否包含 `spider-jars/<hash>.jar`、`Missing class`、pid 和 threadId，否则归因会退到 `legacy` 或 `fatal-unattributed`。
+- 不要把 `jarMd5` 和 jar 文件名 hash 互换使用；只有 `md5(文件内容)` 可用于 `crash_history` 键、`spiderBlockReason` 和 `quarantineJar`。
+- 如果某个 jar 确实需要全局隔离，应确保 `writeFatalStamp` 能读出其内容 md5；否则只能回退到现有 api/jar 粒度计数。
+
+**章节来源**   
+- [android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java:1-200](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L1-L200)
+- [android/app/src/test/java/com/qoder/cinema/SpiderCrashAttributionTest.java:1-200](file://android/app/src/test/java/com/qoder/cinema/SpiderCrashAttributionTest.java#L1-L200)
+- [android/app/src/main/java/com/qoder/cinema/MainApplication.java:605-653](file://android/app/src/main/java/com/qoder/cinema/MainApplication.java#L605-L653)
+- [android/app/build.gradle:1-199](file://android/app/build.gradle#L1-L199)
+
 ## 依赖关系分析
 
 ```mermaid
@@ -860,6 +996,7 @@ graph LR
   A["DownloadService/Queue/Engine"] --> DP["native.downloadPlugin"]
   B["SpiderAdapter"] --> DR["native.drpyPlugin"]
   B --> SN["native.snifferPlugin"]
+  B --> SP["SpiderPlugin"]
   C["downloadSink / 诊断"] --> MT["native.mediaToolPlugin"]
   D["网盘相关 store/view"] --> ND["native.netdiskPlugin"]
   E["NativeEngine/PlayerController"] --> EX["native.exoPlayerPlugin"]
@@ -867,6 +1004,7 @@ graph LR
   DP -.->|"task.progress/completed/error"| A
   DR -.->|"json + logs"| B
   SN -.->|"直链 URL 或 null"| B
+  SP -.->|"CRASH/FATAL 哨兵 + blockReason"| B
   ND -.->|"cookie、Token 与登录结果"| D
   EX -.->|"exostate events"| E
 ```
@@ -891,9 +1029,8 @@ graph LR
 - MediaTool 转封装进度去抖至最多每秒两次；
 - ExoPlayer 状态回调密集，应合并 UI 刷新，避免每帧更新造成重绘压力；
 - `sampleFrameLuma` 只取局部亮度矩阵，不传 base64 图片，但仍需限制行列数和采集频率；
-- 网盘 `storage` JSON 的凭据提取使用最大深度 6 层遍历，防止深嵌套 JSON 造成解析开销。
-
-[本节为通用指导，不涉及具体代码片段引用]
+- 网盘 `storage` JSON 的凭据提取使用最大深度 6 层遍历，防止深嵌套 JSON 造成解析开销；
+- Spider 插件使用 core/max=8、队列 32 的线程池，排队等待上限 30s，最长加载/调用 75s/30s，避免桥线程被长阻塞爬虫任务拖死。
 
 ## 故障排查
 
@@ -908,7 +1045,11 @@ graph LR
 3. **DRPY 规则**：
    - 查看 `DrpyInvokeResult.logs`；
    - 如果 json 为空且 logs 有 DOM/req 报错，优先检查规则源和镜像地址；
-4. **ExoPlayer**：
+4. **Spider jar**：
+   - 关注 `SpiderExitLedger` 输出的 queue/exec/startedAt；
+   - 搜索 `spider.load`、`spider.proxy:*`、`spider.invoke:*`；
+   - 对 jar 加载失败，看 `description` 中是否包含 `NoClassDefFoundError`、`LinkageError`、`OutOfMemoryError`、`ClassNotFoundException`。
+5. **ExoPlayer**：
    - 关注 `exostate` 事件中的 `surfaceValid`、`audioOnly`、`visible`、`reason`；
    - 若一直 buffering，比较 `positionMs`、`durationMs` 与丢帧数。
 
@@ -919,6 +1060,8 @@ graph LR
   - `Drpy 插件不可用`；
   - `MediaTool.* 不可用`；
   - `ExoPlayer .* 不可用/失败`；
+  - Spider 的 `爬虫load 超时`、`爬虫invoke 超时`、`爬虫排队超时`、`爬虫失败`、`spider quarantine`；
+  - `CrashExit` 中的 `fatal stamp: jarMd5=`、`jarFileHash=`、`missingClass=`；
   - 网盘相关的“未登录或登录已失效”“未检测到登录 Token”“不支持的网盘平台”等提示；
 - 如果使用 gradle 测试，可在真机连接后用 `adb shell ps` 查找 app 进程，再用 `logcat -s <tag>` 过滤。
 
@@ -936,9 +1079,14 @@ graph LR
   - 应验证 `platform` alias（`cloud123`、`cloud189`、`aliyun`、`alipan`）；
   - 应验证 `verified=false` 的平台不会显示成“登录成功”；
   - 应验证 `xunlei`/`guangya` 的 deviceid 回退行为与 `aliyun.txt`/`cloud123.txt` 的 TVBox 兼容字段。
+- Spider 崩溃归因：
+  - 优先跑 `SpiderCrashAttributionTest`；
+  - 新增异常链或判定分支时必须同步覆盖“误判为 32 位 hash”“基座 apk 路径”“不同 pid 残留”“同一死亡线程多个哨兵”四类边缘输入；
+  - 确认 `fatal-unattributed` 始终返回 `penalize=false`。
 
 ### 代理与网络暴露面
 - DRPY 规则可能发起任意请求，应结合超时、并发与来源白名单；
+- Spider jar 内的 HTTP 会经由本地 proxy，需要确保 `ensureAlive` 周期合理且不被滥用；
 - 嗅探插件加载解析页前应限制协议；
 - 网盘 cookie 与 Token 仅在原生 WebView 中使用，不建议反射到 Web 页面；
 - `NetdiskAuthService` 直接调用各网盘开放 API，应视为后端服务暴露面的延伸，严格监控错误码和网络异常；
@@ -953,12 +1101,13 @@ graph LR
 - [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java:59-108](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java#L59-L108)
 
 ## 结论
-这六个 Capacitor 原生插件共同构成该项目的“前端可控、原生可靠”的执行底座：
+这七个 Capacitor 插件构成该项目的“前端可控、原生可靠”的执行底座：
 - 下载插件负责高性能 IO 与断点续传；
-- DRPY 插件把规则执行下沉到 Android QuickJS；
+- DRPY 插件把 JS 规则执行下沉到 Android QuickJS；
+- Spider 插件把 TVBox jar 爬虫运行时下沉到 `DexClassLoader`，并通过 `SpiderExitLedger`、`CrashSentinel` 与 `MainApplication.writeFatalStamp` + `SpiderCrashAttribution` 建立从 FATAL 现场到下次启动隔离的闭环；
 - 嗅探插件桥接复杂解析页到真实媒体地址；
 - MediaTool 插件提供转封装、检测与诊断；
 - 网盘插件统一管理夸克、UC、123、天翼、阿里、百度、迅雷、光雅八家网盘的登录态，并通过 `NetdiskPlatform`、`NetdiskAuthService`、`NetdiskCredentials` 形成清晰的注册、认证、凭据写入三层；
 - ExoPlayer 插件桥接 Media3 surface 播放状态。
 
-维护这些插件时最重要的原则是：**前端负责可观测性与降级，原生负责能力与资源**。任何新增参数都应先定义 TypeScript 接口，再通过 unit test 验证错误分支和兼容行为，最后通过 logcat 与真机回放端到端确认；新增网盘平台时还应特别验证别名归一化、`matchesAutoSuccess`、`verified` 语义与 TVBox 兼容 Token 文件结构。
+维护这些插件时最重要的原则是：**前端负责可观测性与降级，原生负责能力、资源与崩溃归因**。任何新增参数都应先定义 TypeScript 接口，再通过 unit test 验证错误分支和兼容行为，最后通过 logcat 与真机回放端到端确认；新增网盘平台时还应特别验证别名归一化、`matchesAutoSuccess`、`verified` 语义与 TVBox 兼容 Token 文件结构；新增 jar 依赖时应先在 `build.gradle` 声明，避免再次由 `NoClassDefFoundError` 在 main Looper 回调中打死进程。

@@ -4,10 +4,17 @@
 **本文引用的文件**
 - [index.ts（类型契约）](file://src/types/index.ts)
 - [BaseAdapter.ts](file://src/sources/base/BaseAdapter.ts)
+- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
 - [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 - [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
-- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+- [DoubanAdapter.ts](file://src/sources/douban/DoubanAdapter.ts)
+- [JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
+- [WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [registry.ts](file://src/sources/registry.ts)
+- [probeWindow.ts](file://src/sources/probeWindow.ts)
+- [adapterContract.spec.ts](file://tests/sources/adapterContract.spec.ts)
+- [spiderContract.spec.ts](file://tests/sources/spiderContract.spec.ts)
 </cite>
 
 ## 目录
@@ -15,14 +22,15 @@
 2. [项目结构与适配层定位](#项目结构与适配层定位)
 3. [SourceAdapter 协议总览](#sourceadapter-协议总览)
 4. [抽象方法：调用方、参数、返回值与异常](#抽象方法调用方参数返回值与异常)
-5. [职责边界对比：DemoSource、SiteAdapter、SpiderAdapter](#职责边界对比-demosource-siteadapter-spideradapter)
+5. [职责边界对比：DemoAdapter、SiteAdapter、SpiderAdapter 及内置源](#职责边界对比-demosource-siteadapter-spideradapter-及内置源)
 6. [源注册机制与动态加载流程](#源注册机制与动态加载流程)
 7. [生命周期：禁用、健康检测、冷却与重试](#生命周期禁用健康检测冷却与重试)
 8. [字段映射参考：MediaItem、PlayLine、Episode](#字段映射参考-mediaitem-playline-episode)
 9. [最小可运行实现示例说明](#最小可运行实现示例说明)
 10. [安全约束：drpy、Web 环境与 CORS](#安全约束drpyweb-环境与-cors)
-11. [常见问题与修复建议](#常见问题与修复建议)
-12. [架构总图](#架构总图)
+11. [适配器契约测试结论](#适配器契约测试结论)
+12. [常见问题与修复建议](#常见问题与修复建议)
+13. [架构总图](#架构总图)
 
 ## 引言
 
@@ -30,13 +38,14 @@
 
 具体范围包括：
 
-- 三个核心实现：`DemoAdapter`（演示源）、`SiteAdapter`（TVBox JSON 站点）、`SpiderAdapter`（爬虫/jar/drpy）。
+- 三个核心抽象角色：`DemoAdapter`（演示源）、`SiteAdapter`（TVBox JSON 站点）、`SpiderAdapter`（爬虫/jar/drpy），并覆盖 `AlistAdapter`、`DoubanAdapter`、`JellyfinAdapter`、`WebDavAdapter` 及 `BaseAdapter` 的共享契约。
 - 每个抽象方法的调用关系、输入参数、返回结构、何时抛错、哪些服务会调用它。
-- 可选的 `resourceHeaders` 扩展点，用于为海报、缩略图等静态资源提供鉴权头。
-- 源注册表 `SourceRegistry` 与 `sourceService` 的健康检查流程。
+- 可选的 `resourceHeaders(source, signal?)` 扩展点，用于为海报、缩略图等静态资源提供鉴权头。
+- 源注册表 `sourceRegistry` 与 `sourceService` 的健康检查流程。
 - `mediaItem`、`playLine`、`episode` 字段的来源与必填语义。
 - 对 drpy spider 规则的安全限制、前端降级路径和网络限制。
 - URL 标准化、poster 不可访问、`playUrl` 非法资源、分页与搜索等常见集成问题。
+- B8 扩展：七种内置适配器的统一契约测试、全局 fetch 桩信号透传校验、`BaseAdapter` 中“调用方取消 vs 探测窗口到点”两路退出语义，以及 WebDavAdapter 按目录大小分档超时。
 
 ## 项目结构与适配层定位
 
@@ -45,35 +54,46 @@
 ```mermaid
 graph TB
     subgraph "服务层"
-        SS["sourceService<br/>源配置 / 连接测试 / 健康检查"]
-        LS["libraryService<br/>媒体库浏览 / 详情 / 播放取址"]
+      SS["sourceService<br/>源配置 / 连接测试 / 健康检查"]
+      LS["libraryService<br/>媒体库浏览 / 详情 / 播放取址"]
     end
 
     subgraph "适配层"
-        BA["BaseAdapter<br/>通用 testConnection / 错误分类 / ID 生成"]
-        DA["DemoAdapter<br/>本地演示数据"]
-        SA["SiteAdapter<br/>TVBox JSON 站点"]
-        SPA["SpiderAdapter<br/>jar / drpy 爬虫"]
+      BA["BaseAdapter<br/>通用 testConnection / 错误分类 / ID 生成"]
+      DA["DemoAdapter<br/>本地演示数据"]
+      SA["SiteAdapter<br/>TVBox JSON 站点"]
+      SPA["SpiderAdapter<br/>jar / drpy 爬虫"]
+      AL["AlistAdapter<br/>AList 目录"]
+      DBA["DoubanAdapter<br/>豆瓣检索"]
+      JA["JellyfinAdapter<br/>Jellyfin 查询"]
+      WD["WebDavAdapter<br/>WebDAV 目录"]
     end
 
     subgraph "基础设施"
-        REG["sourceRegistry<br/>按 type 注册与查找"]
-        T["类型契约<br/>Source / MediaItem / PlayLine / Episode"]
-        P["crawl / sniffer / resolver"]
+      REG["sourceRegistry<br/>按 type 注册与查找"]
+      PW["probeWindowMsFor<br/>探活窗口分级"]
+      T["类型契约<br/>Source / MediaItem / PlayLine / Episode"]
+      P["crawl / sniffer / resolver"]
     end
 
     LS --> BA
     LS --> SA
     LS --> SPA
+    LS --> AL
+    LS --> JA
+    LS --> WD
 
     SS --> REG
     SS --> BA
-    SS --> SA
-    SS --> SPA
-
+    BA --> PW
     BA --> T
+    DA --> T
     SA --> T
     SPA --> T
+    AL --> T
+    DBA --> T
+    JA --> T
+    WD --> T
 
     SA --> P
     SPA --> P
@@ -83,19 +103,20 @@ graph TB
 
 | 角色 | 主要职责 | 不做什么 |
 |---|---|---|
-| `SourceRegistry` | 按 `SourceType` 获取适配器；对已禁用源做快速拒绝 | 不负责网络请求、数据库、UI |
+| `sourceRegistry` | 按 `SourceType` 获取适配器；对已禁用源做快速拒绝 | 不负责网络请求、数据库、UI |
 | `BaseAdapter` | 统一探活超时、禁用校验、错误分类、`MediaItem` 基础字段生成 | 不直接决定业务级 URL 来源 |
 | `DemoAdapter` | 用内置演示数据模拟完整媒体链路 | 不做 HTTP、不进数据库 |
 | `SiteAdapter` | 通过 TVBox JSON API 拉取列表、详情、搜索；必要时解析播放页 | 不执行 drpy jar |
 | `SpiderAdapter` | 调用原生爬虫或 drpy JS；把结果转成 TVBox JSON 并复用相同归一化逻辑 | 不把前端规则直接作为浏览器脚本执行 |
+| `AlistAdapter`、`JellyfinAdapter`、`WebDavAdapter` | 各自按目录模型列出内容，共用 BaseAdapter 探活/错误分类 | 不复用同一份远端协议 |
+| `DoubanAdapter` | 以标题检索豆瓣，把条目投影到统一 `MediaItem` | 不提供播放线路 |
 | `sourceService` | 注册表的对外入口之一，负责参数校验、探活窗口、批量健康检查与健康上报 | 不替代 adapter 的业务解析 |
 
 **节来源**
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
-- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
-- [SiteAdapter.ts:1-455](file://src/sources/site/SiteAdapter.ts#L1-L455)
-- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
-- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [probeWindow.ts:1-23](file://src/sources/probeWindow.ts#L1-L23)
+- [index.ts:200-560](file://src/types/index.ts#L200-L560)
 
 ## SourceAdapter 协议总览
 
@@ -108,6 +129,8 @@ graph TB
 5. **详情**：`getDetail(params)`。
 6. **播放线路解析**：`resolvePlayUrl(params)`。
 7. **静态资源鉴权头扩展**：可选的 `resourceHeaders(source, signal?)` —— 为空对象代表直连，未实现等同于空对象。
+8. **预热**：可选的 `warmup(source)` —— 用于 SpiderAdapter 这类有 jar/drp 加载开销的实现。
+9. **冷状态判定**：可选的 `isSourceCold(source)` —— 默认对所有非 spider 源返回 false。
 
 统一类型的来源是 `src/types/index.ts`，其中定义了：
 
@@ -170,21 +193,33 @@ classDiagram
         +resolvePlayUrl() PlaybackSource
     }
 
+    class AlistAdapter
+    class DoubanAdapter
+    class JellyfinAdapter
+    class WebDavAdapter {
+        +probe() ProbeResult
+        +resourceHeaders(source) Promise~Record~
+    }
+
     BaseAdapter <|-- DemoAdapter
     BaseAdapter <|-- SiteAdapter
     BaseAdapter <|-- SpiderAdapter
+    BaseAdapter <|-- AlistAdapter
+    BaseAdapter <|-- DoubanAdapter
+    BaseAdapter <|-- JellyfinAdapter
+    BaseAdapter <|-- WebDavAdapter
 ```
 
 **图表来源**
-- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
-- [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
-- [SiteAdapter.ts:1-455](file://src/sources/site/SiteAdapter.ts#L1-L455)
-- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
-- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [DemoAdapter.ts:30-60](file://src/sources/demo/DemoAdapter.ts#L30-L60)
+- [index.ts:1550-1575](file://src/types/index.ts#L1550-L1575)
+- [WebDavAdapter.ts:300-310](file://src/sources/webdav/WebDavAdapter.ts#L300-L310)
 
 **节来源**
-- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
-- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [index.ts:200-560](file://src/types/index.ts#L200-L560)
+- [index.ts:1550-1575](file://src/types/index.ts#L1550-L1575)
 
 ## 抽象方法：调用方、参数、返回值与异常
 
@@ -196,12 +231,21 @@ classDiagram
 | **调用方** | `sourceService.testConnection`（手工新增或验证源时使用），`sourceService.checkHealth`（批量体检时使用） |
 | **输入** | `Source`，可能带 `signal` 取消信号 |
 | **返回值** | `ConnectionResult`，始终不抛上层异常，只填充 `ok`、`health`、`error`、`latencyMs`、`itemCount` |
-| **关键行为** | - 再次拒绝已禁用源（演示源除外）<br/>- 按 `probeWindowMsFor(source)` 设置探测窗<br/>- 将内部 `probe` 抛出的错误分类为 `timeout`、`unreachable`、`auth_failed` 等 |
+| **关键行为** | - 再次拒绝已禁用源（演示源除外）<br/>- 若传入 signal 已在调用前 abort，立即返回 `E_ABORTED`，不发任何请求，也不给源写故障结论<br/>- 按 `probeWindowMsFor(source)` 设置探测窗<br/>- 将内部 `probe` 抛出的错误分类为 `timeout`、`unreachable`、`auth_failed` 等 |
+
+B8 最关键的改动是把「调用方取消」和「探测窗口到点」分成两条独立的退出路径：
+
+- **调用方取消**：`signal?.aborted` 在进入 try 块之前已经为 true 时，函数直接返回 `health = 'unknown'`、`error.code = 'E_ABORTED'`、`latencyMs = 0`，不会创建定时器，也不会再进入 `probe`。
+- **探测器自身超时**：`setTimeout(windowMs)` 先于子任务完成时会置位 `timedOut` 并调用 `controller.abort()`；即使 `probe` 随后返回成功，也按 `E_TIMEOUT` 处理。
+- **探测过程中被上游 abort**：捕获分支里再次判断 `signal?.aborted`，此时同样落 `E_ABORTED` + `health = 'unknown'`。此前这两条都会塌成 `E_TIMEOUT`，导致用户离开页面后重新发起测试就被记成慢源，进而进入健康衰减和自动禁用计数。
+
+因此，**本次更新后的契约是：`testConnection` 永不 reject；`health === 'unknown'` 且 `code === 'E_ABORTED'` 表示这次探测应完全忽略，不参与后续健康统计；只有 `health !== 'unknown'` 才进入 `sourceService` 的 decay/disabled 逻辑。**
 
 **注意**：`sourceService.testConnection` 不是直接用用户传入的 `Source`，而是构造临时探针源、规范化 `baseUrl`，再交给底层 adapter 的 `testConnection`。因此，即使 `input.baseUrl` 格式不规范，也会先走 `E_INVALID_INPUT` 分支。
 
 **节来源**
-- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [probeWindow.ts:1-23](file://src/sources/probeWindow.ts#L1-L23)
 
 ### `probe(source, signal)`
 
@@ -211,16 +255,17 @@ classDiagram
 | **目的** | 执行一次真正的远端连通性测试，例如站点列出分类、爬虫拉取 homeContent 分类或内容 |
 | **成功返回** | `ProbeResult{ itemCount?, headers? }` |
 | **失败行为** | 必须抛出 `AppError`，由 `BaseAdapter.testConnection` 捕获并转换为 `ConnectionResult.health` |
-| **子类覆盖情况** | `DemoAdapter` 直接返回本地条目数；`SiteAdapter` 调用 list；`SpiderAdapter` 使用 jar/drp 探活 |
+| **子类覆盖情况** | `DemoAdapter` 直接返回本地条目数；`SiteAdapter` 调用 list；`SpiderAdapter` 使用 jar/drp 探活；`WebDavAdapter` 对根目录发起 `PROPFIND Depth 1` |
 
-**设计要点**：
+设计要点：
 
-- `BaseAdapter.probeWindowMs` 默认与 `probeWindowMsFor` 对齐，避免“service 层认为快、adapter 层却慢”的两套超时口径。
-- 如果子类内部的 HTTP 调用不响应 `AbortController.signal`，超时后仍可能返回成功，此时 `BaseAdapter.testConnection` 会根据 `timedOut` 强制判定为超时。
-- 错误通过 `healthOfError` 映射为 `ok/auth_failed/timeout/unreachable/bad_config/empty/unknown`。
+- `BaseAdapter.probeWindowMs` 默认与 `probeWindowMsFor(source)` 对齐，避免“service 层认为快、adapter 层却慢”的两套超时口径。
+- `BaseAdapter.testConnection` 会用自己的 `AbortController.signal` 包装传给 `probe`；`probe` 需要把这个 signal 继续下推到真正发起网络的调用上，否则在真实超时之前，窗口已经关闭但底层的 `httpClient`/`fetch` 仍在跑。
+- 错误通过 `healthOfError` 映射为 `ok/auth_failed/timeout/unreachable/bad_config/unknown`。其中 `E_AUTH`/`E_HTTP_401`/`E_HTTP_403` → `auth_failed`；`E_NETWORK`/`E_HTTP_5XX`/`E_SOURCE_UNAVAILABLE`/`E_HTTP_404` → `unreachable`；`E_PARSE`/`E_UNSUPPORTED_FORMAT`/`E_INVALID_INPUT` → `bad_config`。jar 冲突 (`jar_conflict`) 和 spide 名称不匹配 (`spider_mismatch`) 也被显式提升为 `bad_config`，使订阅失效源能真正被 `searchCandidate` 过滤。
 
 **节来源**
-- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [BaseAdapter.ts:200-262](file://src/sources/base/BaseAdapter.ts#L200-L262)
 
 ### `resourceHeaders(source, signal?)`
 
@@ -235,6 +280,8 @@ classDiagram
 | **调用时机** | 应在需要读取该源的静态资源（如 posterUrl、backdropUrl）前尝试调用 |
 | **失败处理** | 调用方必须捕获并静默降级为 `{}`，不能因为某个源的头像鉴权失败而阻断正常浏览或播放 |
 
+当前唯一实现了它的内置适配者是 `WebDavAdapter`：它复用 `playbackHeaders`，把 Basic Auth、token 和用户自定义 header 一起返回，使海报直链和播放直链持有相同的鉴权上下文。未实现的适配器则靠调用方的“缺省即空对象”语义保持向后兼容。
+
 ```mermaid
 flowchart TD
     NeedImg["需要某 MediaItem.posterUrl/backdropUrl"] --> CheckMethod{"适配器是否实现 resourceHeaders?"}
@@ -248,8 +295,13 @@ flowchart TD
     Failure --> Direct
 ```
 
+**图表来源**
+- [index.ts:1550-1575](file://src/types/index.ts#L1550-L1575)
+- [WebDavAdapter.ts:300-310](file://src/sources/webdav/WebDavAdapter.ts#L300-L310)
+
 **节来源**
-- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
+- [index.ts:1550-1575](file://src/types/index.ts#L1550-L1575)
+- [WebDavAdapter.ts:300-310](file://src/sources/webdav/WebDavAdapter.ts#L300-L310)
 
 ### `listCategories(source, signal)`
 
@@ -261,9 +313,11 @@ flowchart TD
 | **关键点** | `value` 是回传给 source 的内部值（如 TVBox 的 `type_id`），`id` 必须包含 `sourceId` |
 | **异常** | 未启用源应抛 `E_SOURCE_DISABLED`；网络/格式失败通常转为上游错误，再由外层聚合 |
 
+`WebDavAdapter.listCategories` 的行为略有不同：`basePathDepth=1` 的 `PROPFIND` 只能列出根目录下的一层，因此如果第一个层级全是目录而非视频，就会退回 `[root]` 单个分类名 `'全部'`，由上层再按需遍历。这与 Site/Spider 的分类维度完全不同，是 WebDAV 目录树形态决定的约束，不应被错误地改造成任意多级列表。
+
 **节来源**
-- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
-- [SiteAdapter.ts:1-120](file://src/sources/site/SiteAdapter.ts#L1-L120)
+- [index.ts:200-240](file://src/types/index.ts#L200-L240)
+- [WebDavAdapter.ts:120-160](file://src/sources/webdav/WebDavAdapter.ts#L120-L160)
 
 ### `browse(params)`
 
@@ -289,11 +343,11 @@ flowchart TD
 ```
 
 **图表来源**
-- [SiteAdapter.ts:120-210](file://src/sources/site/SiteAdapter.ts#L120-L210)
-- [SiteAdapter.ts:360-455](file://src/sources/site/SiteAdapter.ts#L360-L455)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 
 **节来源**
-- [SiteAdapter.ts:120-210](file://src/sources/site/SiteAdapter.ts#L120-L210)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 
 ### `search(params)`
 
@@ -305,10 +359,12 @@ flowchart TD
 | **关键点** | 空关键词应返回空数组；需要服务端搜索预算时应透传 `budgetMs` |
 | `SiteAdapter` | CMS 搜索超时放宽到 `TIMEOUT_SEARCH_SITE_MS`，因为模板单次请求偏紧 |
 | `SpiderAdapter` | drpy/searchContent 会把页码注入 JSON 参数，缺页码会导致 412/502 |
+| `WebDavAdapter` | 通过递归 `walk(depthLeft)` 扫描整个根目录树，最多三层，按文件名子串匹配 |
 
 **节来源**
-- [SiteAdapter.ts:210-280](file://src/sources/site/SiteAdapter.ts#L210-L280)
-- [SpiderAdapter.ts:330-450](file://src/sources/spider/SpiderAdapter.ts#L330-L450)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
+- [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
+- [WebDavAdapter.ts:162-200](file://src/sources/webdav/WebDavAdapter.ts#L162-L200)
 
 ### `getDetail(params)`
 
@@ -320,6 +376,8 @@ flowchart TD
 | **必需字段** | `item.id` 必须稳定，且来自请求时的 `sourceItemId`；不能依赖 API 返回的空或变动 `vod_id` |
 | **剧集选择** | 跨源映射时，通过“片名 + 集号”匹配，找不到时返回 null，不应自动兜底第 1 集 |
 | **异常** | 没有对应条目抛 `E_NOT_FOUND`；API 返回内容与请求不一致抛 `E_SOURCE_UNAVAILABLE` |
+
+`GetDetailParams.origin` 新增了 `probe` 档位：当后台探活发现某条线路在当前设备上可播放时，会以 `origin='probe'` 触发 `resolvePlayUrl`。这一点决定了 `SpiderAdapter.busyKindOf` 如何记录“前台让路”——`probe_abort` 会被视为“一定会自行落定的未完成调用”，不会被当作普通 zombie 长时间锁住该源，从而避免用户反复点击“播放”时被自锁半分钟。
 
 ```mermaid
 sequenceDiagram
@@ -337,11 +395,10 @@ sequenceDiagram
 ```
 
 **图表来源**
-- [SiteAdapter.ts:240-350](file://src/sources/site/SiteAdapter.ts#L240-L350)
-- [SiteAdapter.ts:420-455](file://src/sources/site/SiteAdapter.ts#L420-L455)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 
 **节来源**
-- [SiteAdapter.ts:240-350](file://src/sources/site/SiteAdapter.ts#L240-L350)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 
 ### `resolvePlayUrl(params)`
 
@@ -354,6 +411,8 @@ sequenceDiagram
 | **输出** | `PlaybackSource`：稳定直链、真实 `format`、必要 header、`lineId`、质量、过期时间和 `isLocal` |
 | **失败场景** | 无线路、无剧集、URL 为空、播放页无法解析、协议不受支持 → 分别抛出 `E_NO_PLAY_URL`、`E_UNSUPPORTED_FORMAT` 等 |
 | **安全处理** | 非 `http(s)` 或非 magnet 直接视为协议不支持；视频播放页需进一步解出 m3u8/mp4 |
+| `episodeNumber` 兜底 | 当 `episodeId` 因旧记录格式不匹配而查不到时，按序号在 `videos` 内再找一遍 |
+| `localPath` | 仅 filesystem sink 有值；blob 兜底与在线源为 undefined，进度条预览据此降级 |
 
 三类实现的差异如下：
 
@@ -362,45 +421,52 @@ sequenceDiagram
 | `DemoAdapter` | 内嵌 demo catalog | 不走网络；`normalizeFormat` 根据 url 和本地 format 推导格式 |
 | `SiteAdapter` | 从 TVBox `vod_play_url` 解析；可选 jx 解析接口或 WebView 嗅探 | 若只有解析器 URL 且无 jx 配置，报错需要解析接口 |
 | `SpiderAdapter` | jar/drp 返回 `playerContent`/`play`；可含 proxy、jx、header、flag、msg | 原生的 `header` 可能是一串 JSON，需要二次解析为键值对 |
+| `WebDavAdapter` | WebDAV 直链 `baseUrl + path`，Basic Auth/token 经 `playbackHeaders` 附带 | 字幕按文件名 baseName 匹配，最多取 2 条；`isLocal=false`，因为实际传输仍经远端 |
 
 **节来源**
-- [DemoAdapter.ts:130-192](file://src/sources/demo/DemoAdapter.ts#L130-L192)
-- [SiteAdapter.ts:280-420](file://src/sources/site/SiteAdapter.ts#L280-L420)
-- [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
-- [index.ts:380-520](file://src/types/index.ts#L380-L520)
+- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
+- [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
+- [WebDavAdapter.ts:202-300](file://src/sources/webdav/WebDavAdapter.ts#L202-L300)
+- [index.ts:320-420](file://src/types/index.ts#L320-L420)
 
-## 职责边界对比：DemoSource、SiteAdapter、SpiderAdapter
+## 职责边界对比：DemoAdapter、SiteAdapter、SpiderAdapter 及内置源
 
-| 能力 | `DemoAdapter` | `SiteAdapter` | `SpiderAdapter` |
-|---|---|---|---|
-| 数据源 | 内存中的 `demoCatalog` | 站点 TVBox JSON | jar 反射或 drpy JS |
-| 是否需要 baseUrl | 否 | 是（CMS/api） | 通常是 jar/url/cookie |
-| 是否需要网络 | 否 | 是（列表/详情/搜索/播放页） | 是（原生侧下载 jar、执行规则） |
-| 探活方式 | 直接返回 DEMO_ITEMS.length | 拉取 list/class | 调用 jar/drp 的 homeContent/categoryContent |
-| 详情数据结构 | 固定 seed.lines.episodes | TVBox Vod→buildLinesWithRaw | jar 返回 tvbox json→tvboxNormalize |
-| 播放 URL 来源 | 种子 url | vod_play_url / jx / sniff / resolvePlayPage | playerContent.playUrl / parse / proxy |
-| 静态资源鉴权头 | 通常不需要 | 视站点而定 | 视 jar/drpy 返回或网盘登录态而定 |
-| 典型错误 | E_NOT_FOUND / E_NO_PLAY_URL | 格式错误、播放页无法解析 | 正则错误、jar 未加载、netdisk 登录缺失 |
-| 适用场景 | 首次启动、离线样例、端到端自测 | 自建 CMS、已知 JSON API | 第三方 TVBox 源、共享订阅源 |
+| 能力 | `DemoAdapter` | `SiteAdapter` | `SpiderAdapter` | `WebDavAdapter` | `AlistAdapter` | `JellyfinAdapter` | `DoubanAdapter` |
+|---|---|---|---|---|---|---|---|
+| 数据源 | 内存中的 demo catalog | 站点 TVBox JSON | jar 反射或 drpy JS | WebDAV PROPFIND 目录 | AList v2/v3 列表 | Jellyfin Items API | 豆瓣搜索 API |
+| 是否需要 baseUrl | 否 | 是（CMS/api） | 通常是 jar/url/cookie | 是（DAV 根） | 是（AList 地址） | 是 | 否（豆瓣固定） |
+| 是否需要网络 | 否 | 是 | 是 | 是 | 是 | 是 | 是 |
+| 探活方式 | 直接返回 DEMO_ITEMS.length | 拉取 list/class | 调用 jar/drp 的 homeContent/categoryContent | rootPath 下 `PROPFIND Depth 1` | content 列表 | Items 列表 | 豆瓣标题匹配 |
+| 详情数据结构 | 固定 seed.lines.episodes | TVBox Vod→buildLinesWithRaw | jar 返回 tvbox json→tvboxNormalize | 单文件或一级子目录+NFO | 文件列表 | 媒体条目 | 条目投影 |
+| 播放 URL 来源 | 种子 url | vod_play_url / jx / sniff / resolvePlayPage | playerContent.playUrl / parse / proxy | WebDAV 直链 | AList 下载/代理 | mediaInfo/playback | 不提供播放线路 |
+| 静态资源鉴权头 | 通常不需要 | 视站点而定 | 视 jar/drpy 返回或网盘登录态而定 | `resourceHeaders` 复用 playbackHeaders | 视 token 需求 | 视 apiKey/token | N/A |
+| 典型错误 | E_NOT_FOUND / E_NO_PLAY_URL | 格式错误、播放页无法解析 | 正则错误、jar 未加载、netdisk 登录缺失 | E_NOT_FOUND、E_INVALID_INPUT | 鉴权失败、空 content | apiKey 无效、无权限 | 标题匹配不到 |
+| 适用场景 | 首次启动、离线样例、端到端自测 | 自建 CMS、已知 JSON API | 第三方 TVBox 源、共享订阅源 | NAS/私有云 | AList/NAS | Jellyfin/Plex 兼容 | 片名补全/去重 |
 
 **节来源**
-- [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
-- [SiteAdapter.ts:1-455](file://src/sources/site/SiteAdapter.ts#L1-L455)
-- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
+- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
+- [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
+- [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
+- [WebDavAdapter.ts:30-120](file://src/sources/webdav/WebDavAdapter.ts#L30-L120)
 
 ## 源注册机制与动态加载流程
 
 ### 注册表
 
-`SourceRegistry` 的实现非常简单：用一个 `Map<SourceType, SourceAdapter>` 保存注册过的适配器，并按 `forSource` 对已禁用源进行保护。
+`sourceRegistry` 是模块级单例，内部用 `Map<SourceType, SourceAdapter>` 保存适配器；`forSource` 会在返回前先检查 `source.enabled && type !== 'demo'`，失败抛出 `E_SOURCE_DISABLED`；`get(type)` 在未注册时抛 `E_UNSUPPORTED_FORMAT`。
 
 ```mermaid
 sequenceDiagram
     participant Code as "模块加载代码"
-    participant Reg as "SourceRegistry"
+    participant Reg as "sourceRegistry"
     participant D as "DemoAdapter"
+    participant A as "AlistAdapter"
+    participant W as "WebDavAdapter"
+    participant J as "JellyfinAdapter"
     participant S as "SiteAdapter"
     participant SP as "SpiderAdapter"
+    participant DB as "DoubanAdapter"
 
     Code->>Reg: register(new DemoAdapter())
     Code->>Reg: register(new AlistAdapter())
@@ -434,7 +500,7 @@ flowchart TD
 ```
 
 **图表来源**
-- [registry.ts:1-55](file://src/sources/registry.ts#L1-L55)
+- [registry.ts:30-60](file://src/sources/registry.ts#L30-L60)
 
 ### 动态加载说明
 
@@ -448,7 +514,7 @@ flowchart TD
 
 **节来源**
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
-- [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
+- [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
 
 ## 生命周期：禁用、健康检测、冷却与重试
 
@@ -456,7 +522,7 @@ flowchart TD
 
 禁用影响发生在两层：
 
-1. `SourceRegistry.forSource`：直接拒绝未启用的源（demo 例外）；
+1. `sourceRegistry.forSource`：直接拒绝未启用的源（demo 例外）；
 2. `BaseAdapter.assertEnabled`：适配器自身方法也做安全检查。
 
 这意味着：即使某个业务代码绕过 service 层直接调 adapter，adapter 内部也会阻止对已禁用源的真实调用。
@@ -471,8 +537,8 @@ flowchart TD
 ```
 
 **图表来源**
-- [registry.ts:35-55](file://src/sources/registry.ts#L35-L55)
-- [BaseAdapter.ts:150-239](file://src/sources/base/BaseAdapter.ts#L150-L239)
+- [registry.ts:35-60](file://src/sources/registry.ts#L35-L60)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
 
 ### 健康检测
 
@@ -484,7 +550,8 @@ flowchart TD
 - 对每个源调用 `adapter.testConnection`；
 - 将结果持久化到 `sourceRepo`，并通过事件通知 UI；
 - 支持 `AbortSignal` 取消，取消后跳过剩余队列；
-- 对“未注册 type”的源标记 `bad_config`。
+- 对“未注册 type”的源标记 `bad_config`；
+- 对 `health === 'unknown'` 且 `code === 'E_ABORTED'` 的结果不再写入健康结论，因为这一次探测不算有效样本。
 
 ```mermaid
 sequenceDiagram
@@ -506,8 +573,23 @@ sequenceDiagram
 ```
 
 **图表来源**
-- [sourceService.ts:456-619](file://src/services/sourceService.ts#L456-L619)
-- [registry.ts:1-55](file://src/sources/registry.ts#L1-L55)
+- [sourceService.ts](file://src/services/sourceService.ts)
+- [registry.ts:1-60](file://src/sources/registry.ts#L1-L60)
+
+### 探活窗口分级
+
+探活窗口的唯一口径来自 `src/sources/probeWindow.ts` 的 `probeWindowMsFor`：
+
+| 源类型 | 超时窗口 | 依据 |
+|---|---|---|
+| `spider` | `TIMEOUT_PROBE_SPIDER_MS` | 原生加载+invoke，比 HTTP 更不稳定 |
+| `alist`、`webdav`、`jellyfin` | `TIMEOUT_PROBE_NETSTORE_MS` | 属于“网络存储”类后端，首扫或鉴权可能更慢 |
+| 其它（demo、site、douban 等） | `TIMEOUT_TEST_CONNECTION_MS` | 默认端口 |
+
+这一函数的注释明确指出：`sourceService.probeTimeoutOf`（收窄 `httpClient` 默认超时）与 `BaseAdapter.probeWindowMs`（适配器自身的探测闸门）都必须取自此处，否则两层窗口各自分级，短的那一层会先误判。
+
+**小节来源**
+- [probeWindow.ts:1-23](file://src/sources/probeWindow.ts#L1-L23)
 
 ### 冷却与重试（SpiderAdapter 重点）
 
@@ -523,6 +605,8 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 | `NATIVE_INVOKE_TIMEOUT_MS/HOT_MS` | 冷/热路径的 JS 侧竞速超时 |
 | `E_SOURCE_BUSY` | 单独错误码，不再和真正死源混在一起 |
 
+B8 还修正了一个重要细节：过去“调用方取消”和“窗口超时”在 catch 分支里都被归成 `E_TIMEOUT`，导致 `health === 'timeout'`，从而命中 AC-15 的健康衰减阈值；现在取消了前置 `timedOut` 合并，真正按 `signal.aborted ? E_ABORTED : timedOut ? E_TIMEOUT : original` 分流。同时，对 OPT-26 的前台 zombie（`kind === 'zombie'`），JS 放弃后会报告 `E_SOURCE_BUSY` 而非 `E_TIMEOUT`，因此 `healthOfError` 落 `unknown`，不再吃自动禁用计数。
+
 冷却和忙状态对调用方的影响是：
 
 - 用户点击播放时要快速失败或排队，而不是无限重复撞原生线程；
@@ -530,9 +614,9 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 - UI 显示倒计时和“到点自动重试”时，应读取 `retryAfterMs`，而不是盲目猜测；
 - 同一源被反复重试只会让 jar 更忙，所以 `E_SOURCE_BUSY` 要区分冷却原因。
 
-**节来源**
-- [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
-- [index.ts:300-420](file://src/types/index.ts#L300-L420)
+**小节来源**
+- [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
+- [BaseAdapter.ts:200-262](file://src/sources/base/BaseAdapter.ts#L200-L262)
 
 ## 字段映射参考：MediaItem、PlayLine、Episode
 
@@ -541,7 +625,7 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 `MediaItem` 的稳定标识是 `${sourceId}:${sourceItemId}`。
 
 | 字段 | 必填/空语义 | 常见来源 | 注意事项 |
-|---|---|:---:|---|
+|---|---:|---:|---|
 | `id` | 必填 | `mediaIdOf(source.id, sourceItemId)` | 不能每次随机；必须稳定 |
 | `sourceId` | 必填 | `source.id` | 决定该条目属于哪个源 |
 | `sourceItemId` | 必填 | TVBox `vod_id`、demo catalog `itemId` | 详情和播放地址解析依赖它 |
@@ -563,7 +647,7 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 ### PlayLine
 
 | 字段 | 必填/空语义 | 常见来源 | 注意 |
-|---|---:|---|---|
+|---|---:|---:|---|
 | `id` | 必填 | `lineIdOf(mediaId, index)` | 必须稳定，随 line 出现顺序编号 |
 | `mediaId` | 必填 | `mediaIdOf(source.id, sourceItemId)` | 详情中要与 item.id 一致 |
 | `sourceId` | 必填 | `source.id` | 便于跨源诊断 |
@@ -575,9 +659,10 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 ### Episode
 
 | 字段 | 必填/空语义 | 常见来源 | 注意 |
-|---|---:|---|---|
+|---|---:|---:|---|
 | `id` | 必填 | `episodeIdOf(mediaId, lineId, number)` | 每集唯一 |
 | `mediaId` | 必填 | 与 `PlayLine.mediaId` 一致 | |
+| `sourceId` | 必填 | `source.id` | 与 MediaItem 同源 |
 | `lineId` | 必填 | 所属线路 id | |
 | `number` | 必填 | 从 1 开始的整数 | 排序依赖 |
 | `title` | 必填 | 标题、或“第 N 集” | 可为空标题时保留序号语义 |
@@ -586,10 +671,8 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 | `rawUrl` | 可选 | 原始播放地址 | 用于避免重复 detailContent/playerContent |
 | `updatedAt` | 时间戳 | `Date.now()` | |
 
-**节来源**
-- [index.ts:200-520](file://src/types/index.ts#L200-L520)
-- [DemoAdapter.ts:60-192](file://src/sources/demo/DemoAdapter.ts#L60-L192)
-- [SiteAdapter.ts:420-455](file://src/sources/site/SiteAdapter.ts#L420-L455)
+**小节来源**
+- [index.ts:200-420](file://src/types/index.ts#L200-L420)
 
 ## 最小可运行实现示例说明
 
@@ -600,8 +683,9 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 1. **扩展 `BaseAdapter`**  
    - 提供 `readonly type = 'mytype'`；
    - 覆盖 `probe`，返回 `{ itemCount: 1 }`；
-   - 实现 `listCategories`、`browse`、`search`、`getDetail`、`resolvePlayUrl`。
-   - 若某些静态资源需要额外鉴权头，可选择覆盖 `resourceHeaders`；否则保持未实现即可，调用方会按空对象处理。
+   - 实现 `listCategories`、`browse`、`search`、`getDetail`、`resolvePlayUrl`；
+   - 若某些静态资源需要额外鉴权头，可选择覆盖 `resourceHeaders`；否则保持未实现即可，调用方会按空对象处理；
+   - 如有原生依赖或 jar 加载开销，再覆盖 `warmup`、`isSourceCold` 和 `probeWindowMs`。
 
 2. **构造 `MediaItem`**  
    - 不要直接赋值 id；
@@ -628,7 +712,7 @@ SpiderAdapter 是系统中唯一复杂地管理“冷却与重试”的适配器
 ```mermaid
 sequenceDiagram
     participant Dev as "开发者 MyAdapter"
-    participant Reg as "registry.register"
+    participant Reg as "sourceRegistry.register"
     participant Service as "sourceService"
     participant Adapter as "MyAdapter"
 
@@ -642,10 +726,10 @@ sequenceDiagram
 
 **图表来源**
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
-- [sourceService.ts:386-445](file://src/services/sourceService.ts#L386-L445)
+- [sourceService.ts](file://src/services/sourceService.ts)
 
-**节来源**
-- [DemoAdapter.ts:1-192](file://src/sources/demo/DemoAdapter.ts#L1-L192)
+**小节来源**
+- [DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
 
 ## 安全约束：drpy、Web 环境与 CORS
@@ -666,9 +750,113 @@ sequenceDiagram
 
 另外，site/spider 适配器的播放地址最终会交给播放器组件处理；而 `libraryService.resolvePlay` 还会区分本地下载文件与网络直链，避免把 `capacitor_file` 或 blob url 误当作下载输入。
 
-**节来源**
-- [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
+**小节来源**
+- [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
 - [index.ts:200-420](file://src/types/index.ts#L200-L420)
+
+## 适配器契约测试结论
+
+B8 引入了一组统一契约测试，分为两个文件：HTTP 通路七个内置适配器的 `tests/sources/adapterContract.spec.ts`，以及原生桥通路的 `tests/sources/spiderContract.spec.ts`。二者合起来覆盖“全部适配器都遵循同一结论口径”这条底线。
+
+### 设计意图
+
+契约用例不重复各适配器自己的解析细节，只钉三件事：
+
+1. `testConnection` 永不 reject，失败一定带 `error.code` 与可消费的 `health`；
+2. 探测窗口真的生效 —— 到点就出结论，并且把在飞的底层请求一起掐断；
+3. 调用方取消不得塌成“源超时”，否则一次离开页面就进了一次源健康衰减。
+
+选择注入点为**全局 `globalThis.fetch`**，是因为七个适配器里五个 HTTP 通路最终落到全局 `fetch`：
+
+- `AlistAdapter` 经 `httpClient`；
+- `WebDavAdapter` 经 `httpClient` 发送 `PROPFIND`；
+- `JellyfinAdapter` 经 `httpClient`；
+- `SiteAdapter` 经管道 `transport`；
+- `DoubanAdapter` 经 `doubanClient`。
+
+打桩 `fetch` 才能同时检验“有没有把 signal 透下去”和“有没有显式 `timeoutMs` 把窗口顶穿”。打桩 `httpClient` 只能看到适配器自己的 catch，验不到底层 cancel。
+
+### 七个内置适配器的固定结论
+
+合同文件中为每个适配器定义了 `okBody` 和 `empty` 两种响应体，并要求空响应时统一落在“`ok=true, itemCount=0`”这一既有口径上，而不是悄悄变成坏源：
+
+| 适配器 | 正常响应 | 空响应 | 结论 |
+|---|---|---|---|
+| `AlistAdapter` | `data.content` 非空 | `data.content: []` | ok、itemCount=0 |
+| `WebDavAdapter` | 含视频的 multistatus XML | 空 `<multistatus>` | ok、itemCount=0 |
+| `JellyfinAdapter` | `Items` 非空 | `Items: []` | ok、itemCount=0 |
+| `SiteAdapter` | TVBox code=1，`class`/`list` 至少有一项 | `class` 与 `list` 都为空 | ok、itemCount=0（未对齐 Spider 的“空即坏”） |
+| `DoubanAdapter` | 豆瓣标题命中 | 无命中 | ok、itemCount=0 |
+| `DemoAdapter` | demo catalog | 演示数据不变 | ok、itemCount=demo 条目数 |
+| `SpiderAdapter` | 由另一份合同定义 | 见下节 | ok 或 `E_SOURCE_UNAVAILABLE` |
+
+其中 `SiteAdapter` 的“200 + 空 class/list 仍然判 ok/0 条”是**有意保留的差异**：Spider 的探活 C 段专门把“能加载但 0 条”判成 `E_SOURCE_UNAVAILABLE`，因为真机实测有大量 61 个标记可用的爬虫源点到最后一页。是否要让 Site 也对齐到“空即坏”，需要产品侧确认，否则会让更多源进入 bad 档并被搜索排除。因此契约测试在这里用显式断言锁住现状，禁止未来无意统一。
+
+### 信号透传的三条断言
+
+#### 1. 窗口到期时必须打断在飞请求
+
+用例构造一个永不停止的请求：`hangForever(init)` 只在 `init.signal` 存在时才监听 abort，否则直接挂住；因此这个 case 同时校验了 `signal` 确实被传递给了底层 `fetch`。推进到窗口点后，结果必须是 `ok=false, error.code==='E_TIMEOUT'`，且 `state.aborted > 0`，即“窗口到了之后，真正在跑的请求也被中止”。
+
+这个用例特别针对“适配器自己设了更大的显式 timeoutMs”的情况：如果 `httpClient.request` 之类的调用用 60s 代替了 8s/10s，窗口只是 JS 侧提前 return，那在飞请求并不会被切断，页面滚动/健康检查就可能留下幽灵请求。B8 要求所有适配器要么沿用 `BaseAdapter` 的 `signal`，要么显式地把窗口值传到超时通道，确保两者同时落地。
+
+#### 2. 取消进行中探测：落 `E_ABORTED`，`health = 'unknown'`
+
+用例先发起 `testConnection`，再用 `sleep(80, signal)` 让请求进入“正在请求但未 settle”的状态，然后 `controller.abort()`。结果断言：
+
+- `result.ok === false`；
+- `result.error.code === 'E_ABORTED'`；
+- `result.health === 'unknown'`；
+- `result.latencyMs < 100`；
+- `state.aborted > 0`。
+
+这正好覆盖 `BaseAdapter.testConnection` 中“try 结束后才看到 `signal?.aborted`”的路径，并证明这次探测不能计入 health decay。
+
+#### 3. 取消已就绪：一次请求都不发
+
+`new AbortController(); controller.abort(); await testConnection(...)` 的分支断言 `result.error.code === 'E_ABORTED'`，且不产生任何网络调用。这一步覆盖了 B8 的早期返回，保证早取消不仅“不被记成超时”，还不会产生多余的 I/O。
+
+### Spider 专属断言
+
+由于 Spider 的原生调用没有取消通道，`spiderContract.spec.ts` 用 `vi.resetModules()` + `vi.doMock('@/native/spiderPlugin')` 伪造原生桥：`load` 返回 handle，`invoke` 延迟返回 JSON，`mockHttpHead` 只挂起 HEAD 请求，`mockNative({ invokeMs })` 则把 invoke 拖长。合同明确写出：
+
+> 爬虫源的 `testConnection` 契约不是“掐断在飞请求”，而是“JS 侧在窗口点拿到确定结论 + 取消不被记成源故障”，以及“signal 真的透到了竞速层”。
+
+断言包括：
+
+- A 段 HEAD 收到的 options 里确实存在 `signal`，类型为 `AbortSignal`；
+- 调用前已 abort → `load` 计数为 0，`invoke` 调用列表为空；
+- 进行中取消 → `E_ABORTED` + `unknown`，耗时小于 100ms，HEAD 只发了 1 次；
+- 原生 invoke 挂死 → 走到 `TIMEOUT_PROBE_SPIDER_MS` 后报告 `E_SOURCE_BUSY`（因为 OPT-26 把前台僵尸从 `E_TIMEOUT` 改成 busy），`health` 不再是 `timeout`，因此不吃自动禁用计数。
+
+### 与 WebDavAdapter 的关系
+
+`WebDavAdapter` 在本轮契约中被纳入同一批测试，原因有两个：
+
+1. 它通过 `httpClient.PROPFIND` 打到全局 `fetch`，因此 `abort` 能被 `stubFetch` 观察到；
+2. 它有一个独立的 `LIST_TIMEOUT_MS = 30_000`，用来列大目录，但这个超时**只用于列表/分类/详情**，`probe` 不使用它，从而不吞掉 AC-15 的探测窗口。
+
+契约测试里的 WebDAV empty 分支断言 `ok=true, itemCount=0`，即“存活但没有视频”的 WebDAV 源被视为可用而非坏源，这一点和 Site 的一致。
+
+### 关于“按目录大小分档超时”的实际状态
+
+现有源码中并没有按 `resources.length` 或其他指标对 `probeWindowMsFor` 做运行时调整的代码：
+
+| 文件 | 相关内容 |
+|---|---|
+| [probeWindow.ts](file://src/sources/probeWindow.ts) | 只按 `source.type` 返回 `spider`/`alist+webdav+jellyfin`/其余 三档 |
+| [WebDavAdapter.propfind](file://src/sources/webdav/WebDavAdapter.ts) | 接收可选 `timeoutMs`，列表/分类/详情传 `LIST_TIMEOUT_MS = 30_000`；`probe` 不传 |
+| [WebDavAdapter.listCategories](file://src/sources/webdav/WebDavAdapter.ts) | 收到 `list` 后立即返回，不存在按长度换阈值的分支 |
+| [WebDavAdapter.browse](file://src/sources/webdav/WebDavAdapter.ts) | `slice(start, start + pageSize)` 后再计 total |
+
+因此，本节需要如实记录：**`probeWindowMsFor` 目前是按源类型分档，而不是按目录大小分档。** 如果把“按目录大小分档”写进用户手册或产品说明，会造成预期与实现不符的风险。`WebDavAdapter` 当前的做法是通过“`LIST_TIMEOUT_MS` 独立于 `probeWindowMs`”来缓解千集剧集首扫超时的问题，而不是在 `probeWindowMsFor` 里引入运行时分支。
+
+**小节来源**
+- [adapterContract.spec.ts:1-200](file://tests/sources/adapterContract.spec.ts#L1-L200)
+- [adapterContract.spec.ts:230-340](file://tests/sources/adapterContract.spec.ts#L230-L340)
+- [spiderContract.spec.ts:1-200](file://tests/sources/spiderContract.spec.ts#L1-L200)
+- [probeWindow.ts:1-23](file://src/sources/probeWindow.ts#L1-L23)
+- [WebDavAdapter.ts:60-200](file://src/sources/webdav/WebDavAdapter.ts#L60-L200)
 
 ## 常见问题与修复建议
 
@@ -680,7 +868,8 @@ sequenceDiagram
 
 - 确认是否在 `sourceService.validateInput` 中经过 `normalizeBaseUrl`；
 - 确认 pathPrefix 是否被处理为 `/xxx` 且去除了多个前导/尾部斜杠；
-- 检查 `SiteAdapter.request` 中 `joinUrl` 和 `withQuery` 的参数。
+- 检查 `SiteAdapter.request` 中 `joinUrl` 和 `withQuery` 的参数；
+- 检查 `WebDavAdapter.collectionPathOf` 是否对双重斜杠做 collapsed。
 
 **修复建议**：
 
@@ -698,7 +887,8 @@ sequenceDiagram
 - 如果是相对路径，应由站点适配器或 pipeline 转为绝对 URL；
 - 检查源站是否对 UA/CORS 做限制；
 - 检查 `posterFallback` 是否触发；
-- 若该源需要登录或临时 token，检查是否实现了 `resourceHeaders`。
+- 检查 `resourceHeaders` 是否被调用；
+- `WebDavAdapter` 的海报来自目录内 jpg/png/webp/avif/bmp 文件，若该目录无图片，会退回 `fallbackPoster(title)`。
 
 **修复建议**：
 
@@ -726,7 +916,8 @@ sequenceDiagram
 - site 适配器在 `resolvePlayUrl` 中对非 http(magnet) 地址提前判退；
 - 对播放页 URL 调用 `resolvePlayPage`；
 - 对解析器 URL 先走 jx 列表，再回退嗅探；
-- 下游 UI 应根据 `reason` 显示不同文案。
+- 下游 UI 应根据 `reason` 显示不同文案；
+- WebDAV 的 `format` 用 `normalizeFormat(picked.name, 'mp4')` 推导，后缀为空时回退 mp4，需在源层面给出合法扩展名。
 
 ### 分页或搜索未映射到 MediaItem.items
 
@@ -737,7 +928,8 @@ sequenceDiagram
 - 检查 `PageResult.total` 是否来自 `response.total`、`pagecount * pageSize` 或实际行数；
 - 检查 `hasMore` 是否基于 `start + pageSize < rows.length` 或总页数；
 - 检查 `slice(start, start + pageSize)` 是否越界；
-- 搜索应切片 `slice(0, params.pageSize)`。
+- 搜索应切片 `slice(0, params.pageSize)`；
+- `WebDavAdapter.search` 会先递归收集最多三层目录结果，再做 `slice(0, params.pageSize)`。
 
 **修复建议**：
 
@@ -756,7 +948,8 @@ sequenceDiagram
 
 - 修正 TVBox 源返回的 `vod_id`；
 - 或确保 `sourceItemId` 与 API 返回的 vod_id 一致；
-- 不要通过模糊搜索回填不稳定 id。
+- 不要通过模糊搜索回填不稳定 id；
+- `WebDavAdapter` 的 getDetail 在无视频文件时抛 `E_NOT_FOUND`，而非静默返回空 `lines`。
 
 ### 爬虫源频繁报“正忙”
 
@@ -769,7 +962,8 @@ sequenceDiagram
 - 不要立即重试；
 - 读取 `E_SOURCE_BUSY.retryAfterMs`；
 - 避免多个详情页同时后台探测；
-- 预热 jar 后减少冷启动忙状态。
+- 预热 jar 后减少冷启动忙状态；
+- 使用 `GetDetailParams.origin = 'probe'` 的后台探测会因 OPT-26 让路，不会加重前台闸门。
 
 ### Web 环境下 spider 不可用
 
@@ -792,7 +986,8 @@ sequenceDiagram
 - 检查适配器是否实现了 `resourceHeaders`；
 - 若未实现，调用方应按空对象处理；
 - 若实现后返回了非空对象，检查 header key 是否正确；
-- 若返回了 null 或抛出异常，确认调用方是否按“静默降级”处理。
+- 若返回了 null 或抛出异常，确认调用方是否按“静默降级”处理；
+- `WebDavAdapter.resourceHeaders` 直接返回 `playbackHeaders`，若 `auth.mode='none'` 且 `ext.username/password` 为空，则只会带上 `source.headers`，不含 `Authorization`。
 
 **修复建议**：
 
@@ -801,11 +996,24 @@ sequenceDiagram
 - 确保该方法不会在浏览器中尝试执行 drpy；
 - 对外部图片服务，谨慎转发敏感头，避免泄漏。
 
-**节来源**
-- [SiteAdapter.ts:280-420](file://src/sources/site/SiteAdapter.ts#L280-L455)
-- [SpiderAdapter.ts:197-450](file://src/sources/spider/SpiderAdapter.ts#L197-L450)
-- [BaseAdapter.ts:150-239](file://src/sources/base/BaseAdapter.ts#L150-L239)
-- [index.ts:1506-1560](file://src/types/index.ts#L1506-L1560)
+### 探活结果被“假阴性”污染
+
+**现象**：页面刚打开又切走，健康报表就把一个活源记成 `timeout`；或者一次取消后下次健康检查仍然被历史拖累。
+
+**原因**：B8 之前 `signal.aborted` 和窗口超时都归到 `E_TIMEOUT`，`health === 'timeout'` 后进入衰减计数；同时在 `testConnection` 里过早 `clearTimeout` 会导致 window 未到点就提前结束，窗口本身形同虚设。
+
+**修复建议**：
+
+- 只看 `health !== 'unknown'` 的健康结论参与 decay/disabled 决策；
+- 不要把 `latencyMs` 很小的 aborted 结果当成成功样本；
+- 健康检测循环在取消后应跳出，不再继续发下一批；
+- 若需要区分“源真的慢”和“用户走了”，应以 `error.code` 为准。
+
+**小节来源**
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
+- [BaseAdapter.ts:200-262](file://src/sources/base/BaseAdapter.ts#L200-L262)
+- [WebDavAdapter.ts:200-435](file://src/sources/webdav/WebDavAdapter.ts#L200-L435)
+- [index.ts:200-420](file://src/types/index.ts#L200-L420)
 
 ## 架构总图
 
@@ -828,6 +1036,16 @@ graph TB
       DA["DemoAdapter"]
       SA["SiteAdapter"]
       SPA["SpiderAdapter"]
+      AL["AlistAdapter"]
+      JA["JellyfinAdapter"]
+      WD["WebDavAdapter"]
+      DBA["DoubanAdapter"]
+    end
+
+    subgraph "基础设施"
+      REG["sourceRegistry"]
+      PW["probeWindowMsFor"]
+      HC["httpClient"]
     end
 
     subgraph "外部世界"
@@ -840,22 +1058,34 @@ graph TB
     V --> SS
     SS --> DB
     LS --> DB
-    SS --> BA
+    SS --> REG
+    REG --> BA
     LS --> BA
+    BA --> PW
+    BA --> HC
     BA --> DA
     BA --> SA
     BA --> SPA
+    BA --> AL
+    BA --> JA
+    BA --> WD
+    BA --> DBA
 
     SA --> CMS
+    AL --> CMS
+    JA --> CMS
+    WD --> CMS
+    DBA --> CMS
     SPA --> JAR
     LS --> PLAYER
 ```
 
 **图表来源**
-- [sourceService.ts:380-619](file://src/services/sourceService.ts#L380-L619)
-- [libraryService.ts:1-200](file://src/services/libraryService.ts#L1-L200)
-- [BaseAdapter.ts:1-239](file://src/sources/base/BaseAdapter.ts#L1-L239)
+- [sourceService.ts](file://src/services/sourceService.ts)
+- [libraryService.ts](file://src/services/libraryService.ts)
+- [BaseAdapter.ts:1-200](file://src/sources/base/BaseAdapter.ts#L1-L200)
 - [registry.ts:1-75](file://src/sources/registry.ts#L1-L75)
+- [probeWindow.ts:1-23](file://src/sources/probeWindow.ts#L1-L23)
 
 ## 结论
 
@@ -865,10 +1095,14 @@ graph TB
 - `DemoAdapter` 证明端到端链路可离线自测；
 - `SiteAdapter` 处理 TVBox JSON 站点；
 - `SpiderAdapter` 封装原生爬虫和 drpy 的冷热加载、忙状态与冷却；
+- `WebDavAdapter` 提供基于 PROPFIND 的目录映射，并用 `LIST_TIMEOUT_MS` 独立于探测窗口的 30s 缓解大目录首扫；
+- `AlistAdapter`、`JellyfinAdapter`、`DoubanAdapter` 按各自 API 形态产出统一的 `MediaItem`；
 - `sourceService` 负责注册表访问、参数校验和健康统计；
 - `libraryService` 负责媒体库缓存、搜索聚合与播放取址；
 - `types/index.ts` 提供稳定契约，禁止各层随意扩展媒体字段；
-- `resourceHeaders` 是可选扩展：不实现等于空对象，避免破坏既有接入。
+- `resourceHeaders` 是可选扩展：不实现等于空对象，避免破坏既有接入；
+- `probeWindowMsFor` 是唯一探活超时口径，`spider`、`alist/webdav/jellyfin`、其余三类；
+- `testConnection` 在 B8 之后对“调用方取消”和“探测窗口到点”给出两条结论：前者 `unknown/E_ABORTED`，后者 `timeout`。
 
 编写新 adapter 时，请优先回答四个问题：
 
@@ -877,4 +1111,4 @@ graph TB
 3. 它是否正确处理了分页和 `hasMore`？
 4. 它的 `resolvePlayUrl` 是否会返回非 http 的非法资源，以及如何处理解析器和播放页？
 
-只要这四个问题有明确答案，再加上对 `resourceHeaders` 的“空对象即直连、失败静默降级”理解，就能可靠接入 `sourceService` 与 `libraryService` 的生命周期。
+只要这四个问题有明确答案，再加上对 `resourceHeaders` 的“空对象即直连、失败静默降级”和对 `probeWindowMsFor` 分档约定的理解，就能可靠接入 `sourceService` 与 `libraryService` 的生命周期。

@@ -6,13 +6,13 @@
 - [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
-- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
-- [tests/sources/localMetadata.spec.ts](file://tests/sources/localMetadata.spec.ts)
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/libraryService.ts](file://src/services/libraryService.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 - [src/views/SourceFormView.vue](file://src/views/SourceFormView.vue)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
 - [android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java](file://android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java)
+- [tests/sources/localMetadata.spec.ts](file://tests/sources/localMetadata.spec.ts)
 </cite>
 
 ## 目录
@@ -37,18 +37,13 @@
 
 自 v8 起，Alist 与 WebDAV 在列表阶段已支持读取本地 `tvshow.nfo` / `movie.nfo`，在命中候选名时补充片名、简介、年份、季集号和剧集标题，并对同名海报路径做绝对化修复。此外，原生 `MediaToolPlugin` 通过 `resolveInData` 提供对 Android `Directory.Data` 相对路径的安全解析能力，用于抽帧、TS 自检、续播帧和存量转封装等媒体后处理流程；本节新增第 9 节专门记录其能力、安全边界与被 `MediaToolPathTest` 锁住的行为。
 
-当前更新补充了两个实现级行为：
-1. `WebDavAdapter.propfind` 的目录路径拼接已由 `collectionPathOf` 统一折叠重复段和尾部斜杠，避免服务端严格匹配导致 404，从而恢复分集、NFO、海报整条链路；
-2. `WebDavAdapter.resourceHeaders` 直接复用 `playbackHeaders(source)`，配合 `authedPosterService` 把 Basic Auth 或自定义 token 应用到详情页海报等静态资源请求；AList 则声明占位方法返回 `resourceHeaders` 异步换取的鉴权头，体现“已声明但按适配器语义可能返回空鉴权头”的分派结果。
+当前更新补充两个实现级超时会计细节：
+1. `WebDavAdapter` 已把 `searchTimeoutMs` 设为 `LIST_TIMEOUT_MS`（≈30s），因此 `libraryService` 中的 `baseMs` 会据此从默认的 `TIMEOUT_SEARCH_MS`（5s）切换到 30s 档；
+2. `withDetailBudget` 同样读取 `adapter.searchTimeoutMs`，所以详情侧那条同形链路也连带抬到列目录档，但全局硬截止仍是 `SEARCH_BUDGET_MAX_MS = 30_000`，且用户可通过 `source.ext.timeout` 优先收紧；
+3. `walk()` 递归调用 `propfind` 时必须显式传 `LIST_TIMEOUT_MS`，否则内部回落到 `httpClient` 的 10s 默认——外层预算抬高无效，真机实测会把慢 PROPFIND 提前 abort；
+4. Alist 适配器采用同形（`flatten` → `/api/fs/list` + B4 nfo + 详情页 `orderVideoEntries`），但本批未调整其搜索预算声明，属于“Alist 同源成立但未改”。
 
-## 项目结构定位
-本仓库的媒体来源能力位于 `src/sources`，四个目标源分别位于：
-- `src/sources/demo/DemoAdapter.ts`：离线示例数据源；
-- `src/sources/alist/AlistAdapter.ts`：基于 AList HTTP API；
-- `src/sources/webdav/WebDavAdapter.ts`：基于 WebDAV PROPFIND；
-- `src/sources/jellyfin/JellyfinAdapter.ts`：基于 Jellyfin Items / PlaybackInfo API。
-
-这些适配器都继承自 `BaseAdapter`，并通过统一的数据结构与 `SourceAdapter` 契约向外暴露分类、浏览、搜索、详情、播放地址解析等能力。用户操作入口集中在 `src/views/SourceFormView.vue`，源服务负责校验、CRUD 与探测超时策略：`src/services/sourceService.ts`。带鉴权的静态资源封面则由 `src/services/authedPosterService.ts` 拦截，仅在适配器提供 `resourceHeaders` 时通过 blob URL 重取直链。
+证据路径集中在 `src/sources/webdav/WebDavAdapter.ts` 的类级注释、`searchTimeoutMs`、`LIST_TIMEOUT_MS`、`collectionPathOf`、`propfind(timeoutMs)` 与 `walk()` 调用。
 
 ```mermaid
 graph TB
@@ -58,18 +53,28 @@ graph TB
     Adapter --> HttpClient["底层 HTTP 客户端"]
     Adapter --> Normalize["标题/类型格式化"]
     PosterSvc["鉴权海报服务<br/>authedPosterService.ts"] --> Headers["resourceHeaders"]
-    AlistNfo["AList NFO/B4"] --> LocalMeta["本地 NFO 解析<br/>mapping/localMetadata.ts"]
-    WebDavNfo["WebDAV NFO/B4"] --> LocalMeta
-    MediaTool["媒体工具插件<br/>MediaToolPlugin.java"] --> DataPath["Directory.Data 路径<br/>resolveInData"]
+    Budget["libraryService 预算<br/>searchTimeoutMs"] --> Detail["withDetailBudget / baseMs"]
+    ListTimeout["WebDAV LIST_TIMEOUT_MS"] --> Search["searchTimeoutMs"]
+    ListTimeout --> Walk["walk() 递归 propfind"]
+    ListTimeout --> Propfind["propfind(timeoutMs)"]
 ```
+
+## 项目结构定位
+本仓库的媒体来源能力位于 `src/sources`，四个目标源分别位于：
+- `src/sources/demo/DemoAdapter.ts`：离线示例数据源；
+- `src/sources/alist/AlistAdapter.ts`：基于 AList HTTP API；
+- `src/sources/webdav/WebDavAdapter.ts`：基于 WebDAV PROPFIND；
+- `src/sources/jellyfin/JellyfinAdapter.ts`：基于 Jellyfin Items / PlaybackInfo API。
+
+这些适配器都继承自 `BaseAdapter`，并通过统一的数据结构与 `SourceAdapter` 契约向外暴露分类、浏览、搜索、详情、播放地址解析等能力。用户操作入口集中在 `src/views/SourceFormView.vue`，源服务负责校验、CRUD 与探测超时策略；媒体库搜索与详情预算由 `src/services/libraryService.ts` 计算；带鉴权的静态资源封面则由 `src/services/authedPosterService.ts` 拦截，仅在适配器提供 `resourceHeaders` 时通过 blob URL 重取直链。
 
 **章节来源**
 - [src/views/SourceFormView.vue](file://src/views/SourceFormView.vue)
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/libraryService.ts](file://src/services/libraryService.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
-- [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
 
 ## 通用契约与 SourceAdapter
 所有内置适配器都遵循以下行为模式：
@@ -80,9 +85,10 @@ graph TB
 - 可选提供 `search`，按关键字筛选结果；
 - 提供 `getDetail`，生成 `MediaDetail`，包含剧集列表和线路信息；
 - 提供 `resolvePlayUrl`，将抽象 `lineId` + `episodeId` 解析为播放器可消费的 `PlaybackSource`；
-- 部分适配器提供 `resourceHeaders`，供需要向静态资源附加鉴权头的流程使用。
+- 部分适配器提供 `resourceHeaders`，供需要向静态资源附加鉴权头的流程使用；
+- 部分适配器提供 `searchTimeoutMs`，让浏览器层知道这次“搜索/列目录/选集”应当使用哪一档预算。
 
-核心契约职责是：**让上层媒体库只认识统一的条目、剧集、线路和播放源对象**，而不关心具体是本地视频、AList 直链还是 Jellyfin 流。是否需要携带图片鉴权头由运行时根据适配器是否实现 `resourceHeaders` 动态判断，而不是按源类型写死。
+核心契约职责是：**让上层媒体库只认识统一的条目、剧集、线路和播放源对象**，而不关心具体是本地视频、AList 直链还是 Jellyfin 流。是否需要携带图片鉴权头由运行时根据适配器是否实现 `resourceHeaders` 动态判断，而不是按源类型写死；同样地，搜索与详情链路的预算也由 `adapter.searchTimeoutMs ?? TIMEOUT_SEARCH_MS` 决定。
 
 | 接口 | 职责 | 输入关键点 | 输出关键点 |
 |---|---|---|---|
@@ -93,6 +99,7 @@ graph TB
 | `getDetail` | 获取媒体详情 | 媒体标识 | `MediaDetail{ item, lines, episodes }` |
 | `resolvePlayUrl` | 解析实际播放地址 | 媒体标识、线路号、剧集号 | `PlaybackSource` |
 | `resourceHeaders` | 静态资源专用鉴权头 | 可选信号 | 播放器可直接使用的 headers，未实现时为不需要 |
+| `searchTimeoutMs` | 搜索/列目录/选集的预算档位 | — | 由 `libraryService.baseMs` 和 `withDetailBudget` 消费 |
 
 **章节来源**
 - [src/sources/demo/DemoAdapter.ts](file://src/sources/demo/DemoAdapter.ts)
@@ -280,6 +287,18 @@ sequenceDiagram
 - [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 
+### 搜索预算现状：Alist 同源成立，但本批未改
+Alist 的搜索/列目录/详情/递归扁平化路径与 WebDAV 高度同形：两者都以“目录越大越慢、可能超过 httpClient 默认 10s”为前提，都需要把搜索预算从 `TIMEOUT_SEARCH_MS=5s` 提升到 30s 档，都需要在递归调用时显式传递列目录超时，并且都要受 `SEARCH_BUDGET_MAX_MS=30_000` 的全局天花板约束。
+
+AlistAdapter 在本批未新增 `searchTimeoutMs`，因此：
+- `libraryService` 中 `resolveSearchTimeoutMs(baseMs, preset)` 的 `baseMs` 会落到 `TIMEOUT_SEARCH_MS`（5s，经 OPT-04 快/慢档缩放后再钳制）；
+- `withDetailBudget` 的 `budgetMs` 同样以 `TIMEOUT_SEARCH_MS` 为下限，详情侧不会自动跟随 WebDAV 的 30s 档；
+- 搜索递归走 `flatten(source, rootPathOf(source), signal, 3)`，每次请求都沿用 `httpClient` 的 10s 默认；
+- 这并不表示 AList 的 30s 预算设计不正确，只是本次修改范围限定在 WebDAV。未来对齐时应同步增加 `searchTimeoutMs = LIST_TIMEOUT_MS` 并在 `flatten` 递归处显式传超时，从而与 `walk()` 的修复保持对称。
+
+**章节来源**
+- [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
+
 ### 性能特征
 - token 缓存减少重复登录开销；
 - 根目录较大时 `flatten` 会多次请求；搜索深度限制为 3；
@@ -400,6 +419,61 @@ flowchart LR
 **章节来源**
 - [src/sources/webdav/WebDavAdapter.ts:98-110](file://src/sources/webdav/WebDavAdapter.ts#L98-L110)
 - [tests/sources/localMetadata.spec.ts:351-365](file://tests/sources/localMetadata.spec.ts#L351-L365)
+
+### 更新：搜索/详情/递归的 30s 超时会计（B8/#87）
+WebDAV 的 `search` 实际上就是“列出整棵目录树再按文件名过滤”，因此它必须自报与 `LIST_TIMEOUT_MS`（30s）同档的搜索预算。此前若不报，`libraryService` 会取 `TIMEOUT_SEARCH_MS`（5s），经 `resolveSearchTimeoutMs(preset)` 量化后再被 `SEARCH_BUDGET_MAX_MS=30_000` 钳制，最终在慢目录上表现为 **4,982 / 4,999 ms** 就 abort，而服务端仍在写入 371 KB 的 `207 Multi-Status` 响应。
+
+适配器的三层补偿方式如下：
+
+1. **`searchTimeoutMs = LIST_TIMEOUT_MS`（≈30s）**  
+   类属性让 `libraryService` 的两处取值都拿到 30s 档：
+   - `baseMs = extTimeoutMs ?? adapter.searchTimeoutMs ?? TIMEOUT_SEARCH_MS`；
+   - `budgetMs = resolveSearchTimeoutMs(baseMs, preset)`，同时受 `fast/patient` 倍率和全局上限约束；
+   - 探活不调用它，否则 30s 会吃掉 AC-15 的探测窗口。
+
+2. **`propfind` 显式传 `timeoutMs`**  
+   `propfind(source, path, depth, signal, timeoutMs)` 把 `timeoutMs` 透传到 `httpClient.request`；注释明确指出 `undefined` 时 http 客户端按“未显式传值”处理，探测窗口照样收窄。
+
+3. **`walk()` 递归调用时必须再次传 `LIST_TIMEOUT_MS`**  
+   这是本次补丁的关键遗漏修复。`walk` 只做 O(1) 过滤，但其内部立即调用 `this.propfind(source, dir.path, 1, signal, LIST_TIMEOUT_MS)`：只有显式传入时，每一层递归才脱离 httpClient 默认的 10s 限制；外层把搜索预算抬到 30s 并不够，中间层的 10s 才是更先触发的瓶颈。
+
+```mermaid
+flowchart TD
+    SearchCall["adapter.search(params)"] --> Walk["walk(root, signal, depthLeft=3)"]
+    Walk --> Propfind1["propfind(root, ..., LIST_TIMEOUT_MS)"]
+    Propfind1 --> Filter["过滤非自身条目"]
+    Filter --> DepthCheck{"depthLeft > 0 ?"}
+    DepthCheck -->|否| ReturnAll["返回聚合结果"]
+    DepthCheck -->|是| LoopDirs["遍历每个目录"]
+    LoopDirs --> Recurse["walk(dir.path, depthLeft-1)"]
+    Recurse --> Propfind2["propfind(dir.path, ..., LIST_TIMEOUT_MS)"]
+    Propfind2 --> Merge["合并子项并忽略失败分支"]
+    Merge --> LoopDirs
+    SearchCall --> Budget["libraryService.searchOneSource"]
+    Budget --> BaseMs["baseMs = searchTimeoutMs ?? TIMEOUT_SEARCH_MS"]
+    BaseMs --> BudgetMs["budgetMs = resolveSearchTimeoutMs(baseMs, preset)"]
+    WithDetail["withDetailBudget(adapter, source, params)"] --> DetailBudget["budgetMs = resolveSearchTimeoutMs(searchTimeoutMs ?? 5s)"]
+    BudgetMs --> GlobalCap["裁剪到 SEARCH_BUDGET_MAX_MS"]
+    DetailBudget --> GlobalCap
+    GlobalCap --> ExtOverride["source.ext.timeout 仍可优先收紧"]
+```
+
+**图示来源**
+- [src/sources/webdav/WebDavAdapter.ts:146-152](file://src/sources/webdav/WebDavAdapter.ts#L146-L152)
+- [src/sources/webdav/WebDavAdapter.ts:305-327](file://src/sources/webdav/WebDavAdapter.ts#L305-L327)
+- [src/sources/webdav/WebDavAdapter.ts:407-431](file://src/sources/webdav/WebDavAdapter.ts#L407-L431)
+- [src/services/libraryService.ts:474-480](file://src/services/libraryService.ts#L474-L480)
+- [src/services/libraryService.ts:683-694](file://src/services/libraryService.ts#L683-L694)
+
+| 组件 | 责任 |
+|---|---|
+| `WebDavAdapter.searchTimeoutMs` | 对外声明 30s 档，驱动 `baseMs` 与 `withDetailBudget` 一起提升 |
+| `WebDavAdapter.LIST_TIMEOUT_MS` | 列目录/搜索/详情/`walk` 内部统一的基准超时 |
+| `WebDavAdapter.propfind` | 透传 `timeoutMs`，使 http 客户端不使用 10s 默认 |
+| `WebDavAdapter.walk` | 递归展开目录树，必须在每层 `propfind` 显式传 `LIST_TIMEOUT_MS` |
+| `libraryService.baseMs` | 综合 `source.ext.timeout`、`adapter.searchTimeoutMs`、`TIMEOUT_SEARCH_MS` |
+| `libraryService.withDetailBudget` | 以同一字段决定详情链路的预算档位 |
+| `SEARCH_BUDGET_MAX_MS` | 全局天花板，`fast/patient` 与“耐心”档都不突破 |
 
 ### D2 资源头分派：WebDAV 直接复用 `playbackHeaders`
 WebDAV 详情页的海报、文件夹图、banner 与 fanart 都是 `GET` 静态资源，而非播放器直接使用的播放地址。浏览器 `<img>` 或某些原生图片加载无法拿到 `PlaybackSource.headers`，从而导致两次 `GET /TV/poster.jpg` 都变成 `auth:"absent"`，服务端返回 401，图片宽度为 0。
@@ -848,8 +922,8 @@ flowchart TD
 
 ### 性能影响
 - Demo：内存+本地数组，最轻量；
-- Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；B4 在详情阶段最多一次 `/api/fs/raw` 读 nfo，播放阶段不再重复读取；`resourceHeaders` 可能在海报加载时触发登录或换 token，因此服务会缓存 header flight；
-- WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；`collectionPathOf` 已在 O(1) 层面对路径归一化，避免错误 404；B4 在详情阶段最多一次 GET 读 nfo，且对失败 404 或无权限进行静默降级；
+- Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；B4 在详情阶段最多一次 `/api/fs/raw` 读 nfo，播放阶段不再重复读取；`resourceHeaders` 可能在海报加载时触发登录或换 token，因此服务会缓存 header flight；本批未调整 `searchTimeoutMs`，搜索与详情预算仍受 `TIMEOUT_SEARCH_MS=5s` 与 10s 默认.httpClient 限制，属于待对齐项；
+- WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；`collectionPathOf` 已在 O(1) 层面对路径归一化，避免错误 404；B4 在详情阶段最多一次 GET 读 nfo，且对失败 404 或无权限进行静默降级；`searchTimeoutMs=LIST_TIMEOUT_MS≈30s` 已生效，但 `walk()` 递归也必须继续显式传 `LIST_TIMEOUT_MS` 才能真的脱离 httpClient 默认 10s，全局限额仍为 `SEARCH_BUDGET_MAX_MS=30_000`；
 - Jellyfin：详情可能需要两次网络请求；播放解析还可能触发流式回退逻辑；
 - MediaToolPlugin：路径校验为 O(n) 字符串处理加 canonical 检查；转封装串行 1 个任务，抽帧与 TS 自检独立低优先级线程。
 
@@ -879,7 +953,9 @@ flowchart TD
 - Jellyfin 播放地址回退链；
 - AList/B4 nfo 通过 `MAX_NFO_BYTES` 和 4 秒超时保护详情加载；
 - `MediaToolPlugin.resolveInData` 的 `empty-path` / `absolute-path` / `path-traversal` / `path-escape` / `path-invalid` 五种错误信息；
-- WebDAV 的 `collectionPathOf` 和 `playbackHeaders`；
+- WebDAV 的 `collectionPathOf`、`propfind(timeoutMs)` 和 `playbackHeaders`；
+- WebDAV 的 `searchTimeoutMs=LIST_TIMEOUT_MS≈30s` 与 `walk()` 递归中的显式超时传播；
+- `libraryService.baseMs` 与 `withDetailBudget(budgetMs)` 的消费点；
 - `authedPosterService` 的 `trackSources` / `needsHeaders` / `objectUrlOf` / `cachedCount` / `clear`。
 
 ```mermaid
@@ -892,6 +968,7 @@ flowchart TD
     Layer -->|B4| NfoLayer["nfo 未命中/超限/404/解析失败"]
     Layer -->|原生路径| PathLayer["resolveInData 安全校验"]
     Layer -->|静态资源鉴权| BlobLayer["resourceHeaders / authedPosterService"]
+    Layer -->|预算| BudgetLayer["searchTimeoutMs / withDetailBudget / walk 超时传播"]
     HttpLayer --> FixHttp["检查 CORS、DNS、代理、端口"]
     AuthLayer --> FixAuth["刷新 token/检查 BasicAuth 字段"]
     ProtoLayer --> FixProto["抓包查看真实响应体"]
@@ -899,10 +976,12 @@ flowchart TD
     NfoLayer --> FixNfo["检查是否存在候选 nfo、size ≤ 256 KB、可读"]
     PathLayer --> FixPath["确认 input/output 在 Directory.Data 内且不含 .."]
     BlobLayer --> FixBlob["检查 adapter.resourceHeaders 是否登记、URL 是否 blob 已失效"]
+    BudgetLayer --> FixBudget["检查 searchTimeoutMs、withDetailBudget、walk 递归是否传 LIST_TIMEOUT_MS"]
 ```
 
 **章节来源**
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/libraryService.ts](file://src/services/libraryService.ts)
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
@@ -920,7 +999,10 @@ flowchart TD
    - WebDAV：若详情页海报由 `authedPosterService` 接管，应看到一次带 Basic/Auth token 的字节请求和一个 `blob:` URL；
    - AList：若海报需要 token，应看到 `/p/...` 或缩略图地址附带必要 head；
    - Jellyfin：通常不需要 blob 直链海报；
-6. **错误响应体**：AList 返回 JSON，WebDAV 可能返回 HTML/CSS/JS 页面，Jellyfin 返回结构化 JSON；
+6. **搜索/目录阶段**：
+   - WebDAV：关注 `Depth:1` 的 PROPFIND 及其 `timeoutMs` 是否达到 30s，递归 `walk` 每一层是否都收到 `LIST_TIMEOUT_MS`；
+   - Alist：关注 `flatten` 的 `/api/fs/list` 调用链是否还在 httpClient 默认的 10s 下运行；
+7. **错误响应体**：AList 返回 JSON，WebDAV 可能返回 HTML/CSS/JS 页面，Jellyfin 返回结构化 JSON；
 
 抓包时尤其要注意：
 - 是否为 `OPTIONS` 预检请求，以及响应是否允许后续 GET/HEAD 或 PROPFIND；
@@ -930,6 +1012,7 @@ flowchart TD
 - 若 AList 海报裂图，重点检查 `thumb` 是否是 `/p/...` 形式的相对路径，应用层是否将其绝对化为 `{baseUrl}/p/...`；
 - 若 WebDAV 详情页标题、年份、简介为空，但目录仍可浏览，很可能 B4 的 nfo 未被命中，或被 256 KB 上限、404 或权限拒绝降级；
 - 若 WebDAV 详情页海报 401，重点看 `authedPosterService` 是否登记了该源、是否调用了 `resourceHeaders` 以及返回头是否为空；
+- 若 WebDAV 搜索在慢目录上约 5s 提前 abort，先确认 `adapter.searchTimeoutMs` 是否生效、`walk` 是否把 `LIST_TIMEOUT_MS` 传入每一层 `propfind`；
 - 若播放本地视频时前端报原生路径错误，重点检查 `filePath` 是否为直链任务产生的 `getFilesDir()` 绝对路径，而不是外部存储路径。
 
 ### 失败断言位置和恢复步骤
@@ -938,11 +1021,14 @@ flowchart TD
 |---|---|---|---|
 | 连接测试 | `BaseAdapter.assertEnabled` / `sourceService.probeWithinTimeout` | 禁用源、网络不可用、超时 | 开启源、切换网络、等待 NAS 或媒体服务唤醒 |
 | Alist 分类 | `AlistAdapter.listCategories` | token 失效、root 不存在 | 重新登录或更正 `ext.root` |
+| Alist 搜索 | `AlistAdapter.flatten` | 仍未传搜索预算，仍在 10s 内失败 | 待后续对齐 `searchTimeoutMs` 并在 `flatten` 递归显式传超时 |
 | Alist 播放 | `AlistAdapter.resolvePlayUrl` | 获取不到直链字段 | 检查 AList 后端直链配置 |
 | Alist 海报裂图 | `thumbnailOf` | `thumb` 为相对路径 | 确认 `toAbsoluteUrl` 已应用；检查 baseUrl |
 | Alist 资源头不确定 | `AlistAdapter.resourceHeaders` | token 尚未换出或会话失效 | 刷新 token 后重开详情页海报 |
 | WebDAV 列表 | `WebDavAdapter.propfind` / XML 解析逻辑 | 不支持 WebDAV、XML 命名空间异常 | 确认服务支持 PROPFIND |
 | WebDAV 目录 404 | `WebDavAdapter.collectionPathOf` | 旧路径拼接出空段 `/TV//` | 升级实现，使用 `collectionPathOf` 折叠尾斜杠 |
+| WebDAV 搜索超时 | `WebDavAdapter.walk` + `propfind` | 未显式传 `LIST_TIMEOUT_MS`，仍落 10s | 确保递归调用始终传入 `LIST_TIMEOUT_MS` |
+| WebDAV 详情超时 | `libraryService.withDetailBudget` | `searchTimeoutMs` 未上报或超 30s 全局上限 | 确认属性生效，必要时通过 `source.ext.timeout` 显式收紧 |
 | WebDAV 播放 | `WebDavAdapter.resolvePlayUrl` | 找不到对应剧集文件或字幕 | 检查文件名、排序和字幕名称 |
 | WebDAV 海报 401 | `WebDavAdapter.resourceHeaders` | 未登记或未携带 BasicAuth/token | 确认 `authedPosterService.trackSources` 已登记启用的 WebDAV 源 |
 | WebDAV nfo 未生效 | `WebDavAdapter.readNfoMeta` | 无候选 nfo、size > 256 KB、404、权限拒绝 | 上传正确的 `tvshow.nfo`，大小小于 256 KB，并允许 GET |
@@ -957,6 +1043,7 @@ flowchart TD
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
+- [src/services/libraryService.ts](file://src/services/libraryService.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 - [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
@@ -971,10 +1058,11 @@ Demo、Alist、WebDAV、Jellyfin 四个内置源共同构建了从离线演示�
 
 它们的共性是统一适配器契约与错误表达，差异体现在认证方式、远端协议和对媒体结构的假设上。自 v8 起，Alist 与 WebDAV 通过 B4 把常见的本地 NFO 元数据纳入详情阶段：在列表里发现候选 `tvshow.nfo` / `movie.nfo` 时最多读取一次（≤ 256 KB、4 秒超时、失败降级），从而修正自然序、补全年份/简介、改善同名海报选择，并让 `0.预告` 之类的花絮不再挤占真实第 1 集的位置；Alist 的 `thumb` 也被统一绝对化，避免海报裂图。
 
-本次更新进一步修复并显化了两个实现细节：
-- WebDAV 目录 URL 不再随机补 `/`，而是由 `collectionPathOf` 折叠重复段与尾部斜杠，避免严格服务端返回 404，从而恢复分集、NFO、海报整条链路；
-- WebDAV 新增 `resourceHeaders` 直接复用 `playbackHeaders`，并由 `authedPosterService` 在详情页对需要鉴权的静态图片进行 blob URL 重取；AList 也声明了 `resourceHeaders` 占位，体现异步 token 场景下由适配器决定是否返回鉴权头。
+本次更新进一步修复并显化了三个实现细节：
+1. WebDAV 目录 URL 不再随机补 `/`，而是由 `collectionPathOf` 折叠重复段与尾部斜杠，避免严格服务端返回 404，从而恢复分集、NFO、海报整条链路；
+2. `WebDavAdapter.searchTimeoutMs` 已设为 `LIST_TIMEOUT_MS≈30s`，驱动 `libraryService.baseMs` 从 `TIMEOUT_SEARCH_MS=5s` 切换到 30s 档，并使 `withDetailBudget` 读取同一字段，把详情侧链路连带抬到列目录档；同时 `walk()` 递归调用 `propfind` 显式传 `LIST_TIMEOUT_MS`，避免外层预算抬高被 httpClient 默认 10s 截断，全局天花板仍为 `SEARCH_BUDGET_MAX_MS=30_000`，用户可通过 `source.ext.timeout` 优先收紧；
+3. WebDAV 新增 `resourceHeaders` 直接复用 `playbackHeaders`，并由 `authedPosterService` 在详情页对需要鉴权的静态图片进行 blob URL 重取；AList 也声明了 `resourceHeaders` 占位，体现异步 token 场景下由适配器决定是否返回鉴权头。
 
 Android 原生侧的 `MediaToolPlugin.resolveInData` 提供了对应的路径安全能力：它既接受真机上由下载桥生成的 `getFilesDir()` 绝对路径，也接受相对路径，但会严格拒绝外部绝对路径、空串、`..` 和 canonical 越界路径。这使得前端媒体库与原生抽取、转封装、TS 自检之间既能共享真实本地文件，又不会因为浏览器或直链产生的不同路径写法而突破应用私有数据目录的安全边界。
 
-实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层、B4 nfo 层、静态资源鉴权层和原生路径层逐一排查。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退、`collectionPathOf` 路径归一化、`resourceHeaders` 分派和 `MediaToolPlugin` 的安全路径校验，可以避免把慢服务器、可恢复失败或直链路径形态差异误判为源不可用。
+实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层、B4 nfo 层、静态资源鉴权层、搜索预算分配层与原生路径层逐一排查。对于 WebDAV，务必确认 `searchTimeoutMs` 生效、`walk()` 每层 `propfind` 都传了 `LIST_TIMEOUT_MS`、`collectionPathOf` 不再产生空段，并理解 30s 是全局限额而非无限放行。对于 Alist，由于本批未调整 `searchTimeoutMs`，若遇到搜索或详情在 5s/10s 档提前 abort，应按“同源成立但未改”的思路跟进：对齐 `searchTimeoutMs` 的同时，补齐 `flatten` 递归处的显式超时传播。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退、`collectionPathOf` 路径归一化、`resourceHeaders` 分派、搜索预算档位与 `MediaToolPlugin` 的安全路径校验，可以避免把慢服务器、可恢复失败或直链路径形态差异误判为源不可用。

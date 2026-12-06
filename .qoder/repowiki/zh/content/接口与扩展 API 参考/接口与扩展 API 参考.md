@@ -1,11 +1,12 @@
 # 接口与扩展 API 参考
 
 <cite>
-**本文引用的文件**   
+**本文引用的文件**
 - [types/index.ts](file://src/types/index.ts)
 - [BaseAdapter.ts](file://src/sources/base/BaseAdapter.ts)
 - [SiteAdapter.ts](file://src/sources/site/SiteAdapter.ts)
 - [SpiderAdapter.ts](file://src/sources/spider/SpiderAdapter.ts)
+- [WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [demoCatalog.ts](file://src/data/demo/demoCatalog.ts)
 - [demoSeed.ts](file://src/data/demo/demoSeed.ts)
 - [downloadPlugin.ts](file://src/native/downloadPlugin.ts)
@@ -14,6 +15,11 @@
 - [mediaToolPlugin.ts](file://src/native/mediaToolPlugin.ts)
 - [netdiskPlugin.ts](file://src/native/netdiskPlugin.ts)
 - [exoPlayerPlugin.ts](file://src/native/exoPlayerPlugin.ts)
+- [useAuthedPoster.ts](file://src/composables/useAuthedPoster.ts)
+- [authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [build.gradle](file://android/app/build.gradle)
+- [SpiderCrashAttribution.java](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java)
+- [开发计划-2026-12-01-近期迭代与中期路线图.md](file://docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md)
 - [契约变更-v1.7.md](file://docs/02-方案/契约变更-v1.7.md)
 - [契约变更-v1.8.md](file://docs/02-方案/契约变更-v1.8.md)
 - [契约变更-v1.8.1.md](file://docs/02-方案/契约变更-v1.8.1.md)
@@ -25,15 +31,18 @@
 3. [全局契约类型（`types/index.ts`）](#全局契约类型typesindexts)
 4. [SourceAdapter 接口与生命周期](#sourceadapter-接口与生命周期)
 5. [SiteAdapter 与 SpiderAdapter 约定](#siteadapter-与-spideradapter-约定)
-6. [最小演示源：`demoSource`](#最小演示源demosource)
-7. [网页解析器注册与 `parserRegistry` 行为说明](#网页解析器注册与-parserregistry-行为说明)
-8. [原生 Capacitor 插件方法参考](#原生-capacitor-插件方法参考)
-9. [依赖关系图](#依赖关系图)
-10. [性能与超时特性](#性能与超时特性)
-11. [常见集成错误与排查](#常见集成错误与排查)
-12. [安全注意事项](#安全注意事项)
-13. [版本化合约原则](#版本化合约原则)
-14. [结论](#结论)
+6. [WebDAV 搜索、详情与探活的预算差异（#87 / #88）](#webdav-搜索详情与探活的预算差异87--88)
+7. [最小演示源：`demoSource`](#最小演示源demosource)
+8. [网页解析器注册与 `parserRegistry` 行为说明](#网页解析器注册与-parserregistry-行为说明)
+9. [带鉴权源的封面地址门（#86）](#带鉴权源的封面地址门86)
+10. [原生 Capacitor 插件方法参考](#原生-capacitor-插件方法参考)
+11. [原生层构件失败归因入口（#89）](#原生层构件失败归因入口89)
+12. [依赖关系图](#依赖关系图)
+13. [性能与超时特性](#性能与超时特性)
+14. [常见集成错误与排查](#常见集成错误与排查)
+15. [安全注意事项](#安全注意事项)
+16. [版本化合约原则](#版本化合约原则)
+17. [结论](#结论)
 
 ## 引言
 
@@ -45,6 +54,8 @@ PeanutMov 是一个无服务端前端应用。它不提供 REST API；其“公�
 
 本文面向三类读者：需要新增源或爬虫的开发者、需要把第三方仓库的规则纳入应用的人，以及需要基于本地文件系统或播放能力进行二次封装的前端/原生协作方。
 
+除通用接口外，本参考也记录随实现演进而增强的四条约束面：**`authedUrl` 在字节尚未就绪时不得绑定裸地址（#86）**、**WebDAV 的搜索与详情预算抬到 30 s（#87 / #88）**，以及**主线程 Java FATAL 由构件级证据驱动隔离（#89）**；其中 #87/#88 的预算变化直接体现在 `WebDavAdapter.searchTimeoutMs`，#86 的行为由 `useAuthedPoster` 的 `pending` 布尔门承担，#89 由 `SpiderCrashAttribution` 暴露三档证据结论。
+
 ## 项目结构与职责边界
 
 项目的扩展点集中在三个层次：
@@ -52,31 +63,39 @@ PeanutMov 是一个无服务端前端应用。它不提供 REST API；其“公�
 | 层次 | 关键路径 | 职责 |
 |---|---|---|
 | 全局类型契约 | `src/types/index.ts` | `Source`、`MediaItem`、`PlaybackSource`、`AppErrorShape`、错误码、列表/详情/播放参数。 |
-| 源适配层 | `src/sources/base/*`、`src/sources/site/*`、`src/sources/spider/*` | 抽象适配器、TVBox JSON 站点、Jar/JS 爬虫。 |
+| 源适配层 | `src/sources/base/*`、`src/sources/site/*`、`src/sources/spider/*`、`src/sources/webdav/*` | 抽象适配器、TVBox JSON 站点、Jar/JS 爬虫、WebDAV 目录/视频源。 |
 | 原生插件封装 | `src/native/*.ts` | 把 Capacitor 插件暴露为结构化 JS API，并提供 Web/缺失时的降级。 |
+| 鉴权旁路 | `src/composables/useAuthedPoster.ts`、`src/services/authedPosterService.ts` | 需要额外请求头的源的封面与取色资源，仅异步产出 `blob:` URL。 |
 
 ```mermaid
 graph TB
     Types["类型契约<br/>src/types/index.ts"] --> Base["抽象适配器<br/>BaseAdapter.ts"]
     Base --> Site["站点适配器<br/>SiteAdapter.ts"]
     Base --> Spider["爬虫适配器<br/>SpiderAdapter.ts"]
+    Base --> WebDAV["WebDAV 适配器<br/>WebDavAdapter.ts"]
     Demo["演示种子与片单<br/>demoSeed.ts<br/>demoCatalog.ts"] --> Types
     Native["原生插件封装<br/>src/native/*.ts"] --> Spider
-    Site --> PlayUrl["解析与播放取址<br/>Sniffer / ResolverService"]
+    Authed["鉴权封面门面<br/>useAuthedPoster.ts"] --> AuthedSvc["authedPosterService.ts"]
+    AuthedSvc --> SourceReg["源注册表/适配器 resourceHeaders"]
     Spider --> Native
+    Site --> PlayUrl["解析与播放取址<br/>Sniffer / ResolverService"]
 ```
 
 **图表来源**
 - [BaseAdapter.ts:1-230](file://src/sources/base/BaseAdapter.ts#L1-L230)
-- [SiteAdapter.ts:1-120](file://src/sources/site/SiteAdapter.ts#L1-L120)
-- [SpiderAdapter.ts:1-140](file://src/sources/spider/SpiderAdapter.ts#L1-L140)
+- [SiteAdapter.ts:1-180](file://src/sources/site/SiteAdapter.ts#L1-L180)
+- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
+- [WebDavAdapter.ts:1-200](file://src/sources/webdav/WebDavAdapter.ts#L1-L200)
 - [snifferPlugin.ts:1-51](file://src/native/snifferPlugin.ts#L1-L51)
-- [demoSeed.ts:1-174](file://src/data/demo/demoSeed.ts#L1-L174)
+- [useAuthedPoster.ts:1-52](file://src/composables/useAuthedPoster.ts#L1-L52)
+- [authedPosterService.ts:120-170](file://src/services/authedPosterService.ts#L120-L170)
 
 **本节来源**
 - [BaseAdapter.ts:1-230](file://src/sources/base/BaseAdapter.ts#L1-L230)
-- [SiteAdapter.ts:1-120](file://src/sources/site/SiteAdapter.ts#L1-L120)
-- [SpiderAdapter.ts:1-140](file://src/sources/spider/SpiderAdapter.ts#L1-L140)
+- [SiteAdapter.ts:1-180](file://src/sources/site/SiteAdapter.ts#L1-L180)
+- [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
+- [WebDavAdapter.ts:1-200](file://src/sources/webdav/WebDavAdapter.ts#L1-L200)
+- [useAuthedPoster.ts:1-52](file://src/composables/useAuthedPoster.ts#L1-L52)
 
 ## 全局契约类型（`types/index.ts`）
 
@@ -89,7 +108,7 @@ graph TB
 - 认证：`E_AUTH`。
 - 解析/格式/解码：`E_PARSE`、`E_UNSUPPORTED_FORMAT`、`E_DECODE`。
 - 源健康相关：`E_SOURCE_DISABLED`、`E_SOURCE_UNAVAILABLE`、`E_SOURCE_BUSY`。
-- 播放可用性与资源：`E_NO_PLAY_URL`、`E_NETDISK_LOGIN_REQUIRED`、`E_LOCAL_STALL`、`E_LOCAL_CORRUPT`、`E_FILE_MISSING`。
+- 播放可用性与资源：`E_NO_PLAY_URL`、`E_NETDISK_LOGIN_REQUIRED`、`E_LOCAL_STALL`、` E_LOCAL_CORRUPT`、`E_FILE_MISSING`。
 - 其他业务码：`E_INVALID_INPUT`、`E_NOT_FOUND`、`E_DB`、`E_VERSION_UNSUPPORTED`、`E_CANCELED`、`E_KEYWORD_IGNORED`。
 
 这些错误会被转换为统一结构体 `AppErrorShape`，供 UI 判断是否可重试、跳转体检页面或给出“外部打开”动作。
@@ -192,7 +211,7 @@ classDiagram
 sequenceDiagram
     participant UI as "界面与服务层"
     participant Adapter as "BaseAdapter / SourceAdapter"
-    participant SubAdapter as "SiteAdapter / SpiderAdapter"
+    participant SubAdapter as "SiteAdapter / SpiderAdapter / WebDavAdapter"
 
     UI->>Adapter: "testConnection(source)"
     Adapter->>SubAdapter: "probe(source)"
@@ -213,6 +232,7 @@ sequenceDiagram
 - [BaseAdapter.ts:28-210](file://src/sources/base/BaseAdapter.ts#L28-L210)
 - [SiteAdapter.ts:80-180](file://src/sources/site/SiteAdapter.ts#L80-L180)
 - [SpiderAdapter.ts:60-200](file://src/sources/spider/SpiderAdapter.ts#L60-L200)
+- [WebDavAdapter.ts:150-200](file://src/sources/webdav/WebDavAdapter.ts#L150-L200)
 
 ### 重要约束
 
@@ -301,6 +321,42 @@ flowchart TD
 **本节来源**
 - [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
 
+## WebDAV 搜索、详情与探活的预算差异（#87 / #88）
+
+### 问题背景
+
+WebDAV 的“搜索”语义就是“列目录”，因此它对 `LIST_TIMEOUT_MS` 有同样的硬性需求；而此前搜索路径通过 `libraryService.searchOneSource` 取得的是 `TIMEOUT_SEARCH_MS = 5_000`，再经过 `resolveSearchTimeoutMs` 上限钳制到 5 s。真机夹具把每次 PROPFIND 延迟 15 s 的 `/SlowBulk/` 目录接入后，这条链路会在 **4,982 / 4,999 ms** 内 `abort`，从而把 207 + 371,400 B 的分页响应丢弃——服务端其实仍然活着，只是那一页列得慢。
+
+### 行为变更事实
+
+`WebDavAdapter` 现在显式声明自己的搜索超时：
+
+| 成员 | 值 | 影响面 |
+|---|---|---|
+| `LIST_TIMEOUT_MS` | `30_000` | `propfind`、`listCategories`、`browse` 都显式传入这个值。 |
+| `searchTimeoutMs` | 覆写为 `LIST_TIMEOUT_MS` | 搜索与详情共用同一份 `withDetailBudget` 读到的预算，从 5 s 统一抬到 30 s。 |
+| 默认搜索预算 | 仍为 `TIMEOUT_SEARCH_MS` | 非 `webdav` 的适配器的默认值不受影响。 |
+| `walk` 递归深度 | `3` | `search` 内部调 `walk(rootPathOf(source), signal, 3)`，避免把整棵目录树拖入搜索。 |
+| `searchTimeoutMs` 的上限 | `SEARCH_BUDGET_MAX_MS = 30_000` | “耐心”档不会超过该阈值。 |
+| `source.ext.timeout` | 仍优先于常量 | SO-05 仍保留，用户可以显式收紧。 |
+
+关键点在于：**`probe` 没有使用 30 s**。`probe(source, rootPathOf(source), 1, signal)` 透传的 `signal` 来自探针窗口，而 `PROPFIND` 调用时不覆盖默认的 10 s `httpClient` 超时。这样既能在页面关闭后取消长任务，又不会吃掉 AC-15 探测窗口内的全部预算（`sourceService` 会把默认超时收到约 8 s）。
+
+#### WebDAV 各入口的超时来源
+
+| 入口 | 是否显式传入 `LIST_TIMEOUT_MS` | 实际受控信号 |
+|---|---:|---|
+| `probe` | 否 | 探针 `AbortSignal` + 默认 `httpClient` 超时。 |
+| `listCategories` | 是 | `params.signal` + `LIST_TIMEOUT_MS`。 |
+| `browse` | 是 | `params.signal` + `LIST_TIMEOUT_MS`。 |
+| `search` | 否（走 `walk`) | `params.signal`，但总预算已由 `searchTimeoutMs = LIST_TIMEOUT_MS` 决定。 |
+| `getDetail` | 视调用方 `signal` | 走同一 `propfind` 分支。 |
+
+对于想沿用这一模式的自定义适配器而言，只需覆写 `searchTimeoutMs` 并让 `search` / `browse` / `listCategories` 显式传入 `LIST_TIMEOUT_MS`，同时**不要把 30 s 传给 `probe`**。
+
+**本节来源**
+- [WebDavAdapter.ts:1-200](file://src/sources/webdav/WebDavAdapter.ts#L1-L200)
+
 ## 最小演示源：`demoSource`
 
 该项目中没有名为 `demoSource.ts` 的文件；演示源由两个模块组合而成：
@@ -363,6 +419,58 @@ flowchart TD
 - [SiteAdapter.ts:1-180](file://src/sources/site/SiteAdapter.ts#L1-L180)
 - [snifferPlugin.ts:1-51](file://src/native/snifferPlugin.ts#L1-L51)
 
+## 带鉴权源的封面地址门（#86）
+
+### 现象
+
+`PosterImage` 早在 `a7d2eaf` 就已经走过“带头取字节再转 `blob:`”的旁路径；但装饰位 `<img>` 仍由手写代码把 `sizedImage(...)` 直接赋给 `src`。由于 WebDAV / AList 的封面在这一通路上没有注头入口，详情页顶部背景与播放页音频底色恒 401，真机 12-03 的读数表现为 `naturalWidth 0`。
+
+`authedPosterService.objectUrlOf` 解决了「需要鉴权的源 → 产出可直接塞进 `<img src>` 的 `blob:` URL」，但它本身只承诺“异步一次解析”，并不阻止调用者在字节还在飞的时候先把裸地址绑上去。
+
+### `useAuthedPoster` 的对外契约
+
+`useAuthedPoster(sourceId, url)` 返回一对 reactive 字段：
+
+| 属性 | 类型 | 含义 |
+|---|---|---|
+| `authedUrl` | `Ref<string \| null>` | 最终有效的 `blob:` URL；未登记为鉴权源、URL 无效、对象 URL 不可用或缺块均为 `null`。 |
+| `pending` | `Ref<boolean>` | 正在执行“带头取字节”；**此时调用方不得把裸地址绑定到 `<img>`**。 |
+
+`watch([url, sourceId])` 在每次变化时先置 `authedUrl = null` 并把 `pending = true`，再把 Promise 挂到 `authedPosterService.objectUrlOf`。如果 `needsHeaders(sourceId)` 返回假，或者 URL 为空，则直接释放 `pending` 并返回，保证非鉴权源的渲染时机与改动前逐帧一致。
+
+### “只认最后一次”与同张图多次触发的防抖
+
+因为同一个 `url` 可能被源更新、地址变化、尺寸重建连续触发，组件侧用一个递增的 `seq` 计数器完成淘汰：只有 resolve 时刻 `current === seq` 的 Promise 才会写回 `authedUrl` 和 `pending`，其余结果静默丢弃。这意味着旧请求结束后不会污染新结果。
+
+### 典型调用方写法
+
+```ts
+const { authedUrl, pending } = useAuthedPoster(sourceId, imageSrc);
+
+// 正在路上：不要回退到裸地址
+if (pending.value) {
+  // 占位图、骨架屏或保持上一次渲染
+} else if (authedUrl.value !== null) {
+  // 用 blob URL
+} else {
+  // pending === false && authedUrl === null
+  // = 鉴权源确实没有可用资源，可以安全回到裸地址
+  showFallback(imageSrc.value ?? originalImageUrl);
+}
+```
+
+关键判据是：**`pending` 为真 ≠ 失败**，不能把它和“鉴权失败”合并成同一个降级分支；只有两者都为假，才意味着“路上没有东西”，允许退回裸地址。
+
+### 内部可见范围
+
+- `needsHeaders(sourceId)` 同步判定，`objectUrlOf` 还会叠加 `isValidHttpUrl(url)` 与 `canCreateObjectUrl()` 守卫。
+- `trackSources(sources)` 在 `sourceService.list()` 之后全量登记，并且撤销已被删/停用/换类型的源名下残留 `blob:`，避免整屏海报位图长期驻留。
+- `headersFor` 供取值侧旁路（例如取色）使用，同样遵循“未登记即返回 `null`，不报错”的不打断既有行为原则。
+
+**本节来源**
+- [useAuthedPoster.ts:1-52](file://src/composables/useAuthedPoster.ts#L1-L52)
+- [authedPosterService.ts:120-170](file://src/services/authedPosterService.ts#L120-L170)
+
 ## 原生 Capacitor 插件方法参考
 
 以下所有方法都假设你已经构建了包含对应原生 Capator 插件的 APK/Android 应用。Web 环境下插件未注册时，相应封装通常会返回默认值或降级行为。
@@ -394,7 +502,7 @@ flowchart TD
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `taskId` | `string` | 任务标识。 |
-| `state` | `'queued' | 'downloading' | 'paused' | 'completed' | 'failed' | 'canceled'` | 当前状态。 |
+| `state` | `'queued' \| 'downloading' \| 'paused' \| 'completed' \| 'failed' \| 'canceled'` | 当前状态。 |
 | `downloadedBytes` | `number` | 已下载字节数。 |
 | `totalBytes` | `number` | 总量。 |
 | `speedBps` | `number` | 下载速度。 |
@@ -507,7 +615,7 @@ flowchart TD
 | `isSupported()` | 探测原生引擎支持情况。 | 无 | `{ supported, safeMode? }`。 |
 | `prepare(options)` | 准备播放。 | `ExoPrepareOptions` | `Promise<void>`。 |
 | `setRect(options)` | 对齐 WebView 占位元素矩形。 | `ExoRect` | `Promise<void>`。 |
-| `play()/pause()` | 播放控制。 | 无 | `Promise<void>`。 |
+| `play()/pause()` | 播放控制。 | 无 | `Promise<void》`。 |
 | `seek({ positionMs })` | 跳转到指定毫秒。 | 毫秒位置 | `Promise<void>`。 |
 | `setRate({ rate })` | 设置倍速。 | 倍率 | `Promise<void》`。 |
 | `setVolume({ volume })` | 设置音量 0~100。 | 整数音量 | `Promise<void>`。 |
@@ -553,6 +661,88 @@ flowchart TD
 **本节来源**
 - [exoPlayerPlugin.ts:1-235](file://src/native/exoPlayerPlugin.ts#L1-L235)
 
+## 原生层构件失败归因入口（#89）
+
+### 问题背景
+
+真机 2026-12-04 17:03:39 出现主线程 FATAL：
+
+```
+FATAL EXCEPTION: main
+java.lang.NoClassDefFoundError: Failed resolution of: Lcom/google/zxing/EncodeHintType;
+    at com.github.catvod.parser.merge.g0.z.c(SourceFile:2)
+    at com.github.catvod.spider.Bili.D(Unknown Source:35)
+    at com.github.catvod.parser.merge.B.n.run(SourceFile:740)   ← jar 自己 post 到 main looper
+Caused by: java.lang.ClassNotFoundException: Didn't find class "com.google.zxing.EncodeHintType"
+    on path: DexPathList[[zip file ".../spider-jars/a7fff367784bbee104d79e5adf6ff813.jar"], ...]
+```
+
+根因是 catvod 系 jar 使用了 `com.google.zxing.EncodeHintType` 生成登录二维码，而宿主 dex 里没有这个类；由于 `DexClassLoader` 的 parent 是宿主的 `SpiderPlugin.loadSpider` ClassLoader，缺少类不会立即失败，直到 jar 在 main looper 上 post 的回调才打死进程。
+
+### `build.gradle` 补齐依赖
+
+`android/app/build.gradle` 新增编译期依赖：
+
+```gradle
+implementation "com.google.zxing:core:3.5.3"
+```
+
+注释中明确记录编号 **#89** 与症状：`NoClassDefFoundError: Lcom/google/zxing/EncodeHintType;`。由于该依赖是 spider jar 的运行期依赖，打成 APK 后即可被 jar 解析到。
+
+### `SpiderCrashAttribution.java` 的三档证据结论
+
+该类是纯计算逻辑，JVM 可测，专门承担“Java FATAL 是哪个构件导致的”这一事实收集工作；它不直接做隔离，只产出 `Outcome` 供 `CrashSentinel` / `MainApplication.writeFatalStamp` 消费。
+
+| 证据档位 | 判定依据 | `penalize` | `jarQuarantine` | `jarMd5` | 语义 |
+|---|---|---:|---:|---|---|
+| `legacy` | 未找到 `spider.fatal` 章，退回旧逻辑。 | 真 | 假 | `""` | 按最新在途哨兵处理，与改动前等价。 |
+| `fatal-dex-path` | 章内 `jarMd5` 非空。 | 真 | 真 | 内容 md5 | ART 的 `DexPathList` 直接写明是哪一个 jar 类的加载器找不到类，属于确定性故障，跳过 sameApi/otherApi 递进，直接 jar 级隔离。 |
+| `fatal-thread` | 同一进程同一线程上还有其他在途爬虫哨兵（`spider.*` action）。 | 真 | 假 | `""` | 比“全场最新哨兵”强得多；若命中多于一条，记作 `fatal-thread(newest-of-N)`。 |
+| `fatal-unattributed` | 有章且有构件代码栈，但没有指纹、也没有同线程哨兵。 | 假 | 假 | `""` | **只留证据，不处置**；宁可漏罚，不再拿时间戳最近的好源顶罪。 |
+
+该类还提供四个静态抽取方法：
+
+| 方法 | 输入 | 输出 | 作用 |
+|---|---|---|---|
+| `resolve(unclearedDesc)` | `CrashSentinel.readUnclearedAll()` 的倒序描述 | `Outcome \| null` | 选归因目标并决定处置档。 |
+| `messageJarFileHash(error)` | 顶层 `Throwable` | `String` | 沿 cause 链（最多 6 层）找第一个形如 `spider-jars/<32hex>.jar` 的 hash。 |
+| `jarFileHashInText(text)` | 任意文本 | `String` | 正则提取第一个合法 32 位十六进制后缀 `.jar`。 |
+| `missingClass(error)` | 顶层 `Throwable` | `String` | 从 `Failed resolution of: L...;` 或 `Didn't find class "...` 中提取缺类名。 |
+| `stackNamesJarCode(error)` | 顶层 `Throwable` | `boolean` | 看栈帧是否有 `com.github.catvod.` 前缀，决定这次 FATAL 是否值得计入爬虫归因与安全模式计数。 |
+
+### 关于哈希命名空间的提醒
+
+注释特别指出两类哈希不同：
+
+| 名称空间 | 来源 | 数值含义 |
+|---|---|---|
+| `applyJarLevelQuarantine` / `CrashSentinel#quarantineJar` | `jarMd5` | `md5(文件内容)`，用于隔离签名。 |
+| `spider-jars/<hash>.jar` | `SpiderPlugin.ensureJarFile` | `md5(下载 URL)`。 |
+
+二者通常不相等，所以异常栈里的 URL 级 hash 必须先换算成内容 md5 才能进入 `CrashSentinel#quarantineJar`，否则日志“好看”却仍然放行。换算发生在 `MainApplication.writeFatalStamp`，本类只消费已经换算好的 `jarMd5` 字段。
+
+### 归因决策流程图
+
+```mermaid
+flowchart TD
+    Read["读取未清除哨兵"] --> HasStamp{"是否存在 action == spider.fatal"}
+    HasStamp -->|否| Legacy["返回 legacy：按最新在途哨兵处罚"]
+    HasStamp -->|是| HasJarMd5{"jarMd5 是否非空"}
+    HasJarMd5 -->|是| JarQuarantine["返回 fatal-dex-path：jar 级隔离"]
+    HasJarMd5 -->|否| ScanThreads["按 pid/threadId 匹配同线程爬虫哨兵"]
+    ScanThreads --> HasMatch{"是否匹配到 1..N 个"}
+    HasMatch -->|是| ThreadCat["返回 fatal-thread[newest-of-N]"]
+    HasMatch -->|否| Unattributed["返回 fatal-unattributed：只留证不处置"]
+```
+
+**图表来源**
+- [SpiderCrashAttribution.java:90-160](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L90-L160)
+
+### 本节来源
+
+- [SpiderCrashAttribution.java:1-216](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L1-L216)
+- [build.gradle:1-199](file://android/app/build.gradle#L1-L199)
+
 ## 依赖关系图
 
 ```mermaid
@@ -560,18 +750,28 @@ graph LR
     Types["全局类型<br/>types/index.ts"] --> Service["源服务与生命周期"]
     Base["BaseAdapter"] --> Site["SiteAdapter"]
     Base --> Spider["SpiderAdapter"]
+    Base --> WebDAV["WebDavAdapter<br/>searchTimeoutMs = LIST_TIMEOUT_MS"]
     Demo["演示源"] --> Store["IndexedDB 存储层"]
     Site --> Sniffer["Sniffer 嗅探"]
     Spider --> Download["Download 下载"]
     Spider --> Drpy["Drpy 规则引擎"]
     Spider --> Netdisk["Netdisk 网盘能力"]
+    Spider --> CrashAttr["SpiderCrashAttribution<br/>#89 证据归因"]
     Player["播放控制器"] --> Exo["ExoPlayer 插件"]
     MediaTool["MediaTool 插件"] --> Download
+    Authed["useAuthedPoster<br/>#86"] --> AuthedSvc["authedPosterService"]
+    AuthedSvc --> SourceReg["源注册表/适配器 resourceHeaders"]
+    ZXing["zxing:core:3.5.3<br/>build.gradle"] -.-> Spider
 ```
 
 **图表来源**
 - [BaseAdapter.ts:1-230](file://src/sources/base/BaseAdapter.ts#L1-L230)
 - [SpiderAdapter.ts:1-200](file://src/sources/spider/SpiderAdapter.ts#L1-L200)
+- [WebDavAdapter.ts:150-200](file://src/sources/webdav/WebDavAdapter.ts#L150-L200)
+- [useAuthedPoster.ts:1-52](file://src/composables/useAuthedPoster.ts#L1-L52)
+- [authedPosterService.ts:120-170](file://src/services/authedPosterService.ts#L120-L170)
+- [SpiderCrashAttribution.java:90-160](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L90-L160)
+- [build.gradle:160-199](file://android/app/build.gradle#L160-L199)
 - [snifferPlugin.ts:1-51](file://src/native/snifferPlugin.ts#L1-L51)
 - [downloadPlugin.ts:1-200](file://src/native/downloadPlugin.ts#L1-L200)
 - [drpyPlugin.ts:1-58](file://src/native/drpyPlugin.ts#L1-L58)
@@ -586,12 +786,15 @@ graph LR
 | 源正忙 | `E_SOURCE_RETRY_AFTER` 与 `retryAfterMs` 用于节流重试。 | 避免反复挤入同一爬虫实例。 |
 | spider/jar 冷启动 | `isSourceCold` 和特定超时常量区分热/冷路径。 | 第一次爬虫加载有更长预算。 |
 | 搜索预算 | `SearchParams.budgetMs` 向调度器和原生调用链传递。 | 不同源可差异化限制延迟。 |
+| WebDAV 搜索/详情预算 | `searchTimeoutMs = LIST_TIMEOUT_MS = 30_000`，与 `browse`/`listCategories` 一致。 | #87/#88 修复后将原来 5 s 的死等待统一改为 30 s。 |
+| WebDAV 探活 | 不走 `LIST_TIMEOUT_MS`，使用探针 window + 默认 `httpClient` 10 s。 | 不把 30 s 吃掉 AC-15 探测窗口。 |
 | ExoPlayer | 默认不启用；开关打开后才调用原生播放引擎。 | 新功能对现有 WebView 链路零侵入。 |
 | MediaTool 降级 | 插件未注册或失败时返回 `null` 或跳过，不做强制报错。 | Web/旧 APK 仍可继续运行，只丢失原生能力。 |
 
 **本节来源**
 - [BaseAdapter.ts:28-120](file://src/sources/base/BaseAdapter.ts#L28-L120)
 - [SpiderAdapter.ts:1-100](file://src/sources/spider/SpiderAdapter.ts#L1-L100)
+- [WebDavAdapter.ts:60-200](file://src/sources/webdav/WebDavAdapter.ts#L60-L200)
 - [exoPlayerPlugin.ts:1-120](file://src/native/exoPlayerPlugin.ts#L1-L120)
 
 ## 常见集成错误与排查
@@ -650,6 +853,33 @@ graph LR
 **本节来源**
 - [exoPlayerPlugin.ts:1-100](file://src/native/exoPlayerPlugin.ts#L1-L100)
 
+### 7. 用 `useAuthedPoster` 时在 `pending` 阶段绑定裸地址（#86）
+
+**现象**：带鉴权的 WebDAV/AList 封面先闪一下空白或 401，随后虽然补出了图片但首帧已经产生无效请求。  
+**实际行为**：`authedUrl` 在 `objectUrlOf` 返回之前一直是 `null`；调用方那行 `authedUrl ?? 原地址` 会在鉴权源上先把裸地址绑进 `<img>`，导致裸地址请求发出并消耗 401。  
+**排查建议**：只在 `pending === false && authedUrl === null` 时才退回裸地址；`pending === true` 一律保持占位或上一帧。
+
+**本节来源**
+- [useAuthedPoster.ts:1-52](file://src/composables/useAuthedPoster.ts#L1-L52)
+
+### 8. WebDAV 搜索在 5 s 内被中止（#87）
+
+**现象**：目录很多或远端响应慢时，搜索返回空集；日志出现 `abort`。  
+**实际行为**：`searchTimeoutMs` 已覆写为 `LIST_TIMEOUT_MS = 30_000`；`browse` 与 `listCategories` 也显式传入 30 s。  
+**排查建议**：如果自定义 WebDAV 派生源未覆写 `searchTimeoutMs`，会重新落到默认 5 s 行为。
+
+**本节来源**
+- [WebDavAdapter.ts:150-200](file://src/sources/webdav/WebDavAdapter.ts#L150-L200)
+
+### 9. 把某个 jar 的 FATAL 误当作当前正在运行的爬虫所致（#89）
+
+**现象**：日志上一个 jar 被冷却 30 分钟，但真正触发崩溃的是另一个从没执行过任何调用的 jar——它在 main looper 上 post 的回调才炸。  
+**实际行为**：`SpiderCrashAttribution.resolve` 在有 `spider.fatal` 章时会优先使用章；若章内 `jarMd5` 非空，直接按 jar 级隔离，跳过 `sameApi`/`otherApi` 递进。没有可归因指纹时返回 `fatal-unattributed`，`penalize=false`，只留证据不处罚。  
+**排查建议**：阅读 crash 文件的 `evidence` 档位（`legacy` / `fatal-dex-path` / `fatal-thread` / `fatal-thread(newest-of-N)` / `fatal-unattributed`），不要只看时间戳最近的哨兵。
+
+**本节来源**
+- [SpiderCrashAttribution.java:1-216](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L1-L216)
+
 ## 安全注意事项
 
 | 风险 | 说明 |
@@ -661,11 +891,13 @@ graph LR
 | 原生插件缺失 | 不应把 `registerPlugin` 不可用当作致命错误；多数封装做了 Web/旧 APK 降级。 |
 | 下载路径和文件名可控 | `NativeDownloadTask.filePath`、MediaTool 路径都是磁盘写入位置，必须由上层做合法性和长度校验。 |
 | 解密内容可能很大 | Catvod 规则依赖链可能下载大模块；已有限制最大模块、总量和超时，集成方应尊重加载失败标志。 |
+| 失败构件可能连带误罚其他源 | 缺少 `zxing:core:3.5.3` 之类的类会导致 jar 内 native 代码崩溃；归因仅在找到确定性指纹时按 jar 级隔离，否则保持保守的不处罚策略。 |
 
 **本节来源**
 - [mediaToolPlugin.ts:1-L20](file://src/native/mediaToolPlugin.ts#L1-L20)
 - [netdiskPlugin.ts:1-L60](file://src/native/netdiskPlugin.ts#L1-L60)
 - [drpyPlugin.ts:1-L58](file://src/native/drpyPlugin.ts#L1-L58)
+- [SpiderCrashAttribution.java:1-L50](file://android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java#L1-L50)
 
 ## 版本化合约原则
 
@@ -680,6 +912,7 @@ graph LR
 | `FIX-*` | 行为修复。 | FIX-05 集数映射契约；FIX-PLAY-C1/C2/C3 播放与 TS 自检修复。 |
 | `AC-*` | 验收案例（Acceptance Criteria），多出现在方案文档而非类型定义中。 | AC-123、AC-125、AC-131 ~ AC-137。 |
 | `EXT-*` | 功能扩展需求。 | EXT-03 跨源统一剧集映射；EXT-06 解析接口与嗅探能力。 |
+| `#NNN` | 本批计划的落地编号，用于追踪单条变更的事实、证据文件和验收口径。 | #86 useAuthedPoster pending 门、#87/#88 WebDAV 搜索/详情预算、#89 zxing 与构件归因。 |
 
 ### 向后兼容原则
 
@@ -689,6 +922,7 @@ graph LR
 2. **已有签名尽量不变**：v1.7 的方案明确指出 `libraryService.getDetail`、`PlayerController.attachEngine`、`playerStore` 通过可选参数接入新功能。
 3. **错误形状向前兼容**：`AppErrorShape.reason`、`retryAfterMs` 等是可选字段；旧客户端可以安全忽略未知字段。
 4. **能力探测先行**：原生插件调用前普遍通过 `isSupported`、`isMediaToolAvailable`、`isExoPlayerAvailable` 等函数确认环境，避免直接强依赖。
+5. **超时与预算按适配器覆盖**：新增预算差异应像 WebDAV 那样覆写 `searchTimeoutMs`，而不是修改 `timeouts.ts` 这类全局常量，以保持对其他源的可迁移性。
 
 ### 契约变更文档索引
 
@@ -703,13 +937,16 @@ graph LR
 - [契约变更-v1.8.md:1-L99](file://docs/02-方案/契约变更-v1.8.md#L1-L99)
 - [契约变更-v1.8.1.md:1-L66](file://docs/02-方案/契约变更-v1.8.1.md#L1-L66)
 - [types/index.ts:1-L60](file://src/types/index.ts#L1-L60)
+- [开发计划-2026-12-01-近期迭代与中期路线图.md:1-L100](file://docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md#L1-L100)
 
 ## 结论
 
 PeanutMov 的公开扩展边界不是 REST API，而是三个契约：
 
 - 通过 `SourceAdapter` 暴露统一的源探测、列表、搜索、详情和播放取址生命周期。
-- 通过 `SiteAdapter` / `SpiderAdapter` 分别承载 TVBox JSON 站点和 Jar/JS 爬虫规则，并保持 TVBox 字段口径一致，由统一归一化层输出 `MediaDetail`。
+- 通过 `SiteAdapter` / `SpiderAdapter` / `WebDavAdapter` 分别承载 TVBox JSON 站点、Jar/JS 爬虫规则和 WebDAV 目录/视频源，并保持 TVBox 字段口径一致，由统一归一化层输出 `MediaDetail`。
 - 通过 `src/native` 中的 Capacitor 插件封装暴露下载、规则执行、嗅探、媒体工具、网盘登录和 ExoPlayer 能力；所有这些封装都提供 Web/缺失降级。
 
-最安全的扩展方式是：**先改 `src/types/index.ts` 的可选字段，再在适配器或原生插件中添加可选分支，并通过能力探测避免破坏旧 APK、Web 环境和未开启功能的版本**。对爬虫和规则执行要持谨慎态度，对本地文件和 Cookie 要最小化传播敏感路径和内容。
+本轮追加的几条事实约束表明，扩展点的文档不能只停留在方法签名：**预算差异、并发时序门和原生层归属关系**都属于使用者必须遵守的行为边界——`WebDavAdapter.searchTimeoutMs` 决定搜索和详情不会被 5 s 窗口误杀；`useAuthedPoster` 的 `pending` 决定是否可以在字节到达前回退裸地址；`SpiderCrashAttribution` 决定 jar 级故障能否被可靠地隔离而不牵连相邻的健在源。
+
+最安全的扩展方式是：**先改 `src/types/index.ts` 的可选字段，再在适配器或原生插件中添加可选分支，并通过能力探测避免破坏旧 APK、Web 环境和未开启功能的版本**。对爬虫和规则执行要持谨慎态度，对本地文件和 Cookie 要最小化传播敏感路径和内容；凡是改变超时、预算或隔离策略的改动，都应同时记录编号和实测证据，方便后续组按编号追踪。
