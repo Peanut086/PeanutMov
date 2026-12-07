@@ -10,6 +10,11 @@ import { computed, onMounted, ref, watch, nextTick } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import type { LibraryFilters, MediaItem } from '@/types';
+import type {
+  LibraryAvailabilityFilter,
+  LibraryQueryInput,
+  LibraryVersionFilter,
+} from '@/types/libraryQuery';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
 import SafeArea from '@/components/layout/SafeArea.vue';
@@ -138,7 +143,48 @@ watch(
 );
 
 const filters = computed<LibraryFilters>(() => library.filters);
-const activeFilterCount = computed(() => {
+const localQuery = computed(() => library.localQuery);
+const libraryModeChoice = computed({
+  get: () => (library.localMode ? 'local' : 'source'),
+  set: (value: string) => {
+    void setLibraryMode(value === 'local');
+  },
+});
+const libraryModeOptions = computed(() => [
+  { value: 'source', label: '在线源' },
+  { value: 'local', label: '本地片库', disabled: !library.localAvailable },
+]);
+
+async function setLibraryMode(local: boolean): Promise<void> {
+  filterOpen.value = false;
+  sourceOpen.value = false;
+  try {
+    await library.setMode(local);
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+function localYearLabel(from: number | null, to: number | null): string {
+  if (from !== null && to !== null) return `${from}–${to}`;
+  if (from !== null) return `${from} 年后`;
+  return `${to} 年前`;
+}
+
+const activeLocalFilterCount = computed(() => {
+  const q = localQuery.value;
+  let n = 0;
+  if (q.rootId) n += 1;
+  if (q.mediaKind) n += 1;
+  if (q.yearRange.from !== null || q.yearRange.to !== null) n += 1;
+  if (q.hasSubtitle !== null) n += 1;
+  if (q.availability) n += 1;
+  if (q.versionCount) n += 1;
+  if (q.workIds.length > 0) n += 1;
+  return n;
+});
+
+const sourceFilterCount = computed(() => {
   let n = 0;
   if (filters.value.type) n += 1;
   if (filters.value.area) n += 1;
@@ -146,6 +192,10 @@ const activeFilterCount = computed(() => {
   if (filters.value.ext) n += Object.keys(filters.value.ext).length;
   return n;
 });
+
+const activeFilterCount = computed(() =>
+  library.localMode ? activeLocalFilterCount.value : sourceFilterCount.value,
+);
 
 /** 当前分类的服务端筛选维度（无配置 → null，FilterSheet 回退本地模式） */
 const currentDimensions = computed(() => {
@@ -169,7 +219,7 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 /** 已选条件 chips：点击 × 即时清除该维度并重新加载 */
-const activeChips = computed(() => {
+const sourceChips = computed(() => {
   const chips: Array<{ label: string; remove: () => void }> = [];
   const f = filters.value;
   if (f.type) {
@@ -204,9 +254,75 @@ const activeChips = computed(() => {
   return chips;
 });
 
+const AVAILABILITY_LABELS: Record<LibraryAvailabilityFilter, string> = {
+  available: '可播放',
+  missing: '有缺失',
+  permission_required: '需补充权限',
+};
+
+const VERSION_LABELS: Record<LibraryVersionFilter, string> = {
+  single: '单版本',
+  multi: '多版本',
+};
+
+const localChips = computed(() => {
+  const chips: Array<{ label: string; remove: () => void }> = [];
+  const q = localQuery.value;
+  if (q.rootId) {
+    chips.push({ label: `本地目录：${q.rootId}`, remove: () => removeLocalFilter({ rootId: null }) });
+  }
+  if (q.mediaKind) {
+    chips.push({
+      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}`,
+      remove: () => removeLocalFilter({ mediaKind: null }),
+    });
+  }
+  if (q.yearRange.from !== null || q.yearRange.to !== null) {
+    chips.push({
+      label: `年代：${localYearLabel(q.yearRange.from, q.yearRange.to)}`,
+      remove: () => removeLocalFilter({ yearRange: { from: null, to: null } }),
+    });
+  }
+  if (q.hasSubtitle !== null) {
+    chips.push({
+      label: `字幕：${q.hasSubtitle ? '有' : '无'}`,
+      remove: () => removeLocalFilter({ hasSubtitle: null }),
+    });
+  }
+  if (q.availability) {
+    chips.push({
+      label: `可用性：${AVAILABILITY_LABELS[q.availability]}`,
+      remove: () => removeLocalFilter({ availability: null }),
+    });
+  }
+  if (q.versionCount) {
+    chips.push({
+      label: `版本：${VERSION_LABELS[q.versionCount]}`,
+      remove: () => removeLocalFilter({ versionCount: null }),
+    });
+  }
+  if (q.workIds.length > 0) {
+    chips.push({
+      label: `指定作品：${q.workIds.length} 项`,
+      remove: () => removeLocalFilter({ workIds: [] }),
+    });
+  }
+  return chips;
+});
+
+const activeChips = computed(() => (library.localMode ? localChips.value : sourceChips.value));
+
 async function removeFilter(patch: Partial<LibraryFilters>): Promise<void> {
   try {
     await library.setFilters(patch);
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+async function removeLocalFilter(patch: LibraryQueryInput): Promise<void> {
+  try {
+    await library.setLocalQuery(patch);
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
@@ -217,9 +333,9 @@ const downloadedIds = computed(() =>
 );
 
 const noEnabledSources = computed(() => sources.enabledSources.length === 0);
-const emptyReason = computed<'no-source' | 'filtered' | 'category'>(() => {
+const sourceEmptyReason = computed<'no-source' | 'filtered' | 'category'>(() => {
   if (noEnabledSources.value) return 'no-source';
-  if (activeFilterCount.value > 0) return 'filtered';
+  if (sourceFilterCount.value > 0) return 'filtered';
   return 'category';
 });
 
@@ -260,7 +376,7 @@ const errorHint = computed(() => {
 });
 
 const { sentinelRef } = useInfiniteScroll({
-  hasMore: () => library.hasMore && !isOffline.value,
+  hasMore: () => !library.localMode && library.hasMore && !isOffline.value,
   loading: () => library.state === 'refreshing',
   onLoadMore: async () => {
     try {
@@ -275,9 +391,11 @@ const { sentinelRef } = useInfiniteScroll({
 /** 当前库页状态在地址上的形状（读写两端共用，免得两处各拼一份键） */
 function currentLibraryQuery(): RouteQueryLike {
   return buildLibraryQuery({
+    mode: library.localMode ? 'local' : 'source',
     sourceId: sources.currentSourceId ?? null,
     categoryId: library.currentCategoryId,
     filters: library.filters,
+    localQuery: library.localQuery,
   });
 }
 
@@ -300,6 +418,10 @@ function syncLibraryQuery(): void {
  */
 async function restoreLibraryQuery(): Promise<void> {
   const q = parseLibraryQuery(route.query as RouteQueryLike);
+  if (q.mode === 'local') {
+    await library.applyLocalLibraryState(q.localQuery);
+    return;
+  }
   if (q.sourceId && q.sourceId !== sources.currentSourceId) {
     await library.openSource(q.sourceId, { categoryId: q.categoryId, filters: q.filters });
   } else {
@@ -313,10 +435,14 @@ onMounted(async () => {
     const query = route.query as RouteQueryLike;
     if (hasLibraryQuery(query)) {
       const q = parseLibraryQuery(query);
-      await library.openSource(q.sourceId ?? sources.currentSource?.id ?? null, {
-        categoryId: q.categoryId,
-        filters: q.filters,
-      });
+      if (q.mode === 'local') {
+        await library.applyLocalLibraryState(q.localQuery);
+      } else {
+        await library.openSource(q.sourceId ?? sources.currentSource?.id ?? null, {
+          categoryId: q.categoryId,
+          filters: q.filters,
+        });
+      }
     } else {
       await library.openSource(sources.currentSource?.id ?? null);
     }
@@ -329,7 +455,14 @@ onMounted(async () => {
 // 不深 watch：`filters` 在 store 里只有整体替换（`libraryStore.ts:339/349/387/392/397/418`），
 // 按对象身份比就能捕到每一次改动。
 watch(
-  () => [sources.currentSourceId, library.currentCategoryId, library.filters] as const,
+  () =>
+    [
+      library.localMode,
+      sources.currentSourceId,
+      library.currentCategoryId,
+      library.filters,
+      library.localQuery,
+    ] as const,
   () => {
     if (route.name === 'library') syncLibraryQuery();
   },
@@ -379,6 +512,11 @@ async function applyFilters(next: LibraryFilters): Promise<void> {
 }
 
 async function resetFilters(): Promise<void> {
+  if (library.localMode) {
+    await library.resetLocalQuery();
+    filterOpen.value = false;
+    return;
+  }
   await library.resetFilters();
   filterOpen.value = false;
 }
@@ -403,8 +541,13 @@ async function refresh(): Promise<void> {
   if (refreshing.value) return;
   refreshing.value = true;
   try {
-    await library.loadFirstPage(true);
-    if (library.state === 'error') toast.error(library.error?.message ?? '刷新失败');
+    if (library.localMode) {
+      await library.loadLocalFirstPage(true);
+      if (library.localState === 'error') toast.error(library.localError?.message ?? '刷新失败');
+    } else {
+      await library.loadFirstPage(true);
+      if (library.state === 'error') toast.error(library.error?.message ?? '刷新失败');
+    }
   } finally {
     refreshing.value = false;
   }
@@ -520,6 +663,19 @@ function openSettings(): void {
     <OfflineBanner v-if="isOffline" />
 
     <div class="library-toolbar-wrap">
+      <div class="library-mode-row">
+        <SegmentedControl
+          v-model="libraryModeChoice"
+          :options="libraryModeOptions"
+          label="片库查看方式"
+          class="library-mode-row__control"
+        />
+        <p class="library-mode-row__hint">
+          {{ library.localMode ? '按本地扫描结果浏览' : '按在线订阅源分类浏览' }}
+        </p>
+      </div>
+
+      <template v-if="!library.localMode">
       <CategoryTabs
         :categories="library.categories"
         :model-value="library.currentCategoryId"
@@ -559,21 +715,39 @@ function openSettings(): void {
         </button>
         <p v-if="!hueOn" class="library-hue__hint">按海报主色重排整面墙</p>
       </div>
+      </template>
+
+      <div v-else class="library-toolbar">
+        <div class="library-mode-row__local-summary">
+          本地查询条件 {{ activeFilterCount }} 项
+        </div>
+        <button
+          class="library-toolbar__icon"
+          type="button"
+          aria-label="刷新"
+          :disabled="refreshing"
+          @click="refresh"
+        >
+          <IconRefresh :size="18" />
+        </button>
+      </div>
     </div>
 
-    <div v-if="hueOn" class="library-hue-panel">
-      <HueSpectrumBar v-model:hue="hueCenter" :window="hueWindow" />
-      <div class="library-hue-panel__row">
-        <SegmentedControl v-model="hueWindowChoice" :options="HUE_WINDOWS" label="色相窗宽" />
-        <p class="library-hue-panel__stats" role="status">
-          命中 {{ hueStats.hit }}
-          <template v-if="hueStats.outside > 0"> · 窗外 {{ hueStats.outside }}</template>
-          <template v-if="hueStats.unknown > 0"> · 未取色 {{ hueStats.unknown }}</template>
-          <template v-if="hueStats.probing > 0">（取色中 {{ hueStats.probing }}）</template>
-        </p>
+    <template v-if="!library.localMode && hueOn">
+      <div class="library-hue-panel">
+        <HueSpectrumBar v-model:hue="hueCenter" :window="hueWindow" />
+        <div class="library-hue-panel__row">
+          <SegmentedControl v-model="hueWindowChoice" :options="HUE_WINDOWS" label="色相窗宽" />
+          <p class="library-hue-panel__stats" role="status">
+            命中 {{ hueStats.hit }}
+            <template v-if="hueStats.outside > 0"> · 窗外 {{ hueStats.outside }}</template>
+            <template v-if="hueStats.unknown > 0"> · 未取色 {{ hueStats.unknown }}</template>
+            <template v-if="hueStats.probing > 0">（取色中 {{ hueStats.probing }}）</template>
+          </p>
+        </div>
+        <p class="library-hue-panel__note">主色读自已有取色缓存，只为新载入的少量海报补取色；未取色的排在末尾。</p>
       </div>
-      <p class="library-hue-panel__note">主色读自已有取色缓存，只为新载入的少量海报补取色；未取色的排在末尾。</p>
-    </div>
+    </template>
 
     <!-- 已选条件：点 × 即时清除（不必进筛选弹层） -->
     <div v-if="activeChips.length > 0" class="library-active-filters" role="list">
@@ -593,6 +767,17 @@ function openSettings(): void {
 
     <PullToRefresh :loading="refreshing" @refresh="refresh">
     <div class="library-body" data-scroll="page">
+      <template v-if="library.localMode">
+        <EmptyState
+          variant="source"
+          title="本地片库尚未接入"
+          description="当前版本已经保存本地查询条件，但 v9 本地扫描数据域尚未建立，因此不会把「没有数据」说成「没有符合条件的内容」。"
+          action-text="返回在线源"
+          @action="setLibraryMode(false)"
+        />
+      </template>
+
+      <template v-else>
       <!-- loading -->
       <template v-if="showSkeleton">
         <PosterGrid :items="[]" loading :skeleton-count="6" />
@@ -627,7 +812,7 @@ function openSettings(): void {
       <!-- empty：三种原因 -->
       <template v-else-if="showEmpty">
         <EmptyState
-          v-if="emptyReason === 'no-source'"
+          v-if="sourceEmptyReason === 'no-source'"
           variant="source"
           title="没有启用的源"
           description="去源管理启用一个源，或新增你自己的源"
@@ -635,7 +820,7 @@ function openSettings(): void {
           @action="goSources"
         />
         <EmptyState
-          v-else-if="emptyReason === 'filtered'"
+          v-else-if="sourceEmptyReason === 'filtered'"
           variant="search"
           title="没有符合条件的内容"
           description="试试放宽筛选条件，或清除筛选后刷新"
@@ -679,6 +864,7 @@ function openSettings(): void {
           :no-more-text="stateText"
           @load-more="library.loadNextPage()"
         />
+      </template>
       </template>
     </div>
     </PullToRefresh>
@@ -786,6 +972,32 @@ function openSettings(): void {
 .library-toolbar-wrap {
   flex: 0 0 auto;
   border-bottom: var(--border-default);
+}
+
+.library-mode-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 52px;
+  padding: var(--space-2) var(--layout-page-padding-x) 0;
+}
+
+.library-mode-row__control {
+  flex: 0 0 auto;
+}
+
+.library-mode-row__hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-12);
+}
+
+.library-mode-row__local-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-14);
 }
 
 .library-active-filters {

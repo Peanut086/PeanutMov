@@ -33,6 +33,13 @@ import { AppError, isCanceled, toAppError, toErrorShape } from '@/shared/errors'
 import { logger } from '@/shared/logger';
 import { isOnline } from '@/native/network';
 import type { PlayabilityStatus } from '@/services/playabilityService';
+import {
+  createDefaultLibraryQuery,
+  normalizeLibraryQuery,
+  type LibraryQuery,
+  type LibraryQueryInput,
+  type LocalWorkListItem,
+} from '@/types/libraryQuery';
 import type {
   AppErrorShape,
   Category,
@@ -60,6 +67,23 @@ export const useLibraryStore = defineStore('library', () => {
 
   /** 当前源缓存推导的地区选项（筛选面板用；源侧 filter 配置优先，此处兜底） */
   const areaOptions = ref<string[]>([]);
+
+  /* ---------- HM-02A：本地片库查询状态（与源浏览完全隔离） ---------- */
+  const localMode = ref(false);
+  /**
+   * v9 本地数据域尚未落地前先保持 false，防止 Store 或 UI 把空表说成「本地没有内容」。
+   * HM-02B 接入 `localWorks` 后由能力探测 / 初始化结果改写。
+   */
+  const localAvailable = ref(false);
+  const localQuery = ref<LibraryQuery>(createDefaultLibraryQuery());
+  const localItems = ref<LocalWorkListItem[]>([]);
+  const localHasMore = ref(false);
+  const localNextCursor = ref<string | null>(null);
+  const localScanTruncated = ref(false);
+  const localState = ref<LoadState>('empty');
+  const localError = ref<AppErrorShape | null>(null);
+  let localRequestSeq = 0;
+  let localController: AbortController | null = null;
 
   const searchKeyword = ref('');
   const searchState = ref<LoadState>('idle');
@@ -277,6 +301,7 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   let requestSeq = 0;
+  let sourceController: AbortController | null = null;
   /** 进行中的搜索控制器：新搜索前 abort 旧的，避免旧请求继续占用源（REV-06） */
   let searchController: AbortController | null = null;
   /** SO-ALIAS：空结果查询扩展的后台通道（新搜索/输入清空时中止，防止过期结果上屏） */
@@ -331,6 +356,11 @@ export const useLibraryStore = defineStore('library', () => {
     sourceId: string | null,
     hydrate?: { categoryId?: string | null; filters?: Partial<LibraryFilters> },
   ): Promise<void> {
+    if (localMode.value) {
+      localController?.abort();
+      localController = null;
+      localMode.value = false;
+    }
     if (sourceId !== null) clearFallbackPairsOf(sourceId);
     await sourceStore.load();
     await sourceStore.select(sourceId);
@@ -410,6 +440,8 @@ export const useLibraryStore = defineStore('library', () => {
     categoryId?: string | null;
     filters?: Partial<LibraryFilters>;
   }): Promise<void> {
+    abortLocalRequest();
+    localMode.value = false;
     const wantCategory = patch.categoryId ?? null;
     const known = wantCategory === null || categories.value.some((c) => c.id === wantCategory);
     currentCategoryId.value = known ? wantCategory : null;
@@ -417,6 +449,92 @@ export const useLibraryStore = defineStore('library', () => {
     if (!known) next.ext = null;
     filters.value = next;
     await loadFirstPage(false);
+  }
+
+  function clearLocalResults(): void {
+    localItems.value = [];
+    localHasMore.value = false;
+    localNextCursor.value = null;
+    localScanTruncated.value = false;
+    localError.value = null;
+    localState.value = localAvailable.value ? 'idle' : 'empty';
+  }
+
+  function abortSourceRequest(): void {
+    sourceController?.abort();
+    sourceController = null;
+  }
+
+  function abortLocalRequest(): void {
+    localController?.abort();
+    localController = null;
+  }
+
+  /**
+   * HM-02A 只做查询契约和状态隔离。`localAvailable` 仍为 false 时，这里只清理本地结果，
+   * 绝不能把空数组渲染成「扫描后没有符合内容」；HM-02B 再接 `libraryService.queryLocalLibrary`。
+   */
+  async function loadLocalFirstPage(refresh = false): Promise<void> {
+    abortLocalRequest();
+    const seq = ++localRequestSeq;
+    if (!localAvailable.value) {
+      clearLocalResults();
+      return;
+    }
+    const controller = new AbortController();
+    localController = controller;
+    localState.value = refresh ? 'refreshing' : 'loading';
+    localError.value = null;
+    try {
+      // HM-02B：await libraryService.queryLocalLibrary({ ...localQuery.value, cursor: null, signal: controller.signal })
+      if (seq !== localRequestSeq || controller.signal.aborted) return;
+      localItems.value = [];
+      localHasMore.value = false;
+      localNextCursor.value = null;
+      localScanTruncated.value = false;
+      localState.value = 'empty';
+    } catch (e) {
+      if (seq !== localRequestSeq || controller.signal.aborted) return;
+      localError.value = toErrorShape(e);
+      localState.value = 'error';
+    } finally {
+      if (localController === controller) localController = null;
+    }
+  }
+
+  async function loadLocalNextPage(): Promise<void> {
+    if (!localAvailable.value || !localHasMore.value) return;
+    // HM-02B：使用 localNextCursor 续页；A 批不伪造游标语义。
+  }
+
+  async function setLocalQuery(patch: LibraryQueryInput): Promise<void> {
+    localQuery.value = normalizeLibraryQuery({ ...localQuery.value, ...patch });
+    await loadLocalFirstPage(false);
+  }
+
+  async function resetLocalQuery(): Promise<void> {
+    localQuery.value = createDefaultLibraryQuery();
+    await loadLocalFirstPage(false);
+  }
+
+  async function applyLocalLibraryState(input: LibraryQueryInput = {}): Promise<void> {
+    abortSourceRequest();
+    abortLocalRequest();
+    localMode.value = true;
+    localQuery.value = normalizeLibraryQuery(input);
+    await loadLocalFirstPage(false);
+  }
+
+  async function setMode(local: boolean): Promise<void> {
+    if (local === localMode.value) return;
+    abortSourceRequest();
+    abortLocalRequest();
+    localMode.value = local;
+    if (local) {
+      await loadLocalFirstPage(false);
+      return;
+    }
+    if (items.value.length === 0) await loadFirstPage(false);
   }
 
   /**
@@ -456,7 +574,9 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   async function loadFirstPage(refresh = false): Promise<void> {
+    if (localMode.value) return;
     const sourceId = activeSourceId();
+    abortSourceRequest();
     if (!sourceId) {
       items.value = [];
       page.value = 0;
@@ -465,6 +585,8 @@ export const useLibraryStore = defineStore('library', () => {
       return;
     }
     const seq = ++requestSeq;
+    const controller = new AbortController();
+    sourceController = controller;
     state.value = refresh ? 'refreshing' : 'loading';
     error.value = null;
     try {
@@ -477,9 +599,10 @@ export const useLibraryStore = defineStore('library', () => {
           page: 1,
           pageSize: PAGE_SIZE,
           refresh,
+          signal: controller.signal,
         });
       } catch (e) {
-        if (seq !== requestSeq) return;
+        if (seq !== requestSeq || controller.signal.aborted) return;
         const fallbackId = await tryFallbackSource(sourceId, e);
         // 无候选 / 防抖命中 / 非源侧故障 → 原样抛出，保持既有错误语义
         if (fallbackId === null) throw e;
@@ -492,24 +615,31 @@ export const useLibraryStore = defineStore('library', () => {
           page: 1,
           pageSize: PAGE_SIZE,
           refresh,
+          signal: controller.signal,
         });
       }
-      if (seq !== requestSeq) return;
+      if (seq !== requestSeq || controller.signal.aborted) return;
       items.value = result.items;
       page.value = 1;
       hasMore.value = result.hasMore;
       state.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
-      if (seq !== requestSeq) return;
+      if (seq !== requestSeq || controller.signal.aborted) return;
       error.value = toErrorShape(e);
       state.value = error.value.code === 'E_NETWORK' ? 'offline' : 'error';
+    } finally {
+      if (sourceController === controller) sourceController = null;
     }
   }
 
   async function loadNextPage(): Promise<void> {
+    if (localMode.value) return;
     const sourceId = activeSourceId();
     if (!sourceId || !hasMore.value || state.value === 'loading' || state.value === 'refreshing') return;
+    abortSourceRequest();
     const seq = ++requestSeq;
+    const controller = new AbortController();
+    sourceController = controller;
     const nextPage = page.value + 1;
     state.value = 'refreshing';
     error.value = null;
@@ -520,8 +650,9 @@ export const useLibraryStore = defineStore('library', () => {
         filters: filters.value,
         page: nextPage,
         pageSize: PAGE_SIZE,
+        signal: controller.signal,
       });
-      if (seq !== requestSeq) return;
+      if (seq !== requestSeq || controller.signal.aborted) return;
       const seen = new Set(items.value.map((item) => item.id));
       const fresh = result.items.filter((item) => !seen.has(item.id));
       items.value = [...items.value, ...fresh];
@@ -531,9 +662,11 @@ export const useLibraryStore = defineStore('library', () => {
       hasMore.value = result.hasMore && fresh.length > 0;
       state.value = items.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
-      if (seq !== requestSeq) return;
+      if (seq !== requestSeq || controller.signal.aborted) return;
       error.value = toErrorShape(e);
       state.value = items.value.length > 0 ? 'success' : 'error';
+    } finally {
+      if (sourceController === controller) sourceController = null;
     }
   }
 
@@ -1061,6 +1194,21 @@ export const useLibraryStore = defineStore('library', () => {
     loadFirstPage,
     loadNextPage,
     retry,
+    localMode,
+    localAvailable,
+    localQuery,
+    localItems,
+    localHasMore,
+    localNextCursor,
+    localScanTruncated,
+    localState,
+    localError,
+    setMode,
+    setLocalQuery,
+    resetLocalQuery,
+    applyLocalLibraryState,
+    loadLocalFirstPage,
+    loadLocalNextPage,
     search,
     retryFailedSources,
     clearSearch,

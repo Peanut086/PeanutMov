@@ -20,14 +20,21 @@ import {
   type RouteQueryLike,
 } from '@/services/libraryRouteQuery';
 import type { LibraryFilters } from '@/types';
+import { createDefaultLibraryQuery, type LibraryQuery } from '@/types/libraryQuery';
 
 function state(patch: Partial<LibraryQueryState> = {}): LibraryQueryState {
   return {
+    mode: 'source',
     sourceId: null,
     categoryId: null,
     filters: { type: null, yearFrom: null, yearTo: null, area: null, ext: null },
+    localQuery: createDefaultLibraryQuery(),
     ...patch,
   };
+}
+
+function localQuery(patch: Partial<LibraryQuery> = {}): LibraryQuery {
+  return { ...createDefaultLibraryQuery(), ...patch };
 }
 
 function filters(patch: Partial<LibraryFilters> = {}): LibraryFilters {
@@ -141,5 +148,87 @@ describe('hasLibraryQuery / sameLibraryQuery', () => {
     expect(sameLibraryQuery({ type: 'movie' }, { type: 'movie', area: '美国' })).toBe(false);
     expect(sameLibraryQuery({ yearFrom: '20' }, {})).toBe(true);
     expect(sameLibraryQuery({ yearFrom: '2020' }, {})).toBe(false);
+  });
+
+  it('模式不同与模式内条件不同都不等价', () => {
+    expect(sameLibraryQuery({ mode: 'local' }, { sourceId: 's1' })).toBe(false);
+    expect(sameLibraryQuery({ mode: 'local', kind: 'movie' }, { mode: 'local' })).toBe(false);
+  });
+});
+
+describe('HM-02A 本地模式地址', () => {
+  it('无 mode 保持旧源地址语义，并把未知 local 键留在地址但解析为默认本地条件', () => {
+    expect(parseLibraryQuery({ sourceId: 's1', root: 'ignored-in-source-mode' })).toEqual(
+      state({ sourceId: 's1' }),
+    );
+  });
+
+  it('mode=local 时源字段不进入状态，源筛选也不会污染本地查询', () => {
+    expect(
+      parseLibraryQuery({
+        mode: 'local',
+        sourceId: 's1',
+        cat: 'c1',
+        type: 'series',
+        area: '日本',
+      }),
+    ).toEqual(state({ mode: 'local' }));
+  });
+
+  it('本地完整条件可往返，并只写非默认值', () => {
+    const original = state({
+      mode: 'local',
+      localQuery: localQuery({
+        workIds: ['work-a', 'work-b'],
+        rootId: 'root-1',
+        mediaKind: 'movie',
+        yearRange: { from: 2010, to: 2024 },
+        hasSubtitle: true,
+        availability: 'available',
+        versionCount: 'multi',
+        sort: { by: 'versionCount', direction: 'asc' },
+        cursor: 'not-in-url',
+        pageSize: 50,
+      }),
+    });
+    const query = buildLibraryQuery(original);
+
+    expect(query).toEqual({
+      mode: 'local',
+      root: 'root-1',
+      kind: 'movie',
+      yearFrom: '2010',
+      yearTo: '2024',
+      subtitle: '1',
+      availability: 'available',
+      versions: 'multi',
+      sort: 'version_count',
+      order: 'asc',
+      work: ['work-a', 'work-b'],
+    });
+    expect(parseLibraryQuery(query)).toEqual({
+      ...original,
+      localQuery: localQuery({ ...original.localQuery, cursor: null, pageSize: 30 }),
+    });
+  });
+
+  it('本地脏值逐项退化为不设限', () => {
+    const parsed = parseLibraryQuery({
+      mode: 'local',
+      kind: 'cartoon',
+      subtitle: 'yes',
+      availability: 'constructor',
+      versions: '__proto__',
+      sort: 'unknown',
+      order: 'up',
+      yearFrom: '20',
+      yearTo: 'abc',
+    });
+    expect(parsed.localQuery).toEqual(localQuery({ sort: { by: 'lastScannedAt', direction: 'desc' } }));
+  });
+
+  it('work 重复参数保留数组顺序并去重', () => {
+    const parsed = parseLibraryQuery({ mode: 'local', work: ['a', 'b', 'a'] });
+    expect(parsed.localQuery.workIds).toEqual(['a', 'b']);
   });
 });
