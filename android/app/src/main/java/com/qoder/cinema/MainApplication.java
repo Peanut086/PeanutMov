@@ -80,6 +80,9 @@ public class MainApplication extends Application {
         // P0-1④：同步阶段写台账用的退出时刻（0 = 本轮没有哨兵可归因）。后台的 AEI 扫描照它去重，
         // 免得同一次崩溃在台账里留两行——JS 侧取的是「时间戳最新的一条」，重复行会占掉名额。
         long ledgerTsFromSentinel = 0L;
+        // 同一个 pid 只可能死一次，所以去重还得带上 pid：真机读数（12-07 注入 SIGSEGV）显示华为把
+        // 一次原生崩溃报成两条 AEI，时间戳差几十毫秒——只比时间戳挡不住，台账被同一次现场占两行。
+        int ledgerPidFromSentinel = -1;
         // F2'：崩溃现场哨兵快照（clearAll 会清空磁盘，后台线程要用它做 jar 级隔离）
         final java.util.List<JSONObject> crashSentinels = new java.util.ArrayList<>();
         if (!sentinels.isEmpty()) {
@@ -202,6 +205,7 @@ public class MainApplication extends Application {
                     verdict.detail,
                     this);
             ledgerTsFromSentinel = verdict.ts;
+            ledgerPidFromSentinel = sentinel.optInt("pid", -1);
 
             // 清除所有哨兵（两种归因都已记录完毕）
             CrashSentinel.clearAll();
@@ -222,6 +226,7 @@ public class MainApplication extends Application {
         final boolean crashedFinal = crashed;
         final int verdictKindFinal = verdictKind;
         final long syncLedgerTs = ledgerTsFromSentinel;
+        final int syncLedgerPid = ledgerPidFromSentinel;
         new Thread(() -> {
             // 0. 摄入 tombstone 摘要（A3）
             CrashNative.TombstoneInfo tombstone = CrashNative.ingest(this);
@@ -259,6 +264,9 @@ public class MainApplication extends Application {
             // 3. 读取 ApplicationExitInfo（API 30+）
             // P0-1④：本轮后台是否已把一次崩溃写进台账（决定还要不要用 tombstone 补一行）
             boolean aeiCrashRecorded = false;
+            // 本轮已写过崩溃行的进程（含同步阶段哨兵那一行），AEI 里同一 pid 的其余条目不再补写
+            java.util.Set<Integer> crashPidsWritten = new java.util.HashSet<>();
+            if (syncLedgerTs != 0L && syncLedgerPid > 0) crashPidsWritten.add(syncLedgerPid);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     // 原生 SIGSEGV 等绕过 Java 崩溃处理器，只能靠 ApplicationExitInfo 归因。
@@ -298,19 +306,22 @@ public class MainApplication extends Application {
                          * 「被系统清了不是 App 的错」的口径不在这次改动范围内。处置照旧 NONE，
                          * 这里只补证据，不因为一行 AEI 读数去隔离任何东西。
                          */
-                        if (kind == ExitAttribution.CRASH && info.getTimestamp() != syncLedgerTs) {
+                        if (kind == ExitAttribution.CRASH) {
+                            // 看到崩溃档就认领这一轮：tombstone 那行是补证据，不该为同一次死亡再加一行
                             aeiCrashRecorded = true;
-                            SpiderExitLedger.recordProcessExit(
-                                    "exit:aei",
-                                    "",
-                                    "",
-                                    "aei:" + ExitAttribution.reasonName(info.getReason()),
-                                    ExitAttribution.signalName(info.getStatus()),
-                                    "NONE",
-                                    info.getPid(),
-                                    info.getTimestamp(),
-                                    ExitAttribution.summary(info),
-                                    this);
+                            if (info.getTimestamp() != syncLedgerTs && crashPidsWritten.add(info.getPid())) {
+                                SpiderExitLedger.recordProcessExit(
+                                        "exit:aei",
+                                        "",
+                                        "",
+                                        "aei:" + ExitAttribution.reasonName(info.getReason()),
+                                        ExitAttribution.signalName(info.getStatus()),
+                                        "NONE",
+                                        info.getPid(),
+                                        info.getTimestamp(),
+                                        ExitAttribution.summary(info),
+                                        this);
+                            }
                         }
                     }
                     if (maxSeen > lastSeen) exitPrefs.edit().putLong("lastTs", maxSeen).apply();

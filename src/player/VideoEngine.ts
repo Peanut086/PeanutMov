@@ -47,6 +47,8 @@ export class VideoEngine implements PlayableEngine {
   private loading = false;
   private frameCallbackId: number | null = null;
   private firstFrameSent = false;
+  /** 时长未到时挂起的一次定位，见 seek / flushPendingSeek */
+  private pendingSeekSec: number | null = null;
   private readonly frameLuma = videoFrameLumaSource(() => this.container);
 
   constructor(private readonly events: VideoEngineEvents) {
@@ -77,6 +79,8 @@ export class VideoEngine implements PlayableEngine {
       this.loading = true;
       this.cancelFrameCallback();
       this.firstFrameSent = false;
+      // 换源以后旧定位目标已无意义（新流的时长/可寻址范围都变了）
+      this.pendingSeekSec = null;
       const url = withHeadersHint(source.url, source.headers);
       const onLoaded = (): void => {
         cleanup();
@@ -136,11 +140,33 @@ export class VideoEngine implements PlayableEngine {
 
   seek(sec: number): void {
     const duration = this.getDuration();
-    const target = Math.min(Math.max(0, sec), Number.isFinite(duration) ? duration : sec);
+    /*
+     * 上界只能用「真的拿到了」的时长：`getDuration()` 把未上报的时长折成 0，照旧的写法
+     * `Math.min(sec, duration)` 于是把续播位置夹成 0——真机原生引擎超时回退 WebView 后从片头
+     * 重播就是这么丢的（Android WebView 的 HLS 在 loadedmetadata 时 duration 常常还是 NaN）。
+     * 控制器侧同一处判定已是 `duration > 0 ?` 口径（见 PlayerController.seek）。
+     */
+    const target = duration > 0 ? Math.min(Math.max(0, sec), duration) : Math.max(0, sec);
+    this.pendingSeekSec = target;
+    this.flushPendingSeek();
+  }
+
+  /**
+   * 时长未上报的元素会静默吞掉 `currentTime` 赋值，所以那时只记账不硬写；
+   * 等 loadedmetadata / durationchange 把时长带来再补一次，位置就不会整轮丢失。
+   */
+  private flushPendingSeek(): void {
+    const target = this.pendingSeekSec;
+    if (target === null || this.destroyed) return;
+    const v = this.video;
+    if (!(v.duration > 0)) return;
+    this.pendingSeekSec = null;
+    // 元素已经接住（或用户自己已经走过去了）就别再拽回来
+    if (Math.abs(this.getCurrentTime() - target) <= 1) return;
     try {
-      this.video.currentTime = target;
+      v.currentTime = Math.min(target, v.duration);
     } catch {
-      /* 元数据未就绪时忽略 */
+      /* 不可定位的流：写过这一次就够了，不再重试 */
     }
   }
 
@@ -267,8 +293,13 @@ export class VideoEngine implements PlayableEngine {
     };
 
     add('loadedmetadata', () => {
+      // 先补挂起的定位，再上报元数据——控制器紧接着要读 currentTime
+      this.flushPendingSeek();
       this.events.onLoadedMetadata(this.getDuration(), v.videoWidth, v.videoHeight);
     });
+
+    // HLS 的时长经常比 loadedmetadata 晚一步，这一跳是挂起定位真正落地的地方
+    add('durationchange', () => this.flushPendingSeek());
 
     add('timeupdate', () => {
       this.events.onTimeUpdate(this.getCurrentTime(), this.getDuration(), this.getBuffered());
