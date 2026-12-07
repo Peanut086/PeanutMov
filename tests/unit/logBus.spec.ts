@@ -118,6 +118,40 @@ describe('logBus', () => {
     expect(getBuffer().at(-1)!.tag).toBe('player');
   });
 
+  describe('全局 error 的无害告警分流（P3-9）', () => {
+    /** happy-dom 不自动产生 window error 事件，用普通 Event 补齐 message / error 两个字段 */
+    function fireError(message: string): void {
+      const event = new Event('error');
+      Object.assign(event, { message, error: null });
+      window.dispatchEvent(event);
+    }
+
+    it('ResizeObserver 那句按 D 记，不占 E 级', () => {
+      fireError('ResizeObserver loop completed with undelivered notifications.');
+      expect(getBuffer()).toHaveLength(1);
+      expect(getBuffer().at(0)!.level).toBe('D');
+      expect(getBuffer().at(0)!.message).toContain('ResizeObserver loop completed');
+    });
+
+    it('老 WebKit 的另一文案（loop limit exceeded）同样按 D 记', () => {
+      fireError('ResizeObserver loop limit exceeded');
+      expect(getBuffer().at(-1)!.level).toBe('D');
+    });
+
+    it('真异常仍按 E 记：分流只认这一句', () => {
+      fireError("TypeError: cannot read properties of undefined (reading 'x')");
+      expect(getBuffer().at(-1)!.level).toBe('E');
+      expect(getBuffer().at(-1)!.message).toContain('TypeError');
+    });
+
+    it('installConsoleCapture 重复调用不会挂出多个 error 监听器', () => {
+      installConsoleCapture();
+      installConsoleCapture();
+      fireError('ResizeObserver loop limit exceeded');
+      expect(getBuffer()).toHaveLength(1);
+    });
+  });
+
   describe('CSP 违规（B7①）', () => {
     /** happy-dom 没有 SecurityPolicyViolationEvent，用普通 Event 手动补齐字段 */
     function fireViolation(

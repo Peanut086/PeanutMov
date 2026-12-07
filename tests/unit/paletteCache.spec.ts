@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { requestBytes } from '@/services/danmaku/nativeHttp';
+import { logger } from '@/shared/logger';
 import { __resetPaletteCache, paletteForPoster, peekPalette } from '@/services/paletteService';
 
 /**
@@ -134,5 +135,69 @@ describe('paletteForPoster · 负记录落库', () => {
     vi.stubGlobal('createImageBitmap', undefined);
     await expect(paletteForPoster('https://cdn/a.jpg')).resolves.toBeNull();
     expect(kvRepo.set).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * P3-9：死图床一天能刷十几条同样的告警（真机 12-07 荣耀抓取里同一主机连打三条
+ * `Unable to resolve host "dbzy5.com"`），而取色失败没有任何用户可见后果。
+ * 降噪要保住的是「哪家图床挂了 + 挂了几次」，砍掉的是逐 URL 重复的 W。
+ */
+describe('paletteForPoster · 取色失败降噪（P3-9）', () => {
+  let debug: ReturnType<typeof vi.spyOn>;
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    vi.mocked(requestBytes).mockRejectedValue(new Error('Connection reset'));
+  });
+
+  const hitsOf = (): number[] => debug.mock.calls.map((call) => (call[1] as { hits: number }).hits);
+
+  it('失败按 D 记并带上主机，不再打 W、不落负记录', async () => {
+    await expect(paletteForPoster('https://dbzy5.com/1.jpg')).resolves.toBeNull();
+    expect(debug).toHaveBeenCalledWith('海报取色失败', {
+      host: 'dbzy5.com',
+      hits: 1,
+      reason: 'Connection reset',
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(kvRepo.set).not.toHaveBeenCalled();
+  });
+
+  it('同一主机多张海报：只在第 1/2/4 次各记一条，第 3 次静默', async () => {
+    for (const path of ['1', '2', '3', '4']) {
+      await expect(paletteForPoster(`https://dbzy5.com/${path}.jpg`)).resolves.toBeNull();
+    }
+    expect(debug).toHaveBeenCalledTimes(3);
+    expect(hitsOf()).toEqual([1, 2, 4]);
+  });
+
+  it('换一家图床重新从第 1 次算起，不被上一家的计数吞掉', async () => {
+    await paletteForPoster('https://dbzy5.com/1.jpg');
+    await paletteForPoster('https://other-cdn.net/1.jpg');
+    expect(debug).toHaveBeenLastCalledWith('海报取色失败', {
+      host: 'other-cdn.net',
+      hits: 1,
+      reason: 'Connection reset',
+    });
+  });
+
+  it('__resetPaletteCache 把主机计数一起归零', async () => {
+    await paletteForPoster('https://dbzy5.com/1.jpg');
+    __resetPaletteCache();
+    await paletteForPoster('https://dbzy5.com/2.jpg');
+    expect(hitsOf()).toEqual([1, 1]);
+  });
+
+  it('主机解析不出来时记 unknown，不静默丢掉这条线索', async () => {
+    vi.mocked(requestBytes).mockRejectedValue(new Error('操作失败，请重试'));
+    await paletteForPoster('https://bad%20host.example/1.jpg');
+    expect(debug).toHaveBeenCalledWith('海报取色失败', {
+      host: 'unknown',
+      hits: 1,
+      reason: '操作失败，请重试',
+    });
   });
 });

@@ -39,6 +39,9 @@ const originalConsole = {
   error: console.error.bind(console),
 };
 
+/** 全局 error / unhandledrejection 监听只装一次（口径同下方 B7① 的 CSP 监听） */
+let globalErrorListenerInstalled = false;
+
 /**
  * 安装 console 捕获（在 main.ts 启动时调用）
  */
@@ -67,9 +70,20 @@ export function installConsoleCapture(): void {
   };
 
   // 全局错误捕获
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && !globalErrorListenerInstalled) {
+    // P3-9：与 CSP 那条同因——`installConsoleCapture` 在测试里会被反复调用，装两次就是一条
+    // 真异常落两条 E。（生产侧只有 main.ts 调一次，这里是防御性收口。）
+    globalErrorListenerInstalled = true;
     window.addEventListener('error', (event) => {
       const msg = event.error?.stack || event.message || 'Unknown error';
+      if (isBenignWindowError(event.message)) {
+        // 按 D 记原文：既留得住「有布局抖动」这条线索，也不再冒充应用异常。
+        // 与 `paletteService` 那条不同，这里直接 `capture`，绕过 `logger` 的 JS 侧级别闸门，
+        // 所以 Web 端查看页（`getBuffer`）在详细日志开关关着时仍能看到；原生侧
+        // `SpiderLogStore.logWithTs` 对 D 还有第二道开关闸门，落盘文件里就没有这条了。
+        capture('D', ['JS:benign', msg]);
+        return;
+      }
       capture('E', ['JS:error', msg], true);
     });
     window.addEventListener('unhandledrejection', (event) => {
@@ -78,6 +92,34 @@ export function installConsoleCapture(): void {
     });
     installCspCapture();
   }
+}
+
+/**
+ * 浏览器已知无害的全局告警——值得留痕，但不该记 E。
+ *
+ * ResizeObserver 在「回调里改了被观察元素的尺寸」时必发一句，两种文案分别是
+ * `ResizeObserver loop completed with undelivered notifications.`（现代 Chromium）与
+ * `ResizeObserver loop limit exceeded`（老 WebKit / 部分 WebView，真机 12-03、12-04 的抓取里
+ * 都是后一种）。它不是异常：布局只是这一帧没量完，下一帧自动补上，页面没有可见故障。
+ *
+ * 但它走的是上面那个 `window` error 监听，于是日志页「只看告警 / 只看错误」两档
+ * （`LogsView.vue` 按 `W|E|F` / `E|F` 过滤）里全是它，看日志的人当天真正要看的 E 被盖掉。
+ * 真机抓取里能直接看到本监听器产出的原样记录（`appendLogs` 批里的
+ * `{"level":"E","tag":"error","message":"JS:error ResizeObserver loop limit exceeded"}`）：
+ * 12-03 几轮抓取至少 33 条、最密的一秒 6 条（15:49:23），12-04 那轮 3 条全落在同一秒，
+ * 12-07 华为日读里当天 5 条 E 有 4 条是这句话（最后这条读数出自当次分析，原始文件未留存）。
+ * 与 `isBridgeMirror` 同一思路：形状可枚举的镜像/告警降级，真异常照旧按 E 记。
+ *
+ * 只做降级不做去重：突发最密也就一秒几条，离 CSP 那种「一次页面加载刷满 2000 条环形缓冲」
+ * 还远，先保住「哪一页在抖布局」这条线索；真刷出问题再按 CSP 的指纹计数补上。
+ *
+ * 只压我们这一份：Capacitor 自己的 `E/Capacitor: JavaScript Error` 那条 logcat 由框架直发，
+ * 不经 JS，动不了，也不进 App 的运行日志文件。
+ */
+const BENIGN_WINDOW_ERRORS = /ResizeObserver loop (completed with undelivered notifications|limit exceeded)/i;
+
+function isBenignWindowError(message: string | null | undefined): boolean {
+  return typeof message === 'string' && BENIGN_WINDOW_ERRORS.test(message);
 }
 
 /**

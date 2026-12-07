@@ -16,6 +16,7 @@ import { kvRepo } from '@/db/repositories/kvRepo';
 import { authedPosterService } from '@/services/authedPosterService';
 import { requestBytes } from '@/services/danmaku/nativeHttp';
 import { logger } from '@/shared/logger';
+import { getHost } from '@/shared/url';
 
 /** 海报主色（HSL，h 0-360，s/l 0-1） */
 export interface PaletteSeed {
@@ -54,6 +55,15 @@ const PALETTE_VARS = [
 
 const memCache = new Map<string, PaletteSeed | null>();
 const inflight = new Map<string, Promise<PaletteSeed | null>>();
+/**
+ * 取色失败按主机累计的次数（P3-9）。
+ *
+ * 失败 memoize 只按**海报 URL** 收口，而一家图床挂了是几十张海报同时失败，按 URL 各记一条
+ * 仍然铺满告警面。真机 12-07 荣耀抓取里有三条连打的同主机同文案记录（16:51:43 / 16:52:40 /
+ * 16:55:39，均为 `Unable to resolve host "dbzy5.com"`），按主机计数才能把「一家图床挂了」压成
+ * 一条可数的记录。华为当天「11 条」那份读数没留下原始文件，此处只按同形状处理，不当已证实。
+ */
+const failHits = new Map<string, number>();
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
@@ -342,7 +352,19 @@ export function paletteForPoster(
 
   const task = extract(url, sourceId)
     .catch((e: unknown) => {
-      logger.warn('海报取色失败', e);
+      // P3-9：取色失败没有任何用户可见后果（调用方保持默认品牌色），却按 W 记一条网络错——
+      // 身份只在底层异常文案里（`Unable to resolve host "dbzy5.com"`），报告读数里的
+      // `操作失败，请重试` 连是谁家的海报都看不出，处置动作一个也没有。改两件事：降到 D + 显式
+      // 带上主机并按主机指数去重（第 1/2/4/8… 次各记一条，同 logBus 的 CSP 口径）。
+      // D 在 `logger` 里受级别闸门约束（`setLogLevel` 只在「详细日志」开关打开时放到 debug），
+      // 所以开关关着的日常运行里这条干脆不落盘——代价是取色失败不再有任何痕迹，换掉的是告警面
+      // 被死图床刷屏；开开关排障时主机和累计次数都在。
+      const host = getHost(url) || 'unknown';
+      const hits = (failHits.get(host) ?? 0) + 1;
+      failHits.set(host, hits);
+      if ((hits & (hits - 1)) === 0) {
+        logger.debug('海报取色失败', { host, hits, reason: e instanceof Error ? e.message : String(e) });
+      }
       memoize(key, null);
       return null;
     })
@@ -478,6 +500,7 @@ export function clearPalette(el: HTMLElement): void {
 export function __resetPaletteCache(): void {
   memCache.clear();
   inflight.clear();
+  failHits.clear();
 }
 
 /**
