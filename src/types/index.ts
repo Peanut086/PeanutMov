@@ -48,6 +48,30 @@ export type ErrorCode =
   | 'E_FILE_MISSING'
   /** DL-P0-1：本地文件路径超出文件系统上限（ENAMETOOLONG），同一条 ID 重试必然再失败 */
   | 'E_NAME_TOO_LONG'
+  /**
+   * IM-01：本地目录根的授权不成立（用户没给 / 系统已撤销 / Web 端句柄权限掉了）。
+   *
+   * 不进 `RETRYABLE_CODES`：这类失败只有用户动手重新授权才能恢复，给「重试」按钮
+   * 只是让他再撞一次同一堵墙。界面该给的是「去授权」。
+   * 与 `E_NETDISK_LOGIN_REQUIRED` 的区别是主体：那句话说的是「账号没登录」，这里说的是
+   * 「这台设备没有读这个目录的资格」，账号体系帮不上忙。
+   */
+  | 'E_PERMISSION_REQUIRED'
+  /**
+   * IM-01：授权还在，但根目录本身取不到（卷被卸载、SD 卡被拔、外部存储变成
+   * `unmounted` / MIME 类型异常）。与 `E_PERMISSION_REQUIRED` 分开是因为下一步动作不同：
+   * 前者是「重新授权」，这里是「把盘插回来 / 换位置」。同样不可自动重试。
+   */
+  | 'E_ROOT_UNAVAILABLE'
+  /**
+   * IM-01：文件相对根目录的路径已经不存在（改名、移走、跨设备搬过）。
+   *
+   * 不是 `E_FILE_MISSING` 的子情形：`E_FILE_MISSING` 的文案指向「重新下载这一集」，
+   * 而本地导入的片子没有「重新下载」这条路，只有「重新扫描这个目录」。
+   * 三个码各自对应一个用户动作，所以这里补码而不是补 `reason`（对比
+   * `UnsupportedFormatReason` 那一族——四成因共用一个码是因为它们的动作本来就一样）。
+   */
+  | 'E_FILE_MOVED'
   /** DL-P0-2：线路分片内容高度重复（占位/循环片段），落盘也无可看内容 */
   | 'E_FAKE_SOURCE_CONTENT'
   | 'E_DB'
@@ -979,6 +1003,127 @@ export interface SkipMarkRecord {
   createdAt: number;
   updatedAt: number;
 }
+
+/* ---------- 本地目录根（IM-01） ---------- */
+
+/** 根来自哪个端的哪种选择机制（决定"重新授权"这一步怎么走） */
+export type LocalRootPlatform = 'android' | 'web';
+
+/**
+ * 权限状态（IM-01 / D5）。
+ *
+ * 口径：**这是最近一次探针的结果，不是系统的实时事实**。Android 没有「持久授权被撤销」的
+ * 广播，Web 的句柄权限也只能问出来，所以状态只在探针命中的那一刻更新（决策 U3：
+ * 接受"下一次探针时可见"，不加轮询）。界面必须把「核验于 X 前」一起显示出来，
+ * 免得用户把缓存值当成系统现状。
+ *
+ * 刻意不叫 `PermissionState`：DOM 已经有同名全局类型（Permissions API 的
+ * `granted | denied | prompt`），语义完全不同，重名会在读代码时互相污染。
+ */
+export type LocalRootState =
+  /** 正在向系统核实（瞬态，不入库） */
+  | 'checking'
+  /** 系统侧有持久授权，且列举探针成功 */
+  | 'granted'
+  /** 授权已经不成立（用户撤销 / 从未持久化成功）→ 下一步：重新授权 */
+  | 'revoked'
+  /** 授权还在，但目录本身取不到（卷卸载、卡被拔、目录被删）→ 下一步：换位置或移除该根 */
+  | 'missing'
+  /** 能恢复但必须用户动手（Web 首次进入需要点击；原生重选目录）→ 下一步：授权 */
+  | 'needs_action'
+  /** 当前端没有这个能力（iOS / 桌面浏览器无 File System Access）→ 界面只说明，不给按钮 */
+  | 'unsupported';
+
+/** `queryPermission` / `requestPermission` 的返回值（Web 侧原样，不与 `LocalRootState` 混用） */
+export type LocalPermissionDecision = 'granted' | 'denied' | 'prompt';
+
+/**
+ * Web 端 `FileSystemDirectoryHandle` 的最小结构声明。
+ *
+ * 不直接用 DOM 的 `FileSystemDirectoryHandle` 有两个原因：一是该类型在各 TS lib 版本里
+ * 出现时间不一致，用它会让类型检查随 lib 版本抖；二是本应用**只用这四件事**（名字、
+ * 权限问答、条目迭代），显式收窄后新增用法必须回到这里改，接口边界看得见。
+ */
+export interface LocalDirectoryHandle {
+  readonly name: string;
+  queryPermission?(details?: { mode?: 'read' | 'readwrite' }): Promise<LocalPermissionDecision>;
+  requestPermission?(details?: { mode?: 'read' | 'readwrite' }): Promise<LocalPermissionDecision>;
+  values?(): AsyncIterable<{ readonly kind: 'file' | 'directory'; readonly name: string }>;
+}
+
+/** 一个本地目录根（DB v9 / `localRoots` store，IM-01） */
+export interface LocalRootRecord {
+  /**
+   * 稳定的根身份：`localRootIdOf(uri)` = 根 uri 的哈希。
+   * HM-02A 的 `LibraryQuery.rootId` 与路由参数 `root` 用的就是这个值，
+   * 所以它必须**只由 uri 决定**：改名、重新授权、探针失败都不能换 id，
+   * 否则用户手里的深链和后续扫描记录会跟着漂。
+   */
+  id: string;
+  platform: LocalRootPlatform;
+  /** Android：`content://…/tree/…`；Web：`local-fs:<目录名>#<随机串>`（句柄没有跨会话稳定 id，靠 nonce 区分同名不同目录） */
+  uri: string;
+  /** 用户可见目录名，取自系统返回值，不许从路径推导（中文与 SAF 文档名常带奇怪转义） */
+  displayName: string;
+  state: LocalRootState;
+  /** 探针失败原文，只进日志与详情，不当用户文案用 */
+  stateReason: string | null;
+  /** 最近一次核验时刻；界面据此显示「核验于 X 分钟前」 */
+  stateCheckedAt: number;
+  /** IM-02 写入；本批恒为 null，界面显示「未扫描」而不是伪造时间 */
+  lastScanAt: number | null;
+  addedAt: number;
+  updatedAt: number;
+  /**
+   * 仅 Web：可结构化克隆但**不可 JSON 序列化**的目录句柄。
+   * 落库靠 IndexedDB 的克隆算法原样保住它（见 `localRootRepo.toStorable` 为何不走 JSON 往返），
+   * 也正因为这个字段，本表刻意不进备份白名单——换机后句柄必然无效。
+   */
+  handle?: LocalDirectoryHandle | null;
+}
+
+/** 当前端是否具备"选目录并持久授权"的能力（IM-01 / D5 的 `unsupported` 判定源） */
+export interface LocalFsCapability {
+  supported: boolean;
+  /** 能力形态：SAF 目录树 / File System Access API / 完全没有 */
+  mode: 'saf-tree' | 'fs-access' | 'none';
+  /** `supported=false` 时的机器可读原因，界面按它挑降级文案 */
+  reason: string | null;
+}
+
+/** 选择目录的结果（`null` = 用户取消，不是失败） */
+export interface LocalRootPickResult {
+  uri: string;
+  displayName: string;
+  handle?: LocalDirectoryHandle | null;
+}
+
+/** 系统侧当前已持久化的授权条目（原生 `persistedUriPermissions` / Web 句柄库） */
+export interface LocalRootPersistedEntry {
+  uri: string;
+  displayName: string;
+  persisted: boolean;
+}
+
+/**
+ * 权限探针结果：列举根目录下的前 `LOCAL_ROOT_PROBE_LIMIT` 个条目，证明授权真能用。
+ *
+ * 只回条数不回条目内容——扫描是 IM-02 的职责，探针提前把文件列表带回来就等于
+ * 悄悄建了一个没有游标、没有取消、没有落库的假扫描。
+ */
+export type LocalRootProbeResult =
+  | { ok: true; sampleCount: number }
+  | {
+      ok: false;
+      code: 'E_PERMISSION_REQUIRED' | 'E_ROOT_UNAVAILABLE';
+      reason: string | null;
+      /**
+       * Web 端 `queryPermission` 的原始回答，用来分「重新授权一下就好」和「授权已经没了」：
+       * `prompt` = 还能用一次点击换回来（`needs_action`），`denied` = 需要重新选目录（`revoked`）。
+       * 原生端没有这个概念，留 null。
+       */
+      decision?: LocalPermissionDecision | null;
+    };
 
 export interface PlayerSettings {
   defaultRate: PlaybackRate;

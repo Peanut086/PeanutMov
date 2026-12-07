@@ -32,6 +32,12 @@
  *   在启动时幂等搬进新表（只补不覆盖）。
  *   回滚方式：`git revert` 后 v7 客户端忽略多出的 store，继续读它自己的 kv 行——
  *   标记行为退回旧口径（整季一份绝对秒数），不会读到脏数据也不会报错。
+ * - v9（2026-12-07，IM-01）：新增 `localRoots` store（本地目录根 + 权限状态）。
+ *   一条记录 = 这台设备上的一次目录授权：`uri`（原生 SAF content uri / Web 侧自造标识）、
+ *   展示名、最近一次核验结论，以及 Web 端随记录结构化克隆的目录句柄。
+ *   不进备份（决策 U2）：授权是设备本地的状态，换设备/换端拿到句柄也无意义。
+ *   回滚方式：`git revert` 后 v8 及以下客户端忽略多出的 store；本地导入功能整体退回
+ *   「未接入」，既不读也不写这张表，不会读到脏数据。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -169,5 +175,13 @@ export function upgrade(
     const skipMarks = db.createObjectStore('skipMarks', { keyPath: 'id' });
     skipMarks.createIndex('by-show', ['showKey', 'episodeNumber']);
     skipMarks.createIndex('by-updated', 'updatedAt');
+  }
+  // v9（IM-01）：localRoots（本地目录根 + 权限状态）。纯新增 store，不碰任何既有数据；
+  // 根记录是「这台设备上的一次授权」，升级窗口里既没有目录可枚举，也不该凭 `downloads`
+  // 表反推出一个根（下载片库仍以 downloads 为唯一真相，见 IM-01 决策 U5）。
+  // 不建索引：根数量上限 LOCAL_ROOT_MAX_COUNT=10（同 v7 subscriptions 的口径），
+  // 启动复核与面板列表都是全表读 + 内存排序，索引只会多一份要迁移的东西。
+  if (oldVersion < 9) {
+    db.createObjectStore('localRoots', { keyPath: 'id' });
   }
 }

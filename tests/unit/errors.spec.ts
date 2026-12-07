@@ -45,6 +45,10 @@ const ALL_ERROR_CODES = [
   'E_FILE_MISSING',
   'E_NAME_TOO_LONG',
   'E_FAKE_SOURCE_CONTENT',
+  // IM-01：三条各自对应一个用户动作（重新授权 / 换目录或检查存储 / 重扫该目录）
+  'E_PERMISSION_REQUIRED',
+  'E_ROOT_UNAVAILABLE',
+  'E_FILE_MOVED',
   'E_DB',
   'E_VERSION_UNSUPPORTED',
   'E_CANCELED',
@@ -53,9 +57,10 @@ const ALL_ERROR_CODES = [
 
 describe('AC-60 错误码 → 用户文案映射', () => {
   it('遍历 ErrorCode 全枚举：每项都有映射且非空', () => {
-    // 34 = 原 31 条 + DL-P0-1 `E_NAME_TOO_LONG` + DL-P0-2 `E_FAKE_SOURCE_CONTENT`
+    // 37 = 原 31 条 + DL-P0-1 `E_NAME_TOO_LONG` + DL-P0-2 `E_FAKE_SOURCE_CONTENT`
     //        + P1-3 `E_SOURCE_BUSY`（源正忙从 `E_SOURCE_UNAVAILABLE` 里分出来）
-    expect(ALL_ERROR_CODES).toHaveLength(34);
+    //        + IM-01 `E_PERMISSION_REQUIRED` / `E_ROOT_UNAVAILABLE` / `E_FILE_MOVED`
+    expect(ALL_ERROR_CODES).toHaveLength(37);
     for (const code of ALL_ERROR_CODES) {
       const text = ERROR_MESSAGES[code];
       expect(text, `${code} 缺少映射`).toBeTypeOf('string');

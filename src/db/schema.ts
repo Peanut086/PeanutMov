@@ -19,6 +19,7 @@ import type {
   FavoriteRecord,
   HistoryRecord,
   LiveRecord,
+  LocalRootRecord,
   MediaItem,
   PlayLine,
   ReminderDeliveryTier,
@@ -54,6 +55,8 @@ export const STORE_NAMES = {
   subscriptions: 'subscriptions',
   /** v8（B-06 改版）：片头/片尾标记（按作品身份 + 季集号存，不再按 mediaId） */
   skipMarks: 'skipMarks',
+  /** v9（IM-01）：本地目录根（一次持久授权 + 权限状态） */
+  localRoots: 'localRoots',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -206,6 +209,14 @@ export interface CinemaDB extends DBSchema {
       'by-show': [string, number];
       'by-updated': number;
     };
+  };
+  /**
+   * v9（IM-01）：本地目录根。无索引——根数量上限 `LOCAL_ROOT_MAX_COUNT`，
+   * 全表读 + 内存排序比走索引更简单（同 v7 subscriptions 的取舍）。
+   */
+  localRoots: {
+    key: string;
+    value: LocalRootRecord;
   };
 }
 

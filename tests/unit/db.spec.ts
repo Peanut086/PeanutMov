@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：18 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks）与全部索引均存在', async () => {
+  it('建表：19 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -59,6 +59,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'kv',
         'lives',
         'lines',
+        'localRoots',
         'media',
         'reminders',
         'skipMarks',
@@ -80,6 +81,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'reminders',
         'subscriptions',
         'skipMarks',
+        'localRoots',
       ],
       'readonly',
     );
@@ -110,6 +112,8 @@ describe('DB 表结构与事务（AC-14）', () => {
     );
     // v7（P1-2）新增 subscriptions：主键由来源标识派生，量级只有几十条，刻意不建索引
     expect([...tx.objectStore('subscriptions').indexNames]).toEqual([]);
+    // v9（IM-01）新增 localRoots：根上限 LOCAL_ROOT_MAX_COUNT，全表读 + 内存排序，同样不建索引
+    expect([...tx.objectStore('localRoots').indexNames]).toEqual([]);
     await tx.done;
   });
 

@@ -43,6 +43,11 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   E_STORAGE_QUOTA: '存储空间不足',
   E_FILE_MISSING: '本地文件不可用，请重新下载',
   E_NAME_TOO_LONG: '本地文件路径过长，无法保存，请更换线路或源后重试',
+  // IM-01：三个本地目录根的失败各自对应一个用户动作，文案必须把动作说出来。
+  // 都不进 RETRYABLE_CODES：自动重试不会让用户去点授权，只会把同一个失败再演一遍。
+  E_PERMISSION_REQUIRED: '未获得该目录的访问权限，请重新授权后重试',
+  E_ROOT_UNAVAILABLE: '本地目录当前不可访问，请检查存储设备或更换目录',
+  E_FILE_MOVED: '文件已移动或改名，请重新扫描该目录',
   E_FAKE_SOURCE_CONTENT: '该线路返回的疑似占位内容（分片高度重复），请更换线路或源',
   E_DB: '本地数据读写失败，请重试',
   E_VERSION_UNSUPPORTED: '数据版本不支持，请升级 App',

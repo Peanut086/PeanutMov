@@ -30,9 +30,10 @@ export const DB_NAME = 'cinema-db';
  *    此前只能 getAll 全表读进内存再排序——单条弹幕缓存可达数 MB）
  * v7（P1-2）：subscriptions store（订阅实体）；
  * v8（B-06 改版）：skipMarks store——片头/片尾标记从「按 mediaId 存 kv 的绝对秒」改成
- *    「按作品身份 + 季集号存记录，并带采集时的时长做投影分母」。
+ *    「按作品身份 + 季集号存记录，并带采集时的时长做投影分母」；
+ * v9（IM-01）：localRoots store（本地目录根 + 权限状态）。
  */
-export const DB_VERSION = 8;
+export const DB_VERSION = 9;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -272,6 +273,25 @@ export const MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024;
 export const MAX_SUBSCRIPTION_SOURCES = 500;
 /** 备份文件 schemaVersion（v2 起纳入直播源/EPG 源/频道偏好/节目提醒；v3 起纳入散装用户数据 kv；v4 起纳入片头片尾标记；v5 起纳入订阅实体并自带内容摘要） */
 export const BACKUP_SCHEMA_VERSION = 5;
+
+/* ---------- 本地目录根（IM-01） ---------- */
+/**
+ * 可添加的本地目录根上限（决策 U6）。
+ *
+ * 自用场景 10 个足够，同时给住冷启动：`refreshAll()` 是逐个根向系统核实，
+ * 根数不设限就等于让用户自己把启动耗时线性拉长。
+ */
+export const LOCAL_ROOT_MAX_COUNT = 10;
+/**
+ * 权限探针最多列举多少个条目（IM-01）。
+ *
+ * 探针的语义是「这次授权真的能用吗」，不是扫描：列举到上限即停手并回条数。
+ * 不设闸门的话，一次「回到前台」就能把十万文件的目录树走一遍——那是 IM-02 的活，
+ * 而且它必须带游标和可取消才敢做大目录。
+ */
+export const LOCAL_ROOT_PROBE_LIMIT = 200;
+/** 「上次核验」超过多少毫秒后界面标注为「核验信息可能过期」（仅影响文案，不影响放行判定） */
+export const LOCAL_ROOT_STALE_CHECK_MS = 24 * 60 * 60 * 1000;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;

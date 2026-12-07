@@ -8,6 +8,7 @@
  * - 不持有 DOM 引用，服务层可直接使用。
  */
 import { logger } from '@/shared/logger';
+import type { LocalRootState } from '@/types';
 
 export type AppEventMap = {
   'sources:changed': { reason: 'create' | 'update' | 'remove' | 'enable' | 'reorder' | 'default' | 'import' | 'restore' };
@@ -22,6 +23,11 @@ export type AppEventMap = {
   'downloads:changed': { id: string | null };
   /** 已下载任务但本地文件/Blob 丢失（AC-78 / REV-23）：UI 提示并提供「重新下载」 */
   'local:missing': { taskId: string; mediaId: string; episodeId: string; text: string };
+  /**
+   * IM-01：本地目录根的权限状态发生变化（含新增/移除，此时 `rootId` 为 null）。
+   * 只在状态真的翻转时发一次，探针无变化不广播——避免首页卡片和设置面板互相刷爆。
+   */
+  'localRoots:changed': { rootId: string | null; state: LocalRootState; reason: string | null };
   'settings:changed': { patch: Record<string, unknown> };
   'toast': { text: string; type: 'info' | 'success' | 'error' };
   /** 播放链路阶段上报（问题一/问题二：进度条 + 重试提示） */
