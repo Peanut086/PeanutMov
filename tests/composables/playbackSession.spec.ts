@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
     duration: 0,
     engineKind: null as string | null,
   },
+  invalidatePlayCache: vi.fn(),
 }));
 
 vi.mock('@/shared/logger', () => ({
@@ -36,7 +37,7 @@ vi.mock('@/stores/libraryStore', () => ({
   useLibraryStore: () => ({
     detail: h.detail,
     loadDetail: vi.fn(async () => true),
-    invalidatePlayCache: vi.fn(),
+    invalidatePlayCache: h.invalidatePlayCache,
   }),
 }));
 vi.mock('@/stores/playerStore', () => ({
@@ -133,7 +134,9 @@ interface Harness {
   seeked: number[];
 }
 
-function setup(opts: { lines?: PlayLine[]; resolve?: () => Promise<boolean> } = {}): Harness {
+function setup(
+  opts: { lines?: PlayLine[]; resolve?: () => Promise<boolean>; playback?: unknown } = {},
+): Harness {
   const lines = opts.lines ?? BASE_LINES;
   const eps = buildEpisodes(lines);
   h.detail.item = ITEM;
@@ -168,7 +171,7 @@ function setup(opts: { lines?: PlayLine[]; resolve?: () => Promise<boolean> } = 
     currentEpisode: computed<Episode | null>(() => eps.find((e) => e.id === 'L1-e3') ?? null),
     targetEpisodeNumber: computed(() => 3),
     routeEpisodeNumber: computed(() => 3),
-    playback: ref(null),
+    playback: ref(opts.playback ?? null),
     controller: () => controller,
     loadError,
     loadErrorShape,
@@ -186,6 +189,7 @@ function setup(opts: { lines?: PlayLine[]; resolve?: () => Promise<boolean> } = 
 beforeEach(() => {
   h.toastInfo.mockClear();
   h.logInfo.mockClear();
+  h.invalidatePlayCache.mockClear();
   __resetFailoverSession();
 });
 
@@ -382,5 +386,76 @@ describe('runFailover 的换线播报（B3③ 剩余条数）', () => {
     } finally {
       Reflect.deleteProperty(navigator, 'onLine');
     }
+  });
+});
+
+/**
+ * P0-2：地址级失效（401/402/403）先作废缓存重新取址，而不是把同一个坏地址换着引擎撞。
+ *
+ * 真机现场是密钥 URI 的 `expire` 早过、上游回 401：旧口径只认 402/403，401 既不进刷新支路
+ * 也不在 `FAILOVER_ERROR_CODES` 里，于是兜底链直接 return，用户看到的就是一次次同样的报错。
+ * 反过来，解析阶段的凭据 401（没登录）不该白烧一轮换线——那条由 `format`/`isLocal` 挡在门外。
+ */
+describe('runFailover 的地址刷新（P0-2 401）', () => {
+  const HLS_PLAYBACK = { isLocal: false, format: 'hls', url: 'https://cdn.example.com/a/index.m3u8' };
+
+  function statusErr(code: AppErrorShape['code'], httpStatus: number): AppErrorShape {
+    return { ...err(code), httpStatus };
+  }
+
+  function openRound(session: ReturnType<typeof usePlaybackSession>): void {
+    h.player.error = statusErr('E_HTTP_401', 401);
+    session.noteFailoverLoad('S1|L1|L1-e3', 'resolveAndLoad');
+  }
+
+  it.each([
+    ['E_HTTP_401', 401],
+    ['E_SOURCE_UNAVAILABLE', 402],
+    ['E_HTTP_403', 403],
+  ] as const)('%s：%i 先刷新当前线路的地址，刷新成功就不换线', async (code, status) => {
+    const c = setup({ playback: HLS_PLAYBACK });
+    const session = usePlaybackSession(c.deps);
+    h.player.error = statusErr(code, status);
+    session.noteFailoverLoad('S1|L1|L1-e3', 'resolveAndLoad');
+
+    await session.runFailover(statusErr(code, status), 'player');
+
+    expect(h.invalidatePlayCache).toHaveBeenCalledWith('M1');
+    expect(c.resolveAndLoad).toHaveBeenCalledTimes(1);
+    expect(h.toastInfo).toHaveBeenCalledWith('播放地址已失效，正在重新获取…');
+    expect(switchToasts()).toEqual([]);
+  });
+
+  it('401 刷新后仍失败：继续走换线，地址刷新每轮只 claim 一次', async () => {
+    const c = setup({
+      playback: HLS_PLAYBACK,
+      resolve: async () => {
+        // 刷新拿回的还是播不开：把错误放回位，链子继续
+        h.player.error = statusErr('E_HTTP_401', 401);
+        return false;
+      },
+    });
+    const session = usePlaybackSession(c.deps);
+    openRound(session);
+
+    await session.runFailover(statusErr('E_HTTP_401', 401), 'player');
+
+    expect(h.invalidatePlayCache).toHaveBeenCalledTimes(1);
+    // 一次地址刷新 + 两条换线候选（L2/L3；L1 本轮已试、L4 没有第 3 集），刷新不吞掉后面的兜底
+    expect(switchToasts()).toHaveLength(2);
+    expect(c.resolveAndLoad).toHaveBeenCalledTimes(3);
+  });
+
+  it('非 HLS 的 401 不进这条支路：既不重新取址也不换线（凭据问题换线是白烧）', async () => {
+    const c = setup({ playback: { ...HLS_PLAYBACK, format: 'mp4' } });
+    const session = usePlaybackSession(c.deps);
+    h.player.error = statusErr('E_HTTP_401', 401);
+    session.noteFailoverLoad('S1|L1|L1-e3', 'resolveAndLoad');
+
+    await session.runFailover(statusErr('E_HTTP_401', 401), 'player');
+
+    expect(h.invalidatePlayCache).not.toHaveBeenCalled();
+    expect(c.resolveAndLoad).not.toHaveBeenCalled();
+    expect(switchToasts()).toEqual([]);
   });
 });

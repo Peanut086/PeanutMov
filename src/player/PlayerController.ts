@@ -18,7 +18,7 @@ import type {
   ResizeMode,
   SubtitleTrack,
 } from '@/types';
-import { AppError, toErrorShape } from '@/shared/errors';
+import { AppError, isStaleAddressStatus, toErrorShape } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import { guessFormatFromUrl } from '@/shared/url';
 
@@ -686,7 +686,10 @@ export class PlayerController {
         this.setNativeAttempt(false, attempt);
         this.assertEngineAttempt(attempt);
         nativeAttemptError = nativeError;
-        if (format === 'hls' && (nativeShape.httpStatus === 402 || nativeShape.httpStatus === 403)) {
+        if (format === 'hls' && isStaleAddressStatus(nativeShape.httpStatus)) {
+          // 地址失效不是「原生解不了、换 WebView 试试」：WebView 拿的是同一个坏 URL，
+          // 只会把同一次 401 再撞一遍（实测三条重复 NativeEngine.error + hls.js fragLoadError）。
+          // 这里抛出交给页面作废缓存重新解析，不做引擎回退。
           logger.warn('原生 HLS 地址失效，交回页面重新获取', {
             ...this.engineErrorFields(playback, nativeError),
             from: 'native',
@@ -1356,6 +1359,8 @@ export class PlayerController {
       logger.warn('播放中引擎报错', {
         code: error.code,
         message: error.message,
+        // 状态码是「地址过期」与「本机断网」的分界，只有 code 时两者在日志里长得一样
+        httpStatus: error.httpStatus ?? null,
         reason: error.reason ?? null,
         detail: error.detail ?? null,
         engine: this.engineKind,

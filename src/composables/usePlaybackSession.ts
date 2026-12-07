@@ -19,6 +19,7 @@ import type { Router } from 'vue-router';
 import type { SourceFailureGuidance } from '@/shared/sourceFailure';
 import { guidanceOf, magnetUrlOf } from '@/shared/sourceFailure';
 import { PLAYER_FAILOVER_MAX_LINES } from '@/shared/constants';
+import { isStaleAddressStatus } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import type { AppErrorShape, Episode, MediaItem, PlaybackSource, PlayLine } from '@/types';
 import type { PlayerController } from '@/player/PlayerController';
@@ -313,12 +314,12 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
 
   /* ---------- v1.7/CHG-21 + P0-2：起播失败自动换线 → 换源（FR-53） ---------- */
 
-  /** HLS 直链被源站拒绝时先刷新地址，不把同一坏 URL 再交给内置引擎重撞 */
+  /** HLS 直链被源站拒绝时先刷新地址，不把同一坏 URL 再交给内置引擎重撞（状态码口径见 isStaleAddressStatus，含 401） */
   function isExpiredHlsAddress(error: AppErrorShape): boolean {
     const playback = d.playback.value;
     return playback?.isLocal !== true
       && playback?.format === 'hls'
-      && (error.httpStatus === 402 || error.httpStatus === 403);
+      && isStaleAddressStatus(error.httpStatus);
   }
 
   const canHealthCheck = computed(() => {

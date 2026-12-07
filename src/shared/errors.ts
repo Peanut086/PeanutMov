@@ -89,6 +89,23 @@ export function httpStatusToErrorCode(status: number): ErrorCode {
   }
 }
 
+/**
+ * 「地址级失效」的状态码：已经解析出来的播放地址（清单 / 分片 / HLS 密钥）被源站打回。
+ *
+ * 401 与 402/403 归为同一类，是因为签名直链到期时 CDN 给的就是 401（实测：m3u8 里
+ * 密钥 URI 的 `expire` 过期 23 小时后仍在被复用，上游回 401）。这一类的解法只有
+ * 「作废缓存、重新解析」，把同一个坏地址交给下一个引擎只会再撞一次。
+ *
+ * 注意与解析阶段的 401 区分：解析阶段就 401 是凭据不对（未登录 / token 失效），
+ * 那条路不走这个判定，换线路、刷地址都是白烧一轮（见 SpiderAdapter 的 401/403 分档注释）。
+ */
+const STALE_ADDRESS_STATUSES = new Set([401, 402, 403]);
+
+/** 播放阶段拿到的 HTTP 状态是否属于「换个地址就有救」 */
+export function isStaleAddressStatus(httpStatus?: number | null): boolean {
+  return typeof httpStatus === 'number' && STALE_ADDRESS_STATUSES.has(httpStatus);
+}
+
 export interface AppErrorExtra {
   detail?: string | null;
   retryable?: boolean;

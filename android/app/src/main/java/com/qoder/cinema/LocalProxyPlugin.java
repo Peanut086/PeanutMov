@@ -79,6 +79,15 @@ public class LocalProxyPlugin extends Plugin {
     // OPT-14: 302 缓存容量与 TTL（签名直链过期后回源重新跟跳转）
     private static final int MAX_REDIRECT_CACHE = 200;
     private static final long REDIRECT_TTL_MS = 10 * 60 * 1000L; // 10 min
+    // P0-2: 上游状态码日志的去抖窗口与表上限（死链会让每个分片都打回，逐条记会淹掉整份日志）
+    private static final long UPSTREAM_LOG_WINDOW_MS = 30_000L;
+    private static final int MAX_UPSTREAM_LOG_KEYS = 64;
+
+    /** P0-2：某一类上游失败的去抖状态（首次立即记，窗口内的重复攒成 repeat 随下一条一起出） */
+    private static class StatusLogEntry {
+        long lastEmittedAt;
+        int repeat;
+    }
 
     /**
      * AND-18：token → 目标表。原实现用裸 LinkedHashMap（accessOrder LRU），
@@ -99,6 +108,14 @@ public class LocalProxyPlugin extends Plugin {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, RedirectEntry> eldest) {
                     return size() > MAX_REDIRECT_CACHE;
+                }
+            });
+    // P0-2: 上游状态码日志的去抖表（键 = 主机 + 请求类型 + 状态码，见 logUpstreamStatus）
+    private final Map<String, StatusLogEntry> upstreamStatusLog = Collections.synchronizedMap(
+            new LinkedHashMap<String, StatusLogEntry>(16, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, StatusLogEntry> eldest) {
+                    return size() > MAX_UPSTREAM_LOG_KEYS;
                 }
             });
     // OPT-21/FIX-D2: 有界线程池（core 4 / max 8 / queue 32），acceptLoop 已移至独立线程
@@ -249,14 +266,21 @@ public class LocalProxyPlugin extends Plugin {
             Target target = token.isEmpty() ? null : targets.get(token);
             if (target == null) {
                 // AND-18：token 未命中/已过期时明确失败，绝不伪造 token 继续转发
+                // P0-2：这个 404 是代理自己造的（LRU 挤掉 token / 进程重启后旧地址还在播），
+                // 播放器只看到一个没上下文的失败。补一行归因——本地路径里带着编码后的签名
+                // 直链，token 本身也是本机凭据（LogRedactor 会打码），所以只报成因与请求形态。
+                logUpstreamStatus("token-miss status=404", 404,
+                        "reason=" + (token.isEmpty() ? "malformed-request" : "token-not-found-or-expired")
+                                + " request=" + (segmentUrl != null ? "segment" : "root"), -1L);
                 writeSimple(c, 404, "proxy token not found or expired");
                 return;
             }
             // 如果是分片请求，用分片 URL；否则用原 URL
             Target actualTarget = segmentUrl != null ? new Target(segmentUrl, target.headers) : target;
-            diag = "host=" + hostOf(actualTarget.url) + " kind=" + (segmentUrl != null ? "segment" : "playlist")
-                    + " range=" + (range == null ? "-" : range);
-            forward(c, actualTarget, range, token);
+            String hostKind = "host=" + hostOf(actualTarget.url)
+                    + " kind=" + (segmentUrl != null ? "segment" : "playlist");
+            diag = hostKind + " range=" + (range == null ? "-" : range);
+            forward(c, actualTarget, range, token, hostKind);
         } catch (Exception e) {
             com.qoder.cinema.AppLog.w(TAG,
                     "proxy connection failed " + diag + " in "
@@ -271,6 +295,52 @@ public class LocalProxyPlugin extends Plugin {
         } catch (Exception e) {
             return "unparsed";
         }
+    }
+
+    /** 只取路径：签名类直链的凭据都在查询串里，路径足够区分清单/分片/密钥 */
+    private static String pathOf(String url) {
+        try {
+            String path = new URL(url).getPath();
+            return path == null || path.isEmpty() ? "/" : path;
+        } catch (Exception e) {
+            return "unparsed";
+        }
+    }
+
+    /** 本地代理 token 的前缀，够把同一会话的失败串起来，又不是可用的访问凭据 */
+    private static String tokenRef(String token) {
+        if (token.isEmpty()) return "none";
+        return token.substring(0, Math.min(8, token.length()));
+    }
+
+    /**
+     * P0-2：代理侧非 2xx 的可归因日志。
+     *
+     * 此前只有 handle() 的异常路径写日志，「连上了但被打回」（401 过期签名 key、403 防盗链、
+     * 404 换节点）在日志里完全不存在——播放报 E_HTTP_401 时无从判断是清单、分片还是密钥请求
+     * 被拒，只能从 JS 侧的错误码反推。这里出状态码 + 主机 + 请求类型 + 路径 + Range + 上游耗时。
+     * 死链会让每个分片都打回，逐条记会把整份日志淹掉（真正的崩溃证据反而被挤出去），
+     * 所以按「主机 + 请求类型 + 状态码」去抖：首次立即记，窗口内的重复攒成 repeat 随下一条出。
+     */
+    private void logUpstreamStatus(String dedupeKey, int status, String details, long elapsedMs) {
+        long now = System.currentTimeMillis();
+        StatusLogEntry entry = upstreamStatusLog.get(dedupeKey);
+        int repeat;
+        if (entry == null) {
+            entry = new StatusLogEntry();
+            entry.lastEmittedAt = now;
+            repeat = 0;
+            upstreamStatusLog.put(dedupeKey, entry);
+        } else {
+            entry.repeat++;
+            if (now - entry.lastEmittedAt < UPSTREAM_LOG_WINDOW_MS) return;
+            repeat = entry.repeat;
+            entry.repeat = 0;
+            entry.lastEmittedAt = now;
+        }
+        AppLog.w(TAG, "proxy upstream status=" + status + " " + details
+                + (repeat > 0 ? " repeat=" + repeat : "")
+                + (elapsedMs < 0 ? "" : " in " + elapsedMs + "ms"));
     }
 
     private static String redirectCacheKey(String token, String url) {
@@ -300,9 +370,10 @@ public class LocalProxyPlugin extends Plugin {
         return builder;
     }
 
-    private void forward(Socket client, Target target, String range, String token) throws Exception {
+    private void forward(Socket client, Target target, String range, String token, String hostKind) throws Exception {
         // 手动跟跳转：分片常 302 到 https 图片 CDN，OkHttp followRedirects=false 时不会自动跟
         String url = target.url;
+        long upstreamStartedAt = SystemClock.elapsedRealtime();
 
         // OPT-14: 302 跳转目标缓存（带 TTL 检查，过期则回源）
         String redirectKey = redirectCacheKey(token, target.url);
@@ -332,6 +403,15 @@ public class LocalProxyPlugin extends Plugin {
             redirectCache.put(redirectKey, new RedirectEntry(url));
         } else if (status >= 400) {
             redirectCache.remove(redirectKey);
+        }
+
+        // P0-2：非 2xx 要在代理侧就留下痕迹——401 到底是清单、分片还是密钥被打回，
+        // 只有这里知道。跳转跟满 MAX_REDIRECTS 仍停在 3xx 也一并出（文案只报状态码，不下判断）。
+        // 状态码判定与上面的跳转缓存各自独立：去抖不改变缓存语义。
+        if (status >= 300) {
+            logUpstreamStatus(hostKind + " status=" + status, status,
+                    hostKind + " path=" + pathOf(url) + " range=" + (range == null ? "-" : range),
+                    SystemClock.elapsedRealtime() - upstreamStartedAt);
         }
 
         OutputStream out = client.getOutputStream();

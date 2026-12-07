@@ -411,7 +411,7 @@ describe('引擎链日志（P0-②-2）', () => {
     await ctl.destroy();
   });
 
-  it.each([402, 403])('原生 HLS %i 直接交回页面刷新，不再把坏地址交给内置引擎', async (status) => {
+  it.each([401, 402, 403])('原生 HLS %i 直接交回页面刷新，不再把坏地址交给内置引擎', async (status) => {
     const ctl = new PlayerController({ onProgress: () => {} });
     mount(ctl);
     const errors: string[] = [];
@@ -430,7 +430,9 @@ describe('引擎链日志（P0-②-2）', () => {
 
     const shape = toErrorShape(await outcome);
     expect(shape.httpStatus).toBe(status);
-    expect(shape.code).toBe(status === 402 ? 'E_SOURCE_UNAVAILABLE' : 'E_HTTP_403');
+    expect(shape.code).toBe(
+      status === 402 ? 'E_SOURCE_UNAVAILABLE' : status === 403 ? 'E_HTTP_403' : 'E_HTTP_401',
+    );
     expect(errors).toEqual([shape.code]);
     expect(notices).toEqual([]);
     expect(document.querySelector('video')).toBeNull();
