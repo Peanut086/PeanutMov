@@ -89,6 +89,9 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.skipMarks]: 8,
   // v9（IM-01）：`localRoots` 是纯新增 store，不建索引（根上限 10，全表读 + 内存排序）
   [STORE_NAMES.localRoots]: 9,
+  // v10（IM-02）：扫描台账 + 本地文件索引，两张都是纯新增
+  [STORE_NAMES.scanRuns]: 10,
+  [STORE_NAMES.localFiles]: 10,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

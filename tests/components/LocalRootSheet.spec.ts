@@ -55,6 +55,11 @@ vi.mock('@/native/localFs', async (importOriginal) => {
   };
 });
 
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: routerPush, back: vi.fn() }),
+}));
+
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import LocalRootSheet from '@/components/settings/LocalRootSheet.vue';
 import { __resetLocalRootService, localRootIdOf } from '@/services/localRootService';
@@ -134,6 +139,7 @@ beforeEach(async () => {
   h.pickCalls = 0;
   h.pickCancel = false;
   h.accessCalls = 0;
+  routerPush.mockReset();
 });
 
 afterEach(() => {
@@ -272,5 +278,21 @@ describe('LocalRootSheet（IM-01）', () => {
     expect(wrapper.find('.local-root__error').exists()).toBe(false);
     expect(wrapper.findAll('.local-root__row')).toHaveLength(0);
     expect(await localRootRepo.count()).toBe(0);
+  });
+
+  it('IM-02 批次 D：行内只给扫描入口，点击后收起面板并跳到控制页', async () => {
+    await seed('local-fs:Movies#ok', 'granted', { addedAt: 10 });
+    const wrapper = mountSheet();
+    await until(() => expect(wrapper.findAll('.local-root__row')).toHaveLength(1));
+
+    const row = wrapper.findAll('.local-root__row')[0]!;
+    // 决策 V7：进度、统计、台账都在 ScanView，面板行内不摆第二套状态
+    expect(row.text()).not.toContain('已入库');
+    const entry = row.findAll('button').find((b) => b.text() === '去扫描');
+    expect(entry).toBeTruthy();
+
+    await entry!.trigger('click');
+    expect(routerPush).toHaveBeenCalledWith('/settings/local-scan');
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([false]);
   });
 });

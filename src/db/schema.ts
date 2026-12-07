@@ -19,7 +19,9 @@ import type {
   FavoriteRecord,
   HistoryRecord,
   LiveRecord,
+  LocalFileEntry,
   LocalRootRecord,
+  LocalScanRun,
   MediaItem,
   PlayLine,
   ReminderDeliveryTier,
@@ -57,6 +59,10 @@ export const STORE_NAMES = {
   skipMarks: 'skipMarks',
   /** v9（IM-01）：本地目录根（一次持久授权 + 权限状态） */
   localRoots: 'localRoots',
+  /** v10（IM-02）：本地扫描任务台账（可恢复游标 + 统计） */
+  scanRuns: 'scanRuns',
+  /** v10（IM-02）：本地文件索引（路径 → 稳定 fileId） */
+  localFiles: 'localFiles',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -218,6 +224,33 @@ export interface CinemaDB extends DBSchema {
     key: string;
     value: LocalRootRecord;
   };
+  /**
+   * v10（IM-02）：扫描台账。主键 = run id；`by-root` 供「取某根最近一次 run」与裁剪旧账。
+   * 条数受 `LOCAL_SCAN_KEEP_RUNS` 限制，量级几十条。
+   */
+  scanRuns: {
+    key: string;
+    value: LocalScanRun;
+    indexes: {
+      'by-root': string;
+    };
+  };
+  /**
+   * v10（IM-02）：本地文件索引。主键 = 不透明 `fileId`（决策 V2：不用路径派生，
+   * 这样 IM-03 的「改名保留 fileId」才有落点）。
+   *
+   * `by-root-path` **故意非唯一**：SAF 的 documentId 与路径都不保证跨大小写/重名唯一，
+   * 唯一索引会让一次枚举直接 ConstraintError 中断整批写入。
+   * 查询走「先按 [rootId, path] 取候选、再在内存里比 documentId」。
+   */
+  localFiles: {
+    key: string;
+    value: LocalFileEntry;
+    indexes: {
+      'by-root': string;
+      'by-root-path': [string, string];
+    };
+  };
 }
 
 /** 弹幕缓存记录（CHG-22：命中即离线可用，TTL 见 DANMAKU_CACHE_TTL_MS） */
@@ -315,5 +348,13 @@ export type StoreName = (typeof STORE_NAMES)[keyof typeof STORE_NAMES];
  */
 export type CinemaTx = IDBPTransaction<CinemaDB, StoreName[], 'readwrite'>;
 
-/** 全 store 的只读事务 */
-export type CinemaReadTx = IDBPTransaction<CinemaDB, StoreName[], 'readonly'>;
+/**
+ * 全 store 的只读事务。
+ *
+ * 并上 `readwrite` 是必须的：读方法允许借用外层可写事务（`localScanService` 的批写要在同一
+ * 事务里先按路径查旧记录再落库），而 idb 的泛型把 `mode` 当成属性类型，`readwrite` 实参
+ * 赋不进 `readonly` 形参会报 TS2345。并集不影响安全性——这些方法的实现里只调读 API。
+ */
+export type CinemaReadTx =
+  | IDBPTransaction<CinemaDB, StoreName[], 'readonly'>
+  | IDBPTransaction<CinemaDB, StoreName[], 'readwrite'>;

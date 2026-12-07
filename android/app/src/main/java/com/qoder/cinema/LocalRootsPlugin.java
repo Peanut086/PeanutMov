@@ -7,6 +7,7 @@ import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
 
@@ -18,6 +19,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 
 /**
@@ -29,6 +32,10 @@ import java.util.List;
  * 传目录树 uri 直接抛 {@code NotSupportedForContentScheme}；目录选择与
  * {@code takePersistableUriPermission} 也不在它的能力面内。所以「枚举用户选的目录」只能自己拿
  * {@link DocumentsContract} 做（前端契约见 {@code src/native/localFs.ts} 的 LocalRootsBridge）。
+ *
+ * <p>IM-03 的采样指纹也不能交给它：它的 readFile 把整个文件读成 base64 一次性回 JS，
+ * 本地片库的一个视频是 GB 量级，那是一条必然 OOM 的路径。所以 {@code readSample} 自己拿
+ * {@code openInputStream} + skip 只取头尾两段。
  *
  * <h3>权限口径</h3>
  * SAF 不需要任何 {@code uses-permission}，本类也不碰
@@ -59,6 +66,17 @@ public class LocalRootsPlugin extends Plugin {
 
     /** probe 的兜底列举上限，与前端 {@code LOCAL_ROOT_PROBE_LIMIT} 同值；前端总会显式传 */
     private static final int DEFAULT_PROBE_LIMIT = 200;
+
+    /** {@code listChildren} 的默认页大小，与前端 {@code LOCAL_SCAN_CHILD_LIMIT} 同值 */
+    private static final int DEFAULT_CHILD_LIMIT = 2000;
+
+    /** 单次调用的硬上限：一次桥调用回太多条目会把 WebView 的 JSON 解析变成大块同步耗时 */
+    private static final int MAX_CHILD_LIMIT = 5000;
+
+    /** 采样默认字节数（与前端 `LOCAL_SCAN_SAMPLE_HEAD_BYTES` 同值，任一侧缺参时用这个） */
+    private static final int DEFAULT_SAMPLE_BYTES = 256 * 1024;
+    /** 单段上限：前端要更多也只给这么多，避免一次调用把几 MB 塞进 JSBridge 的 JSON */
+    private static final int MAX_SAMPLE_BYTES = 1024 * 1024;
 
     /** 正在等用户重新指认的那个目录（同一时刻只可能有一个授权流程在跑） */
     private Uri pendingAuthTarget;
@@ -246,7 +264,270 @@ public class LocalRootsPlugin extends Plugin {
         call.resolve();
     }
 
+    /**
+     * 枚举一个目录的直接子项（IM-02 批次 B）。
+     *
+     * <p>{@code documentId} 传空表示根目录，由这里用 {@code getTreeDocumentId(tree)} 解析——
+     * 前端不该猜 provider 的根标识。子项则一律回传 provider 给的 {@code document_id}：
+     * MediaProvider / MTP / 网盘类 provider 的 id 是不透明值（如 {@code image:12345}），
+     * 拼不出「根 id + 相对路径」，续扫必须靠存下来的原值。
+     *
+     * <p>{@code offset} 是目录内兜底分页（SAF 没有服务端游标）：正常目录一次取完，
+     * 只有超大目录才会走到第二次。{@code nextOffset} 为 null 即该目录已到底。
+     *
+     * <p>排序刻意不指定：{@code sortOrder} 由各 provider 自己解释，跨 provider 不保证一致，
+     * 也不保证两次查询稳定；分页稳定性靠「目录粒度游标」而不是序稳定（方案决策 V1）。
+     */
+    @PluginMethod
+    public void listChildren(PluginCall call) {
+        Uri tree = parseTree(call.getString("uri"));
+        if (tree == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：记录里的目录标识在当前系统里不成立");
+            return;
+        }
+        if (!hasPersistedRead(tree)) {
+            call.reject(ERR_PERMISSION + "：系统已不再保留该目录的持久授权");
+            return;
+        }
+        String documentId = call.getString("documentId");
+        Integer offsetArg = call.getInt("offset");
+        Integer limitArg = call.getInt("limit");
+        int offset = offsetArg == null || offsetArg < 0 ? 0 : offsetArg;
+        int limit = limitArg == null || limitArg <= 0 ? DEFAULT_CHILD_LIMIT : Math.min(limitArg, MAX_CHILD_LIMIT);
+        try {
+            String parent = documentId == null || documentId.isEmpty()
+                    ? DocumentsContract.getTreeDocumentId(tree)
+                    : documentId;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+            try (Cursor cursor = getContext().getContentResolver().query(
+                    children, CHILD_COLUMNS, null, null, null)) {
+                if (cursor == null) {
+                    call.reject(ERR_ROOT_UNAVAILABLE + "：目录枚举没有返回结果");
+                    return;
+                }
+                for (int skipped = 0; skipped < offset && cursor.moveToNext(); skipped++) {
+                    // 纯跳过：SAF 没有 offset 参数
+                }
+                JSArray entries = new JSArray();
+                int taken = 0;
+                while (taken < limit && cursor.moveToNext()) {
+                    entries.put(childEntry(cursor));
+                    taken++;
+                }
+                boolean more = cursor.moveToNext();
+                JSObject out = new JSObject();
+                out.put("entries", entries);
+                out.put("nextOffset", more ? Integer.valueOf(offset + taken) : null);
+                call.resolve(out);
+            }
+        } catch (SecurityException error) {
+            AppLog.w(TAG, "listChildren denied: " + tree, error);
+            call.reject(ERR_PERMISSION + "：" + error.getMessage());
+        } catch (Exception error) {
+            AppLog.w(TAG, "listChildren failed: " + tree, error);
+            call.reject(ERR_ROOT_UNAVAILABLE + "：" + error.getMessage());
+        }
+    }
+
+    /**
+     * 取一个文件的头/尾采样字节（IM-03 批次 B）。
+     *
+     * <p>为什么不让前端用 {@code @capacitor/filesystem} 的 readFile：它把整个文件读成
+     * base64 一次性回来。本地片库的「一个视频」是 GB 量级，那是一条必然 OOM 的路径。
+     * 这里只按请求量取头尾两段，中间几百 MB 的媒体数据一个字节都不过桥。
+     *
+     * <p>文件定位优先用枚举时存下来的 {@code documentId}（provider 给的不透明值，拼不出来），
+     * 没有才退回「根文档 id + 相对路径」——SAF 的 tree documentId 对本地 provider 就是路径形态，
+     * 但对 MTP / 网盘类 provider 不成立，所以那条只作兜底，判不到的按目录不可访问回。
+     *
+     * <p>错误码与 {@code probe}/{@code listChildren} 同一套：{@code SecurityException} 是授权没了
+     * （{@code E_PERMISSION_REQUIRED}），其它一律 {@code E_ROOT_UNAVAILABLE}，前端据此把条目
+     * 分成「要重新授权」和「文件不在了」两种处理（决策 W4）。
+     */
+    @PluginMethod
+    public void readSample(PluginCall call) {
+        Uri tree = parseTree(call.getString("uri"));
+        if (tree == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：记录里的目录标识在当前系统里不成立");
+            return;
+        }
+        if (!hasPersistedRead(tree)) {
+            call.reject(ERR_PERMISSION + "：系统已不再保留该目录的持久授权");
+            return;
+        }
+        String relativePath = call.getString("relativePath");
+        String documentId = sampleDocumentId(tree, call.getString("documentId"), relativePath);
+        if (documentId == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：既没有目录文档标识也无法由相对路径推出");
+            return;
+        }
+        int headWant = clampSample(call.getInt("headBytes"), DEFAULT_SAMPLE_BYTES);
+        int tailWant = clampSample(call.getInt("tailBytes"), DEFAULT_SAMPLE_BYTES);
+        Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, documentId);
+        try (InputStream in = getContext().getContentResolver().openInputStream(file)) {
+            if (in == null) {
+                call.reject(ERR_ROOT_UNAVAILABLE + "：系统没有打开这个文件");
+                return;
+            }
+            Long size = call.getLong("size");
+            if (size == null) {
+                size = queryDocumentSize(file);
+            }
+            JSObject out = new JSObject();
+            byte[] head = readUpTo(in, headWant);
+            out.put("head", head.length == 0 ? null : Base64.encodeToString(head, Base64.NO_WRAP));
+            byte[] tail = null;
+            // 知道总长才谈得上「尾部」：SAF 的流不支持 seek，没有 size 就只能顺序读完整个文件，
+            // 那正是本方法要避开的代价，所以宁可回 null 让前端按「只比了头部」处理。
+            if (tailWant > 0 && size != null && size > head.length) {
+                long tailStart = Math.max((long) head.length, size - tailWant);
+                skipFully(in, tailStart - head.length);
+                byte[] candidate = readUpTo(in, tailWant);
+                tail = candidate.length == 0 ? null : candidate;
+            }
+            out.put("tail", tail == null ? null : Base64.encodeToString(tail, Base64.NO_WRAP));
+            out.put("size", size);
+            call.resolve(out);
+        } catch (SecurityException error) {
+            AppLog.w(TAG, "readSample denied: " + file, error);
+            call.reject(ERR_PERMISSION + "：" + error.getMessage());
+        } catch (Throwable error) {
+            // 采样是可选增强：任何异常（含 NoSuchMethodError 这类 Error）都只让这一条退回「只比 stat」，
+            // 不能让整条插件线程崩掉应用。
+            AppLog.w(TAG, "readSample failed: " + file, error);
+            call.reject(ERR_ROOT_UNAVAILABLE + "：" + error.getMessage());
+        }
+    }
+
     /* ---------- 内部工具 ---------- */
+
+    /** 采样请求量归一：前端没给或给得不合法（≤0 / 超上限）时收到安全范围内 */
+    private int clampSample(Integer requested, int fallback) {
+        if (requested == null || requested < 0) {
+            return fallback;
+        }
+        return Math.min(requested, MAX_SAMPLE_BYTES);
+    }
+
+    /**
+     * 文件级 documentId：优先用枚举时存下来的原值，其次才试「根文档 id + 相对路径」。
+     *
+     * <p>第二条只对本地 provider 成立（{@code primary:Movies/a/b.mkv} 这种路径形态）；
+     * MTP / 网盘类 provider 的 id 是不透明值，拼出来指向不存在的东西，所以拼不出来就回
+     * {@code null} 让调用方按「目录不可访问」处理，而不是拿着一个假 id 去 open。
+     */
+    private String sampleDocumentId(Uri tree, String documentId, String relativePath) {
+        if (documentId != null && !documentId.isEmpty()) {
+            return documentId;
+        }
+        if (relativePath == null || relativePath.isEmpty()) {
+            return null;
+        }
+        String rootDoc = DocumentsContract.getTreeDocumentId(tree);
+        if (rootDoc == null || rootDoc.isEmpty()) {
+            return null;
+        }
+        String path = relativePath.replaceAll("^/+", "").replaceAll("^\\./", "");
+        return path.isEmpty() ? null : rootDoc + "/" + path;
+    }
+
+    /** 查单个文档的字节数；provider 不给这一列就回 null（不猜） */
+    private Long queryDocumentSize(Uri file) {
+        try (Cursor cursor = getContext().getContentResolver().query(
+                file,
+                new String[] { DocumentsContract.Document.COLUMN_SIZE },
+                null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst()) {
+                return null;
+            }
+            return longColumn(cursor, DocumentsContract.Document.COLUMN_SIZE);
+        } catch (Exception error) {
+            AppLog.w(TAG, "query document size failed: " + file, error);
+            return null;
+        }
+    }
+
+    /**
+     * 跳过 {@code count} 个字节。
+     *
+     * <p>{@code InputStream.skip()} 允许少跳（{@code ContentProviderInputStream} 就会），
+     * 只调一次会让尾部取到中间内容，所以循环补跳；补不动了就退回逐块丢弃。
+     * 遇到 EOF（read 返回 -1）立刻停，不为了凑数把整个文件读完。
+     */
+    private void skipFully(InputStream in, long count) throws IOException {
+        long remaining = count;
+        byte[] sink = new byte[64 * 1024];
+        while (remaining > 0) {
+            long skipped = in.skip(remaining);
+            if (skipped > 0) {
+                remaining -= skipped;
+                continue;
+            }
+            int read = in.read(sink, 0, (int) Math.min(remaining, sink.length));
+            if (read < 0) {
+                return;
+            }
+            remaining -= read;
+        }
+    }
+
+    /**
+     * 读到 EOF 或读满 max 为止——等价于 {@code InputStream#readNBytes(int)}，但那个方法是
+     * Android API 33 才进框架的，在 32 上一调用就 NoSuchMethodError 把进程带走，所以手写成循环。
+     */
+    private byte[] readUpTo(InputStream in, int max) throws IOException {
+        byte[] buf = new byte[Math.max(0, max)];
+        int done = 0;
+        while (done < buf.length) {
+            int read = in.read(buf, done, buf.length - done);
+            if (read < 0) {
+                break;
+            }
+            done += read;
+        }
+        return done == buf.length ? buf : java.util.Arrays.copyOf(buf, done);
+    }
+
+    /** 子项查询要的列；provider 少给某一列时 {@link #childEntry} 按缺失处理，不整体失败 */
+    private static final String[] CHILD_COLUMNS = new String[] {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+    };
+
+    private JSObject childEntry(Cursor cursor) {
+        JSObject item = new JSObject();
+        item.put("documentId", stringColumn(cursor, DocumentsContract.Document.COLUMN_DOCUMENT_ID));
+        item.put("name", stringColumn(cursor, DocumentsContract.Document.COLUMN_DISPLAY_NAME));
+        String mime = stringColumn(cursor, DocumentsContract.Document.COLUMN_MIME_TYPE);
+        item.put("mimeType", mime);
+        item.put("isDirectory", DocumentsContract.Document.MIME_TYPE_DIR.equals(mime));
+        Long size = longColumn(cursor, DocumentsContract.Document.COLUMN_SIZE);
+        item.put("size", size);
+        Long mtime = longColumn(cursor, DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+        item.put("mtimeMs", mtime);
+        return item;
+    }
+
+    private String stringColumn(Cursor cursor, String column) {
+        int index = cursor.getColumnIndex(column);
+        if (index < 0 || cursor.isNull(index)) {
+            return null;
+        }
+        return cursor.getString(index);
+    }
+
+    private Long longColumn(Cursor cursor, String column) {
+        int index = cursor.getColumnIndex(column);
+        if (index < 0 || cursor.isNull(index)) {
+            return null;
+        }
+        long value = cursor.getLong(index);
+        // 部分 provider 用 -1 表示「不知道」，与前端 LocalEntry 的 null 同义，不原样带回去
+        return value < 0 ? null : value;
+    }
 
     private void resolveDecision(PluginCall call, String decision) {
         JSObject out = new JSObject();

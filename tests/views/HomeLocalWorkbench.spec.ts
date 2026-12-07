@@ -1,8 +1,9 @@
 /**
  * HM-01 + IM-01 批次 C：首页本地片库工作台
  *
- * 锁住本批的方向边界：
- * 1. 「目录授权」这一行必须念服务层缓存的事实，另外两行仍写「尚未接入」，不伪造本地统计；
+ * 锁住这两批的方向边界：
+ * 1. 「目录授权」「文件索引」两行念的都是服务层事实（授权来自缓存，条数来自库里真实计数）；
+ *    「修复队列」属 IM-04，仍写「尚未接入」，不伪造本地统计；
  * 2. 主按钮只在有能力的端可点，且在点击里直接拉起选择器（用户手势约束）；
  * 3. 豆瓣入口从首屏主位下移到继续观看之后；
  * 4. 跨源缓存区块暂命名为「最近内容」，避免误称本地扫描入库结果。
@@ -22,6 +23,8 @@ const h = vi.hoisted(() => ({
   supported: true,
   addCalls: 0,
   rootsRef: null as unknown as { value: LocalRootRecord[] },
+  runsRef: null as unknown as { value: Record<string, unknown> },
+  counts: {} as Record<string, number>,
 }));
 
 vi.mock('@/services/localRootService', async () => {
@@ -44,6 +47,24 @@ vi.mock('@/services/localRootService', async () => {
         h.addCalls += 1;
         return Promise.resolve(null);
       },
+    },
+  };
+});
+
+vi.mock('@/services/localScanService', async () => {
+  const { shallowRef } = await import('vue');
+  const runs = shallowRef<Record<string, unknown>>({});
+  h.runsRef = runs;
+  return {
+    localScanService: {
+      runs,
+      get: (rootId: string) => runs.value[rootId] ?? null,
+      loadLatest: async (ids: string[]) => {
+        for (const id of ids) if (!(id in runs.value)) runs.value[id] = null;
+        return runs.value;
+      },
+      history: async () => [],
+      countFiles: async (rootId: string) => h.counts[rootId] ?? 0,
     },
   };
 });
@@ -159,6 +180,8 @@ beforeEach(() => {
   h.supported = true;
   h.addCalls = 0;
   h.rootsRef.value = [];
+  h.runsRef.value = {};
+  h.counts = {};
 });
 
 describe('HomeView 本地片库工作台', () => {
@@ -226,5 +249,86 @@ describe('HomeView 本地片库工作台', () => {
     expect(sections).toEqual(['local', 'continue', 'douban', 'recent']);
     expect(wrapper.text()).toContain('最近内容');
     expect(wrapper.text()).not.toContain('最近添加');
+  });
+
+  // ===== IM-02 批次 D：「文件索引」行从占位变成事实 =====
+
+  it('有目录但一轮都没扫过：索引行写「未扫描」，修复队列仍是占位', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('未扫描');
+    expect(localCard.text()).toContain('可暂停、可续、可取消');
+    // IM-04 没做，这一行不能跟着"活"起来
+    expect(localCard.text()).toContain('修复队列');
+    expect(localCard.text()).toContain('尚未接入');
+  });
+
+  it('索引条数取库里的真实计数，不是某一轮扫描的统计', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
+    h.counts['lr:local-fs:Movies'] = 4_210;
+    h.runsRef.value = {
+      'lr:local-fs:Movies': {
+        id: 'r1',
+        rootId: 'lr:local-fs:Movies',
+        state: 'completed',
+        stats: { seen: 9, written: 9, skippedByExt: 0, dirs: 1, failedDirs: 0, skippedByDepth: 0 },
+      },
+    };
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('4,210 条');
+    expect(localCard.text()).not.toContain('入库 9');
+    expect(localCard.find('.local-card__value--ok').exists()).toBe(true);
+  });
+
+  it('扫描在跑：索引行实时说「扫描中」，并给出入口而不是假进度', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
+    h.counts['lr:local-fs:Movies'] = 120;
+    h.runsRef.value = {
+      'lr:local-fs:Movies': {
+        id: 'r1',
+        rootId: 'lr:local-fs:Movies',
+        state: 'running',
+        stats: { seen: 200, written: 120, skippedByExt: 80, dirs: 3, failedDirs: 0, skippedByDepth: 0 },
+      },
+    };
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('扫描中 · 已入库 120');
+    expect(localCard.text()).not.toContain('%');
+  });
+
+  it('有轮次失败或中断：索引数字照给，但底色与提示说出来处', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
+    h.counts['lr:local-fs:Movies'] = 800;
+    h.runsRef.value = {
+      'lr:local-fs:Movies': {
+        id: 'r1',
+        rootId: 'lr:local-fs:Movies',
+        state: 'interrupted',
+        stats: { seen: 800, written: 800, skippedByExt: 0, dirs: 9, failedDirs: 0, skippedByDepth: 0 },
+      },
+    };
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('800 条');
+    expect(localCard.find('.local-card__value--warn').exists()).toBe(true);
+    expect(localCard.text()).toContain('1 轮扫描失败或已中断');
+  });
+
+  it('「本地扫描」按钮跳到控制页', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+    const button = localCard.findAll('button').find((b) => b.text() === '本地扫描');
+
+    expect(button).toBeTruthy();
+    await button!.trigger('click');
+    expect(routerPush).toHaveBeenCalledWith('/settings/local-scan');
   });
 });

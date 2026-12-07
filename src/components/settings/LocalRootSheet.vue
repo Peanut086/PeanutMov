@@ -3,7 +3,8 @@
  * IM-01：本地目录管理弹层
  *
  * 只做一件事：把「授权过哪些目录、现在每个还能不能读」摊开给用户看，并提供三个动作
- * （重新核验 / 重新授权 / 移除）。扫描入口、片库列表都在后续批次，这里不预埋假按钮。
+ * （重新核验 / 重新授权 / 移除）+ 一个跳转（行内「去扫描」进扫描控制页，决策 V7：
+ * 这一层不摆进度，否则就有两份"扫描到哪了"）。
  *
  * 三条界面约束来自方案本身：
  * - **能力缺失不是错误**。浏览器没有 File System Access API、或安装包还没接原生桥时，
@@ -13,6 +14,7 @@
  * - **移除要二次确认**。删掉的是用户自己选的目录，误删后他得重新找一遍路径。
  */
 import { computed, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
 import type { LocalRootRecord, LocalRootState } from '@/types';
 
@@ -45,6 +47,17 @@ const STATE_META: Record<LocalRootState, { label: string; tone: 'ok' | 'warn' | 
 
 /** 能力缺失的原因 → 一句说得出下一步的话（不给"未知错误"），与首页就绪卡同源 */
 const CAPABILITY_HINT = LOCAL_FS_CAPABILITY_HINT;
+
+const router = useRouter();
+
+/**
+ * 决策 V7：这一层只放入口。进度、统计、台账都在 `/settings/local-scan`——
+ * 在面板里再摆一套状态就会有两份"扫描到哪了"，而真相只在服务层的快照里。
+ */
+function openScan(): void {
+  emit('update:modelValue', false);
+  void router.push('/settings/local-scan');
+}
 
 const loading = ref(true);
 const busy = ref(false);
@@ -206,6 +219,10 @@ onMounted(() => {
               @click="recheck(record)"
             >
               重新核验
+            </button>
+            <!-- IM-02 批次 D：扫描入口（控制面在 ScanView，这里不带进度） -->
+            <button class="btn btn--ghost btn--sm" type="button" :disabled="busy" @click="openScan">
+              去扫描
             </button>
             <button
               class="btn btn--ghost btn--sm local-root__remove"

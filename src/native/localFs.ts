@@ -19,16 +19,21 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
-import { LOCAL_ROOT_PROBE_LIMIT } from '@/shared/constants';
+import { LOCAL_ROOT_PROBE_LIMIT, LOCAL_SCAN_CHILD_LIMIT, LOCAL_SCAN_SAMPLE_HEAD_BYTES, LOCAL_SCAN_SAMPLE_TAIL_BYTES } from '@/shared/constants';
 import { logger } from '@/shared/logger';
 import { isNative } from '@/shared/platform';
 import type {
   LocalDirectoryHandle,
+  LocalEntry,
+  LocalFileSample,
   LocalFsCapability,
+  LocalListResult,
   LocalPermissionDecision,
   LocalRootPersistedEntry,
   LocalRootPickResult,
   LocalRootProbeResult,
+  LocalSampleFile,
+  LocalScanCursorDir,
 } from '@/types';
 
 /** 原生插件名。批次 B 落 `LocalRootsPlugin.java` 前，桥在原生端不可用（见 {@link nativeCapability}） */
@@ -53,6 +58,33 @@ export interface LocalFsProvider {
   /** 列举前 LOCAL_ROOT_PROBE_LIMIT 个条目，验证授权真能用；只回条数，不做扫描 */
   probe(target: LocalRootTarget): Promise<LocalRootProbeResult>;
   /**
+   * 枚举一个目录的直接子项（IM-02 批次 B）。
+   *
+   * 与 `probe` 的分工要说清：probe 只回答「授权能用吗」，listChildren 才是扫描的取数面。
+   * `dir.documentId` 为 null 表示根目录，由各端自己解析（原生 = `getTreeDocumentId(uri)`，
+   * Web = 根句柄）；返回的 `nextOffset` 为 null 即该目录已到底。
+   * 失败一律走 reject/throw 由服务层归一，不在桥层编错误码。
+   */
+  listChildren(
+    target: LocalRootTarget,
+    dir: LocalScanCursorDir,
+    opts?: { offset?: number | null; limit?: number },
+  ): Promise<LocalListResult>;
+  /**
+   * 读一个文件的首尾采样（IM-03 批次 B，决策 W2 的取数面）。
+   *
+   * 这是本接口里唯一**读内容**的方法，代价比 `listChildren` 高一到两个数量级：一次
+   * `openInputStream` 加最多 head+tail 字节。所以预算（200 次/轮）归服务层管，桥只管
+   * 「给定的这一段取不取得到」，并且必须留在事务外调用（同 `listChildren` 的规矩）。
+   * 失败一律 throw，消息以 `E_PERMISSION_REQUIRED:` / `E_ROOT_UNAVAILABLE:` 开头，
+   * 由服务层归一——桥层不编状态、也不把「读不到」谎报成「这个文件是空的」。
+   */
+  readSample(
+    target: LocalRootTarget,
+    file: LocalSampleFile,
+    opts?: { headBytes?: number; tailBytes?: number },
+  ): Promise<LocalFileSample>;
+  /**
    * 用户手势下重新要到授权（IM-01「重新授权」按钮的落点）。
    *
    * 只能由点击触发：Web 端 `requestPermission` 在非手势里必定返回 denied，
@@ -70,6 +102,24 @@ interface LocalRootsBridge {
   pickRoot(options: { initialUri?: string }): Promise<{ uri: string; displayName: string }>;
   listPersisted(): Promise<{ entries: LocalRootPersistedEntry[] }>;
   probe(options: { uri: string; limit: number }): Promise<{ count: number }>;
+  listChildren(options: {
+    uri: string;
+    documentId: string | null;
+    offset: number;
+    limit: number;
+  }): Promise<{ entries: LocalEntry[]; nextOffset: number | null }>;
+  /**
+   * 原生侧的采样读取。字节在 JSON 桥里只能走 base64（Capacitor 的方法结果没有二进制通道），
+   * 所以这一段是桥的传输形态，出了本文件就由 {@link decodeBase64} 归一成字节。
+   */
+  readSample(options: {
+    uri: string;
+    documentId: string | null;
+    relativePath: string;
+    size: number | null;
+    headBytes: number;
+    tailBytes: number;
+  }): Promise<{ head: string | null; tail: string | null; size: number | null }>;
   requestAccess(options: { uri: string }): Promise<{ decision: LocalPermissionDecision }>;
   release(options: { uri: string }): Promise<void>;
 }
@@ -122,6 +172,55 @@ async function nativeCapability(): Promise<LocalFsCapability> {
   }
 }
 
+/**
+ * 把桥/浏览器回来的原始条目归一成 `LocalEntry`。
+ *
+ * 两端都可能少给字段（provider 不返回 SIZE 列、句柄拿不到元数据），统一在这里补齐成
+ * 「可空就是 null」的形状，服务层就不必到处 `?? `；同时把没有名字的条目丢掉——
+ * 那种记录既建不了路径也不能落库，留着只会在写库时炸出一条看不出来源的错。
+ */
+export function normalizeList(
+  entries: Array<Partial<LocalEntry> | null>,
+  nextOffset: number | null,
+): LocalListResult {
+  const out: LocalEntry[] = [];
+  for (const raw of entries) {
+    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+    if (!name) continue;
+    out.push({
+      documentId: typeof raw?.documentId === 'string' && raw.documentId ? raw.documentId : null,
+      name,
+      isDirectory: raw?.isDirectory === true,
+      mimeType: typeof raw?.mimeType === 'string' && raw.mimeType ? raw.mimeType : null,
+      size: typeof raw?.size === 'number' && Number.isFinite(raw.size) ? raw.size : null,
+      mtimeMs: typeof raw?.mtimeMs === 'number' && Number.isFinite(raw.mtimeMs) ? raw.mtimeMs : null,
+    });
+  }
+  return { entries: out, nextOffset: typeof nextOffset === 'number' ? nextOffset : null };
+}
+
+/**
+ * base64 → 字节，脏数据一律回 null（当作「这一段没拿到」）。
+ *
+ * 不 import `backupEncryption.base64ToBytes`：那是 `@/services`，被 `@/native` 反向依赖会把
+ * 「谁在上面」重新搞混——同一类问题 `tests/arch/layerBoundaries.spec.ts` 一直在防。这里只有
+ * 解码、十几行纯函数，值得重复一次也不值得破分层。Java 侧用 `Base64.NO_WRAP`，标准字母表，
+ * `atob` 直接吃得下，不需要 URL-safe 变体。
+ */
+function decodeBase64(value: string | null | undefined): Uint8Array | null {
+  if (typeof value !== 'string' || !value) return null;
+  if (typeof atob !== 'function') return null;
+  try {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch (e) {
+    logger.warn('本地文件采样 base64 解码失败，该段按缺失处理', e);
+    return null;
+  }
+}
+
 const nativeProvider: LocalFsProvider = {
   capability: nativeCapability,
 
@@ -168,6 +267,36 @@ const nativeProvider: LocalFsProvider = {
         decision: null,
       };
     }
+  },
+
+  async listChildren(target, dir, opts) {
+    if (!bridgeAvailable()) throw new Error('E_PERMISSION_REQUIRED:native_bridge_missing');
+    const result = await LocalRootsBridge.listChildren({
+      uri: target.uri,
+      documentId: dir.documentId ?? null,
+      offset: opts?.offset ?? 0,
+      limit: opts?.limit ?? LOCAL_SCAN_CHILD_LIMIT,
+    });
+    return normalizeList(result?.entries ?? [], result?.nextOffset ?? null);
+  },
+
+  async readSample(target, file, opts): Promise<LocalFileSample> {
+    if (!bridgeAvailable()) throw new Error('E_PERMISSION_REQUIRED:native_bridge_missing');
+    const result = await LocalRootsBridge.readSample({
+      uri: target.uri,
+      documentId: file.documentId ?? null,
+      relativePath: file.relativePath,
+      size: file.size ?? null,
+      headBytes: opts?.headBytes ?? LOCAL_SCAN_SAMPLE_HEAD_BYTES,
+      tailBytes: opts?.tailBytes ?? LOCAL_SCAN_SAMPLE_TAIL_BYTES,
+    });
+    // 桥回来的大小才是「这次读到的那份内容」的大小：枚举到取样之间文件可能被换掉，
+    // 服务层要拿它和入库的 stat 对，不能继续信自己传进去的那个值。
+    return {
+      head: decodeBase64(result?.head),
+      tail: decodeBase64(result?.tail),
+      size: typeof result?.size === 'number' && Number.isFinite(result.size) ? result.size : null,
+    };
   },
 
   async requestAccess(target): Promise<LocalPermissionDecision> {

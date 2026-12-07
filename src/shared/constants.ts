@@ -31,9 +31,10 @@ export const DB_NAME = 'cinema-db';
  * v7（P1-2）：subscriptions store（订阅实体）；
  * v8（B-06 改版）：skipMarks store——片头/片尾标记从「按 mediaId 存 kv 的绝对秒」改成
  *    「按作品身份 + 季集号存记录，并带采集时的时长做投影分母」；
- * v9（IM-01）：localRoots store（本地目录根 + 权限状态）。
+ * v9（IM-01）：localRoots store（本地目录根 + 权限状态）；
+ * v10（IM-02）：scanRuns / localFiles 两张 store（扫描任务台账 + 本地文件索引）。
  */
-export const DB_VERSION = 9;
+export const DB_VERSION = 10;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -292,6 +293,74 @@ export const LOCAL_ROOT_MAX_COUNT = 10;
 export const LOCAL_ROOT_PROBE_LIMIT = 200;
 /** 「上次核验」超过多少毫秒后界面标注为「核验信息可能过期」（仅影响文案，不影响放行判定） */
 export const LOCAL_ROOT_STALE_CHECK_MS = 24 * 60 * 60 * 1000;
+
+/* ---------- 本地扫描（IM-02） ---------- */
+/**
+ * 一批落库多少个条目（决策 V1 配套的批大小）。
+ *
+ * 与 `mediaRepo` 的 200 条/事务对齐：再大让单次事务变长（期间 UI 的其它读写要排队），
+ * 再小则桥调用与事务开销占比升高。取消/暂停只在批边界生效，所以这个值也等于
+ * 「用户最多还要等多久才停下来」。
+ */
+export const LOCAL_SCAN_BATCH_SIZE = 200;
+/**
+ * 单次向系统要多少个目录条目（决策 V1：游标取目录粒度）。
+ *
+ * 一个目录内一次取完就不依赖 provider 的排序稳定性（SAF 的 `sortOrder` 不保证被遵守，
+ * 按 offset 分页遇到顺序不稳会漏扫或重扫）；超过这个上限的极端目录才退回 offset 续取。
+ */
+export const LOCAL_SCAN_CHILD_LIMIT = 2000;
+/** 单次扫描最多入库多少个条目（决策 V6）：超限落 `failed` 并给出可读原因，不无界跑下去 */
+export const LOCAL_SCAN_MAX_ENTRIES = 200_000;
+/** 目录递归深度上限（决策 V6）：挡住异常目录结构，同时避免路径拼接把内存吃光 */
+export const LOCAL_SCAN_MAX_DEPTH = 32;
+/** 每个根保留最近多少条扫描记录，更旧的连带其 `localFiles` 归属信息一并裁掉 */
+export const LOCAL_SCAN_KEEP_RUNS = 20;
+/**
+ * 采样指纹的头/尾字节数（IM-03 / 决策 W2）：头 256KB + 尾 256KB + size。
+ *
+ * 头尾都取是因为本地片库最常见的两种「换内容」分别落在这两端——容器头（moov/EBML）
+ * 承载编码与时长，追加式损坏与尾字幕改动落在尾部；中间几百 MB 的媒体数据换掉
+ * 而头尾与 size 全同的情况，已经不是"索引要负责区分"的尺度。
+ */
+export const LOCAL_SCAN_SAMPLE_HEAD_BYTES = 256 * 1024;
+export const LOCAL_SCAN_SAMPLE_TAIL_BYTES = 256 * 1024;
+/**
+ * 单轮最多算多少次采样哈希（决策 W2 的硬闸门）。
+ *
+ * SAF 逐文件 `openInputStream` 在部分 ROM 上是几十毫秒级，5 万条根全量哈希会把扫描
+ * 从分钟级拖成小时级；超出预算就退化为只按 `size + mtimeMs` 判定，并计 `stats.hashSkipped`。
+ */
+export const LOCAL_SCAN_HASH_BUDGET_PER_RUN = 200;
+/** 改名/移动配对每轮最多处理多少对（决策 W6）：超出只记未配对，不让一次收尾吃掉无界时间 */
+export const LOCAL_SCAN_REMATCH_LIMIT = 500;
+/**
+ * 收尾对账时同时握在内存里的候选条目上限。整根可达 `LOCAL_SCAN_MAX_ENTRIES`，
+ * 全读进内存不值当；超过这个数就停止配对（宁可不配，也不能把一次扫描变成一次内存事故）。
+ */
+export const LOCAL_SCAN_RECONCILE_PENDING_CAP = 5000;
+/** 收尾对账每批写库多少条（决策 W3）：只标可用性，不动内容字段 */
+export const LOCAL_SCAN_RECONCILE_BATCH = 500;
+export const LOCAL_SCAN_VIDEO_EXTENSIONS: readonly string[] = [
+  'mp4', 'm4v', 'mkv', 'webm', 'ts', 'm2ts', 'mov', 'avi', 'flv', 'wmv', 'rmvb', 'mpg', 'mpeg', 'iso',
+];
+/** 字幕：IM-02 只负责认出来并落索引，挂载与解析归播放侧 */
+export const LOCAL_SCAN_SUBTITLE_EXTENSIONS: readonly string[] = ['srt', 'ass', 'ssa', 'vtt', 'sub'];
+/** 侧车元数据与海报（MD-01/02/03 消费），本批只负责认出来 */
+export const LOCAL_SCAN_NFO_EXTENSIONS: readonly string[] = ['nfo'];
+export const LOCAL_SCAN_IMAGE_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp'];
+/**
+ * 允许进索引的条目扩展名（决策 V3）。
+ *
+ * 十万个 `.txt` 落库只会拖慢后续查询，所以白名单外的条目连条目数上限都不占——
+ * 它们只进 `stats.skippedByExt`，界面用这个数告诉用户"没漏扫，是不收"。
+ */
+export const LOCAL_SCAN_INDEXED_EXTENSIONS: readonly string[] = [
+  ...LOCAL_SCAN_VIDEO_EXTENSIONS,
+  ...LOCAL_SCAN_SUBTITLE_EXTENSIONS,
+  ...LOCAL_SCAN_NFO_EXTENSIONS,
+  ...LOCAL_SCAN_IMAGE_EXTENSIONS,
+];
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;

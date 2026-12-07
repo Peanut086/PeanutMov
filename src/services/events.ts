@@ -8,7 +8,7 @@
  * - 不持有 DOM 引用，服务层可直接使用。
  */
 import { logger } from '@/shared/logger';
-import type { LocalRootState } from '@/types';
+import type { LocalRootState, LocalScanStats, LocalScanState } from '@/types';
 
 export type AppEventMap = {
   'sources:changed': { reason: 'create' | 'update' | 'remove' | 'enable' | 'reorder' | 'default' | 'import' | 'restore' };
@@ -28,6 +28,21 @@ export type AppEventMap = {
    * 只在状态真的翻转时发一次，探针无变化不广播——避免首页卡片和设置面板互相刷爆。
    */
   'localRoots:changed': { rootId: string | null; state: LocalRootState; reason: string | null };
+  /**
+   * IM-02：扫描进度，每批落库成功后一次。
+   *
+   * 与 `localScan:changed` 分开是有意的：进度是高频数值刷新（批边界最多 200 条），
+   * 状态翻转是低频结构变化。首页卡片只订后者，扫描页两个都订。
+   */
+  'localScan:progress': {
+    rootId: string;
+    runId: string;
+    state: LocalScanState;
+    stats: LocalScanStats;
+    currentDir: string | null;
+  };
+  /** IM-02：扫描状态翻转或台账被清。`rootId = null` 沿用仓内 `*:changed` 口径 = 结构变了，订阅方重取整表 */
+  'localScan:changed': { rootId: string | null; runId: string | null; state: LocalScanState | null };
   'settings:changed': { patch: Record<string, unknown> };
   'toast': { text: string; type: 'info' | 'success' | 'error' };
   /** 播放链路阶段上报（问题一/问题二：进度条 + 重试提示） */

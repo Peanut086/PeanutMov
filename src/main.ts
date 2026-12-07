@@ -19,6 +19,7 @@ import {
   initDownloads,
   initLineHealth,
   initLocalRoots,
+  initLocalScans,
   initMediaCustomization,
   initSessionRestore,
   initSettings,
@@ -101,6 +102,10 @@ async function bootstrap(): Promise<void> {
   // 探针要逐个查 ContentResolver，首屏不该为此等着；结果翻转由 localRoots:changed 驱动界面。
   initLocalRoots();
 
+  // IM-02：本地扫描的启动装配（补标上一进程留下的中断态 + 回后台自动暂停、回前台自动继续）。
+  // 同样不 await：台账只有几行读，但它在 initLocalRoots 之后，让它自己排队即可；
+  // 补标结果由 localScan:changed 驱动扫描页与首页卡片。
+  initLocalScans();
   // OPT-10：弹幕/EPG 纯缓存的 TTL 过期 + 超上限淘汰（内部只开两个小事务，
   // 不 await——读时过期已覆盖功能正确性，这里只解决「再也不会被读到」的占用滞留）
   void initCacheSweep();

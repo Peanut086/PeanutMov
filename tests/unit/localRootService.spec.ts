@@ -287,4 +287,41 @@ describe('localRootService（IM-01 状态机）', () => {
     expect(isCheckStale(fresh)).toBe(false);
     expect(isCheckStale(stale)).toBe(true);
   });
+
+  // 真机实测撞到的缺陷（2026-12-07）：回前台会跑一次 refreshAll，探针拿的是内存缓存那行，
+  // 整行回写会把扫描期间推进过的 activeScanId / scanGeneration 抹掉——在跑的那一轮从此卡在
+  // 「扫描中」不动（代次闸门再也对不上）。这两条钉住「探针只改状态字段」。
+  it('核验回写不得挤掉在跑扫描的代次闸门', async () => {
+    const record = await seed('local-fs:Movies#fence');
+    await localRootService.refreshAll();
+    // 模拟扫描在此期间接管这个根
+    await localRootRepo.save({ ...record, activeScanId: 'run-9', scanGeneration: 7 });
+
+    const settled = await localRootService.refresh(record.id);
+
+    expect(settled?.state).toBe('granted');
+    const stored = await localRootRepo.get(record.id);
+    expect(stored?.activeScanId).toBe('run-9');
+    expect(stored?.scanGeneration).toBe(7);
+  });
+
+  it('重新授权同一目录时沿用库里的闸门字段，而不是缓存里那行旧的', async () => {
+    const record = await seed('local-fs:Movies#fence2');
+    await localRootService.refreshAll();
+    await localRootRepo.save({
+      ...record,
+      activeScanId: 'run-10',
+      scanGeneration: 4,
+      lastScanAt: 555,
+    });
+    h.state.pickResult = { uri: record.uri, displayName: 'Movies', handle: null };
+
+    const added = await localRootService.add();
+
+    expect(added?.id).toBe(record.id);
+    const stored = await localRootRepo.get(record.id);
+    expect(stored?.activeScanId).toBe('run-10');
+    expect(stored?.scanGeneration).toBe(4);
+    expect(stored?.lastScanAt).toBe(555);
+  });
 });

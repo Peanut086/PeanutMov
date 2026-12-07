@@ -1,0 +1,582 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { scanRunRepo } from '@/db/repositories/scanRunRepo';
+import { appEvents } from '@/services/events';
+import {
+  __resetLocalScanService,
+  depthOfPath,
+  extOfName,
+  isResumableScan,
+  joinRelPath,
+  kindOfExt,
+  localScanService,
+} from '@/services/localScanService';
+import { localRootIdOf } from '@/services/localRootService';
+import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
+import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanRun, LocalScanState } from '@/types';
+
+import { resetAll } from './helpers';
+
+/**
+ * IM-02 本地扫描状态机（服务层）
+ *
+ * 桥整体替掉（枚举是可控的假目录树），IndexedDB 用真的——游标、代次闸门、fileId 复用
+ * 这三件事只有落库才算验证，内存态骗不过冷启动。钉住的回归面：
+ * - 游标只在批边界推进，且与文件写入同事务（中断后不会"游标落后于已落库内容"）；
+ * - 根被别的扫描接管时，旧轮次的批写整批丢弃；
+ * - 重扫同一路径沿用 fileId（IM-03 的"改名保留身份"靠这一条）；
+ * - 暂停/取消只在批边界生效，取消后已入库文件保留；
+ * - 冷启动把上一进程的非终态 run 补标成 `interrupted`。
+ */
+
+interface FakeEntry {
+  name: string;
+  isDirectory: boolean;
+  documentId?: string | null;
+  size?: number | null;
+}
+
+interface FakeState {
+  /** 目录相对路径 → 该目录的直接子项（'' 表示根） */
+  dirs: Record<string, FakeEntry[]>;
+  /** 枚举要抛错的目录路径 */
+  failPaths: Set<string>;
+  /** 抛错时带的原文（真机上桥的错误码就在这个串里） */
+  failMessage: string;
+  /** 每次 listChildren 的入参，用于断言分页与下钻顺序 */
+  calls: { path: string; offset: number | null; limit: number | undefined }[];
+  /** 命中一条就执行一次并等它完成（用来在批中间改库，模拟接管/取消） */
+  onCall: ((index: number) => void | Promise<void>) | null;
+  supported: boolean;
+}
+
+const h = vi.hoisted(() => ({
+  state: {
+    dirs: {},
+    failPaths: new Set<string>(),
+    failMessage: 'E_ROOT_UNAVAILABLE',
+    calls: [],
+    onCall: null,
+    supported: true,
+  } as unknown as FakeState,
+}));
+
+vi.mock('@/native/localFs', () => ({
+  LOCAL_FS_CAPABILITY_HINT: {},
+  LOCAL_SCAN_CHILD_LIMIT: 2000,
+  normalizeList: (entries: unknown[], nextOffset: number | null) => ({ entries, nextOffset }),
+  getLocalFsProvider: () =>
+    Promise.resolve({
+      capability: async (): Promise<LocalFsCapability> => ({
+        supported: h.state.supported,
+        mode: h.state.supported ? 'fs-access' : 'none',
+        reason: h.state.supported ? null : 'fs_access_missing',
+      }),
+      listChildren: async (
+        _target: unknown,
+        dir: { documentId: string | null; path: string },
+        opts?: { offset?: number | null; limit?: number },
+      ) => {
+        const index = h.state.calls.length;
+        h.state.calls.push({ path: dir.path, offset: opts?.offset ?? null, limit: opts?.limit });
+        await h.state.onCall?.(index);
+        if (h.state.failPaths.has(dir.path)) {
+          throw new Error(`${h.state.failMessage}：cannot read ${dir.path}`);
+        }
+        const all = (h.state.dirs[dir.path] ?? []) as LocalEntry[];
+        const offset = opts?.offset ?? 0;
+        // 不传 limit 时一次给完，传了则严格按页给（真机上 provider 会自己夹上限）
+        const take = opts?.limit == null ? all.length - offset : opts.limit;
+        const slice = all.slice(offset, offset + take);
+        const nextOffset = offset + take < all.length ? offset + take : null;
+        const entries: LocalEntry[] = slice.map((e) => ({
+          documentId: e.documentId === undefined ? `doc:${dir.path}/${e.name}` : e.documentId,
+          name: e.name,
+          isDirectory: e.isDirectory,
+          mimeType: null,
+          size: e.size ?? null,
+          mtimeMs: null,
+        }));
+        return { entries, nextOffset };
+      },
+    }),
+}));
+
+const file = (name: string, size: number | null = 1024): FakeEntry => ({ name, isDirectory: false, size });
+const dir = (name: string): FakeEntry => ({ name, isDirectory: true });
+
+async function seedRoot(uri = 'local-fs:primary:Movies', over: Partial<LocalRootRecord> = {}): Promise<string> {
+  const id = localRootIdOf(uri);
+  await localRootRepo.save({
+    id,
+    platform: 'web',
+    uri,
+    displayName: 'Movies',
+    state: 'granted',
+    stateReason: null,
+    stateCheckedAt: 1,
+    lastScanAt: null,
+    addedAt: 10,
+    updatedAt: 10,
+    handle: null,
+    ...over,
+  });
+  return id;
+}
+
+/** 造一棵两层小树：根 2 文件 + 1 目录，子目录 2 文件 */
+function seedTree(): void {
+  h.state.dirs = {
+    '': [dir('MovieA'), file('a.mp4'), file('notes.txt')],
+    MovieA: [file('MovieA.mkv'), file('zh.srt')],
+  };
+}
+
+/** 递归把在途循环跑完（waitIdle 只等当前这一条循环链） */
+async function drain(rootId: string): Promise<void> {
+  await localScanService.waitIdle(rootId);
+}
+
+beforeEach(async () => {
+  await resetAll();
+  __resetLocalScanService();
+  h.state.dirs = {};
+  h.state.failPaths = new Set();
+  h.state.failMessage = 'E_ROOT_UNAVAILABLE';
+  h.state.calls = [];
+  h.state.onCall = null;
+  h.state.supported = true;
+});
+
+describe('纯函数：路径与扩展名分类', () => {
+  it('扩展名取末段并小写，无扩展名/结尾点返回空串', () => {
+    expect(extOfName('Movie.MKV')).toBe('mkv');
+    expect(extOfName('a.tar.gz')).toBe('gz');
+    expect(extOfName('README')).toBe('');
+    expect(extOfName('.nomedia')).toBe('');
+    expect(extOfName('tail.')).toBe('');
+  });
+
+  it('白名单外不认识（决策 V3）', () => {
+    expect(kindOfExt('mkv')).toBe('video');
+    expect(kindOfExt('srt')).toBe('subtitle');
+    expect(kindOfExt('nfo')).toBe('nfo');
+    expect(kindOfExt('png')).toBe('image');
+    expect(kindOfExt('txt')).toBeNull();
+    expect(kindOfExt('')).toBeNull();
+  });
+
+  it('路径拼接统一斜杠且无前导斜杠，深度按段数算', () => {
+    expect(joinRelPath('', 'MovieA')).toBe('MovieA');
+    expect(joinRelPath('MovieA', '/bdmv')).toBe('MovieA/bdmv');
+    expect(depthOfPath('')).toBe(0);
+    expect(depthOfPath('a/b/c')).toBe(3);
+  });
+});
+
+describe('完整一轮扫描', () => {
+  it('按深度优先下钻、只落白名单条目，并把统计与根记录写对', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+
+    const run = await localScanService.scan(rootId);
+    expect(run?.state).toBe('running');
+    await drain(rootId);
+
+    const done = localScanService.get(rootId);
+    expect(done?.state).toBe('completed');
+    expect(done?.finishedAt).not.toBeNull();
+    // seen 只数文件类条目：目录走 dirs，不然同一个子项会被记两次
+    // IM-03 的四类账由收尾对账补齐：干净走完的整轮才会写 missing / rematched
+    expect(done?.stats).toEqual({
+      seen: 4,
+      written: 3,
+      skippedByExt: 1,
+      dirs: 2,
+      failedDirs: 0,
+      skippedByDepth: 0,
+      added: 3,
+      changed: 0,
+      missing: 0,
+      rematched: 0,
+      unmatched: 0,
+      permissionMarked: 0,
+      hashSkipped: 0,
+    });
+
+    const entries = await localFileRepo.listByRoot(rootId, 50);
+    expect(entries.map((e) => e.relativePath).sort()).toEqual(
+      ['MovieA/MovieA.mkv', 'MovieA/zh.srt', 'a.mp4'].sort(),
+    );
+    expect(entries.length).toBe(3);
+    expect(entries.find((e) => e.relativePath === 'a.mp4')?.kind).toBe('video');
+    expect(entries.find((e) => e.relativePath === 'MovieA/zh.srt')?.kind).toBe('subtitle');
+
+    const root = await localRootRepo.get(rootId);
+    expect(root?.lastScanAt).not.toBeNull();
+    expect(root?.activeScanId ?? null).toBeNull();
+    expect(root?.scanGeneration).toBe(1);
+
+    // 枚举次序：根 → 第一个子目录；子目录不传 offset（从头取），每批都带页大小
+    expect(h.state.calls.map((c) => c.path)).toEqual(['', 'MovieA']);
+    expect(h.state.calls.every((c) => c.limit === LOCAL_SCAN_BATCH_SIZE)).toBe(true);
+  });
+
+  it('大目录靠 nextOffset 原地续取，不提前弹栈', async () => {
+    const rootId = await seedRoot();
+    const many = Array.from({ length: LOCAL_SCAN_BATCH_SIZE + 2 }, (_, i) => file(`v${i}.mp4`));
+    h.state.dirs = { '': many };
+
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    expect(h.state.calls).toEqual([
+      { path: '', offset: null, limit: LOCAL_SCAN_BATCH_SIZE },
+      { path: '', offset: LOCAL_SCAN_BATCH_SIZE, limit: LOCAL_SCAN_BATCH_SIZE },
+    ]);
+    const run = localScanService.get(rootId);
+    expect(run?.state).toBe('completed');
+    expect(run?.stats.written).toBe(LOCAL_SCAN_BATCH_SIZE + 2);
+    expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE + 2);
+  });
+
+  it('重扫同一路径沿用 fileId 与 firstSeenAt（决策 V2 的增量语义）', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const first = await localFileRepo.listByRoot(rootId, 50);
+    const firstById = new Map(first.map((e) => [e.relativePath, e]));
+
+    // 内容"变了"：size 改一下，再扫一轮
+    h.state.dirs = { ...h.state.dirs, '': [dir('MovieA'), file('a.mp4', 4096), file('notes.txt')] };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const second = await localFileRepo.listByRoot(rootId, 50);
+    expect(second.length).toBe(first.length);
+    for (const e of second) {
+      const before = firstById.get(e.relativePath);
+      expect(before).toBeTruthy();
+      expect(e.id).toBe(before?.id);
+      expect(e.firstSeenAt).toBe(before?.firstSeenAt);
+      expect(e.lastSeenAt).toBeGreaterThanOrEqual(before?.lastSeenAt ?? 0);
+    }
+    expect(second.find((e) => e.relativePath === 'a.mp4')?.size).toBe(4096);
+    // 每一轮都是新台账行，代次递增
+    const runs = await scanRunRepo.listByRoot(rootId);
+    expect(runs.length).toBe(2);
+    expect(runs[0]?.generation).toBe(2);
+    expect((await localRootRepo.get(rootId))?.scanGeneration).toBe(2);
+  });
+
+  it('documentId 变化但路径相同仍复用同一条记录', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [{ name: 'a.mp4', isDirectory: false, documentId: 'doc:v1', size: 10 }] };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const before = await localFileRepo.findByPath(rootId, 'a.mp4');
+    expect(before[0]?.documentId).toBe('doc:v1');
+
+    h.state.dirs = { '': [{ name: 'a.mp4', isDirectory: false, documentId: 'doc:v2', size: 11 }] };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const after = await localFileRepo.findByPath(rootId, 'a.mp4');
+    expect(after.length).toBe(1);
+    expect(after[0]?.id).toBe(before[0]?.id);
+    expect(after[0]?.documentId).toBe('doc:v2');
+  });
+});
+
+describe('暂停 / 取消 / 接管', () => {
+  it('暂停停在批边界，游标留在库里；继续后同一轮跑完', async () => {
+    const rootId = await seedRoot();
+    const many = Array.from({ length: LOCAL_SCAN_BATCH_SIZE * 2 + 1 }, (_, i) => file(`v${i}.mp4`));
+    h.state.dirs = { '': many };
+    h.state.onCall = (index) => {
+      if (index === 0) void localScanService.pause(rootId);
+    };
+
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+    const paused = localScanService.get(rootId);
+    expect(paused?.state).toBe('paused');
+    expect(paused?.cursor.offset).toBe(LOCAL_SCAN_BATCH_SIZE);
+    expect(paused?.id).toBe(run?.id);
+    expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE);
+    // paused 不算终态：根仍归这一轮所有，才能"接着跑"
+    expect((await localRootRepo.get(rootId))?.activeScanId).toBe(run?.id);
+    expect(isResumableScan(paused as LocalScanRun)).toBe(true);
+
+    h.state.onCall = null;
+    await localScanService.resume(rootId);
+    await drain(rootId);
+    const done = localScanService.get(rootId);
+    expect(done?.state).toBe('completed');
+    expect(done?.id).toBe(run?.id);
+    expect(done?.generation).toBe(1);
+    expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE * 2 + 1);
+  });
+
+  it('取消后已入库文件保留、游标作废，根放开写权限', async () => {
+    const rootId = await seedRoot();
+    const many = Array.from({ length: LOCAL_SCAN_BATCH_SIZE * 2 }, (_, i) => file(`v${i}.mp4`));
+    h.state.dirs = { '': many };
+    h.state.onCall = (index) => {
+      if (index === 0) void localScanService.cancel(rootId);
+    };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const run = localScanService.get(rootId);
+    expect(run?.state).toBe('canceled');
+    expect(run?.errorCode).toBe('E_CANCELED');
+    expect(run?.finishedAt).not.toBeNull();
+    expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE);
+    const root = await localRootRepo.get(rootId);
+    expect(root?.activeScanId ?? null).toBeNull();
+    // 取消的一轮不写"上次扫描"：它没扫完
+    expect(root?.lastScanAt).toBeNull();
+  });
+
+  it('根被另一轮接管时，旧轮次的批写整批丢弃', async () => {
+    const rootId = await seedRoot();
+    const many = Array.from({ length: LOCAL_SCAN_BATCH_SIZE * 2 }, (_, i) => file(`v${i}.mp4`));
+    h.state.dirs = { '': many };
+    let firstRunId = '';
+    h.state.onCall = (index) => {
+      if (index !== 1) return;
+      // 模拟第二个窗口接管：根指向别的 run、代次 +1，并把旧 run 补标成 interrupted
+      return (async () => {
+        const fresh = await localRootRepo.get(rootId);
+        if (!fresh) return;
+        await localRootRepo.save({ ...fresh, activeScanId: 'other-window', scanGeneration: 2 });
+        const stale = await scanRunRepo.get(firstRunId);
+        if (stale) await scanRunRepo.save({ ...stale, state: 'interrupted' });
+      })();
+    };
+
+    const run = await localScanService.scan(rootId);
+    firstRunId = run?.id ?? '';
+    await drain(rootId);
+
+    // 第一批照常落库，第二批被闸门挡下：文件数停在第一批，游标不再前进
+    expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE);
+    const stored = await scanRunRepo.get(firstRunId);
+    expect(stored?.state).toBe('interrupted');
+    expect(stored?.cursor.offset).toBe(LOCAL_SCAN_BATCH_SIZE);
+  });
+
+  it('同一根重复点扫描只跑一轮（互斥）', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    const a = await localScanService.scan(rootId);
+    const b = await localScanService.scan(rootId);
+    expect(b?.id).toBe(a?.id);
+    await drain(rootId);
+    expect((await scanRunRepo.listByRoot(rootId)).length).toBe(1);
+  });
+
+  it('能力缺失时不开轮次，直接把原因抛给界面', async () => {
+    const rootId = await seedRoot();
+    h.state.supported = false;
+    seedTree();
+    await expect(localScanService.scan(rootId)).rejects.toThrow(/当前端暂不支持/);
+    expect(localScanService.get(rootId)).toBeNull();
+  });
+});
+
+describe('中断补标与前后台（决策 V5）', () => {
+  it('冷启动把上一进程留下的进行中记录补标为 interrupted，且保留根的归属', async () => {
+    const rootId = await seedRoot();
+    const now = Date.now();
+    const orphan: LocalScanRun = {
+      id: 'run-orphan',
+      rootId,
+      generation: 1,
+      state: 'running',
+      trigger: 'manual',
+      cursor: { pendingDirs: [{ documentId: 'MovieA', path: 'MovieA' }], offset: 3 },
+      stats: { seen: 9, written: 7, skippedByExt: 2, dirs: 1, failedDirs: 0, skippedByDepth: 0 },
+      currentDir: 'MovieA',
+      startedAt: now - 1000,
+      updatedAt: now - 1000,
+      finishedAt: null,
+      errorCode: null,
+      errorMessage: null,
+    };
+    await scanRunRepo.save(orphan);
+    await localRootRepo.save({ ...(await localRootRepo.get(rootId))!, activeScanId: 'run-orphan', scanGeneration: 1 });
+
+    expect(await localScanService.recoverInterrupted()).toBe(1);
+    const back = await scanRunRepo.get('run-orphan');
+    expect(back?.state).toBe('interrupted');
+    expect(back?.cursor).toEqual(orphan.cursor);
+    expect(back?.stats).toEqual(orphan.stats);
+    expect((await localRootRepo.get(rootId))?.activeScanId).toBe('run-orphan');
+
+    // 补标后从游标处继续：另起一轮并继承统计，界面不会因为"重来一轮"把进度清零
+    // 游标里 offset=3：续扫要接着这个偏移往下取，前 3 个文件不该再枚举一遍
+    h.state.dirs = {
+      '': [dir('MovieA')],
+      MovieA: Array.from({ length: 5 }, (_, i) => file(`go${i}.mp4`)),
+    };
+    const beforeCalls = h.state.calls.length;
+    const resumed = await localScanService.resume(rootId);
+    expect(resumed?.trigger).toBe('resume');
+    expect(resumed?.generation).toBe(2);
+    expect(resumed?.stats.written).toBe(7);
+    expect(resumed?.cursor).toEqual({ pendingDirs: [{ documentId: 'MovieA', path: 'MovieA' }], offset: 3 });
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('completed');
+    expect(await localFileRepo.countByRoot(rootId)).toBe(2);
+    expect(h.state.calls.slice(beforeCalls)).toEqual([{ path: 'MovieA', offset: 3, limit: LOCAL_SCAN_BATCH_SIZE }]);
+    // 上一轮的进行中记录不会再被补标第二次
+    expect(await localScanService.recoverInterrupted()).toBe(0);
+  });
+
+  it('回后台自动暂停在批边界，回前台只继续被自动暂停的那些', async () => {
+    const rootId = await seedRoot();
+    const many = Array.from({ length: LOCAL_SCAN_BATCH_SIZE * 2 }, (_, i) => file(`v${i}.mp4`));
+    h.state.dirs = { '': many };
+    let pausedByBackground = false;
+    h.state.onCall = (index) => {
+      if (index === 0 && !pausedByBackground) {
+        pausedByBackground = true;
+        localScanService.pauseForBackground();
+      }
+    };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('paused');
+    expect(localScanService.isRunning(rootId)).toBe(false);
+
+    h.state.onCall = null;
+    await localScanService.resumeFromForeground();
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('completed');
+  });
+
+  it('用户手动暂停的，回前台不替他继续', async () => {
+    const rootId = await seedRoot();
+    const many = Array.from({ length: LOCAL_SCAN_BATCH_SIZE * 2 }, (_, i) => file(`v${i}.mp4`));
+    h.state.dirs = { '': many };
+    h.state.onCall = (index) => {
+      if (index === 0) void localScanService.pause(rootId);
+    };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('paused');
+
+    await localScanService.resumeFromForeground();
+    expect(localScanService.get(rootId)?.state).toBe('paused');
+    expect(localScanService.isRunning(rootId)).toBe(false);
+  });
+});
+
+describe('故障与闸门', () => {
+  it('根目录读不动 → 整轮 failed，并保留桥回来的错误码', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['']);
+    h.state.failMessage = 'E_PERMISSION_REQUIRED';
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const run = localScanService.get(rootId);
+    expect(run?.state).toBe('failed');
+    expect(run?.errorCode).toBe('E_PERMISSION_REQUIRED');
+    expect(run?.errorMessage).toContain('E_PERMISSION_REQUIRED');
+    expect(await localFileRepo.countByRoot(rootId)).toBe(0);
+    // 失败的一轮不占着根，也不冒充"上次扫描"
+    expect((await localRootRepo.get(rootId))?.activeScanId ?? null).toBeNull();
+    expect((await localRootRepo.get(rootId))?.lastScanAt).toBeNull();
+  });
+
+  it('认不出的报错按缺权限归类（口径同 IM-01 探针：宁可多问一次授权）', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['']);
+    h.state.failMessage = 'ContentResolver crashed';
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.errorCode).toBe('E_PERMISSION_REQUIRED');
+  });
+
+  it('子目录读不动只记账，整轮仍能 completed', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['MovieA']);
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const run = localScanService.get(rootId);
+    expect(run?.state).toBe('completed');
+    expect(run?.stats).toMatchObject({ dirs: 2, failedDirs: 1 });
+    expect(await localFileRepo.countByRoot(rootId)).toBe(1);
+  });
+
+  it('每个目录都读不动时不谎报完成', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [dir('a'), dir('b')], a: [], b: [] };
+    h.state.failPaths = new Set(['a', 'b']);
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const run = localScanService.get(rootId);
+    // 根目录读成功了，所以不算"全部失败"；但失败数要如实留在统计里
+    expect(run?.state).toBe('completed');
+    expect(run?.stats).toMatchObject({ dirs: 3, failedDirs: 2 });
+  });
+
+  it('超过深度上限的目录不进入，单独记 skippedByDepth', async () => {
+    const rootId = await seedRoot();
+    const deep = 'd'.repeat(1);
+    const chain: Record<string, FakeEntry[]> = {};
+    let path = '';
+    for (let i = 0; i < LOCAL_SCAN_MAX_DEPTH + 3; i += 1) {
+      const child = `${deep}${i}`;
+      const next = joinRelPath(path, child);
+      chain[path] = [dir(child), file(`keep${i}.mp4`)];
+      path = next;
+    }
+    h.state.dirs = chain;
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const run = localScanService.get(rootId);
+    expect(run?.state).toBe('completed');
+    expect(run?.stats.skippedByDepth).toBeGreaterThan(0);
+    const entries = await localFileRepo.listByRoot(rootId, 500);
+    const maxDepth = Math.max(...entries.map((e) => depthOfPath(e.relativePath.replace(/[^/]*$/, ''))));
+    expect(maxDepth).toBeLessThanOrEqual(LOCAL_SCAN_MAX_DEPTH);
+  });
+
+  it('根移除时索引与台账一起清掉', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(await localFileRepo.countByRoot(rootId)).toBeGreaterThan(0);
+
+    await localScanService.purgeRoot(rootId);
+    expect(await localFileRepo.countByRoot(rootId)).toBe(0);
+    expect(await scanRunRepo.listByRoot(rootId)).toEqual([]);
+    expect(localScanService.get(rootId)).toBeNull();
+  });
+});
+
+describe('事件', () => {
+  it('每批一条 progress，状态翻转才一条 changed', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': Array.from({ length: LOCAL_SCAN_BATCH_SIZE + 1 }, (_, i) => file(`v${i}.mp4`)) };
+    const progress: LocalScanState[] = [];
+    const changed: LocalScanState[] = [];
+    const off1 = appEvents.on('localScan:progress', (p) => progress.push(p.state));
+    const off2 = appEvents.on('localScan:changed', (c) => changed.push(c.state as LocalScanState));
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    off1();
+    off2();
+    expect(progress.length).toBe(2);
+    expect(changed).toEqual(['running', 'completed']);
+  });
+});

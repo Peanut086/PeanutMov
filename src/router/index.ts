@@ -188,6 +188,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresLayout: false, depth: 1, title: '片头 / 片尾标记' },
   },
   {
+    // IM-02 / 决策 V7：扫描的控制面集中在一页（游标、统计、台账三件事必须在同一处对齐），
+    // 首页卡与目录面板只放入口，不各自摆一套进度。
+    path: '/settings/local-scan',
+    name: 'local-scan',
+    component: () => import('@/views/ScanView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '本地扫描' },
+  },
+  {
     // EXT-01：源健康治理中心（设置页进入，二级页）
     path: '/health-center',
     name: 'health-center',

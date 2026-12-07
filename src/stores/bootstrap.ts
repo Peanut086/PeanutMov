@@ -272,6 +272,54 @@ export function __resetLocalRootsBinding(): void {
   localRootsBound = false;
 }
 
+let localScansBound = false;
+
+/**
+ * IM-02 批次 C：本地扫描的启动装配（补标中断 + 前后台自动暂停/继续）。
+ *
+ * 两件必须挂在启动链上的事：
+ * 1. **补标 `interrupted`**（决策 V5 前半段）：进程被系统杀掉时没人有机会写终态，
+ *    台账里会留着一条永远"在跑"的记录。冷启动先把它落成中断态，界面才敢说真话，
+ *    用户也才知道"点继续能从上次那儿接着扫"。
+ * 2. **回后台自动暂停、回前台自动继续**（决策 V5 后半段）：只在进程内标记过"我是被
+ *    后台暂停的"的那些根才自动继续——用户自己按过暂停的，不能替他偷偷跑回去。
+ *
+ * 与 `initLocalRoots` 同样的三条纪律：动态 import（不把扫描链压进首屏 chunk）、
+ * 不 await（冷启动不该等台账）、不挂 `setInterval`（决策 U3 的口径延续到 IM-02）。
+ * 幂等：重复调用只接一次生命周期监听。
+ */
+export function initLocalScans(): void {
+  if (localScansBound) return;
+  localScansBound = true;
+  void import('@/services/localScanService').then(({ localScanService }) => {
+    // 补标要先跑完再挂生命周期：晚一步的话回前台的续扫可能把中断态记录又当成在途目标。
+    void localScanService
+      .recoverInterrupted()
+      .catch((e: unknown) => {
+        logger.warn('本地扫描中断态补标失败（不阻塞启动）', toAppError(e, 'E_DB').message);
+      })
+      .finally(() => {
+        let lastState: AppLifecycleState | null = null;
+        onAppStateChange((state) => {
+          if (state === lastState) return;
+          lastState = state;
+          if (state === 'background') {
+            localScanService.pauseForBackground();
+            return;
+          }
+          void localScanService.resumeFromForeground().catch((e: unknown) => {
+            logger.warn('本地扫描回前台续扫失败（不阻塞使用）', toAppError(e, 'E_DB').message);
+          });
+        });
+      });
+  });
+}
+
+/** 测试用：清掉「已装配」标记（监听本身由 appLifecycle 的 reset 清） */
+export function __resetLocalScansBinding(): void {
+  localScansBound = false;
+}
+
 /**
  * 数据层事件 → 全局 Toast 桥接。
  *

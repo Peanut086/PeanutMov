@@ -141,8 +141,12 @@ async function probeAndSettle(record: LocalRootRecord): Promise<LocalRootRecord>
     const res = await provider.probe({ uri: record.uri, handle: record.handle ?? null });
     ({ state, reason } = settledOf(res));
   }
+  // 探针只改状态三件套：缓存里这一行可能在等待期间被扫描推进过（`activeScanId` /
+  // `scanGeneration` / 游标快照），整行回写会把正在跑的那一轮的代次闸门挤掉，扫描就此停在
+  // 「扫描中」不动。所以落库前按主键重读一次，只覆盖探针字段。
+  const fresh = (await localRootRepo.get(record.id)) ?? record;
   const settled: LocalRootRecord = {
-    ...record,
+    ...fresh,
     state,
     stateReason: reason,
     stateCheckedAt: Date.now(),
@@ -195,7 +199,8 @@ export const localRootService = {
     if (!pick) return null;
     const now = Date.now();
     const id = localRootIdOf(pick.uri);
-    const existed = cached(id);
+    // 以库里的行为准（缓存可能比它旧），下面要沿用扫描进度与代次闸门
+    const existed = (await localRootRepo.get(id)) ?? cached(id);
     const record: LocalRootRecord = {
       id,
       platform: currentPlatform(),
@@ -207,6 +212,9 @@ export const localRootService = {
       // 同一目录重新授权：保留首次添加时间与既有扫描进度，别让它"变新"跳到列表末尾
       lastScanAt: existed?.lastScanAt ?? null,
       addedAt: existed?.addedAt ?? now,
+      // 代次闸门两格也要带过来：否则重新授权那一刻正好在跑的扫描会因为闸门对不上而停在「扫描中」
+      activeScanId: existed?.activeScanId ?? null,
+      scanGeneration: existed?.scanGeneration ?? 0,
       updatedAt: now,
       handle: pick.handle ?? null,
     };
@@ -281,6 +289,15 @@ export const localRootService = {
     }
     await localRootRepo.remove(id);
     dropFromCache(id);
+    // IM-02：根没了，它的索引和台账就是死数据——留着会让"删掉一个目录"之后
+    // 首页仍显示该目录的文件数。动态 import 与 P1-6 同因：不把扫描链压进设置面板 chunk。
+    // 清账失败只记日志：根已删除，扫描侧的批写会被代次闸门自己挡下。
+    try {
+      const { localScanService } = await import('@/services/localScanService');
+      await localScanService.purgeRoot(id);
+    } catch (e) {
+      logger.warn('清理本地扫描账目失败（根记录已删除）', id, e);
+    }
     appEvents.emit('localRoots:changed', { rootId: null, state: 'revoked', reason: 'removed' });
     return true;
   },

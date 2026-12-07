@@ -38,6 +38,18 @@
  *   不进备份（决策 U2）：授权是设备本地的状态，换设备/换端拿到句柄也无意义。
  *   回滚方式：`git revert` 后 v8 及以下客户端忽略多出的 store；本地导入功能整体退回
  *   「未接入」，既不读也不写这张表，不会读到脏数据。
+ * - v10（2026-12-07，IM-02）：新增 `scanRuns`（扫描台账：游标 + 统计 + 状态）与
+ *   `localFiles`（本地文件索引：路径 → 稳定 fileId）两张 store，`localRoots` 只加两个可选
+ *   字段（`activeScanId` / `scanGeneration`，代码层 `?? null` 兼容读取，不额外迁移）。
+ *   不进备份（决策 V4）：索引是设备本地的可重建派生数据。
+ *   回滚方式：`git revert` 后 v9 及以下客户端忽略多出的 store；**注意降级不是无缝的**——
+ *   跑过 v10 的设备数据库版本已是 10，`getDb` 遇到更高版本会抛 `E_VERSION_UNSUPPORTED`
+ *   且刻意不删库，要装回 v9 包必须手动清除应用数据。
+ * - v10 之后（2026-12-07，IM-03）**刻意不再升版本**：这批给 `localFiles` 的记录加四个可选
+ *   字段（`contentHash` / `hashTier` / `revision` / `availability`），IndexedDB 的属性新增
+ *   本身没有结构可迁；也不给 `availability` 建索引——v10 已落库的几十万条都没有这一格，
+ *   新索引会整批漏掉它们（IndexedDB 不索引缺键记录），「缺失计数」反而静默偏小，
+ *   比不建索引更糟。口径沿用 v10 那句：可选字段由代码层 `?? 默认值` 兼容读取。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -183,5 +195,18 @@ export function upgrade(
   // 启动复核与面板列表都是全表读 + 内存排序，索引只会多一份要迁移的东西。
   if (oldVersion < 9) {
     db.createObjectStore('localRoots', { keyPath: 'id' });
+  }
+  // v10（IM-02）：scanRuns（扫描台账）+ localFiles（本地文件索引）。纯新增 store，不碰既有数据。
+  // `by-root-path` 不建 unique：SAF 同名/大小写差异下路径不保证唯一，唯一索引会让一批枚举
+  // 写入直接 ConstraintError 中断（见 schema.ts 的说明）。`localFiles` 是可整体重建的派生数据，
+  // 删表重扫即可，因此不进备份（决策 V4，沿用 U2 的口径）。
+  // 回滚方式：`git revert` 后 v9 及以下客户端忽略多出的 store；但**装过 v10 的设备再装 v9 包**
+  // 会走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不 deleteDatabase），需要清应用数据才能降级。
+  if (oldVersion < 10) {
+    const scanRuns = db.createObjectStore('scanRuns', { keyPath: 'id' });
+    scanRuns.createIndex('by-root', 'rootId');
+    const localFiles = db.createObjectStore('localFiles', { keyPath: 'id' });
+    localFiles.createIndex('by-root', 'rootId');
+    localFiles.createIndex('by-root-path', ['rootId', 'relativePath']);
   }
 }

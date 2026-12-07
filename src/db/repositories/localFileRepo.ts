@@ -1,0 +1,199 @@
+/**
+ * 本地文件索引仓储（`localFiles` store，DB v10 / IM-02）
+ *
+ * 主键是**不透明 fileId**（决策 V2）：路径只是索引，改名不换 id 的可能性留给 IM-03。
+ * `by-root-path` 非唯一（见 schema.ts），所以按路径查回来的是候选数组，
+ * 由调用方按 documentId 收敛——这里不做任何「哪条才是对的」的判断。
+ *
+ * 相对路径的规范化（`/` 分隔、无前导斜杠、无 `.`/`..`）由 `localScanService` 负责，
+ * 仓储只认字面键，避免两处各修一套。
+ */
+import { withTx } from '@/db/index';
+import { STORE_NAMES, type CinemaReadTx, type CinemaTx } from '@/db/schema';
+import { LOCAL_SCAN_RECONCILE_BATCH } from '@/shared/constants';
+import type { LocalFileAvailability, LocalFileEntry } from '@/types';
+
+/** 路径键的闭合上界：U+FFFF 是 BMP 末位码元，合法相对路径都排在它前面 */
+const MAX_PATH_BOUND = '￿';
+
+function toStorable(entry: LocalFileEntry): LocalFileEntry {
+  return { ...entry };
+}
+
+function putBatchVia(tx: CinemaTx, entries: LocalFileEntry[]): Promise<void> {
+  const store = tx.objectStore(STORE_NAMES.localFiles);
+  return Promise.all(entries.map((e) => store.put(toStorable(e)))).then(() => undefined);
+}
+
+async function findByPathVia(
+  tx: CinemaReadTx,
+  rootId: string,
+  relativePath: string,
+): Promise<LocalFileEntry[]> {
+  return tx.objectStore(STORE_NAMES.localFiles).index('by-root-path').getAll([rootId, relativePath]);
+}
+
+export const localFileRepo = {
+  async get(id: string, tx?: CinemaReadTx): Promise<LocalFileEntry | null> {
+    if (tx) return (await tx.objectStore(STORE_NAMES.localFiles).get(id)) ?? null;
+    return withTx(['localFiles'], 'readonly', async (inner) =>
+      (await inner.objectStore(STORE_NAMES.localFiles).get(id)) ?? null,
+    );
+  },
+
+  /** 同根同相对路径的全部候选（非唯一索引，正常应为 1 条，重名/大小写场景可能多条） */
+  async findByPath(rootId: string, relativePath: string, tx?: CinemaReadTx): Promise<LocalFileEntry[]> {
+    if (tx) return findByPathVia(tx, rootId, relativePath);
+    return withTx(['localFiles'], 'readonly', (inner) => findByPathVia(inner, rootId, relativePath));
+  },
+
+  /** 批量写入：调用方给一个事务就并进那个事务（扫描的批写必须与 generation 校验同事务） */
+  async putBatch(entries: LocalFileEntry[], tx?: CinemaTx): Promise<void> {
+    if (entries.length === 0) return;
+    if (tx) {
+      await putBatchVia(tx, entries);
+      return;
+    }
+    await withTx(['localFiles'], 'readwrite', (inner) => putBatchVia(inner, entries));
+  },
+
+  async deleteMany(ids: string[], tx?: CinemaTx): Promise<void> {
+    if (ids.length === 0) return;
+    if (tx) {
+      const store = tx.objectStore(STORE_NAMES.localFiles);
+      await Promise.all(ids.map((id) => store.delete(id)));
+      return;
+    }
+    await withTx(['localFiles'], 'readwrite', async (inner) => {
+      const store = inner.objectStore(STORE_NAMES.localFiles);
+      await Promise.all(ids.map((id) => store.delete(id)));
+    });
+  },
+
+  async countByRoot(rootId: string, tx?: CinemaReadTx): Promise<number> {
+    if (tx) return tx.objectStore(STORE_NAMES.localFiles).index('by-root').count(rootId);
+    return withTx(['localFiles'], 'readonly', (inner) =>
+      inner.objectStore(STORE_NAMES.localFiles).index('by-root').count(rootId),
+    );
+  },
+
+  /**
+   * 某根下按主键序取前 `limit` 条（只给界面做「有没有内容/抽样展示」用）。
+   * 用游标提前停，不 `getAll`：一条根的索引可达数万条，全表读进内存只为显示 20 条不值得。
+   */
+  async listByRoot(rootId: string, limit = 50): Promise<LocalFileEntry[]> {
+    return withTx(['localFiles'], 'readonly', async (tx) => {
+      const index = tx.objectStore(STORE_NAMES.localFiles).index('by-root');
+      const out: LocalFileEntry[] = [];
+      let cursor = await index.openCursor(rootId);
+      while (cursor && out.length < limit) {
+        out.push(cursor.value);
+        cursor = await cursor.continue();
+      }
+      return out;
+    });
+  },
+
+  /** 游标扫某根前缀下的全部路径（IM-03 的缺失判定/目录级重扫会用到，本批只提供能力） */
+  async listPathsUnder(rootId: string, dirPrefix: string, limit = 5000): Promise<string[]> {
+    return withTx(['localFiles'], 'readonly', async (tx) => {
+      const index = tx.objectStore(STORE_NAMES.localFiles).index('by-root-path');
+      const lower = [rootId, dirPrefix];
+      // 复合键前缀区间：上界取「把 prefix 末位码点 +1」并设为排它（IndexedDB 按 UTF-16 码元序比较）；
+      // 空前缀退化为整根范围。不用 getAll + filter，避免把整根路径读进内存再丢掉。
+      const range = dirPrefix
+        ? IDBKeyRange.bound(
+            lower,
+            [rootId, dirPrefix.slice(0, -1) + String.fromCharCode(dirPrefix.charCodeAt(dirPrefix.length - 1) + 1)],
+            false,
+            true,
+          )
+        : IDBKeyRange.bound(lower, [rootId, MAX_PATH_BOUND]);
+      const out: string[] = [];
+      let cursor = await index.openCursor(range);
+      while (cursor && out.length < limit) {
+        out.push(cursor.value.relativePath);
+        cursor = await cursor.continue();
+      }
+      return out;
+    });
+  },
+
+  /**
+   * 整根流式遍历（IM-03 收尾对账用）。
+   *
+   * 不用 `getAll`：整根可达 `LOCAL_SCAN_MAX_ENTRIES`（20 万），全读进内存只为筛出没见到的
+   * 那一小撮，代价与收益不成比例。也不提供异步回调：`onBatch` 一旦 await 非 IDB 的 promise，
+   * 事务会自动提交，游标就废了——所以回调是同步的，分类逻辑由调用方在自己的缓冲里做。
+   * 返回 `{ scanned, stoppedEarly }`，`stoppedEarly` 表示回调主动收的工。
+   */
+  async scanEntries(
+    rootId: string,
+    onBatch: (entries: LocalFileEntry[]) => boolean | void,
+    batchSize = LOCAL_SCAN_RECONCILE_BATCH,
+  ): Promise<{ scanned: number; stoppedEarly: boolean }> {
+    return withTx(['localFiles'], 'readonly', async (tx) => {
+      const index = tx.objectStore(STORE_NAMES.localFiles).index('by-root');
+      const buffer: LocalFileEntry[] = [];
+      let scanned = 0;
+      let cursor = await index.openCursor(rootId);
+      while (cursor) {
+        buffer.push(cursor.value);
+        scanned += 1;
+        if (buffer.length >= batchSize) {
+          if (onBatch(buffer.splice(0, buffer.length)) === false) {
+            return { scanned, stoppedEarly: true };
+          }
+        }
+        cursor = await cursor.continue();
+      }
+      if (buffer.length > 0 && onBatch(buffer) === false) return { scanned, stoppedEarly: true };
+      return { scanned, stoppedEarly: false };
+    });
+  },
+
+  /**
+   * 批量改可用性（决策 W3/W4）：只动 `availability` 一格，其余字段原样写回。
+   *
+   * 刻意不 `getAll` 再整体 `putBatch`：一条根的条目可能远多于这批要改的数；
+   * 逐条 `get → patch → put` 让事务里只经过真正要写的行。给 `tx` 就并进调用方事务
+   * （收尾对账要与代次复校同事务），返回实际改动的条数（已是要写的态就跳过）。
+   */
+  async markAvailability(
+    ids: string[],
+    availability: LocalFileAvailability,
+    tx?: CinemaTx,
+  ): Promise<number> {
+    if (ids.length === 0) return 0;
+    const apply = async (inner: CinemaTx): Promise<number> => {
+      const store = inner.objectStore(STORE_NAMES.localFiles);
+      let touched = 0;
+      for (const id of ids) {
+        const entry = (await store.get(id)) as LocalFileEntry | undefined;
+        if (!entry) continue;
+        if ((entry.availability ?? 'available') === availability) continue;
+        await store.put({ ...entry, availability });
+        touched += 1;
+      }
+      return touched;
+    };
+    if (tx) return apply(tx);
+    return withTx(['localFiles'], 'readwrite', (inner) => apply(inner));
+  },
+
+  async clearByRoot(rootId: string, tx?: CinemaTx): Promise<void> {
+    if (tx) {
+      const store = tx.objectStore(STORE_NAMES.localFiles);
+      const keys = await store.index('by-root').getAllKeys(rootId);
+      await Promise.all(keys.map((k) => store.delete(k)));
+      return;
+    }
+    await withTx(['localFiles'], 'readwrite', async (inner) => {
+      const store = inner.objectStore(STORE_NAMES.localFiles);
+      const keys = await store.index('by-root').getAllKeys(rootId);
+      await Promise.all(keys.map((k) => store.delete(k)));
+    });
+  },
+};
+
+export type LocalFileRepo = typeof localFileRepo;
