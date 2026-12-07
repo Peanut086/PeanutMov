@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent } from 'vue';
 
 import type { DownloadTask, HistoryRecord, LocalRootRecord, MediaItem } from '@/types';
+import type { LocalRootOverview } from '@/services/localLibraryOverviewService';
 
 /**
  * 就绪卡只消费服务层的缓存与两个动作，mock 掉就不必为一张卡片打开 fake IndexedDB，
@@ -25,6 +26,10 @@ const h = vi.hoisted(() => ({
   rootsRef: null as unknown as { value: LocalRootRecord[] },
   runsRef: null as unknown as { value: Record<string, unknown> },
   counts: {} as Record<string, number>,
+  /** rootId → 整根核对结果；没写的根按「没有台账」处理 */
+  overviews: {} as Record<string, unknown>,
+  overviewCalls: 0,
+  invalidations: 0,
 }));
 
 vi.mock('@/services/localRootService', async () => {
@@ -69,6 +74,41 @@ vi.mock('@/services/localScanService', async () => {
   };
 });
 
+/**
+ * 概览服务只订「取数」这一层：`summarize` 是纯函数，用真实现，
+ * 免得测试里的合并口径和线上是两套。
+ */
+vi.mock('@/services/localLibraryOverviewService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/localLibraryOverviewService')>();
+  const blank = (rootId: string): LocalRootOverview => ({
+    rootId,
+    status: 'no_run',
+    total: 0,
+    kindCounts: { video: 0, subtitle: 0, nfo: 0, image: 0 },
+    missing: 0,
+    permissionRequired: 0,
+    recent: [],
+    scanned: 0,
+    durationMs: 0,
+  });
+  const read = (rootId: string): LocalRootOverview =>
+    (h.overviews[rootId] as LocalRootOverview | undefined) ?? blank(rootId);
+  return {
+    ...actual,
+    localLibraryOverviewService: {
+      ...actual.localLibraryOverviewService,
+      overviewOf: async (rootId: string) => read(rootId),
+      overviewOfAll: async (ids: string[]) => {
+        h.overviewCalls += 1;
+        return Object.fromEntries(ids.map((id) => [id, read(id)]));
+      },
+      invalidate: () => {
+        h.invalidations += 1;
+      },
+    },
+  };
+});
+
 vi.mock('@/services/resumeFrameService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/resumeFrameService')>();
   return {
@@ -92,6 +132,7 @@ vi.mock('vue-router', () => ({
 }));
 
 import HomeView from '@/views/HomeView.vue';
+import { appEvents } from '@/services/events';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -155,6 +196,40 @@ function makeRoot(overrides: Partial<LocalRootRecord> = {}): LocalRootRecord {
   } as LocalRootRecord;
 }
 
+/** 整根核对结果替身：默认是「一根台账都没有」，需要的用例自己覆盖 */
+function makeOverview(rootId: string, overrides: Partial<LocalRootOverview> = {}): LocalRootOverview {
+  return {
+    rootId,
+    status: 'ready',
+    total: 0,
+    kindCounts: { video: 0, subtitle: 0, nfo: 0, image: 0 },
+    missing: 0,
+    permissionRequired: 0,
+    recent: [],
+    scanned: 0,
+    durationMs: 12,
+    ...overrides,
+  };
+}
+
+function makeRecent(
+  rootId: string,
+  name: string,
+  overrides: Partial<LocalRootOverview['recent'][number]> = {},
+) {
+  return {
+    id: `${rootId}/${name}`,
+    rootId,
+    name,
+    relativePath: `子目录/${name}`,
+    size: 1_500_000_000,
+    mtimeMs: Date.now(),
+    firstSeenAt: Date.now(),
+    hasSubtitle: false,
+    ...overrides,
+  };
+}
+
 async function mountHome() {
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -182,6 +257,9 @@ beforeEach(() => {
   h.rootsRef.value = [];
   h.runsRef.value = {};
   h.counts = {};
+  h.overviews = {};
+  h.overviewCalls = 0;
+  h.invalidations = 0;
 });
 
 describe('HomeView 本地片库工作台', () => {
@@ -330,5 +408,250 @@ describe('HomeView 本地片库工作台', () => {
     expect(button).toBeTruthy();
     await button!.trigger('click');
     expect(routerPush).toHaveBeenCalledWith('/settings/local-scan');
+  });
+});
+
+describe('HomeView 本地片库工作台 · 整根核对与最近入库（HM-01 批次 A/C/D）', () => {
+  const MOVIE_ROOT = 'lr:local-fs:Movies';
+
+  it('内容构成行念整根核对的四类数字与异常分档', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      total: 5,
+      kindCounts: { video: 2, subtitle: 1, nfo: 1, image: 1 },
+      missing: 2,
+      permissionRequired: 1,
+    });
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('视频 2 · 字幕 1 · 其他 2 · 缺失 2 · 待授权 1');
+    expect(localCard.find('.local-card__value--warn').exists()).toBe(true);
+  });
+
+  it('没有异常时构成行是安全色，且「其他」为 0 就不占位', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      total: 3,
+      kindCounts: { video: 2, subtitle: 1, nfo: 0, image: 0 },
+    });
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('视频 2 · 字幕 1 · 缺失 0 · 待授权 0');
+    expect(localCard.text()).not.toContain('其他');
+    expect(localCard.find('.local-card__value--ok').exists()).toBe(true);
+  });
+
+  it('核对失败：构成行写「暂不可用」，不拿 0 冒充「片库是空的」', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, { status: 'failed' });
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('暂不可用');
+    expect(localCard.text()).not.toContain('视频 0');
+  });
+
+  it('一轮都还没落定：构成行说「扫描中 · 完成后核对」，不报半轮数字', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'running', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, { status: 'running' });
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('扫描中 · 完成后核对');
+    // 在跑的时候索引行仍是「扫描中 · 已入库 N」，两处不该互相打脸
+    expect(localCard.text()).not.toContain('视频 0');
+  });
+
+  it('最近入库只摆前 6 条，但总数照实说', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      total: 4_210,
+      kindCounts: { video: 1_208, subtitle: 900, nfo: 0, image: 0 },
+      recent: Array.from({ length: 8 }, (_, i) => makeRecent(MOVIE_ROOT, `第${i + 1}集.mp4`)),
+    });
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('共 1,208 条 · 显示前 6 条');
+    expect(localCard.findAll('.local-card__recent-item')).toHaveLength(6);
+    expect(localCard.text()).toContain('第1集.mp4');
+    expect(localCard.text()).not.toContain('第7集.mp4');
+  });
+
+  it('最近入库是只读列表：索引路径不是可播通道，就不给可点的入口', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      kindCounts: { video: 1, subtitle: 1, nfo: 0, image: 0 },
+      recent: [makeRecent(MOVIE_ROOT, '大片.mp4', { hasSubtitle: true })],
+    });
+    const wrapper = await mountHome();
+    const recent = wrapper.get('.local-card__recent');
+
+    expect(recent.findAll('button')).toHaveLength(0);
+    expect(recent.findAll('a')).toHaveLength(0);
+    expect(recent.find('.local-card__recent-item').element.tagName).toBe('LI');
+    expect(recent.text()).toContain('含字幕');
+    // 体积与目录都念得出来，null 不折算成 0
+    expect(recent.text()).toContain('子目录 · 1.4 GB');
+  });
+
+  it('体积 / 时间取不到就写「未知」，字幕判定未知时整条不给标记', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      kindCounts: { video: 2, subtitle: 5, nfo: 0, image: 0 },
+      recent: [
+        makeRecent(MOVIE_ROOT, 'unknown.mkv', { size: null, mtimeMs: null, hasSubtitle: null }),
+        makeRecent(MOVIE_ROOT, 'plain.mp4', { hasSubtitle: false }),
+      ],
+    });
+    const wrapper = await mountHome();
+    const recent = wrapper.get('.local-card__recent');
+
+    expect(recent.text()).toContain('体积未知 · 时间未知');
+    expect(recent.findAll('.local-card__recent-badge')).toHaveLength(0);
+  });
+
+  it('字幕触顶（判定未知）时提示说「未判定」，不含糊成「没发现字幕」', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      kindCounts: { video: 1, subtitle: 5_000, nfo: 0, image: 0 },
+      recent: [makeRecent(MOVIE_ROOT, 'unknown.mkv', { hasSubtitle: null })],
+    });
+    const wrapper = await mountHome();
+    const recent = wrapper.get('.local-card__recent');
+
+    expect(recent.text()).toContain('字幕条目超过本轮核对上限');
+    expect(recent.text()).not.toContain('没有发现字幕侧车文件');
+  });
+
+  it('字幕确实一条没配时，提示才说「没有发现字幕侧车文件」', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      kindCounts: { video: 1, subtitle: 0, nfo: 0, image: 0 },
+      recent: [makeRecent(MOVIE_ROOT, 'plain.mp4', { hasSubtitle: false })],
+    });
+    const wrapper = await mountHome();
+    const recent = wrapper.get('.local-card__recent');
+
+    expect(recent.text()).toContain('没有发现字幕侧车文件');
+    expect(recent.text()).not.toContain('超过本轮核对上限');
+  });
+
+  it('没有视频条目时不摆空列表，只留状态行', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      total: 4,
+      kindCounts: { video: 0, subtitle: 2, nfo: 1, image: 1 },
+    });
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.find('.local-card__recent').exists()).toBe(false);
+    expect(localCard.text()).toContain('视频 0 · 字幕 2 · 其他 2');
+  });
+
+  it('最近一轮行念台账：状态词 + 相对时间，失败时带机器码', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: {
+        id: 'r1',
+        rootId: MOVIE_ROOT,
+        state: 'failed',
+        updatedAt: Date.now(),
+        finishedAt: Date.now(),
+        errorCode: 'E_ABORTED',
+        errorMessage: '条目数已达上限',
+      },
+    };
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).toContain('最近一轮');
+    expect(localCard.text()).toContain('失败 · 刚刚 · E_ABORTED');
+    expect(localCard.text()).not.toContain('条目数已达上限');
+    expect(localCard.find('.local-card__value--bad').exists()).toBe(true);
+  });
+
+  it('本地目录早已可用：说明文字不能再写"IM-03 起接入"', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(localCard.text()).not.toContain('IM-03 起');
+    expect(localCard.text()).toContain('文件索引已建立');
+    // 修复队列（IM-04）仍未做，这行必须继续是占位
+    expect(localCard.text()).toContain('修复队列');
+    expect(localCard.text()).toContain('尚未接入');
+  });
+
+  it('轮次落定与授权变化都会重取整根核对，不靠定时器', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    const wrapper = await mountHome();
+    const before = h.overviewCalls;
+    expect(before).toBeGreaterThan(0);
+
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, {
+      total: 1,
+      kindCounts: { video: 1, subtitle: 0, nfo: 0, image: 0 },
+      recent: [makeRecent(MOVIE_ROOT, '新扫进来的.mp4')],
+    });
+    appEvents.emit('localScan:changed', { rootId: MOVIE_ROOT, runId: 'r1', state: 'completed' });
+    await flushPromises();
+
+    expect(h.overviewCalls).toBeGreaterThan(before);
+    expect(wrapper.get('[data-home-section="local"]').text()).toContain('新扫进来的.mp4');
+    wrapper.unmount();
+  });
+
+  it('授权结构变化先丢概览缓存再重取', async () => {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies' })];
+    const wrapper = await mountHome();
+    expect(h.overviewCalls).toBe(1);
+    const callsBefore = h.overviewCalls;
+
+    appEvents.emit('localRoots:changed', { rootId: null, state: 'granted', reason: null });
+    await flushPromises();
+
+    expect(h.invalidations).toBeGreaterThan(0);
+    expect(h.overviewCalls).toBeGreaterThan(callsBefore);
+    wrapper.unmount();
   });
 });

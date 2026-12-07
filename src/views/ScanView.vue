@@ -16,7 +16,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import type { LocalFsCapability, LocalRootRecord, LocalScanRun, LocalScanState } from '@/types';
+import type { LocalFsCapability, LocalRootRecord, LocalScanRun } from '@/types';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
 import EmptyState from '@/components/common/EmptyState.vue';
@@ -27,20 +27,11 @@ import { localRootService } from '@/services/localRootService';
 import { localScanService } from '@/services/localScanService';
 import { useScanStore } from '@/stores/scanStore';
 import { LOCAL_SCAN_MAX_DEPTH, LOCAL_SCAN_MAX_ENTRIES } from '@/shared/constants';
+import { scanStateLabel, scanStateTone } from '@/shared/localScanLabels';
 import { formatRelativeTime } from '@/shared/time';
 
 const router = useRouter();
 const scan = useScanStore();
-
-const STATE_META: Record<LocalScanState, { label: string; tone: 'ok' | 'warn' | 'bad' | 'busy' | 'idle' }> = {
-  queued: { label: '排队中', tone: 'busy' },
-  running: { label: '扫描中', tone: 'busy' },
-  paused: { label: '已暂停', tone: 'idle' },
-  completed: { label: '已完成', tone: 'ok' },
-  failed: { label: '失败', tone: 'bad' },
-  canceled: { label: '已取消', tone: 'idle' },
-  interrupted: { label: '已中断', tone: 'warn' },
-};
 
 const ROOT_STATE_LABEL: Record<LocalRootRecord['state'], string> = {
   granted: '可访问',
@@ -82,12 +73,12 @@ function stateLabel(run: LocalScanRun | null): string {
   if (!run) return '未扫描';
   const op = pendingOp.value[run.rootId];
   if (op && isBusy(run)) return op === 'pause' ? '正在暂停' : '正在取消';
-  return STATE_META[run.state]?.label ?? run.state;
+  return scanStateLabel(run.state);
 }
 
 function stateTone(run: LocalScanRun | null): string {
   if (!run) return 'idle';
-  return STATE_META[run.state]?.tone ?? 'idle';
+  return scanStateTone(run.state);
 }
 
 /** 已完成轮显示「本次入库 N」；未跑完的轮显示进度计数，避免把半轮数字当成片库规模 */
@@ -373,7 +364,7 @@ onMounted(() => {
           <p v-if="historyLoading === row.root.id" class="scan-view__line scan-view__line--muted">读取中…</p>
           <ul v-else class="scan-view__ledger-list">
             <li v-for="item in histories[row.root.id]" :key="item.id" class="scan-view__ledger-row">
-              <span class="scan-view__ledger-state">{{ STATE_META[item.state]?.label ?? item.state }}</span>
+              <span class="scan-view__ledger-state">{{ scanStateLabel(item.state) }}</span>
               <span class="scan-view__ledger-meta">
                 <span class="truncate-1">
                   第 {{ item.generation }} 轮 · 入库 {{ item.stats.written }} ·

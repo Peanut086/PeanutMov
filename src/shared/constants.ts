@@ -362,6 +362,22 @@ export const LOCAL_SCAN_INDEXED_EXTENSIONS: readonly string[] = [
   ...LOCAL_SCAN_IMAGE_EXTENSIONS,
 ];
 
+/* ---------- 本地片库概览（HM-01 批次 B） ---------- */
+/**
+ * 一次整根核对保留多少条「最近入库」。
+ *
+ * 这是**读模型**的上限，不是首页显示条数（首页只列前几条）：同一份投影将来给
+ * HM-02B 的片库列表页复用，不必为多看几条再把整根游标跑第二遍。
+ */
+export const LOCAL_OVERVIEW_RECENT_LIMIT = 20;
+/**
+ * 同一次游标里顺手建的「字幕侧车索引」最多记多少条字幕（HM-01 批次 C 的「含字幕」小标）。
+ *
+ * 触顶后整批都不给标记（`hasSubtitle = null`），而不是拿一份截了顶的索引去判
+ * 「这个文件没有字幕」——把不知道说成知道，是这条线一直在防的口径。
+ */
+export const LOCAL_OVERVIEW_SUBTITLE_CAP = 4000;
+
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
 export const SOURCE_NAME_MIN_LENGTH = 1;
