@@ -306,17 +306,21 @@ public class LocalRootsPlugin extends Plugin {
      * 拉起系统目录选择器，结果交给 {@code callbackName}。{@code initialUri} 只用于把界面开到
      * 原目录旁边，SAF 没有「必须选这里」这种约束。
      *
-     * <p>成功发起返回 {@code null}，未能发起返回一句给用户看得懂的原因。刻意不预判「这台机器
-     * 到底有没有 DocumentsUI」：Android 11+ 的包可见性过滤会让 {@code queryIntentActivities}
-     * 假阴性，一旦据此禁用入口，用户就永远加不了目录——而 {@code startActivity} 本身不受那条
-     * 过滤影响。宁可只在真拉不起来时报一句解释，也不提前把按钮焊死。
+     * <p>成功发起返回 {@code null}，未能发起返回一句给用户看得懂的原因。刻意不带
+     * {@link Intent#CATEGORY_OPENABLE}：真机实测（华为 NTH_AN00 / API 31）该 action 只有
+     * {@code com.android.documentsui/.picker.PickActivity} 以 {@code category.DEFAULT} 响应，
+     * {@code query-activities} 加不加 OPENABLE 分别是 1 个和 0 个命中——那个类别是给
+     * {@code ACTION_OPEN_DOCUMENT} 挑单个文件用的，加到目录树上就变成「没有 activity 接」的
+     * {@link ActivityNotFoundException}。
+     *
+     * <p>同样刻意不提前用 {@code queryIntentActivities} 预判「这台机器有没有 DocumentsUI」：
+     * 一旦据此禁用入口，判错一次用户就永远加不了目录。只在真拉不起来时报一句解释。
      */
     private String openDocumentTree(PluginCall call, String initialUri, String callbackName) {
         if (getActivity() == null) {
             return "当前界面不可用，请稍后重试";
         }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
         Uri initial = parseTree(initialUri);
         if (initial != null) {
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial);
