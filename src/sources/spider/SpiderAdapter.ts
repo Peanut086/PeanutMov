@@ -65,9 +65,11 @@ import { looksLikeResolverUrl, unwrapTvboxLocalProxy, type TvboxListResponse, ty
 import {
   buildLinesWithRaw,
   categoriesOf,
+  pickDetailVod,
   toItemFromVod,
   toNumberOrNull,
   vodIdOf,
+  vodIdTail,
   type RawEpisode,
 } from '@/sources/site/tvboxNormalize';
 import { selectEpisodeInDetail } from '@/sources/mapping/EpisodeMappingService';
@@ -123,14 +125,6 @@ function extOf(source: Source): SpiderSourceExt {
     initExt: ext.initExt ?? '',
     searchable: ext.searchable ?? true,
   };
-}
-
-/** P0-3: 检查 vod 条目是否有有效的 vod_id（非空/非 'unknown' 兜底值） */
-function vodIdHasValue(vod: TvboxVod): boolean {
-  const id = vod.vod_id;
-  if (id === null || id === undefined) return false;
-  if (typeof id === 'string' && id.trim().length === 0) return false;
-  return true;
 }
 
 /**
@@ -1662,18 +1656,30 @@ export class SpiderAdapter extends BaseAdapter {
       params.origin ?? 'foreground',
     );
     const list = response.list ?? [];
-    const matched = list.find((entry) => vodIdOf(entry) === sourceItemId);
-    // P0-3: list[0] 兜底仅在「单条且无 vod_id」时安全；多条目或条目有 id 但不匹配时拒绝
-    const vod = matched ?? (list.length === 1 && !vodIdHasValue(list[0]) ? list[0] : null);
-    if (!vod) {
+    // P0-3 + P2-7：字面相等优先，其次「单条且无 id」，最后才是单条的 `$$$` 尾段相等
+    const detailVod = pickDetailVod(list, sourceItemId);
+    if (!detailVod.vod) {
       logger.warn('SpiderAdapter.getDetail: 源返回条目与请求不一致', {
         source: source.name,
         sourceItemId,
         listCount: list.length,
         firstVodId: list[0] ? vodIdOf(list[0]) : null,
+        // P2-7：83 次报错只有 1 条样本留下（原始日志已滚掉），这三个字段是为了下次
+        // 抓日志时能把「标题段被源改花」「源回的是另一条」「源回了 0 条」分开计数
+        matchedBy: detailVod.by,
+        requestedTail: vodIdTail(sourceItemId),
+        returnedTails: list.slice(0, 3).map((entry) => vodIdTail(vodIdOf(entry))),
       });
       throw new AppError('E_SOURCE_UNAVAILABLE', '源详情返回的条目与请求不一致', {
-        detail: `sourceItemId=${sourceItemId}, listCount=${list.length}`,
+        detail: `sourceItemId=${sourceItemId}, listCount=${list.length}, matchedBy=${detailVod.by}`,
+      });
+    }
+    const vod = detailVod.vod;
+    if (detailVod.by !== 'exact') {
+      logger.info('SpiderAdapter.getDetail: 详情条目按宽松规则放行', {
+        source: source.name,
+        sourceItemId,
+        matchedBy: detailVod.by,
       });
     }
 
@@ -1835,14 +1841,14 @@ export class SpiderAdapter extends BaseAdapter {
       origin,
     );
     const list = response.list ?? [];
-    const matched = list.find((entry) => vodIdOf(entry) === sourceItemId);
-    // P0-3: list[0] 兜底仅在「单条且无 vod_id」时安全
-    const vod = matched ?? (list.length === 1 && !vodIdHasValue(list[0]) ? list[0] : null);
-    if (!vod) {
+    // P0-3 + P2-7：与 getDetail 同一条放行规则，否则详情页能进、点播放却报「条目不一致」
+    const detailVod = pickDetailVod(list, sourceItemId);
+    if (!detailVod.vod) {
       throw new AppError('E_SOURCE_UNAVAILABLE', '源详情返回的条目与请求不一致', {
-        detail: `sourceItemId=${sourceItemId}, listCount=${list.length}`,
+        detail: `sourceItemId=${sourceItemId}, listCount=${list.length}, matchedBy=${detailVod.by}`,
       });
     }
+    const vod = detailVod.vod;
     // P0-1: mediaId 基于请求参数而非爬虫返回的 vodId（可能为空/不稳定）
     const stableMediaId = mediaIdOf(source.id, sourceItemId);
     const { lines, rawEpisodes } = buildLinesWithRaw(source, vod, stableMediaId);

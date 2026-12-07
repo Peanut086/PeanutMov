@@ -539,6 +539,10 @@ public class DrpyPlugin extends Plugin {
     /**
      * 检查下载物是否是「看起来像规则源码」的内容。
      * 返回 null 表示通过，否则返回可读的问题描述。
+     *
+     * P2-8：判定本体挪到 {@link com.qoder.cinema.drpy.RuleContent#problem(String)}——catvod 的
+     * **依赖模块**走的是 {@code CatvodLoader}，以前只验入口不验依赖，镜像错误页照样进产物、进缓存。
+     * 两边共用一份，HTML 那句也不会写出两种（TS 侧账本按那句把镜像故障排除在「坏规则」之外）。
      */
     private static String inspectRuleContent(File file) throws Exception {
         long size = file.length();
@@ -547,17 +551,8 @@ public class DrpyPlugin extends Plugin {
         try (InputStream in = new java.io.FileInputStream(file)) {
             int read = in.read(head);
             if (read <= 0) return "规则内容为空";
-            String text = new String(head, 0, read, "UTF-8");
-            // BOM 是 U+FEFF，trim() 去不掉（只去 <= ' '），带 BOM 的 HTML 页会骗过首字符判断
-            if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1);
-            String trimmed = text.trim();
-            if (trimmed.isEmpty()) return "规则内容为空";
-            String lower = trimmed.toLowerCase();
-            if (trimmed.charAt(0) == '<' || lower.startsWith("<!doctype") || lower.startsWith("<html")) {
-                return "返回的是 HTML 页面而非 JS 源码";
-            }
+            return com.qoder.cinema.drpy.RuleContent.problem(new String(head, 0, read, "UTF-8"));
         }
-        return null;
     }
 
     private static String readRuleFile(File file) throws Exception {

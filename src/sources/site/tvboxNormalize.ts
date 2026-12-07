@@ -73,6 +73,43 @@ export function vodIdOf(vod: TvboxVod): string {
   return normalizeTitle(vod.vod_name) || 'unknown';
 }
 
+/**
+ * P2-7：TVBox 复合 `vod_id` 的身份尾段。
+ *
+ * 这类 id 常见形状是 `标题$$$封面地址$$$详情地址`（源站自己拼的），跨调用真正稳定的是
+ * **详情地址**那一段：真机样本里请求 `大明王朝1566json搜索$$$…webp$$$…/voddetail/28687`、
+ * 回包 `大明王朝1566$$$…`——标题段被源加了记号，字面相等永远不成立。
+ * 没有 `$$$` 的 id（纯数字/纯 slug）按整串返回，尾段比对就退化成字面比对，不会放宽。
+ */
+export function vodIdTail(id: string): string {
+  const raw = (id ?? '').trim();
+  if (!raw) return '';
+  const at = raw.lastIndexOf('$$$');
+  return at >= 0 ? raw.slice(at + 3).trim() : raw;
+}
+
+/**
+ * P2-7：从 `detailContent` 的回包里挑出请求的那一条。
+ *
+ * 返回 `null` 表示判定不了，调用方按「源返回条目与请求不一致」拒绝——这个拒绝是 P0-3 加的，
+ * 目的是防住「点第 5 集播第 1 集」那类 id 被源忽略的情况，不能因为对不上就整体放开。
+ * 因此尾段放行只在**源只回一条**时生效：回多条时挑一条尾段相同的，等于把选择权交给猜测。
+ */
+export function pickDetailVod(
+  list: TvboxVod[],
+  requestedId: string,
+): { vod: TvboxVod | null; by: 'exact' | 'tail' | 'no_id' | 'mismatch' } {
+  const exact = list.find((entry) => vodIdOf(entry) === requestedId);
+  if (exact) return { vod: exact, by: 'exact' };
+  if (list.length !== 1) return { vod: null, by: 'mismatch' };
+  const only = list[0];
+  // P0-3 既有兜底：单条且完全没有 id 时，源就是只回了这一条
+  if (!only.vod_id && only.vod_id !== 0) return { vod: only, by: 'no_id' };
+  const tail = vodIdTail(vodIdOf(only));
+  if (tail && tail === vodIdTail(requestedId)) return { vod: only, by: 'tail' };
+  return { vod: null, by: 'mismatch' };
+}
+
 /** `class` 数组 → 分类；缺 `type_id`/`type_name` 的条目丢弃 */
 export function categoriesOf(
   source: Source,

@@ -330,6 +330,98 @@ describe('SpiderAdapter', () => {
     expect(detail.episodes[1]?.title).toBe('第2集');
   });
 
+  /**
+   * P2-7（真机 12-07 网飞TV）：源把 `$$$` 复合 id 的**标题段**改了字，详情就再也对不上请求 id。
+   * 当天 83 次「源返回条目与请求不一致」全是这一形——条目本身是对的，只是 id 不稳。
+   */
+  it('getDetail：复合 id 的标题段被源改花时仍认同一条', async () => {
+    const requested = '大明王朝1566json搜索$$$https://img.example.com/a.webp$$$https://www.wangfeitv.org/voddetail/28687';
+    const returned = '大明王朝1566$$$https://img.example.com/a.webp$$$https://www.wangfeitv.org/voddetail/28687';
+    mockPlugin({
+      ...ALL,
+      detailContent: JSON.stringify({
+        list: [
+          {
+            vod_id: returned,
+            vod_name: '大明王朝1566',
+            vod_play_from: '线路1',
+            vod_play_url: '第1集$https://cdn.example.com/e1.m3u8',
+          },
+        ],
+      }),
+    });
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const { mediaIdOf } = await import('@/shared/id');
+    const adapter = new Adapter();
+    const source = makeSource();
+
+    const detail = await adapter.getDetail({ source, sourceItemId: requested });
+
+    // P0-1 不变量不能被放行规则破坏：mediaId / sourceItemId 一律以**请求** id 为准，
+    // 否则历史、收藏、下载记录会随源改花的那段 id 一起漂移。
+    expect(detail.item.id).toBe(mediaIdOf(source.id, requested));
+    expect(detail.item.sourceItemId).toBe(requested);
+    expect(detail.episodes).toHaveLength(1);
+  });
+
+  it('getDetail：源回多条且没有请求 id 时仍拒绝（P2-7 不放宽到多条）', async () => {
+    mockPlugin({
+      ...ALL,
+      detailContent: JSON.stringify({
+        list: [
+          { vod_id: '别的$$$https://x.example.com/voddetail/1', vod_name: '甲' },
+          { vod_id: '别的$$$https://x.example.com/voddetail/2', vod_name: '乙' },
+        ],
+      }),
+    });
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+
+    await expect(adapter.getDetail({ source: makeSource(), sourceItemId: '102' })).rejects.toMatchObject({
+      code: 'E_SOURCE_UNAVAILABLE',
+      detail: expect.stringContaining('matchedBy=mismatch'),
+    });
+  });
+
+  it('resolvePlayUrl：与 getDetail 同一条放行规则（详情页能进，点播放也能动）', async () => {
+    const requested = '大明王朝1566json搜索$$$https://www.wangfeitv.org/voddetail/28687';
+    const returned = '大明王朝1566$$$https://www.wangfeitv.org/voddetail/28687';
+    const { invoke } = mockPlugin({
+      ...ALL,
+      detailContent: JSON.stringify({
+        list: [
+          {
+            vod_id: returned,
+            vod_name: '大明王朝1566',
+            vod_play_from: '线路1',
+            vod_play_url: '第1集$https://cdn.example.com/e1.m3u8',
+          },
+        ],
+      }),
+    });
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource();
+
+    const detail = await adapter.getDetail({ source, sourceItemId: requested });
+    const play = await adapter.resolvePlayUrl({
+      source,
+      mediaId: detail.item.id,
+      sourceItemId: requested,
+      lineId: detail.lines[0]!.id,
+      episodeId: detail.episodes[0]!.id,
+    });
+
+    // 取址走到 playerContent 才算真的认下了这条详情（放行规则不一致时会先抛「条目不一致」）；
+    // 地址是 PLAYER_JSON 里录制的 playerContent 返回值，不是剧集原始地址
+    expect(play.url).toBe('https://cdn.example.com/e2.m3u8');
+    const playedIndex = invoke.mock.calls.findIndex(
+      (call) => (call[0] as { method: string }).method === 'playerContent',
+    );
+    expect(playedIndex).toBeGreaterThanOrEqual(0);
+    expect(callArgsOf(invoke, playedIndex).args[1]).toBe('https://cdn.example.com/e1.m3u8');
+  });
+
   it('resolvePlayUrl：playerContent 取直链并带上源 header', async () => {
     const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
     const adapter = new Adapter();

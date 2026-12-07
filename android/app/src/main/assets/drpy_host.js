@@ -87,6 +87,23 @@ function __drpyStr(v) {
   };
 })();
 
+/**
+ * 把出错的那段 `js:` 规则片段摘进报错文案。
+ *
+ * 规则字段（一级/二级/搜索/lazy/预处理）里的 `js:` 片段是 `eval` 执行的，QuickJS 对
+ * eval 的语法错不给任何位置信息——真机 12-07 全天 26 次里最长的一句是
+ * `搜索执行失败: unexpected token in expression: '#mdym'`，看不出是哪一段规则写的、
+ * 也分不清「规则自己写坏」和「本引擎不支持这种写法」，只能整条丢弃。
+ * 这里只在报错尾部追加片段头部（压成单行、截断），不改 eval 语义；片段仍留在原处执行，
+ * 不抽公共函数——它们会闭包引用调用方的局部量（如 `arg`），搬家会静默弄坏能用的源。
+ * 摘录会随消息进运行日志：`cookie=` / `token=` 这类键值形态由落盘口的 redactLogText 兜。
+ */
+function __drpySnippetTag(snippet) {
+  var text = __drpyStr(snippet).replace(/\s+/g, ' ').trim();
+  if (text.length > 160) text = text.slice(0, 160) + '…';
+  return text ? '；片段: ' + text : '';
+}
+
 /** 极简 URL 解析（QuickJS 无 WHATWG URL）：绝对/协议相对/根相对/路径相对 */
 function __drpyResolveUrl(base, rel) {
   if (!rel) return rel;
@@ -373,7 +390,7 @@ async function __ensureInit() {
   if (typeof pre === 'function') {
     try { await pre(__drpyExt); } catch (e) { __log('预处理失败(忽略): ' + (e && e.message ? e.message : e)); }
   } else if (typeof pre === 'string' && pre.trim()) {
-    try { eval(pre.trim().replace('js:', '')); } catch (e) { __log('预处理失败(忽略): ' + (e && e.message ? e.message : e)); }
+    try { eval(pre.trim().replace('js:', '')); } catch (e) { __log('预处理失败(忽略): ' + (e && e.message ? e.message : e) + __drpySnippetTag(pre)); }
   }
 }
 
@@ -526,7 +543,7 @@ async function __drpyCategory(arg) {
     TYPE = 'cate';
     input = MY_URL;
     VODS = [];
-    try { eval(fn.trim().replace('js:', '')); } catch (e) { throw new Error('一级执行失败: ' + (e && e.message ? e.message : e)); }
+    try { eval(fn.trim().replace('js:', '')); } catch (e) { throw new Error('一级执行失败: ' + (e && e.message ? e.message : e) + __drpySnippetTag(fn)); }
     var d = VODS;
     if (rule.图片来源 && Array.isArray(d)) {
       d.forEach(function (it) {
@@ -572,7 +589,7 @@ async function __drpyDetail(arg) {
     input = MY_URL;
     var play_url = '';
     VOD = null;
-    try { eval(fn.trim().replace('js:', '')); } catch (e) { throw new Error('二级执行失败: ' + (e && e.message ? e.message : e)); }
+    try { eval(fn.trim().replace('js:', '')); } catch (e) { throw new Error('二级执行失败: ' + (e && e.message ? e.message : e) + __drpySnippetTag(fn)); }
     vod = VOD;
     if (!vod || typeof vod !== 'object') throw new Error('二级未产出 VOD');
     return { list: [vod] };
@@ -609,7 +626,7 @@ async function __drpySearch(arg) {
     input = MY_URL;
     detailUrl = __drpyStr(rule.detailUrl || '');
     VODS = [];
-    try { eval(fn.trim().replace('js:', '')); } catch (e) { throw new Error('搜索执行失败: ' + (e && e.message ? e.message : e)); }
+    try { eval(fn.trim().replace('js:', '')); } catch (e) { throw new Error('搜索执行失败: ' + (e && e.message ? e.message : e) + __drpySnippetTag(fn)); }
     return { list: VODS };
   }
   throw new Error('规则缺少 搜索(search) 定义');
@@ -643,7 +660,7 @@ async function __drpyPlay(arg) {
     try { playUrl = decodeURIComponent(playUrl); } catch (e) { /* 保留原文 */ }
     MY_URL = playUrl;
     input = playUrl;
-    try { eval(fn.replace('js:', '').trim()); } catch (e) { throw new Error('lazy 执行失败: ' + (e && e.message ? e.message : e)); }
+    try { eval(fn.replace('js:', '').trim()); } catch (e) { throw new Error('lazy 执行失败: ' + (e && e.message ? e.message : e) + __drpySnippetTag(fn)); }
     if (input && typeof input === 'object') {
       return {
         parse: input.parse ? 1 : 0,

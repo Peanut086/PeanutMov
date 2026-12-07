@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -45,6 +46,23 @@ public class LocalProxyPlugin extends Plugin {
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     private static final int MAX_REDIRECTS = 6;
+
+    /**
+     * P2-6：请求头阶段的读超时。
+     *
+     * <p>原来整条连接共用 {@link #READ_TIMEOUT_MS}（30 秒），可那个预算是给「上游多久不回数据」
+     * 准备的，却被第一个 {@code readLine} 一起用掉了：客户端连上但不发首行（浏览器预连接、
+     * WebView 放弃的请求、半开连接）就白占一个 proxy-io 线程 30 秒，而工作队列只有 4~8 个线程。
+     * 真机 12-07 全天 {@code SocketTimeoutException} 2 次，取样那条的栈在 {@code readLine} ←
+     * {@code handle}——即等客户端首行，不是等上游；日志里它的定位信息只能是 {@code target=unknown}，
+     * 因为那时连请求都没到手。次数不多，但把两笔预算分开是免费的。
+     */
+    private static final int HEADER_READ_TIMEOUT_MS = 5_000;
+    /** 单行请求头上限：正常请求行/头部都在几百字节内，超限即视为畸形输入直接断开 */
+    private static final int MAX_HTTP_LINE_BYTES = 8 * 1024;
+    /** 请求头行数上限（含请求行）：没有上限时客户端可以一直发头把我们这侧内存和线程吊住 */
+    private static final int MAX_HEADER_LINES = 200;
+
     /** 转发时跳过的逐跳头 */
     private static final String[] HOP_HEADERS = {
             "host", "connection", "accept-encoding", "content-length", "transfer-encoding",
@@ -118,6 +136,26 @@ public class LocalProxyPlugin extends Plugin {
                     return size() > MAX_UPSTREAM_LOG_KEYS;
                 }
             });
+
+    // ===== P2-6：按上游主机的短时熔断 =====
+    /** 判定窗口：失败要在这段时长内累计满 {@link #UPSTREAM_TRIP_COUNT} 次才算「反复失败」 */
+    private static final long UPSTREAM_WINDOW_MS = 60_000L;
+    /**
+     * 触发阈值：单次抖动不许熔断。真机 12-07 只给了按主机的失败次数（没有逐次状态码），
+     * 而一条线路一天失败二十几次不代表它全天不可用——一次失败就熔断等于把这种源长期判死。
+     */
+    private static final int UPSTREAM_TRIP_COUNT = 3;
+    /** 熔断时长：期间对该主机的请求立即失败、不回源；只有一分钟，源站恢复不该被我们多惩罚 */
+    private static final long UPSTREAM_BREAK_MS = 60_000L;
+    /** 熔断表的主机数上限，防畸形请求把表撑大 */
+    private static final int MAX_UPSTREAM_HOSTS = 64;
+
+    /**
+     * P2-6：上游主机熔断表（判定口径见 {@link UpstreamBreaker}）。只在进程内存里，重启不带
+     * 上一轮判定——那是「这一分钟别再敲这家的门」，不是这个源坏了。
+     */
+    private final UpstreamBreaker upstream = new UpstreamBreaker(
+            UPSTREAM_TRIP_COUNT, UPSTREAM_WINDOW_MS, UPSTREAM_BREAK_MS, MAX_UPSTREAM_HOSTS);
     // OPT-21/FIX-D2: 有界线程池（core 4 / max 8 / queue 32），acceptLoop 已移至独立线程
     private final ExecutorService io = new java.util.concurrent.ThreadPoolExecutor(
             4, 8, 60L, java.util.concurrent.TimeUnit.SECONDS,
@@ -223,26 +261,17 @@ public class LocalProxyPlugin extends Plugin {
         // 卡在代理链路上却看不出来。这里补一行「主机/是否分片/Range/耗时」的定位信息，
         // 只记主机，签名查询串不入日志（导出还有 LogRedactor 兜底）。
         long startedAt = SystemClock.elapsedRealtime();
-        String diag = "target=unknown";
+        // 请求还没到手时的归因上限就是这个字面量；一旦读到首行就换成 req=<本地路径首段>
+        String diag = "req=none";
         try (Socket c = client) {
-            c.setSoTimeout(READ_TIMEOUT_MS);
             // FIX-D2：设置写超时，防止 out.write 永久阻塞
             c.setSendBufferSize(64 * 1024);
-            String requestLine = readLine(c.getInputStream());
-            String range = null;
-            // 消费请求头，只留 Range（播放器可能先发 open 再发 range 请求）
-            for (;;) {
-                String line = readLine(c.getInputStream());
-                if (line == null || line.isEmpty()) break;
-                int colon = line.indexOf(':');
-                if (colon > 0) {
-                    String name = line.substring(0, colon).trim().toLowerCase();
-                    if (name.equals("range")) {
-                        range = line.substring(colon + 1).trim();
-                    }
-                }
-            }
-            String path = requestLine != null ? requestLine.split(" ")[1] : "";
+            // P2-6：读超时不在此处设——readRequest 先用头阶段的短超时，返回时还原成回源那一档
+            HttpReq req = readRequest(c);
+            if (req == null) return;
+            String path = req.path;
+            String range = req.range;
+            diag = "req=" + req.kind;
             // v1.8 优化：支持 /p/{token} 和 /p/{token}/{encoded_url} 两种格式
             String token;
             String segmentUrl = null;
@@ -281,11 +310,143 @@ public class LocalProxyPlugin extends Plugin {
                     + " kind=" + (segmentUrl != null ? "segment" : "playlist");
             diag = hostKind + " range=" + (range == null ? "-" : range);
             forward(c, actualTarget, range, token, hostKind);
+        } catch (SocketTimeoutException e) {
+            // P2-6 归因口径：头阶段之外只可能由回源读超时走到这里（readRequest 自带 catch），
+            // 报「上游多久没回」而不是含糊的 connection failed
+            com.qoder.cinema.AppLog.w(TAG,
+                    "proxy upstream read timeout " + diag + " after "
+                            + (SystemClock.elapsedRealtime() - startedAt) + "ms");
         } catch (Exception e) {
             com.qoder.cinema.AppLog.w(TAG,
                     "proxy connection failed " + diag + " in "
                             + (SystemClock.elapsedRealtime() - startedAt) + "ms", e);
         }
+    }
+
+    /** P2-6：解析出来的请求（只留转发要用的字段，其余头部本就打算丢弃） */
+    private static final class HttpReq {
+        String path = "";
+        String range = null;
+        /** 请求路径首段，仅作日志归类（proxy / hls-m3u8 / …），不含查询串 */
+        String kind = "unknown";
+    }
+
+    /**
+     * P2-6：读取并解析请求行与请求头。返回 null 表示这条连接不必继续处理（原因已就地记录）。
+     *
+     * <p>三条改动都指向真机那份日志：
+     * <ol>
+     *   <li>整轮只取一次 {@code InputStream} 并套缓冲。旧代码两次 {@code c.getInputStream()}
+     *       逐字节 {@code read()}，一行头几百次系统调用；一旦为读某行预读过数据，再拿原始流
+     *       还会丢字节。</li>
+     *   <li>头阶段用 {@link #HEADER_READ_TIMEOUT_MS}。真机 12-07 那 2 次 {@code target=unknown
+     *       in 30014ms} 卡的是等客户端首行，不是等上游（当日 {@code SocketTimeoutException}
+     *       总数就是这 2 次，取样那条的栈在 {@code readLine}）。</li>
+     *   <li>行数与行长都有上限，坏请求行回 400 而不是让 {@code split(" ")[1]} 抛
+     *       ArrayIndexOutOfBounds。</li>
+     * </ol>
+     */
+    private HttpReq readRequest(Socket c) throws Exception {
+        c.setSoTimeout(HEADER_READ_TIMEOUT_MS);
+        try {
+            java.io.BufferedInputStream in = new java.io.BufferedInputStream(c.getInputStream(), 8 * 1024);
+            String requestLine;
+            try {
+                requestLine = readLine(in, MAX_HTTP_LINE_BYTES);
+            } catch (java.io.IOException e) {
+                // 真机 12-07 那 2 次「in 30014ms + SocketTimeoutException: Read timed out」卡的就是这里：
+                // 客户端连上就没了下文（预连接、页面切走的半途请求、半开连接）。旧代码用整轮转发的
+                // 30 秒等首行，白占一个 proxy-io 线程（池只有 4~8 个），还留下看不出是谁的 target=unknown
+                com.qoder.cinema.AppLog.w(TAG, "proxy request line unreadable, closing ("
+                        + e.getClass().getSimpleName() + "): " + brief(e.getMessage(), 60));
+                return null;
+            }
+            if (requestLine == null) return null; // 对端在发出任何字节之前就断了
+            String[] head = requestLine.split(" ");
+            if (head.length < 2) {
+                // 旧代码在这里 requestLine.split(" ")[1] 直接 ArrayIndexOutOfBounds，
+                // 混进"连接失败"里；畸形首行现在明确回 400
+                com.qoder.cinema.AppLog.w(TAG, "proxy malformed request line: " + brief(requestLine, 60));
+                writeSimple(c, 400, "Bad Request");
+                return null;
+            }
+            HttpReq req = new HttpReq();
+            req.path = head[1];
+            req.kind = requestKind(req.path);
+            for (int i = 1; i < MAX_HEADER_LINES; i++) {
+                String line;
+                try {
+                    line = readLine(in, MAX_HTTP_LINE_BYTES);
+                } catch (java.io.IOException e) {
+                    com.qoder.cinema.AppLog.w(TAG, "proxy request headers unreadable req=" + req.kind
+                            + " (" + e.getClass().getSimpleName() + "): " + brief(e.getMessage(), 60));
+                    return null;
+                }
+                if (line == null || line.isEmpty()) return req;
+                int colon = line.indexOf(':');
+                if (colon <= 0) continue;
+                String name = line.substring(0, colon).trim().toLowerCase();
+                if (name.equals("range")) {
+                    req.range = line.substring(colon + 1).trim();
+                }
+                // 其余头部一律不接受：转发用的头只来自登记过的 target，
+                // 本机回环地址上的 Host/Cookie 没有归因价值，也不该被带到上游
+            }
+            com.qoder.cinema.AppLog.w(TAG, "proxy request headers exceed " + MAX_HEADER_LINES
+                    + " lines req=" + req.kind + ", rejecting");
+            writeSimple(c, 431, "Request Header Fields Too Large");
+            return null;
+        } finally {
+            // 头阶段用完短超时，出去时还原成回源用的那一档：客户端能让我们等多久与上游能让我们
+            // 等多久是两笔预算，过去共用 30 秒才让一条不干的连接耗满一个 proxy-io 线程
+            c.setSoTimeout(READ_TIMEOUT_MS);
+        }
+    }
+
+    /** 请求路径首段（{@code /p/xxx}、{@code /hls-m3u8?...} → p / hls-m3u8），只用于日志归类 */
+    private static String requestKind(String path) {
+        if (path == null || path.isEmpty()) return "unknown";
+        String cut = path;
+        int q = cut.indexOf('?');
+        if (q >= 0) cut = cut.substring(0, q);
+        int h = cut.indexOf('#');
+        if (h >= 0) cut = cut.substring(0, h);
+        for (String seg : cut.split("/")) {
+            if (!seg.isEmpty()) return seg;
+        }
+        return "unknown";
+    }
+
+    private static String brief(String value, int max) {
+        if (value == null || value.isEmpty()) return "-";
+        String flat = value.replaceAll("\\s+", " ").trim();
+        return flat.length() <= max ? flat : flat.substring(0, max);
+    }
+
+    // ===== P2-6：按上游主机的短时熔断 =====
+
+    /**
+     * P2-6：记一次上游失败（连不上 / 读到一半断 / 5xx），窗口内攒满阈值即熔断。
+     *
+     * <p>真机 12-07 的节奏是 {@code video.cqwqq.com} 失败 25 次、{@code g.xlzyd.com} 6 次；
+     * 报告里唯一带耗时的那条是 30014ms——一次失败最多能把一个 proxy-io 线程占满 30 秒。
+     * 所以判定用「一分钟内三连」，惩罚只给一分钟：把反复失败收住，又不把瞬时故障源永久判死。
+     * 阈值算术在 {@link UpstreamBreaker}。
+     */
+    private void noteUpstreamFailure(String url, String reason) {
+        String host = upstreamHost(url);
+        if (host == null) return;
+        if (upstream.noteFailure(host, SystemClock.elapsedRealtime())) {
+            com.qoder.cinema.AppLog.w(TAG, "upstream host broken host=" + host
+                    + " for " + UPSTREAM_BREAK_MS + "ms after " + UPSTREAM_TRIP_COUNT
+                    + " failures in " + UPSTREAM_WINDOW_MS + "ms, last=" + brief(reason, 90));
+        }
+    }
+
+    /** 熔断按主机归并；解析不出主机就不判定——宁可不熔断，也不把一堆 unparsed 并成一条死线路 */
+    private static String upstreamHost(String url) {
+        String host = hostOf(url);
+        return host.isEmpty() || host.equals("unparsed") ? null : host;
     }
 
     /** 只取主机名：定位用，绝不把带签名的完整地址写进日志 */
@@ -384,18 +545,54 @@ public class LocalProxyPlugin extends Plugin {
             redirectCache.remove(redirectKey);
         }
 
+        // P2-6：这家主机正在熔断 → 立刻 503，不再让这条连接去排 15 秒连接 + 30 秒读超时的队
+        // （每次都那样等就是在占 proxy-io 线程，池只有 4~8 个，死主机的重试风暴会把健康源的
+        // 请求一起挤掉）。检查放在跳转缓存解析之后：缓存指向的那台 CDN 也可能是被熔断的这台。
+        String brokenHost = upstreamHost(url);
+        long breakLeft = brokenHost == null ? 0L
+                : upstream.remainingMs(brokenHost, SystemClock.elapsedRealtime());
+        if (breakLeft > 0) {
+            logUpstreamStatus("upstream-broken status=503", 503,
+                    hostKind + " reason=broken remaining=" + breakLeft + "ms range="
+                            + (range == null ? "-" : range), -1L);
+            writeSimple(client, 503, "Upstream Temporarily Broken");
+            return;
+        }
+
         Request request = buildRequest(target, url, range).build();
-        Response response = httpClient.newCall(request).execute();
+        Response response;
+        try {
+            response = httpClient.newCall(request).execute();
+        } catch (java.io.IOException e) {
+            // P2-6：连不上与读到一半超时都算这家主机的一次失败（OkHttp 把读超时也抛 IOException）
+            noteUpstreamFailure(url, e.getClass().getSimpleName());
+            throw e;
+        }
         int status = response.code();
-        
+
         for (int hop = 0; hop < MAX_REDIRECTS && status >= 300 && status < 400; hop++) {
             String location = response.header("Location");
             if (location == null || location.isEmpty()) break;
             response.close();
             url = new java.net.URL(new java.net.URL(url), location).toString();
             request = buildRequest(target, url, range).build();
-            response = httpClient.newCall(request).execute();
+            try {
+                response = httpClient.newCall(request).execute();
+            } catch (java.io.IOException e) {
+                noteUpstreamFailure(url, e.getClass().getSimpleName() + " (redirect hop " + hop + ")");
+                throw e;
+            }
             status = response.code();
+        }
+
+        if (status < 400) {
+            // P2-6：拿到可用响应即认为这家主机恢复了，忘掉它的失败节奏
+            String host = upstreamHost(url);
+            if (host != null) upstream.clear(host);
+        } else if (status >= 500) {
+            // 5xx 是源站自己说"我现在不行"，与连不上同权重；4xx 不算（那是我们请求的东西不对，
+            // 换一台主机也一样 404，熔断它只会遮住真正可用的线路）
+            noteUpstreamFailure(url, "status=" + status);
         }
 
         // OPT-14: 只缓存最终成功的跳转；同一 URL 不同 token/请求头不得互相污染。
@@ -491,7 +688,6 @@ public class LocalProxyPlugin extends Plugin {
             } else if (streamBody) {
                 // FIX-D2：交替读写，client.setSoTimeout 使 write 阻塞时下次 read 超时退出
                 byte[] buffer = new byte[32 * 1024];
-                int read;
                 InputStream in = response.body().byteStream();
                 long expected = -1L;
                 if (hasLength) {
@@ -502,7 +698,17 @@ public class LocalProxyPlugin extends Plugin {
                     }
                 }
                 long sent = 0;
-                while ((read = in.read(buffer)) != -1) {
+                while (true) {
+                    int read;
+                    try {
+                        read = in.read(buffer);
+                    } catch (java.io.IOException e) {
+                        // P2-6：取流中途断（含读超时）算这家主机一次失败。写在外面是有意的——
+                        // out.write 抛错是客户端走了（切集、关页面），那不该记在源站头上
+                        noteUpstreamFailure(url, "stream: " + e.getClass().getSimpleName());
+                        throw e;
+                    }
+                    if (read == -1) break;
                     if (chunkedOut) {
                         out.write(Integer.toHexString(read).getBytes(StandardCharsets.ISO_8859_1));
                         out.write('\r');
@@ -582,14 +788,36 @@ public class LocalProxyPlugin extends Plugin {
         out.flush();
     }
 
-    private static String readLine(InputStream in) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        int b;
-        while ((b = in.read()) != -1) {
-            if (b == '\n') break;
-            if (b != '\r') sb.append((char) b);
+    /**
+     * 读一行（LF 或 CRLF 结尾，CR 本身丢弃）。P2-6：改为块读并带上限。
+     *
+     * <p>旧实现逐字节 {@code in.read()}：一行请求头就是几百次 JNI 调用；更要紧的是它没有上限，
+     * 客户端可以一直发不结束的「一行」把我们这侧的 StringBuilder 撑大。超限时抛 IOException
+     * 由调用方断连——畸形输入不该换来一个更大的缓冲区。
+     *
+     * @param maxBytes 单行字节上限，超限即抛
+     * @return 行内容；对端在收到任何字节之前就断开时返回 null
+     */
+    private static String readLine(InputStream in, int maxBytes) throws java.io.IOException {
+        StringBuilder sb = new StringBuilder(64);
+        byte[] buf = new byte[1024];
+        for (;;) {
+            int n = in.read(buf);
+            if (n == -1) break;
+            for (int i = 0; i < n; i++) {
+                byte b = buf[i];
+                if (b == '\n') return sb.toString();
+                if (b == '\r') continue;
+                if (sb.length() >= maxBytes) {
+                    throw new java.io.IOException("http line exceeds " + maxBytes + " bytes");
+                }
+                // 请求头按 ISO-8859-1 取字符（HTTP/1.1 对未声明编码的头部字节的既定口径），
+                // 与逐字节强转的旧实现一致，高字节不会变成 U+FFFD 而改变后续解析
+                sb.append((char) (b & 0xFF));
+            }
         }
-        return sb.length() == 0 && b == -1 ? null : sb.toString();
+        if (sb.length() == 0) return null;
+        throw new java.io.IOException("client closed mid-line after " + sb.length() + " bytes");
     }
 
     private static Map<String, String> toStringMap(JSObject obj) {

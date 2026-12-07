@@ -193,6 +193,14 @@ public final class CatvodLoader {
             String line = lineMatcher.group();
             String spec = specifierOf(line);
             if (spec == null) continue;
+            if (spec.startsWith("#")) {
+                // P2-8 观测：`#别名` 是 npm package imports / TVBox 别名表的写法，本引擎没有那份映射。
+                // 下面按相对地址解析会得出「本文件 + 片段」，服务器忽略片段 → 同一个文件被当第二个模块
+                // 再取一遍：既白花一次下载，又把重复的顶层声明拼进产物（重名 const/class 直接编译期报错）。
+                // 这里只留日志不改行为——没有别名表就无法判定该规则原本要取哪个文件，
+                // 直接报错会把「靠这份重复注入侥幸能跑」的规则一起判死。
+                Log.w(TAG, "catvod 规则使用了无法解析的 `#` 别名说明符: " + spec + "（来自 " + url + "）");
+            }
             String resolved = resolveSpecifier(url, spec);
             if (!modules.containsKey(resolved)) {
                 String depCode = fetchModule(ctx, resolved);
@@ -541,6 +549,16 @@ public final class CatvodLoader {
         // OPT-19: 磁盘缓存过期检查（TTL 24h）
         boolean needsDownload = !target.exists();
         if (!needsDownload) {
+            // P2-8：命中缓存也要验内容。这份缓存可能是改动之前写进去的镜像错误页——
+            // 验一遍只要读 4KB，但省掉的是「一条坏文件把该源钉死 24 小时」。
+            String problem = inspectCached(target);
+            if (problem != null) {
+                Log.w(TAG, "cached module is not JS (" + problem + "), dropping: " + url);
+                if (!target.delete()) Log.w(TAG, "cannot delete invalid cached module");
+                needsDownload = true;
+            }
+        }
+        if (!needsDownload) {
             long age = System.currentTimeMillis() - target.lastModified();
             if (age > DISK_CACHE_TTL_MS) {
                 Log.i(TAG, "disk cache expired for " + url + " (age=" + (age / 1000 / 60) + "min)");
@@ -568,6 +586,16 @@ public final class CatvodLoader {
         return code;
     }
 
+    /** 缓存文件头部是否像 JS；返回 null 表示没问题 */
+    private static String inspectCached(File file) {
+        try {
+            return RuleContent.problem(headOf(file));
+        } catch (Exception e) {
+            // 读不动就当它有问题：宁可重下一遍，也别把读失败的内容拼进产物
+            return "缓存不可读（" + e.getClass().getSimpleName() + "）";
+        }
+    }
+
     private static void downloadTo(String url, File target) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -588,9 +616,30 @@ public final class CatvodLoader {
                     out.write(buffer, 0, read);
                 }
             }
+            // P2-8：与入口规则文件同一口径先验后缓存（入口侧见 DrpyPlugin.downloadRuleTo）。
+            // 镜像（gh-proxy 系）在源站限流时会 200 回一页 HTML：以前直接落盘，QuickJS 只能在
+            // 拼接产物上报 `expecting '(' at catvod_bundle.js:3`——既不指认是哪个模块，又把坏文件
+            // 缓存住，之后 24 小时每次加载都失败在同一句上，且 TS 侧把它记成「规则脚本语法错误」。
+            String problem = RuleContent.problem(headOf(temp));
+            if (problem != null) {
+                long size = temp.length();
+                if (!temp.delete()) Log.w(TAG, "cannot delete invalid module temp");
+                throw new IllegalStateException("catvod 依赖模块 " + problem + "（" + size + " 字节）: " + url);
+            }
             if (!temp.renameTo(target)) throw new IllegalStateException("cannot save module: " + url);
         } finally {
             conn.disconnect();
+        }
+    }
+
+    /** 文件头部若干字符（内容判定用，不必读全文） */
+    private static String headOf(File file) throws Exception {
+        long size = file.length();
+        if (size <= 0) return "";
+        byte[] head = new byte[(int) Math.min(size, 4096)];
+        try (InputStream in = new java.io.FileInputStream(file)) {
+            int read = in.read(head);
+            return read <= 0 ? "" : new String(head, 0, read, "UTF-8");
         }
     }
 
