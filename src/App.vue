@@ -22,6 +22,7 @@ import { getAllPlatforms } from '@/services/netdiskPlatforms';
 import { hasEnabledNetdiskSource } from '@/services/netdiskConfig';
 import { isNative } from '@/shared/platform';
 import { reminderService } from '@/services/reminderService';
+import { takePlaybackCrashNotice } from '@/services/sessionRestoreService';
 import { logger } from '@/shared/logger';
 import type { Reminder } from '@/types';
 
@@ -178,6 +179,15 @@ onMounted(async () => {
     theme.setMode(settings.settings?.theme ?? 'dark');
   } catch {
     /* 设置读取失败不阻塞启动；各页会单独展示错误态 */
+  }
+
+  /*
+   * P0-1④：同一集连着崩过两次时，冷启动被改停在详情页。这一下是"App 自己改了落点"，
+   * 不说原因用户只会以为它坏了——提示一次性消费，判定点在 `planRestore`，这里只负责说。
+   */
+  const crashNotice = takePlaybackCrashNotice();
+  if (crashNotice) {
+    toast.info(`上次播放异常退出（这一集已连续 ${crashNotice.count} 次），先停在详情页，可换条线路再播`, 6000);
   }
 
   /*

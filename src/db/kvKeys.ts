@@ -45,7 +45,7 @@ import type { HealthTrendSnapshot } from '@/services/healthCenterService';
 import type { LegacySkipMarks } from '@/services/skipMarkService';
 import type { ProbeCache } from '@/services/replayService';
 import type { SearchFailMark } from '@/services/libraryService';
-import type { SessionSnapshot } from '@/services/sessionRestoreService';
+import type { PlaybackCrashStreak, SessionSnapshot } from '@/services/sessionRestoreService';
 import type { SkipBiasRow } from '@/services/skipBias';
 import type { BlackboxSnapshot } from '@/services/blackboxService';
 import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
@@ -109,6 +109,11 @@ export const KV_KEY_BACKUP_PRE_IMPORT = 'backup-pre-import';
  * 刻意不进备份白名单：它记的是本机产物被删的时间点，搬到另一台机器既无对应文件也无意义。
  */
 export const KV_KEY_AUTO_CLEANUP_UNDO = 'auto-cleanup-undo';
+/**
+ * P0-1④：同一播放现场（同片同集同线路线索）的连续崩溃计数。
+ * 刻意不进备份白名单：它是本机一次性的避让状态，搬过去等于把另一台机器的崩溃史带过来。
+ */
+export const KV_KEY_PLAYBACK_CRASH_STREAK = 'playback-crash-streak';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 
@@ -167,6 +172,7 @@ export interface KvSchema {
   'backup-encryption-key': string;
   'backup-pre-import': PreImportSnapshot;
   'auto-cleanup-undo': CleanupUndoEntry[];
+  'playback-crash-streak': PlaybackCrashStreak;
   [key: `danmakuLikes:${string}`]: LikeBook;
   [key: `palette:v1:${string}`]: CachedSeed;
   [key: `skipmark:${string}`]: LegacySkipMarks;
@@ -207,6 +213,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_BACKUP_ENCRYPTION_KEY,
   KV_KEY_BACKUP_PRE_IMPORT,
   KV_KEY_AUTO_CLEANUP_UNDO,
+  KV_KEY_PLAYBACK_CRASH_STREAK,
 ];
 
 /** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */

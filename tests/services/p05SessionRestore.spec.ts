@@ -39,11 +39,13 @@ vi.mock('@/native/spiderPlugin', async (importOriginal) => {
 
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { KV_KEY_PLAYBACK_CRASH_STREAK } from '@/db/kvKeys';
 import { __resetFailoverSession, armFailoverNavigation, beginLoadAttempt } from '@/player/failoverSession';
 import {
   __resetSessionRestore,
   bindSessionRestore,
   planRestore,
+  takePlaybackCrashNotice,
   type SessionSnapshot,
 } from '@/services/sessionRestoreService';
 import {
@@ -280,6 +282,131 @@ describe('P0-5 恢复落点判定', () => {
     h.exits.push({ ts: 1, pid: 1, exitReason: 'java:java.lang.LinkageError' });
     const plan = await planRestore(snapshot({ params: { mediaId: MEDIA_ID }, query: {} }));
     expect(plan).toMatchObject({ name: 'player', matchedBy: 'route', sourceSkipped: null });
+  });
+});
+
+describe('P0-1④ 同一现场连续崩溃不再自动重放', () => {
+  /** 播放期原生崩溃在台账里就该长这样（signal 来自 AEI 的 status） */
+  const crash = (ts: number) => ({ ts, pid: 1, exitReason: 'aei:REASON_CRASH_NATIVE', signal: 'SIGSEGV' });
+  const streak = () => readKv<Record<string, unknown>>(KV_KEY_PLAYBACK_CRASH_STREAK);
+
+  /** 一次崩溃可能只是偶发，拦的是"同现场反复崩" */
+  it('第一次崩溃照常续播，只留下连击计数', async () => {
+    h.exits.push(crash(1000));
+    await historyRepo.save(historyRecord());
+
+    const plan = await planRestore(snapshot());
+
+    expect(plan).toMatchObject({ name: 'player', restoreReason: 'resume', exitKind: 'native' });
+    expect(takePlaybackCrashNotice()).toBeNull();
+    expect(await streak()).toMatchObject({ count: 1, ts: 1000 });
+  });
+
+  it('同一集同一条线路第二次崩溃：落到详情页，并留下一条一次性提示', async () => {
+    h.exits.push(crash(1000));
+    await historyRepo.save(historyRecord());
+    await planRestore(snapshot());
+
+    h.exits.push(crash(2000));
+    const plan = await planRestore(snapshot());
+
+    expect(plan).toMatchObject({
+      name: 'detail',
+      params: { mediaId: MEDIA_ID },
+      restoreReason: 'crash_playback_loop',
+      matchedBy: 'episode-number',
+      exitKind: 'native',
+      resumeEpisode: 7,
+      sourceSkipped: null,
+    });
+    expect(plan.query).toEqual({ ep: '7' });
+    expect(takePlaybackCrashNotice()).toMatchObject({ mediaId: MEDIA_ID, episode: 7, count: 2 });
+    // 一次性：取过就没了，不该每次开 App 都提示
+    expect(takePlaybackCrashNotice()).toBeNull();
+  });
+
+  /**
+   * 正常退出根本不写台账，所以那条崩溃证据会在之后每次启动都仍是"最近一次退出"。
+   * 按本机时钟计数的话，一次崩溃会变成没完没了的连击——第三次启动起每次开 App 都拦在详情页。
+   */
+  it('同一条崩溃证据不重复计数', async () => {
+    h.exits.push(crash(1000));
+    await historyRepo.save(historyRecord());
+    await planRestore(snapshot());
+    await planRestore(snapshot());
+    const plan = await planRestore(snapshot());
+
+    expect(plan).toMatchObject({ name: 'player', restoreReason: 'resume' });
+    expect(await streak()).toMatchObject({ count: 1 });
+    expect(takePlaybackCrashNotice()).toBeNull();
+  });
+
+  it('换一集算新现场：计数从头起，不拦恢复', async () => {
+    h.exits.push(crash(1000));
+    await historyRepo.save(historyRecord());
+    await planRestore(snapshot());
+
+    h.exits.push(crash(2000));
+    await historyRepo.save(historyRecord({ episodeId: `${MEDIA_ID}:L1:8`, episodeNumber: 8 }));
+    const plan = await planRestore(snapshot({ params: { mediaId: MEDIA_ID, episodeId: `${MEDIA_ID}:L1:8` } }));
+
+    expect(plan).toMatchObject({ name: 'player', restoreReason: 'resume' });
+    expect(await streak()).toMatchObject({ count: 1, ts: 2000 });
+  });
+
+  it('非崩溃退出清零：被系统清掉之后那次崩溃重新算第一次', async () => {
+    h.exits.push(crash(1000));
+    await historyRepo.save(historyRecord());
+    await planRestore(snapshot());
+    expect(await streak()).toMatchObject({ count: 1 });
+
+    h.exits.push({ ts: 1500, pid: 1, exitReason: 'aei:REASON_LOW_MEMORY', signal: 'SIGKILL' });
+    await planRestore(snapshot());
+    expect(await streak()).toBeNull();
+
+    h.exits.push(crash(2000));
+    const plan = await planRestore(snapshot());
+    expect(plan).toMatchObject({ name: 'player', restoreReason: 'resume', exitKind: 'native' });
+    expect(await streak()).toMatchObject({ count: 1 });
+  });
+
+  /** 崩溃循环是几分钟内反复重开；隔了一夜（超过快照 TTL）再崩一次不该背着上一次的账 */
+  it('超出连击窗口的旧崩溃重新起算', async () => {
+    await historyRepo.save(historyRecord());
+    await kvRepo.set(KV_KEY_PLAYBACK_CRASH_STREAK, {
+      key: `${MEDIA_ID}|7|${SOURCE_ID}`,
+      ts: 1000,
+      at: Date.now() - 13 * 60 * 60 * 1000,
+      count: 1,
+    });
+    h.exits.push(crash(2000));
+
+    const plan = await planRestore(snapshot());
+
+    expect(plan).toMatchObject({ name: 'player', restoreReason: 'resume' });
+    expect(await streak()).toMatchObject({ count: 1, ts: 2000 });
+  });
+
+  /** 落点判定排在 jar 级隔离之后：那条证据更硬，且它的处置本来就不进播放页 */
+  it('源已被 jar 级隔离：按隔离落点，不占连击计数', async () => {
+    h.exits.push(crash(1000));
+    noteSourceBlocked(SOURCE_ID, 'quarantined');
+    await historyRepo.save(historyRecord());
+
+    const plan = await planRestore(snapshot());
+
+    expect(plan).toMatchObject({ restoreReason: 'crash_source_skipped', sourceSkipped: SOURCE_ID });
+    expect(await streak()).toBeNull();
+  });
+
+  /** 非播放页的快照不做崩溃连击（回看没有"原生 surface 起播"这一步） */
+  it('回看快照不计数', async () => {
+    h.exits.push(crash(1000), crash(2000));
+    const plan = await planRestore(
+      snapshot({ name: 'replay', params: { sourceId: SOURCE_ID, programId: 'p1' }, query: {} }),
+    );
+    expect(plan).toMatchObject({ name: 'replay' });
+    expect(await streak()).toBeNull();
   });
 });
 

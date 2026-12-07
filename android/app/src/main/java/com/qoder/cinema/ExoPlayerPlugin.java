@@ -167,6 +167,29 @@ public class ExoPlayerPlugin extends Plugin {
     private Runnable watchdogRunnable;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    /**
+     * P0-1①：已与 surface 解绑并 stop、但还没 `release()` 的播放器。
+     *
+     * 崩溃栈落在 RenderThread（`BLASTBufferQueue::acquireNextBufferLocked` ←
+     * `EglManager::swapBuffers`）：旧实现是「先 release() 再把 playerView 摘干净」，
+     * 销毁播放器的那一刻，解码线程刚交出去的一帧还在这块 surface 的缓冲队列里飞。
+     * 这里把「摘 surface + 停机」与「销毁」拆成两条主线程消息，中间空出一帧让在途缓冲落地。
+     * 只留一个在途实例：再来第二个就先同步回收上一个，切集连点不堆播放器。
+     */
+    private ExoPlayer pendingReleasePlayer;
+
+    /**
+     * P0-1②：`rect-updated` 诊断的合并窗口（其余诊断都是状态跃迁，照发不延迟）。
+     *
+     * JS 侧对齐泵在滚动/旋转期间每帧调一次 `setRect`，每次都回一整包 surface 快照，
+     * 桥接因此变成事件风暴。诊断在 JS 侧是「合并」语义且只在键变化时记日志，所以合并成
+     * 「首条立刻发 + 窗口结束时补发最后一帧」不丢状态。
+     */
+    private static final long RECT_DIAGNOSTIC_MERGE_MS = 120;
+
+    private long lastRectDiagnosticAt = 0;
+    private Runnable pendingRectDiagnostic;
+
     /* ---------- B1/B2：MediaSession / 后台播放 ---------- */
 
     /** 上一集/下一集自定义命令（系统媒体控件与通知都走这里，JS 负责真正的切集） */
@@ -1103,9 +1126,42 @@ public class ExoPlayerPlugin extends Plugin {
         webViewBackgroundTransparent = false;
     }
 
-    @OptIn(markerClass = UnstableApi.class)
+    /**
+     * 推一条 surface 诊断。所有调用点都在主线程（监听器随播放器建在主 Looper、
+     * overlay.post 与 executeOnMainThread 也都在），所以合并状态不需要加锁。
+     */
     private void emitSurfaceDiagnostic(String reason) {
+        if (!"rect-updated".equals(reason)) {
+            // 状态跃迁自带最新 rect，之前排队的补发已经没有增量价值
+            cancelPendingRectDiagnostic();
+            writeSurfaceDiagnostic(reason);
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long since = now - lastRectDiagnosticAt;
+        if (lastRectDiagnosticAt == 0 || since >= RECT_DIAGNOSTIC_MERGE_MS) {
+            cancelPendingRectDiagnostic();
+            writeSurfaceDiagnostic(reason);
+            return;
+        }
+        if (pendingRectDiagnostic != null) return;
+        pendingRectDiagnostic = () -> {
+            pendingRectDiagnostic = null;
+            writeSurfaceDiagnostic("rect-updated");
+        };
+        mainHandler.postDelayed(pendingRectDiagnostic, RECT_DIAGNOSTIC_MERGE_MS - since);
+    }
+
+    private void cancelPendingRectDiagnostic() {
+        if (pendingRectDiagnostic == null) return;
+        mainHandler.removeCallbacks(pendingRectDiagnostic);
+        pendingRectDiagnostic = null;
+    }
+
+    @OptIn(markerClass = UnstableApi.class)
+    private void writeSurfaceDiagnostic(String reason) {
         if (activeSessionId.isEmpty() || overlay == null || playerView == null) return;
+        if ("rect-updated".equals(reason)) lastRectDiagnosticAt = SystemClock.elapsedRealtime();
         JSObject data = new JSObject();
         data.put("state", "surface");
         data.put("reason", reason);
@@ -1161,6 +1217,8 @@ public class ExoPlayerPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         releasePlayerQuietly();
+        // 页面销毁排不进主线程消息了，延后的那一步就地补上，不能让播放器泄漏过 Activity
+        flushDeferredRelease();
         releaseNativeUi();
         restoreWebViewBackground();
         super.handleOnDestroy();
@@ -1182,9 +1240,12 @@ public class ExoPlayerPlugin extends Plugin {
         videoHeight = 0;
         firstFrameRendered = false;
         cancelWatchdog();
+        cancelPendingRectDiagnostic();
+        // 下一段画面是新的会话，第一帧 rect 要立刻可见，不该被上一段的合并窗口压住
+        lastRectDiagnosticAt = 0;
         seekRequestedAtMs = 0L;
         seekTargetMs = -1L;
-        // B1：会话持有播放器监听，必须先于 player.release() 解绑；
+        // B1：会话持有播放器监听，必须先于播放器销毁解绑；
         // 前台服务随会话一起收，否则离开播放页后通知栏常驻
         releaseMediaSession();
         PlaybackService.stop(getContext());
@@ -1196,12 +1257,36 @@ public class ExoPlayerPlugin extends Plugin {
         audioTrackRefs.clear();
         activeTextId = -1;
         activeAudioId = -1;
-        if (player != null) {
+        // P0-1①：先摘 surface 再停机，销毁留到下一帧。player 此刻就置空——
+        // 所有监听器靠 isCurrentPlayer 认主，晚一步就会对着已停机的实例回调到 JS。
+        ExoPlayer victim = player;
+        player = null;
+        // PlayerView 解绑时自己会清 surface，这里不预判它做没做，两步都试、失败都不影响销毁
+        if (playerView != null) {
             try {
-                player.release();
+                playerView.setPlayer(null);
             } catch (Exception ignored) {
             }
-            player = null;
+        }
+        if (victim == null) return;
+        try {
+            victim.clearVideoSurface();
+            victim.stop();
+        } catch (Exception ignored) {
+        }
+        flushDeferredRelease();
+        pendingReleasePlayer = victim;
+        mainHandler.post(this::flushDeferredRelease);
+    }
+
+    /** 销毁已停机、已摘 surface 的播放器。主线程调用、幂等 */
+    private void flushDeferredRelease() {
+        ExoPlayer victim = pendingReleasePlayer;
+        if (victim == null) return;
+        pendingReleasePlayer = null;
+        try {
+            victim.release();
+        } catch (Exception ignored) {
         }
     }
 

@@ -77,6 +77,9 @@ public class MainApplication extends Application {
         java.util.List<JSONObject> sentinels = CrashSentinel.readUnclearedAll();
         boolean crashed = true;
         int verdictKind = ExitAttribution.UNKNOWN;
+        // P0-1④：同步阶段写台账用的退出时刻（0 = 本轮没有哨兵可归因）。后台的 AEI 扫描照它去重，
+        // 免得同一次崩溃在台账里留两行——JS 侧取的是「时间戳最新的一条」，重复行会占掉名额。
+        long ledgerTsFromSentinel = 0L;
         // F2'：崩溃现场哨兵快照（clearAll 会清空磁盘，后台线程要用它做 jar 级隔离）
         final java.util.List<JSONObject> crashSentinels = new java.util.ArrayList<>();
         if (!sentinels.isEmpty()) {
@@ -198,6 +201,7 @@ public class MainApplication extends Application {
                     verdict.ts,
                     verdict.detail,
                     this);
+            ledgerTsFromSentinel = verdict.ts;
 
             // 清除所有哨兵（两种归因都已记录完毕）
             CrashSentinel.clearAll();
@@ -217,6 +221,7 @@ public class MainApplication extends Application {
         // OPT-17: 以下 IO 重操作移后台线程
         final boolean crashedFinal = crashed;
         final int verdictKindFinal = verdictKind;
+        final long syncLedgerTs = ledgerTsFromSentinel;
         new Thread(() -> {
             // 0. 摄入 tombstone 摘要（A3）
             CrashNative.TombstoneInfo tombstone = CrashNative.ingest(this);
@@ -252,6 +257,8 @@ public class MainApplication extends Application {
             }
 
             // 3. 读取 ApplicationExitInfo（API 30+）
+            // P0-1④：本轮后台是否已把一次崩溃写进台账（决定还要不要用 tombstone 补一行）
+            boolean aeiCrashRecorded = false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     // 原生 SIGSEGV 等绕过 Java 崩溃处理器，只能靠 ApplicationExitInfo 归因。
@@ -280,11 +287,59 @@ public class MainApplication extends Application {
                                         ? "process gone (not a crash): "
                                         : "process gone (reason undetermined): ";
                         AppLog.w("CrashExit", prefix + ExitAttribution.summary(info));
+                        /*
+                         * P0-1④：崩溃类退出同时补写一行台账。此前只有「死亡时有在途哨兵」的
+                         * 退出才写（同步阶段那一行），而播放期的原生崩溃恰恰不满足——exoplayer
+                         * 哨兵在 prepare 就绪时就 end 了，播放中崩的进程现场没有任何哨兵。JS 侧
+                         * `lastExitKind()` 于是读到 unknown，P0-5 按"这不是崩溃"照原样重放刚把
+                         * 进程打死的那份现场——播放崩溃循环因此没有出口。
+                         *
+                         * 只补 CRASH 档：被杀/低内存的行会改变 P0-5 的续播判定，G1 那条
+                         * 「被系统清了不是 App 的错」的口径不在这次改动范围内。处置照旧 NONE，
+                         * 这里只补证据，不因为一行 AEI 读数去隔离任何东西。
+                         */
+                        if (kind == ExitAttribution.CRASH && info.getTimestamp() != syncLedgerTs) {
+                            aeiCrashRecorded = true;
+                            SpiderExitLedger.recordProcessExit(
+                                    "exit:aei",
+                                    "",
+                                    "",
+                                    "aei:" + ExitAttribution.reasonName(info.getReason()),
+                                    ExitAttribution.signalName(info.getStatus()),
+                                    "NONE",
+                                    info.getPid(),
+                                    info.getTimestamp(),
+                                    ExitAttribution.summary(info),
+                                    this);
+                        }
                     }
                     if (maxSeen > lastSeen) exitPrefs.edit().putLong("lastTs", maxSeen).apply();
                 } catch (Exception e) {
                     AppLog.w(TAG, "failed to read ApplicationExitInfo", e);
                 }
+            }
+
+            /*
+             * P0-1④：AEI 一条崩溃都没读到（低版本 ROM / 读数被裁剪），但 xcrash 留了 native
+             * 现场——那句签名就是崩溃本身，同样只补证据。判据是「本轮还没有任何一行崩溃归因写进
+             * 台账」：有哨兵行或有 AEI 行时不再叠加，否则同一次崩溃在台账里占两行，
+             * JS 取「最新一条」时看到的是重复现场。crashTime 解析不出来时整行不写：台账里的时刻
+             * 必须是崩溃发生的时刻，不能是"我们什么时候才发现它"。
+             */
+            if (tombstone != null && tombstone.crashSignal
+                    && tombstone.crashTime > 0L
+                    && syncLedgerTs == 0L && !aeiCrashRecorded) {
+                SpiderExitLedger.recordProcessExit(
+                        "exit:native",
+                        "",
+                        "",
+                        "native:tombstone",
+                        tombstone.signal,
+                        "NONE",
+                        (int) tombstone.pid,
+                        tombstone.crashTime,
+                        tombstone.summary,
+                        this);
             }
         }, "startup-io").start();
     }

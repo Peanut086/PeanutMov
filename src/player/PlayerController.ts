@@ -161,6 +161,36 @@ const DETERMINISTIC_NATIVE_CODES = new Set<ErrorCode>([
   'E_FAKE_SOURCE_CONTENT',
 ]);
 
+/**
+ * P0-1③：引擎回退时「拆旧」与「起新」之间留出的余量（两帧）。
+ *
+ * 回退链是同步串下来的：`disposeLoadingEngine()` 刚把上一个引擎拆掉，下一行就把新引擎挂到
+ * 同一个 host 上 prepare——同一帧里 surface 一边拆一边建，正是崩溃栈落在 RenderThread 缓冲队列
+ * （`BLASTBufferQueue::acquireNextBufferLocked`）上的那种现场。原生侧的释放已经改成
+ * 「摘 surface + stop，下一帧再 release」（ExoPlayerPlugin），这里补上 JS 侧的一帧，
+ * 让拆除真正走完再起新的。
+ *
+ * 只用在**回退**那两处：正常切集的新旧引擎不重叠在同一帧（中间还有取址与能力查询的往返），
+ * 没必要为它多等两帧起播。
+ */
+const ENGINE_HANDOFF_GRACE_MS = 32;
+
+async function waitForEngineHandoff(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(backstop);
+      resolve();
+    };
+    // 页面不可见时 rAF 不排（被系统清理的那一刻往往正在回退），定时器兜底，不能只等一帧
+    const backstop = setTimeout(finish, ENGINE_HANDOFF_GRACE_MS * 3);
+    if (typeof requestAnimationFrame !== 'function') return;
+    requestAnimationFrame(() => setTimeout(finish, ENGINE_HANDOFF_GRACE_MS));
+  });
+}
+
 export interface PlayerControllerDeps {
   /** 进度写回调（由 View 注入 historyStore.save） */
   onProgress: (snapshot: ProgressSnapshot, opts: PlayerLoadOptions) => void | Promise<void>;
@@ -728,6 +758,10 @@ export class PlayerController {
           });
         }
         this.emit('notice', { message: nativeLoadNotice(nativeShape) });
+        // P0-1③：确要走 WebView 了才等这一帧——上面可能直接抛出（地址失效 / 离线 .ts），
+        // 那种情况下不存在"下一次起播"，不该白等。
+        await waitForEngineHandoff();
+        this.assertEngineAttempt(attempt);
         // 落入下方 WebView 分支继续加载
       }
     } else if (this.options?.preferNativeEngine === true && nativeStatus) {
@@ -848,6 +882,9 @@ export class PlayerController {
         to: 'native',
       });
       this.emit('notice', { message: '内置引擎加载失败，自动切换到原生引擎' });
+      // P0-1③：`<video>` 刚从这个 host 上摘掉，原生 overlay 的 SurfaceView 不要同一帧盖上去
+      await waitForEngineHandoff();
+      this.assertEngineAttempt(attempt);
       this.nativeAttemptedInLastChain = true;
       const nativeEngine = new NativeEngine({
         onLoadedMetadata: (duration, hasVideoTrack) =>
