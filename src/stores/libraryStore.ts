@@ -313,9 +313,60 @@ export const useLibraryStore = defineStore('library', () => {
    * 但用户在这期间发起新搜索或清空输入时必须能掐掉，否则上一轮的尾巴会往新词的结果里灌条目。
    */
   let autoSkippedController: AbortController | null = null;
+  /** OPT-04：只重试失败源的那一趟（HM-03A 起可中止，以前掐不掉） */
+  let retryController: AbortController | null = null;
+  /** 用户手动点「继续搜索剩余源」的那一趟（同上，自动那一轮走 `autoSkippedController`） */
+  let manualSkippedController: AbortController | null = null;
   /** 渐进搜索进度（CHG-12）：已完成的源 / 总源数，结束为 null */
   const searchProgress = ref<{ done: number; total: number } | null>(null);
   const sourceStore = useSourceStore();
+
+  /*
+   * HM-03A：搜索的三条代次计数器。
+   *
+   * 光有 AbortController 不够——`clearSearch()` 把控制器置成 null 之后，在途那一轮
+   * 认不出自己已经过期；而 `retryFailedSources()` 压根没有控制器。三种过期各自收口：
+   * - `searchRequestId`：一轮「关键词搜索」及其派生的扩展/补搜共享同一号，新搜索/清空输入即作废；
+   * - `autoRoundSeq` / `supplementSeq`：标记位（`searchAutoSkipped` / `searchRetrying`）
+   *   只能由**最后一轮**落地清除，否则旧轮次收口时会把新轮次的标记假清掉
+   *   （口径见 `tests/unit/searchAutoSkippedRound.spec.ts:259`「中止要等在途 promise 收口才落标记」）。
+   */
+  let searchRequestId = 0;
+  let autoRoundSeq = 0;
+  let supplementSeq = 0;
+
+  /** 中止搜索族的全部通道（主搜 / 扩展 / 自动补搜 / 失败重试 / 手动补搜） */
+  function abortSearchChannels(): void {
+    for (const controller of [
+      searchController,
+      expansionController,
+      autoSkippedController,
+      retryController,
+      manualSkippedController,
+    ]) {
+      controller?.abort();
+    }
+    searchController = null;
+    expansionController = null;
+    autoSkippedController = null;
+    retryController = null;
+    manualSkippedController = null;
+  }
+
+  /**
+   * 这一批结果还属于「当前这轮搜索」吗？
+   *
+   * 三重判据缺一不可：代次（新搜索/清空输入）、关键词（外部直接改 `searchKeyword`，
+   * 如深链与测试）、signal（本轮被单独掐掉）。关键词两侧都过 `normalizeSearchKeyword`：
+   * 主搜索发给服务层的是去括号后的词，只比 `trim()` 会让「《庆余年》」这种输入永远判成过期。
+   */
+  function isCurrentSearch(requestId: number, keyword: string, signal?: AbortSignal | null): boolean {
+    return (
+      requestId === searchRequestId &&
+      !signal?.aborted &&
+      normalizeSearchKeyword(searchKeyword.value) === keyword
+    );
+  }
 
   /** 源侧故障码（17.6.2 条件 2）：只有这些错误才考虑自动换源 */
   const FALLBACK_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -460,6 +511,11 @@ export const useLibraryStore = defineStore('library', () => {
     localState.value = localAvailable.value ? 'idle' : 'empty';
   }
 
+  /** 当前在飞的库页请求（`cancelPendingBrowse` 据此判断要不要作废、作废后怎么收尾） */
+  let pendingBrowse: { kind: 'first' | 'next'; controller: AbortController } | null = null;
+  /** 首屏请求离场被取消 → 回到库页时补发一次 */
+  let browseNeedsFirstPage = false;
+
   function abortSourceRequest(): void {
     sourceController?.abort();
     sourceController = null;
@@ -468,6 +524,41 @@ export const useLibraryStore = defineStore('library', () => {
   function abortLocalRequest(): void {
     localController?.abort();
     localController = null;
+  }
+
+  /**
+   * HM-03A：在库页被 KeepAlive 失活（进详情/播放页）时作废当次分页。
+   *
+   * `LibraryView` 在 `App.vue` 的 KeepAlive 名单里，离开路由**不会**卸载它，
+   * 页面挂掉的只是 UI；不主动掐掉的话，一次没人看的请求继续占着爬虫池和源锁。
+   *
+   * 取消是「主动作废」而不是失败，所以这里不写 `error`、不写错误态：
+   * - 下一页被取消：已上屏的条目和 `hasMore` 原样留着，回来靠哨兵自己续页；
+   * - 首屏被取消：记一笔 `browseNeedsFirstPage`，回来时重发第 1 页；
+   *   没有旧数据时保持 `loading`（用户离开时看到的就是骨架屏，不该在半路改成空态）。
+   */
+  function cancelPendingBrowse(): void {
+    if (localMode.value) {
+      // 本地分页的续页语义由 HM-02B 定义，这里只负责「离场不再要这批结果」
+      abortLocalRequest();
+      return;
+    }
+    const pending = pendingBrowse;
+    if (!pending) return;
+    pendingBrowse = null;
+    requestSeq += 1;
+    pending.controller.abort();
+    if (sourceController === pending.controller) sourceController = null;
+    if (pending.kind === 'first') browseNeedsFirstPage = true;
+    if (items.value.length === 0 && pending.kind === 'next') state.value = 'idle';
+    else if (items.value.length > 0) state.value = 'success';
+  }
+
+  /** 回到库页：把离场时取消掉的首屏补回来（下一页交给无限滚动哨兵，不抢跑） */
+  async function resumePendingBrowse(): Promise<void> {
+    if (!browseNeedsFirstPage || localMode.value) return;
+    browseNeedsFirstPage = false;
+    await loadFirstPage(false);
   }
 
   /**
@@ -543,17 +634,28 @@ export const useLibraryStore = defineStore('library', () => {
    * 全部条件满足才返回替代源 id：在线、源侧故障码、会话内该组合未尝试过、存在候选。
    * 副作用：落库失败态 → 选中替代源 → 发 Toast（**必须**，不得静默切换）。
    * 返回 null 时调用方**原样抛出原始错误**（不改 code、不包装）。
+   *
+   * HM-03A 带上 `signal`：被取消的请求根本走不到这里（调用方先判），但一旦进入，
+   * `markSourceFailedByError` 记的是**源侧真实故障**，照旧落库；切源、`fallbackPairs` 登记和
+   * Toast 属于「当前这次浏览」的动作，所以之后每个 await 之后都再判一次取消——
+   * 否则人都在详情页了，屏幕底下悄悄换了一个源。
    */
-  async function tryFallbackSource(failedSourceId: string, cause: unknown): Promise<string | null> {
+  async function tryFallbackSource(
+    failedSourceId: string,
+    cause: unknown,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     if (!isOnline()) return null;
     const code = cause instanceof AppError ? cause.code : null;
     if (code === null || !FALLBACK_ERROR_CODES.has(code)) return null;
 
     // ① 先落库失败态（E_PARSE / E_UNSUPPORTED_FORMAT → bad_config，网络类 → unreachable）
     await markSourceFailedByError(failedSourceId, cause);
+    if (signal?.aborted) return null;
 
     // ② 只读查询候选；无候选不切换
     const fallback = await libraryService.pickFallbackSource(failedSourceId);
+    if (signal?.aborted) return null;
     if (!fallback) return null;
 
     // ③ 同一 (from → to) 组合在本次会话内最多切一次
@@ -577,16 +679,20 @@ export const useLibraryStore = defineStore('library', () => {
     if (localMode.value) return;
     const sourceId = activeSourceId();
     abortSourceRequest();
+    // 任何一次真正的首屏拉取都作废「离场待补发」标记（含筛选/分类/切源触发的重拉）
+    browseNeedsFirstPage = false;
     if (!sourceId) {
       items.value = [];
       page.value = 0;
       hasMore.value = false;
+      pendingBrowse = null;
       state.value = 'empty';
       return;
     }
     const seq = ++requestSeq;
     const controller = new AbortController();
     sourceController = controller;
+    pendingBrowse = { kind: 'first', controller };
     state.value = refresh ? 'refreshing' : 'loading';
     error.value = null;
     try {
@@ -603,11 +709,14 @@ export const useLibraryStore = defineStore('library', () => {
         });
       } catch (e) {
         if (seq !== requestSeq || controller.signal.aborted) return;
-        const fallbackId = await tryFallbackSource(sourceId, e);
+        const fallbackId = await tryFallbackSource(sourceId, e, controller.signal);
+        // 取消/过期发生在换源途中：不再切源，也不让旧请求写状态
+        if (seq !== requestSeq || controller.signal.aborted) return;
         // 无候选 / 防抖命中 / 非源侧故障 → 原样抛出，保持既有错误语义
         if (fallbackId === null) throw e;
         // 切换后重跑分类 + 第 1 页，**只重试一次**（第二次失败不再切换）
         await loadCategories(false);
+        if (seq !== requestSeq || controller.signal.aborted) return;
         result = await libraryService.browse({
           sourceId: fallbackId,
           categoryId: currentCategoryId.value,
@@ -629,6 +738,7 @@ export const useLibraryStore = defineStore('library', () => {
       state.value = error.value.code === 'E_NETWORK' ? 'offline' : 'error';
     } finally {
       if (sourceController === controller) sourceController = null;
+      if (pendingBrowse?.controller === controller) pendingBrowse = null;
     }
   }
 
@@ -640,6 +750,7 @@ export const useLibraryStore = defineStore('library', () => {
     const seq = ++requestSeq;
     const controller = new AbortController();
     sourceController = controller;
+    pendingBrowse = { kind: 'next', controller };
     const nextPage = page.value + 1;
     state.value = 'refreshing';
     error.value = null;
@@ -667,6 +778,7 @@ export const useLibraryStore = defineStore('library', () => {
       state.value = items.value.length > 0 ? 'success' : 'error';
     } finally {
       if (sourceController === controller) sourceController = null;
+      if (pendingBrowse?.controller === controller) pendingBrowse = null;
     }
   }
 
@@ -680,14 +792,12 @@ export const useLibraryStore = defineStore('library', () => {
   ): Promise<void> {
     const trimmed = normalizeSearchKeyword(keyword);
     searchKeyword.value = keyword;
-    searchController?.abort();
-    searchController = null;
-    expansionController?.abort();
-    expansionController = null;
-    autoSkippedController?.abort();
-    autoSkippedController = null;
+    // 代次先于中止：被掐掉的旧轮次收口时已经认不出自己过期，就不会把标记假清掉
+    const requestId = ++searchRequestId;
+    abortSearchChannels();
     searchExpandedNote.value = null;
     if (trimmed.length === 0) {
+      searchProgress.value = null;
       searchResultsAll.value = [];
       publishSearchResults();
       searchFailed.value = [];
@@ -711,7 +821,7 @@ export const useLibraryStore = defineStore('library', () => {
         forceAll: opts?.forceAll === true,
         sourceIds: opts?.sourceIds ?? scopeSourceIds(),
         onPartial: ({ sourceId, items, error: sourceError, done, total }) => {
-          if (controller.signal.aborted) return;
+          if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
           searchProgress.value = { done, total };
           if (sourceError) {
             searchFailed.value = [...searchFailed.value, { sourceId, error: sourceError }];
@@ -724,7 +834,7 @@ export const useLibraryStore = defineStore('library', () => {
           }
         },
       });
-      if (controller.signal.aborted) return;
+      if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
       for (const failure of result.failed) recordTimeoutStreak(failure.sourceId, failure.error.code);
       searchFailed.value = result.failed;
       searchCandidates.value = result.candidates;
@@ -761,22 +871,24 @@ export const useLibraryStore = defineStore('library', () => {
        * 否则两路并发会把 8 线程的爬虫池同时打满，补搜自己就会被挤进下一次超时。
        */
       const kickEmptyExpansion = (): void => {
-        if (searchState.value !== 'empty' || controller.signal.aborted) return;
+        if (searchState.value !== 'empty' || !isCurrentSearch(requestId, trimmed, controller.signal)) return;
         const expansion = new AbortController();
         expansionController = expansion;
-        void expandEmptySearch(trimmed, expansion.signal);
+        void expandEmptySearch(trimmed, expansion.signal, requestId);
       };
 
       // B1：全局截止（默认 28s）之后还有源根本没启动 → 自动追加一轮补搜。
       // 只在正常返回的这一支挂：全源失败是抛错回来的（错误态要留着给诊断卡），
       // 且这一支的 skipped 来自 meta，用户手动入口照旧。
       if (searchSkippedIds.value.length > 0) {
-        void runAutoSkippedRound(controller.signal).finally(kickEmptyExpansion);
+        void runAutoSkippedRound(controller.signal, requestId).finally(kickEmptyExpansion);
       } else {
         kickEmptyExpansion();
       }
     } catch (e) {
-      if (isCanceled(e) || controller.signal.aborted) {
+      // 已被新搜索/清空输入作废：一个字都不写，也不替新一轮清进度
+      if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
+      if (isCanceled(e)) {
         publishSearchResults();
         return;
       }
@@ -798,7 +910,7 @@ export const useLibraryStore = defineStore('library', () => {
       if (meta?.localTruncated === true) searchLocalTruncated.value = true;
     } finally {
       if (searchController === controller) searchController = null;
-      searchProgress.value = null;
+      if (requestId === searchRequestId) searchProgress.value = null;
     }
   }
 
@@ -810,7 +922,9 @@ export const useLibraryStore = defineStore('library', () => {
    * 命中即并入现有结果、撤掉尾词建议并标注「按「××」找到」；失败与无结果都静默：
    * 空态诊断口径仍以原词为准，扩展不记超时连击、不污染退避。
    */
-  async function expandEmptySearch(keyword: string, outer: AbortSignal): Promise<void> {
+  async function expandEmptySearch(keyword: string, outer: AbortSignal, requestId: number): Promise<void> {
+    // 扩展扇出的结果属于「原词那一轮」，过期判据用原词而不是扩展词
+    const ownerKeyword = keyword;
     let aliases: string[] = [];
     try {
       aliases = await lookupAliases(keyword);
@@ -818,7 +932,7 @@ export const useLibraryStore = defineStore('library', () => {
       aliases = [];
     }
     for (const variant of expansionCandidates(keyword, aliases, 2)) {
-      if (outer.aborted) return;
+      if (!isCurrentSearch(requestId, ownerKeyword, outer)) return;
       const controller = new AbortController();
       const abort = () => controller.abort();
       outer.addEventListener('abort', abort, { once: true });
@@ -829,7 +943,7 @@ export const useLibraryStore = defineStore('library', () => {
           signal: controller.signal,
           sourceIds: scopeSourceIds(),
         });
-        if (outer.aborted) return;
+        if (!isCurrentSearch(requestId, ownerKeyword, outer)) return;
         const seenIds = new Set(searchResultsAll.value.map((item) => item.id));
         const fresh = result.items.filter((item) => {
           if (seenIds.has(item.id)) return false;
@@ -869,10 +983,15 @@ export const useLibraryStore = defineStore('library', () => {
    * - 全量搜索进行中不并发重试（会与同一批源抢网络，且结果重复上屏）。
    */
   async function retryFailedSources(): Promise<void> {
-    const kw = searchKeyword.value.trim();
+    const kw = normalizeSearchKeyword(searchKeyword.value);
     const ids = failedSourceIds(searchFailed.value);
     if (kw.length === 0 || ids.length === 0 || searchRetrying.value) return;
     if (searchState.value === 'loading') return;
+    const requestId = searchRequestId;
+    retryController?.abort();
+    const controller = new AbortController();
+    retryController = controller;
+    const supplement = ++supplementSeq;
     searchRetrying.value = true;
     try {
       const result = await libraryService.search({
@@ -880,7 +999,10 @@ export const useLibraryStore = defineStore('library', () => {
         forceAll: true,
         sourceIds: ids,
         pageSize: SEARCH_LOCAL_LIMIT,
+        signal: controller.signal,
       });
+      // HM-03A：以前这一支毫无校验——用户换了词，旧重试的结果照样并进当前列表
+      if (!isCurrentSearch(requestId, kw, controller.signal)) return;
       const seenIds = new Set(searchResultsAll.value.map((item) => item.id));
       const freshAll = result.items.filter((item) => {
         if (seenIds.has(item.id)) return false;
@@ -901,13 +1023,15 @@ export const useLibraryStore = defineStore('library', () => {
       // OPT-21：增量入口也会重跑本地扫描并把命中并上屏，截断只能在事后补披露，不能改回 false
       if (result.localTruncated) searchLocalTruncated.value = true;
     } catch (e) {
+      if (!isCurrentSearch(requestId, kw, controller.signal)) return;
       // 增量入口整体失败也要把已上屏的结果对齐到快照：否则节流窗口会让列表"少一截"
       publishSearchResults();
       if (isCanceled(e)) return;
       error.value = toErrorShape(e);
       appEvents.emit('toast', { text: '重试失败源未成功，可稍后再试或到源管理检查', type: 'info' });
     } finally {
-      searchRetrying.value = false;
+      if (retryController === controller) retryController = null;
+      if (supplement === supplementSeq) searchRetrying.value = false;
     }
   }
 
@@ -921,13 +1045,23 @@ export const useLibraryStore = defineStore('library', () => {
    * 系统自动追加的那一轮（`auto: true` + `signal`）。自动那一轮静默失败——它没经过用户手，
    * 弹一条「继续搜索未成功」只会让人以为是自己点错了；覆盖缺口本来就在披露卡上。
    */
-  async function continueSearchSkipped(opts?: { auto?: boolean; signal?: AbortSignal }): Promise<void> {
+  async function continueSearchSkipped(opts?: {
+    auto?: boolean;
+    signal?: AbortSignal;
+    requestId?: number;
+  }): Promise<void> {
     const auto = opts?.auto === true;
-    const kw = searchKeyword.value.trim();
+    const kw = normalizeSearchKeyword(searchKeyword.value);
     const ids = searchSkippedIds.value;
+    const requestId = opts?.requestId ?? searchRequestId;
     if (kw.length === 0 || ids.length === 0 || searchRetrying.value) return;
     if (searchState.value === 'loading') return;
-    if (opts?.signal?.aborted) return;
+    if (requestId !== searchRequestId) return;
+    // 自动那一轮的控制器由 `runAutoSkippedRound` 持有；手动入口以前没有，现在补上
+    const ownController = opts?.signal ? null : new AbortController();
+    if (ownController) manualSkippedController = ownController;
+    const signal = opts?.signal ?? ownController?.signal;
+    const supplement = ++supplementSeq;
     searchRetrying.value = true;
     try {
       const result = await libraryService.search({
@@ -935,10 +1069,10 @@ export const useLibraryStore = defineStore('library', () => {
         forceAll: true,
         sourceIds: ids,
         pageSize: SEARCH_LOCAL_LIMIT,
-        signal: opts?.signal,
+        signal,
       });
       // 补搜期间用户换了词或新起一轮搜索：这一批结果属于旧关键词，不能进当前列表
-      if (opts?.signal?.aborted || searchKeyword.value.trim() !== kw) return;
+      if (!isCurrentSearch(requestId, kw, signal)) return;
       const seenIds = new Set(searchResultsAll.value.map((item) => item.id));
       const freshAll = result.items.filter((item) => {
         if (seenIds.has(item.id)) return false;
@@ -960,6 +1094,7 @@ export const useLibraryStore = defineStore('library', () => {
       publishSearchResults();
       searchState.value = searchResults.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
+      if (!isCurrentSearch(requestId, kw, signal)) return;
       publishSearchResults();
       if (isCanceled(e)) return;
       error.value = toErrorShape(e);
@@ -973,7 +1108,9 @@ export const useLibraryStore = defineStore('library', () => {
       }
       appEvents.emit('toast', { text: '继续搜索未成功，可稍后再试', type: 'info' });
     } finally {
-      searchRetrying.value = false;
+      if (ownController && manualSkippedController === ownController) manualSkippedController = null;
+      // 只有最后一轮能落标记：旧轮次收口时把新一轮的闸门关掉，等于让按钮假就绪
+      if (supplement === supplementSeq) searchRetrying.value = false;
     }
   }
 
@@ -985,19 +1122,21 @@ export const useLibraryStore = defineStore('library', () => {
    * 这里只补一轮，第二轮之后的缺口仍然只由手动入口承接——无限追加等于把
    * 爬虫池和用户的等待时间一起挂在慢源上，而覆盖收益每轮递减。
    */
-  async function runAutoSkippedRound(parentSignal: AbortSignal): Promise<void> {
-    if (parentSignal.aborted || searchSkippedIds.value.length === 0) return;
+  async function runAutoSkippedRound(parentSignal: AbortSignal, requestId: number): Promise<void> {
+    if (parentSignal.aborted || requestId !== searchRequestId || searchSkippedIds.value.length === 0) return;
     const controller = new AbortController();
     autoSkippedController = controller;
     const abort = (): void => controller.abort();
     parentSignal.addEventListener('abort', abort, { once: true });
+    const round = ++autoRoundSeq;
     searchAutoSkipped.value = true;
     try {
-      await continueSearchSkipped({ auto: true, signal: controller.signal });
+      await continueSearchSkipped({ auto: true, signal: controller.signal, requestId });
     } finally {
       parentSignal.removeEventListener('abort', abort);
       if (autoSkippedController === controller) autoSkippedController = null;
-      searchAutoSkipped.value = false;
+      // 被中止的旧轮次要等自己的 promise 收口才落标记（不提前假清），但不能替新一轮落
+      if (round === autoRoundSeq) searchAutoSkipped.value = false;
     }
   }
 
@@ -1047,10 +1186,9 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function clearSearch(): void {
-    searchController?.abort();
-    searchController = null;
-    autoSkippedController?.abort();
-    autoSkippedController = null;
+    searchRequestId += 1;
+    // 以前只掐主搜与自动补搜：扩展扇出（15s 预算）能在清空输入之后继续往列表里灌条目
+    abortSearchChannels();
     searchProgress.value = null;
     searchKeyword.value = '';
     searchResultsAll.value = [];
@@ -1058,7 +1196,49 @@ export const useLibraryStore = defineStore('library', () => {
     searchFailed.value = [];
     searchPlayableOnly.value = false;
     searchState.value = 'idle';
+    searchExpandedNote.value = null;
+    searchSkippedIds.value = [];
+    searchTailSuggestions.value = [];
     playabilityService.clear();
+  }
+
+  /**
+   * HM-03A：应用卸载（含 App.vue HMR）时的收口。
+   *
+   * 命名沿用仓库既有约定（`sourceStore` 等 6 个 store 都导出 `$dispose`）。注意 setup store
+   * 返回的同名属性会**盖掉 Pinia 自带的 `$dispose`**（pinia 是 `assign(store, setupStore)`），
+   * 所以这里只清本 store 的在飞请求与定时器，不负责把实例从 `pinia._s` 里摘除——
+   * 这恰是想要的效果：卸载重装后 CHG-28 的「返回保留结果」仍然成立。
+   *
+   * 标记位（`searchRetrying` / `searchAutoSkipped`）在这里直接落下：调用方已经不再关心
+   * 在途请求，没有「等收口再落标记」的对象了。
+   */
+  function $dispose(): void {
+    abortSearchChannels();
+    abortSourceRequest();
+    abortLocalRequest();
+    requestSeq += 1;
+    localRequestSeq += 1;
+    detailSeq += 1;
+    searchRequestId += 1;
+    autoRoundSeq += 1;
+    supplementSeq += 1;
+    pendingBrowse = null;
+    browseNeedsFirstPage = false;
+    if (aggregatePublishTimer !== null) {
+      clearTimeout(aggregatePublishTimer);
+      aggregatePublishTimer = null;
+    }
+    if (playabilityDebounce !== null) {
+      clearTimeout(playabilityDebounce);
+      playabilityDebounce = null;
+    }
+    searchProgress.value = null;
+    searchRetrying.value = false;
+    searchAutoSkipped.value = false;
+    fallbackPairs.clear();
+    searchTimeoutStreak.clear();
+    searchBackoffSources.value.clear();
   }
 
   function setSearchPlayableOnly(value: boolean): void {
@@ -1193,6 +1373,8 @@ export const useLibraryStore = defineStore('library', () => {
     applyLibraryState,
     loadFirstPage,
     loadNextPage,
+    cancelPendingBrowse,
+    resumePendingBrowse,
     retry,
     localMode,
     localAvailable,
@@ -1217,6 +1399,7 @@ export const useLibraryStore = defineStore('library', () => {
     invalidatePlayCache,
     toDownloadInputs,
     loadHome,
+    $dispose,
   };
 });
 

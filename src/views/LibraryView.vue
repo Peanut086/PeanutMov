@@ -6,7 +6,7 @@
  * 四态：loading 骨架（Tab/工具行保持真实渲染）/ empty（三种原因分别给行动）/
  * error（已有数据保留）/ offline（缓存 + hasMore=false）。
  */
-import { computed, onMounted, ref, watch, nextTick } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, nextTick } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import type { LibraryFilters, MediaItem } from '@/types';
@@ -375,7 +375,7 @@ const errorHint = computed(() => {
   return '可能原因：该线路已失效，且没有其他可用线路。请到源管理检查或新增源。';
 });
 
-const { sentinelRef } = useInfiniteScroll({
+const { sentinelRef, pause: pauseInfiniteScroll, resume: resumeInfiniteScroll } = useInfiniteScroll({
   hasMore: () => !library.localMode && library.hasMore && !isOffline.value,
   loading: () => library.state === 'refreshing',
   onLoadMore: async () => {
@@ -386,6 +386,30 @@ const { sentinelRef } = useInfiniteScroll({
       toast.error(toErrorShape(e).message);
     }
   },
+});
+
+/*
+ * HM-03A：离场即作废当次分页，返程补发被取消的首屏。
+ *
+ * 库页在 KeepAlive 名单里，去详情页不会卸载它——不主动收口的话，一次没人看的请求
+ * 继续占着爬虫线程池（原生侧只有 8 条），而详情页正等着起播取址。
+ * 与 `onBeforeRouteLeave` 的分工：那里清的是**视图装饰**（入场动画、放映台），
+ * 这里清的是**数据请求**；用 activated/deactivated 而不是只在 route leave 里做，
+ * 是因为 Tab 切走（库 → 首页）同样会失活，而那条路径不经过本页的 route leave 守卫。
+ */
+onDeactivated(() => {
+  pauseInfiniteScroll();
+  library.cancelPendingBrowse();
+});
+
+onActivated(() => {
+  resumeInfiniteScroll();
+  void library.resumePendingBrowse();
+});
+
+onBeforeUnmount(() => {
+  pauseInfiniteScroll();
+  library.cancelPendingBrowse();
 });
 
 /** 当前库页状态在地址上的形状（读写两端共用，免得两处各拼一份键） */

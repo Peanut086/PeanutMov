@@ -15,6 +15,7 @@ import { canGoBack } from '@/composables/useBackButton';
 import { finishSharedCoverRewind, sharedCoverActive } from '@/composables/useSharedElement';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useAchievementStore } from '@/stores/achievementStore';
+import { useLibraryStore } from '@/stores/libraryStore';
 import { setBackFallback } from '@/native/appLifecycle';
 import { hasAllFilesAccess, readCookieFile } from '@/native/netdiskPlugin';
 import { getAllPlatforms } from '@/services/netdiskPlatforms';
@@ -101,6 +102,7 @@ const fatal = ref<Error | null>(null);
 const theme = useTheme();
 const settings = useSettingsStore();
 const achievements = useAchievementStore();
+const library = useLibraryStore();
 const toast = useToast();
 useOnlineStatus();
 
@@ -221,6 +223,9 @@ onUnmounted(() => {
   stopReminderAutoReconcile?.();
   stopReminderAutoReconcile = null;
   firedToastKeys.clear();
+  // HM-03A：库/搜索的在飞请求与定时器在应用根部收口。
+  // 各 store 的 `$dispose` 以前只是存在、没人调用，等于生命周期契约是空的。
+  library.$dispose();
 });
 
 watch(

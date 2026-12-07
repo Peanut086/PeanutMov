@@ -1720,13 +1720,23 @@ export const libraryService: LibraryService = {
                     demand: false,
                     signal: probeAbort.signal,
                   });
-                  const timeoutPromise = new Promise<never>((_, reject) =>
-                    setTimeout(() => {
+                  /*
+                   * HM-03A：定时器必须留引用并成对清除。以前探测在 8 秒内成功返回后，
+                   * 这个 setTimeout 仍然挂在事件循环上，到点去 abort 一个已经结束的请求
+                   * 并 reject 一个没人等的 promise——换源连着试几个候选就会堆出一串空转定时器。
+                   */
+                  let probeTimer: ReturnType<typeof setTimeout> | undefined;
+                  const timeoutPromise = new Promise<never>((_, reject) => {
+                    probeTimer = setTimeout(() => {
                       probeAbort.abort();
                       reject(new Error('E_TIMEOUT'));
-                    }, 8000),
-                  );
-                  await Promise.race([probePromise, timeoutPromise]);
+                    }, 8000);
+                  });
+                  try {
+                    await Promise.race([probePromise, timeoutPromise]);
+                  } finally {
+                    if (probeTimer !== undefined) clearTimeout(probeTimer);
+                  }
                   // 探测成功，记录到线路健康
                   const { lineHealthService } = await import('@/services/lineHealthService');
                   lineHealthService.recordSuccess(
