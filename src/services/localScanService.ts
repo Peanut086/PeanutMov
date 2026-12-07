@@ -36,6 +36,7 @@ import { shallowRef } from 'vue';
 import { withTx } from '@/db/index';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
 import { appEvents } from '@/services/events';
@@ -1217,9 +1218,11 @@ export const localScanService = {
     const control = controls.get(rootId);
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
-    await withTx(['localRoots', 'localFiles', 'scanRuns'], 'readwrite', async (tx) => {
+    await withTx(['localRoots', 'localFiles', 'scanRuns', 'localWorks'], 'readwrite', async (tx) => {
       await localFileRepo.clearByRoot(rootId, tx);
       await scanRunRepo.clearByRoot(rootId, tx);
+      // HM-02B：作品投影同属这个根的派生数据，留着它等于让已删的目录继续出现在片库里
+      await localWorksRepo.deleteByRoot(rootId, tx);
     });
     setRun(null, rootId);
     emitChanged(null, null, null);

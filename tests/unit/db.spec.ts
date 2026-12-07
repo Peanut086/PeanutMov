@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：21 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles）与全部索引均存在', async () => {
+  it('建表：22 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -61,6 +61,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'lines',
         'localRoots',
         'localFiles',
+        'localWorks',
         'media',
         'reminders',
         'scanRuns',
@@ -86,6 +87,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localRoots',
         'scanRuns',
         'localFiles',
+        'localWorks',
       ],
       'readonly',
     );
@@ -124,6 +126,10 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 唯一索引会让一批枚举写入直接 ConstraintError）
     expect([...tx.objectStore('localFiles').indexNames].sort()).toEqual(['by-root', 'by-root-path']);
     expect(tx.objectStore('localFiles').index('by-root-path').unique).toBe(false);
+    // v11（HM-02B）新增 localWorks：只有 by-root。排序与分页都在调用方内存里做（批次 C），
+    // 且索引一旦建出就再也删不掉（migrations 规则 1），所以不预留 by-title / by-built
+    expect([...tx.objectStore('localWorks').indexNames].sort()).toEqual(['by-root']);
+    expect(tx.objectStore('localWorks').keyPath).toBe('workId');
     await tx.done;
   });
 

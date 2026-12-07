@@ -320,6 +320,32 @@ export function __resetLocalScansBinding(): void {
   localScansBound = false;
 }
 
+let localWorksBound = false;
+
+/**
+ * HM-02B 批次 B：本地作品投影的启动装配（订扫描终态 + 冷启动补建）。
+ *
+ * 只做两件事：接上 `localScan:changed`（一轮干净走完就重建该根的投影），以及冷启动核对一遍
+ * 已知根——有投影就标 `ready`，没有但有合格轮次就排队补建（用户说的「索引待建立」就是这段）。
+ *
+ * 与 `initLocalRoots` / `initLocalScans` 同样的三条纪律：动态 import（不把投影链压进首屏 chunk）、
+ * 不 await（补建要读整根 `localFiles`，首屏不该等它）、不挂 `setInterval`（触发全靠事件）。
+ * 幂等：重复调用只接一次。放在 `initLocalScans` 之后只是让中断态先落账，冷启动那一次核对读到
+ * 的就是终态而不是在途态；判据本身不依赖这个顺序（`judge` 只认 `completed`）。
+ */
+export function initLocalWorkProjection(): void {
+  if (localWorksBound) return;
+  localWorksBound = true;
+  void import('@/services/localWorkProjectionService').then(({ localWorkProjectionService }) => {
+    localWorkProjectionService.start();
+  });
+}
+
+/** 测试用：清掉「已装配」标记 */
+export function __resetLocalWorksBinding(): void {
+  localWorksBound = false;
+}
+
 /**
  * 数据层事件 → 全局 Toast 桥接。
  *

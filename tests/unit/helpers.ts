@@ -92,6 +92,8 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   // v10（IM-02）：扫描台账 + 本地文件索引，两张都是纯新增
   [STORE_NAMES.scanRuns]: 10,
   [STORE_NAMES.localFiles]: 10,
+  // v11（HM-02B）：本地作品投影，纯新增
+  [STORE_NAMES.localWorks]: 11,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

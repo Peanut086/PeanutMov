@@ -57,16 +57,24 @@ export interface LibraryQuery {
   pageSize: number;
 }
 
+/**
+ * 片库列表项（界面消费的形状）。
+ *
+ * HM-02B 只有目录粒度的投影，所以可信来源缺失的四格一律 `null`：
+ * `posterUrl`（MD-03）、`mediaKind` 与 `year`（MD-01）、`episodeCount`（MD-02）、
+ * `versionCount`（PL-01）。**空就是「还不知道」**，界面据此显示占位而不是猜一个，
+ * 更不能拿 `0` 或 `'other'` 冒充真值——那会把「没接入」显示成「这片没有封面/没有版本」。
+ */
 export interface LocalWorkListItem {
   workId: string;
   title: string;
   posterUrl: string | null;
-  mediaKind: MediaType;
+  mediaKind: MediaType | null;
   year: number | null;
   rootIds: string[];
-  episodeCount: number;
+  episodeCount: number | null;
   fileCount: number;
-  versionCount: number;
+  versionCount: number | null;
   hasSubtitle: boolean;
   hasMissing: boolean;
   hasPermissionIssue: boolean;
@@ -75,9 +83,34 @@ export interface LocalWorkListItem {
 
 export interface LocalLibraryQueryResult {
   items: LocalWorkListItem[];
+  /** 不透明游标（`排序值|workId`）：只对当前 `sort` 有效，换排序方式必须回首页 */
   nextCursor: string | null;
   hasMore: boolean;
+  /** 为凑这一页扫到上限就收工了（结果可能不全），界面要说明「可能还有未列出的作品」 */
   scanTruncated: boolean;
+}
+
+/**
+ * HM-02B 给不出真值、因此**不参与筛选与排序**的维度。
+ *
+ * 地址里带了它们时不能悄悄丢掉（用户会以为筛过了）：界面按这份清单明说「本轮未生效」，
+ * 并指出各自归属的后续项（MD-01 / MD-02 / PL-01）。
+ */
+export type LibraryIgnoredDimension =
+  | 'year'
+  | 'mediaKind'
+  | 'versionCount'
+  | 'sort:year'
+  | 'sort:versionCount';
+
+export function localIgnoredDimensions(query: LibraryQuery): LibraryIgnoredDimension[] {
+  const out: LibraryIgnoredDimension[] = [];
+  if (query.yearRange.from !== null || query.yearRange.to !== null) out.push('year');
+  if (query.mediaKind !== null) out.push('mediaKind');
+  if (query.versionCount !== null) out.push('versionCount');
+  if (query.sort.by === 'year') out.push('sort:year');
+  if (query.sort.by === 'versionCount') out.push('sort:versionCount');
+  return out;
 }
 
 export const LIBRARY_DEFAULT_PAGE_SIZE = 30;

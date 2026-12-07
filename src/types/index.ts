@@ -1398,6 +1398,66 @@ export interface LocalScanRun {
   permissionDirs?: string[];
 }
 
+/**
+ * 本地作品投影的一行（DB v11 / `localWorks` store，HM-02B / 决策 U1）。
+ *
+ * **本批的「作品」= 一个目录**：`workId = rootId + 目录相对路径`，`title` 取目录名。
+ * 这不是产品意义上的最终作品身份——MD-01（文件名解析）落地后语义必然变。正因为它是
+ * 派生数据、随时可以整根重建，才允许落库；**任何用户数据都不许按 `workId` 存**
+ * （进度、收藏、标记一旦绑上去，MD-01 换键就等于凭空丢数据）。
+ *
+ * 刻意没有 `year / mediaKind / episodeCount / versionCount / posterUrl` 五格：
+ * 本批没有任何可信来源（分别属于待实施的 MD-01、MD-02、PL-01、MD-03），
+ * 填进去就是把猜的当真的显示。缺的维度在界面上显式置灰并说明来源在哪。
+ */
+export interface LocalWorkRecord {
+  /** `rootId` + 目录相对路径（根目录本身为空串），见文件头注释的语义边界 */
+  workId: string;
+  rootId: string;
+  /** 相对根的目录路径，`/` 分隔、无前导斜杠；根目录本身为 `''` */
+  dirPath: string;
+  /** 目录最后一段；根目录取 `LocalRootRecord.displayName` */
+  title: string;
+  /** 该目录内 `kind === 'video'` 的条数 */
+  fileCount: number;
+  /** 该目录内 `kind === 'subtitle'` 的条数 */
+  subtitleCount: number;
+  /** 目录内存在与某视频同主干（或主干 + `.` 前缀）的字幕，口径同 HM-01 */
+  hasSubtitle: boolean;
+  /** 目录内任一**视频**被判为 `missing`（只由干净轮的收尾对账写入）；海报/nfo 缺失不算 */
+  hasMissing: boolean;
+  /** 目录内任一**视频**被判为 `permission_required` */
+  hasPermissionIssue: boolean;
+  /** 目录内可用性为 `available` 的**视频**条数（「仅看可用」筛选的依据） */
+  availableCount: number;
+  /** 该目录文件 `lastSeenAt` 的最大值，界面按它排「最近扫描」 */
+  lastScannedAt: number;
+  /** 产出这一行的扫描轮次 */
+  sourceRunId: string;
+  /** 产出这一行时该根的扫描代次，写事务里与根记录比对 */
+  scanGeneration: number;
+  /** 投影构建时刻；重建按根整体替换，所以同根内此值一致 */
+  builtAt: number;
+}
+
+/** 本地作品投影在单根上的重建结果（服务层与界面之间的一句话契约） */
+export type LocalWorkProjectionOutcome =
+  | 'rebuilt'
+  | 'skipped_dirty_run'
+  | 'skipped_not_clean_terminal'
+  | 'fenced'
+  | 'failed';
+
+export interface LocalWorkProjectionReport {
+  rootId: string;
+  outcome: LocalWorkProjectionOutcome;
+  works: number;
+  files: number;
+  durationMs: number;
+  /** `failed` 时的原文原因，只进日志与详情，不当用户文案 */
+  reason: string | null;
+}
+
 export interface PlayerSettings {
   defaultRate: PlaybackRate;
   autoPlayNext: boolean;

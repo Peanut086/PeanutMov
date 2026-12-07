@@ -8,6 +8,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 
 import { libraryService } from '@/services/libraryService';
 import { EMPTY_LIBRARY_FILTERS, markSourceFailedByError } from '@/services/libraryService';
+import { localWorkProjectionService, type LocalWorkRootState } from '@/services/localWorkProjectionService';
 import {
   buildTailSuggestions,
   failedSourceIds,
@@ -35,6 +36,7 @@ import { isOnline } from '@/native/network';
 import type { PlayabilityStatus } from '@/services/playabilityService';
 import {
   createDefaultLibraryQuery,
+  localIgnoredDimensions,
   normalizeLibraryQuery,
   type LibraryQuery,
   type LibraryQueryInput,
@@ -68,22 +70,46 @@ export const useLibraryStore = defineStore('library', () => {
   /** 当前源缓存推导的地区选项（筛选面板用；源侧 filter 配置优先，此处兜底） */
   const areaOptions = ref<string[]>([]);
 
-  /* ---------- HM-02A：本地片库查询状态（与源浏览完全隔离） ---------- */
+  /* ---------- HM-02B：本地片库查询状态（与源浏览完全隔离） ---------- */
   const localMode = ref(false);
-  /**
-   * v9 本地数据域尚未落地前先保持 false，防止 Store 或 UI 把空表说成「本地没有内容」。
-   * HM-02B 接入 `localWorks` 后由能力探测 / 初始化结果改写。
-   */
-  const localAvailable = ref(false);
   const localQuery = ref<LibraryQuery>(createDefaultLibraryQuery());
   const localItems = ref<LocalWorkListItem[]>([]);
   const localHasMore = ref(false);
   const localNextCursor = ref<string | null>(null);
   const localScanTruncated = ref(false);
-  const localState = ref<LoadState>('empty');
+  const localState = ref<LoadState>('idle');
   const localError = ref<AppErrorShape | null>(null);
   let localRequestSeq = 0;
   let localController: AbortController | null = null;
+
+  /**
+   * 本地作品投影相对**当前查询范围**整体处于哪个阶段。
+   *
+   * 界面上的四句话（未接入 / 索引待建立 / 正常列表 / 重建失败）只能由它起头，不能由
+   * 「查出来 0 条」起头——后者在投影没建好时等于用一次没依据的查询替整个片库说「没有」。
+   * 指定了 `rootId` 就只看那个根（筛选面板按根查时，别的根就绪与否不该掩盖本根的事实）。
+   *
+   * 聚合优先级 `ready > pending > failed > none`：只要有一个根的投影可用，列表就能出真话，
+   * 另一个根失败是**那一个根**的事（`localWorkProjectionService.statuses` 里有逐根明细）。
+   */
+  const localIndexState = computed<LocalWorkRootState>(() => {
+    const all = Object.values(localWorkProjectionService.statuses.value);
+    const rootId = localQuery.value.rootId;
+    const scope = rootId ? all.filter((s) => s.rootId === rootId) : all;
+    if (scope.some((s) => s.state === 'ready')) return 'ready';
+    if (scope.some((s) => s.state === 'pending')) return 'pending';
+    if (scope.some((s) => s.state === 'failed')) return 'failed';
+    return 'none';
+  });
+  /** 投影就绪才认为「本地片库可查」：未就绪时列表分支一律不渲染，也不发查询 */
+  const localAvailable = computed(() => localIndexState.value === 'ready');
+  /**
+   * 地址或筛选里带着、但本批给不出真值的维度。
+   *
+   * 处理方式与搜索侧 `keyword_ignored` 同一口径：不静默丢掉，也不擅自实现一个假筛选——
+   * 界面按这份清单明说「本轮未生效」并指出归属的后续项（MD-01 / MD-02 / PL-01）。
+   */
+  const localIgnoredFilters = computed(() => localIgnoredDimensions(localQuery.value));
 
   const searchKeyword = ref('');
   const searchState = ref<LoadState>('idle');
@@ -508,7 +534,9 @@ export const useLibraryStore = defineStore('library', () => {
     localNextCursor.value = null;
     localScanTruncated.value = false;
     localError.value = null;
-    localState.value = localAvailable.value ? 'idle' : 'empty';
+    // `idle` 而不是 `empty`：投影没就绪时这一屏是「还没查」，不是「查了没有符合条件的作品」。
+    // 「未接入 / 待建立 / 重建失败」由 `localIndexState` 说，不让列表状态兼职讲这件事。
+    localState.value = 'idle';
   }
 
   /** 当前在飞的库页请求（`cancelPendingBrowse` 据此判断要不要作废、作废后怎么收尾） */
@@ -539,8 +567,11 @@ export const useLibraryStore = defineStore('library', () => {
    */
   function cancelPendingBrowse(): void {
     if (localMode.value) {
-      // 本地分页的续页语义由 HM-02B 定义，这里只负责「离场不再要这批结果」
+      // 离场掐掉在飞的本地查询，游标和已上屏条目原样留着（回来由无限滚动哨兵续页）。
+      // 状态必须落地：停在 `loading` 就是一屏没人看的骨架屏一直转——本地查询是毫秒级读表，
+      // 但用户在扫描跑动、投影刚被重建的瞬间离开，就正好卡在那一帧上。
       abortLocalRequest();
+      localState.value = localItems.value.length > 0 ? 'success' : 'idle';
       return;
     }
     const pending = pendingBrowse;
@@ -556,14 +587,20 @@ export const useLibraryStore = defineStore('library', () => {
 
   /** 回到库页：把离场时取消掉的首屏补回来（下一页交给无限滚动哨兵，不抢跑） */
   async function resumePendingBrowse(): Promise<void> {
-    if (!browseNeedsFirstPage || localMode.value) return;
+    if (localMode.value) {
+      if (localState.value === 'idle' && localItems.value.length === 0) await loadLocalFirstPage(false);
+      return;
+    }
+    if (!browseNeedsFirstPage) return;
     browseNeedsFirstPage = false;
     await loadFirstPage(false);
   }
 
   /**
-   * HM-02A 只做查询契约和状态隔离。`localAvailable` 仍为 false 时，这里只清理本地结果，
-   * 绝不能把空数组渲染成「扫描后没有符合内容」；HM-02B 再接 `libraryService.queryLocalLibrary`。
+   * 本地片库首页（HM-02B）。
+   *
+   * 与源浏览同一套请求纪律：代次 + `AbortController` 双保险，每个 await 之后先认自己是不是
+   * 当前那一次；投影没就绪时**不发查询**，只把结果清空回 `idle`，免得把「没建索引」渲染成空列表。
    */
   async function loadLocalFirstPage(refresh = false): Promise<void> {
     abortLocalRequest();
@@ -577,13 +614,17 @@ export const useLibraryStore = defineStore('library', () => {
     localState.value = refresh ? 'refreshing' : 'loading';
     localError.value = null;
     try {
-      // HM-02B：await libraryService.queryLocalLibrary({ ...localQuery.value, cursor: null, signal: controller.signal })
+      const result = await libraryService.queryLocalLibrary({
+        ...localQuery.value,
+        cursor: null,
+        signal: controller.signal,
+      });
       if (seq !== localRequestSeq || controller.signal.aborted) return;
-      localItems.value = [];
-      localHasMore.value = false;
-      localNextCursor.value = null;
-      localScanTruncated.value = false;
-      localState.value = 'empty';
+      localItems.value = result.items;
+      localHasMore.value = result.hasMore;
+      localNextCursor.value = result.nextCursor;
+      localScanTruncated.value = result.scanTruncated;
+      localState.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
       localError.value = toErrorShape(e);
@@ -593,10 +634,72 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
+  /**
+   * 本地片库续页（HM-02B）：用不透明游标而不是页号。
+   *
+   * 游标只对**当前排序方式**有效，所以换排序/换筛选必须走 `setLocalQuery` 回首页——那条路径
+   * 本来就会把 `localNextCursor` 清掉。去重后新增 0 条时强制停住（同源侧 CHG-14）：
+   * 投影在翻页中途被整根重建过，同一批作品会重新出现在游标之后，不停就是无限滚动。
+   */
   async function loadLocalNextPage(): Promise<void> {
-    if (!localAvailable.value || !localHasMore.value) return;
-    // HM-02B：使用 localNextCursor 续页；A 批不伪造游标语义。
+    const cursor = localNextCursor.value;
+    if (!localAvailable.value || !localHasMore.value || !cursor) return;
+    if (localState.value === 'loading' || localState.value === 'refreshing') return;
+    abortLocalRequest();
+    const seq = ++localRequestSeq;
+    const controller = new AbortController();
+    localController = controller;
+    localState.value = 'refreshing';
+    localError.value = null;
+    try {
+      const result = await libraryService.queryLocalLibrary({
+        ...localQuery.value,
+        cursor,
+        signal: controller.signal,
+      });
+      if (seq !== localRequestSeq || controller.signal.aborted) return;
+      const seen = new Set(localItems.value.map((item) => item.workId));
+      const fresh = result.items.filter((item) => !seen.has(item.workId));
+      localItems.value = [...localItems.value, ...fresh];
+      localHasMore.value = result.hasMore && fresh.length > 0;
+      localNextCursor.value = result.nextCursor;
+      localScanTruncated.value = localScanTruncated.value || result.scanTruncated;
+      localState.value = localItems.value.length === 0 ? 'empty' : 'success';
+    } catch (e) {
+      if (seq !== localRequestSeq || controller.signal.aborted) return;
+      localError.value = toErrorShape(e);
+      // 已有条数不因为续页失败就退回错误态，只在下面提示；一条没有才算整屏失败
+      localState.value = localItems.value.length > 0 ? 'success' : 'error';
+    } finally {
+      if (localController === controller) localController = null;
+    }
   }
+
+  /**
+   * 用户主动点「建立索引 / 重试」：只排队重建，不在这里等它跑完。
+   *
+   * 整根读可能几十秒，把按钮挂在一个 promise 上等于把一个不确定的时长交给一次点击。
+   * 排队后状态立刻变 `pending`，重建成功后由下面的 `watch(localIndexState)` 自动补一次查询，
+   * 用户不必回来再点一遍。
+   */
+  async function rebuildLocalIndex(): Promise<void> {
+    const rootId = localQuery.value.rootId;
+    if (rootId) {
+      localWorkProjectionService.requestRebuild(rootId);
+      return;
+    }
+    await localWorkProjectionService.ensureForKnownRoots();
+  }
+
+  /** 取消排队与在跑的投影重建（与扫描侧「离场就收手」同一口径） */
+  function cancelLocalRebuild(): void {
+    localWorkProjectionService.cancel();
+  }
+
+  // 投影从「不可用」变成「可用」的这一刻把当前查询跑一遍：点了「建立索引」→ 跑完直接看到列表
+  const stopLocalIndexWatch = watch(localIndexState, (next, prev) => {
+    if (next === 'ready' && prev !== 'ready' && localMode.value) void loadLocalFirstPage(true);
+  });
 
   async function setLocalQuery(patch: LibraryQueryInput): Promise<void> {
     localQuery.value = normalizeLibraryQuery({ ...localQuery.value, ...patch });
@@ -1225,6 +1328,9 @@ export const useLibraryStore = defineStore('library', () => {
     supplementSeq += 1;
     pendingBrowse = null;
     browseNeedsFirstPage = false;
+    // 投影就绪自动补查的那个监听也要停：测试里 store 会被反复重建，
+    // 留着就是「上一轮的实例跟着下一轮的投影事件发查询」
+    stopLocalIndexWatch();
     if (aggregatePublishTimer !== null) {
       clearTimeout(aggregatePublishTimer);
       aggregatePublishTimer = null;
@@ -1377,7 +1483,9 @@ export const useLibraryStore = defineStore('library', () => {
     resumePendingBrowse,
     retry,
     localMode,
+    localIndexState,
     localAvailable,
+    localIgnoredFilters,
     localQuery,
     localItems,
     localHasMore,
@@ -1391,6 +1499,8 @@ export const useLibraryStore = defineStore('library', () => {
     applyLocalLibraryState,
     loadLocalFirstPage,
     loadLocalNextPage,
+    rebuildLocalIndex,
+    cancelLocalRebuild,
     search,
     retryFailedSources,
     clearSearch,

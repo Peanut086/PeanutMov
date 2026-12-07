@@ -20,6 +20,7 @@ import {
   initLineHealth,
   initLocalRoots,
   initLocalScans,
+  initLocalWorkProjection,
   initMediaCustomization,
   initSessionRestore,
   initSettings,
@@ -106,6 +107,9 @@ async function bootstrap(): Promise<void> {
   // 同样不 await：台账只有几行读，但它在 initLocalRoots 之后，让它自己排队即可；
   // 补标结果由 localScan:changed 驱动扫描页与首页卡片。
   initLocalScans();
+  // HM-02B：本地作品投影的启动装配（订扫描终态重建 + 冷启动补建）。同样不 await——
+  // 补建要整根读 localFiles，慢设备上是百毫秒级；进度由 localScan:changed 与状态快照驱动界面。
+  initLocalWorkProjection();
   // OPT-10：弹幕/EPG 纯缓存的 TTL 过期 + 超上限淘汰（内部只开两个小事务，
   // 不 await——读时过期已覆盖功能正确性，这里只解决「再也不会被读到」的占用滞留）
   void initCacheSweep();

@@ -22,6 +22,7 @@ import type {
   LocalFileEntry,
   LocalRootRecord,
   LocalScanRun,
+  LocalWorkRecord,
   MediaItem,
   PlayLine,
   ReminderDeliveryTier,
@@ -63,6 +64,8 @@ export const STORE_NAMES = {
   scanRuns: 'scanRuns',
   /** v10（IM-02）：本地文件索引（路径 → 稳定 fileId） */
   localFiles: 'localFiles',
+  /** v11（HM-02B）：本地作品投影（一个目录 = 一行，可整根重建的派生数据） */
+  localWorks: 'localWorks',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -249,6 +252,22 @@ export interface CinemaDB extends DBSchema {
     indexes: {
       'by-root': string;
       'by-root-path': [string, string];
+    };
+  };
+  /**
+   * v11（HM-02B）：本地作品投影。主键 = `workId`（本批语义 = `rootId` + 目录相对路径，
+   * 见 `LocalWorkRecord` 的注释——MD-01 落地后必然变，所以这表**只能派生、不许被引用**）。
+   *
+   * 只建 `by-root`：查询的根过滤与「按根整批重建」都要用它。刻意**不建** `by-title` /
+   * `by-built`——排序与分页在调用方的内存里做（作品条数 ≪ 文件条数，见 HM-02B 批次 C），
+   * 而索引一旦建出就再也删不掉（升级规则 1：禁止改名或删除既有索引），
+   * 没人用的索引等于把一次浪费焊死在库里（同 v9 `localRoots` 不建索引的取舍）。
+   */
+  localWorks: {
+    key: string;
+    value: LocalWorkRecord;
+    indexes: {
+      'by-root': string;
     };
   };
 }

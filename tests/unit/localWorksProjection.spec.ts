@@ -1,0 +1,742 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { scanRunRepo } from '@/db/repositories/scanRunRepo';
+import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { appEvents } from '@/services/events';
+import { localRootIdOf } from '@/services/localRootService';
+import {
+  localWorkProjectionService,
+  localWorkIdOf,
+  __resetLocalWorkProjection,
+} from '@/services/localWorkProjectionService';
+import { LOCAL_SCAN_MAX_ENTRIES } from '@/shared/constants';
+import { newId } from '@/shared/id';
+import type {
+  LocalEntryKind,
+  LocalFileEntry,
+  LocalRootRecord,
+  LocalScanRun,
+  LocalScanStats,
+  LocalWorkRecord,
+} from '@/types';
+
+import { resetAll, tick } from './helpers';
+
+/**
+ * 本地作品投影构建（HM-02B 批次 B）。
+ *
+ * 投影服务不碰桥，只读 `localFiles` 写 `localWorks`，所以这里**不 mock 文件系统**——
+ * 直接造索引条目与台账，断言全部落在库里的行上（"算对了"只有落库才算数）。
+ * 钉住的四类回归：
+ * - 结算口径全是事实：一个目录一行、字幕按主干配对、可用性分项汇总，没有一项是猜的；
+ * - 脏轮 / 非干净终态 / 代次对不上，一律不动旧投影——宁可旧，不可假；
+ * - 调度是事件驱动、一次一根、串行，重复事件合流成「还要再跑」而不是并发第二条游标；
+ * - 单根失败只脏自己，取消不写半个批次。
+ */
+
+const RUN_ID = 'run-1';
+const URI_A = 'local-fs:primary:Movies';
+const URI_B = 'local-fs:primary:TV';
+
+function cleanStats(over: Partial<LocalScanStats> = {}): LocalScanStats {
+  return {
+    seen: 0,
+    written: 0,
+    skippedByExt: 0,
+    dirs: 0,
+    failedDirs: 0,
+    skippedByDepth: 0,
+    ...over,
+  };
+}
+
+/**
+ * 台账主键按根派生：`scanRuns` 以 `id` 为主键，多根共用一个字面量会让后写的根**覆盖**前一个，
+ * 于是 `latestByRoot` 查不到轮次，重建被闸门挡下（表现是"投影永远空着"）。
+ */
+const runIds = new Map<string, string>();
+const runIdOf = (rootId: string): string => runIds.get(rootId) ?? RUN_ID;
+
+async function seedRoot(uri = URI_A, over: Partial<LocalRootRecord> = {}): Promise<string> {
+  const id = localRootIdOf(uri);
+  const runId = `run-${uri}`;
+  runIds.set(id, runId);
+  await localRootRepo.save({
+    id,
+    platform: 'android',
+    uri,
+    displayName: uri.slice(uri.lastIndexOf(':') + 1),
+    state: 'granted',
+    stateReason: null,
+    stateCheckedAt: 10,
+    lastScanAt: 100,
+    addedAt: 10,
+    updatedAt: 100,
+    handle: null,
+    activeScanId: runId,
+    scanGeneration: 1,
+    ...over,
+  });
+  return id;
+}
+
+/** 写该根的台账。默认主键与根上 `activeScanId` 同源（闸门要比这两个值）；不调用它则该根没有合格轮 */
+async function seedRun(rootId: string, over: Partial<LocalScanRun> = {}): Promise<string> {
+  const id = over.id ?? runIdOf(rootId);
+  await scanRunRepo.save({
+    rootId,
+    generation: 1,
+    state: 'completed',
+    trigger: 'manual',
+    cursor: { pendingDirs: [], offset: null },
+    stats: cleanStats(),
+    currentDir: null,
+    startedAt: 100,
+    updatedAt: 100,
+    finishedAt: 100,
+    errorCode: null,
+    errorMessage: null,
+    ...over,
+    id,
+  });
+  return id;
+}
+
+/** 追加一条更晚的台账（`latestByRoot` 按 startedAt 倒序取，所以它就成了"最新一轮"） */
+async function addLatestRun(rootId: string, over: Partial<LocalScanRun> = {}): Promise<string> {
+  return seedRun(rootId, {
+    id: `${runIdOf(rootId)}-next`,
+    startedAt: 200,
+    updatedAt: 200,
+    finishedAt: 200,
+    ...over,
+  });
+}
+
+async function seedFiles(
+  rootId: string,
+  spec: Array<[path: string, kind?: LocalEntryKind, over?: Partial<LocalFileEntry>]>,
+): Promise<void> {
+  const rows: LocalFileEntry[] = spec.map(([path, kind = 'video', over = {}]) => ({
+    id: newId(),
+    rootId,
+    relativePath: path,
+    name: path.split('/').pop() ?? path,
+    ext: (path.split('.').pop() ?? '').toLowerCase(),
+    kind,
+    documentId: `doc:${path}`,
+    mimeType: kind === 'subtitle' ? 'text/plain' : 'video/mp4',
+    size: 1_024,
+    mtimeMs: 1_700_000_000_000,
+    firstSeenAt: 100,
+    lastSeenAt: 100,
+    lastScanId: RUN_ID,
+    ...over,
+  }));
+  await localFileRepo.putBatch(rows);
+}
+
+/**
+ * 拦住「下一次整根折叠」：用来造「重建正在进行」这个现场（合流、取消都依赖它）。
+ * 只拦一次，`release()` 之后自动直通真实实现，否则后续轮次会永远挂着。
+ */
+function gateNextScan(rootIds?: string[]) {
+  const original = localFileRepo.scanPathsInOrder.bind(localFileRepo);
+  let pending: (() => void) | null = null;
+  let armed = true;
+  const spy = vi.spyOn(localFileRepo, 'scanPathsInOrder').mockImplementation(((
+    rootId: string,
+    onBatch: Parameters<typeof original>[1],
+    batchSize?: number,
+  ) => {
+    if (!armed || (rootIds && !rootIds.includes(rootId))) {
+      return original(rootId, onBatch, batchSize);
+    }
+    armed = false;
+    return new Promise<{ scanned: number; stoppedEarly: boolean }>((resolve) => {
+      pending = () => {
+        void original(rootId, onBatch, batchSize).then(resolve);
+      };
+    });
+  }) as typeof localFileRepo.scanPathsInOrder);
+  return {
+    spy,
+    get blocked(): boolean {
+      return pending !== null;
+    },
+    release(): void {
+      const run = pending;
+      pending = null;
+      run?.();
+    },
+  };
+}
+
+/** 等排队中的重建跑完：`requestRebuild` 是事件式的、不返回 Promise，只能靠让位收敛 */
+async function settleRounds(): Promise<void> {
+  for (let i = 0; i < 30; i += 1) await tick(1);
+}
+
+async function dirsOf(rootId: string): Promise<string[]> {
+  const out: string[] = [];
+  await localWorksRepo.scanWorks(rootId, (batch) => {
+    out.push(...batch.map((r) => r.dirPath));
+  });
+  return out.sort();
+}
+
+async function rowsOf(rootId: string): Promise<LocalWorkRecord[]> {
+  const out: LocalWorkRecord[] = [];
+  await localWorksRepo.scanWorks(rootId, (batch) => {
+    out.push(...batch);
+  });
+  return out;
+}
+
+const byDir = (rows: LocalWorkRecord[]): Map<string, LocalWorkRecord> =>
+  new Map(rows.map((r) => [r.dirPath, r]));
+
+beforeEach(async () => {
+  await resetAll();
+  __resetLocalWorkProjection();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  __resetLocalWorkProjection();
+});
+
+describe('单目录结算（全是事实，不含推断）', () => {
+  it('一个目录一行：目录名即标题，根目录散文件用授权展示名', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['love-restaurant/S01E01.mp4'],
+      ['love-restaurant/S01E02.mp4'],
+      ['other/episode.mkv'],
+      ['loose.mp4'],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = byDir(await rowsOf(rootId));
+    expect([...rows.keys()].sort()).toEqual(['', 'love-restaurant', 'other']);
+    expect(rows.get('')).toMatchObject({ title: 'Movies', fileCount: 1 });
+    expect(rows.get('love-restaurant')).toMatchObject({ title: 'love-restaurant', fileCount: 2 });
+    expect(rows.get('other')).toMatchObject({ title: 'other', fileCount: 1 });
+    expect(localWorkProjectionService.stateOf(rootId)?.state).toBe('ready');
+    expect(localWorkProjectionService.stateOf(rootId)?.works).toBe(3);
+  });
+
+  it('嵌套目录各自成行，不把整棵子树并成一个作品', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['a/x.mp4'], ['a/b/y.mp4'], ['a/b/c/z.mp4']]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    expect(await dirsOf(rootId)).toEqual(['a', 'a/b', 'a/b/c']);
+  });
+
+  it('纯字幕 / 纯图片目录不成行；计数分别只数自己的类', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/a.srt', 'subtitle'],
+      ['movie/fanart.jpg', 'image'],
+      ['movie/tvshow.nfo', 'nfo'],
+      ['subs-only/only.srt', 'subtitle'],
+      ['pics-only/poster.jpg', 'image'],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = await rowsOf(rootId);
+    expect(rows.map((r) => r.dirPath)).toEqual(['movie']);
+    expect(rows[0]).toMatchObject({ fileCount: 1, subtitleCount: 1, title: 'movie' });
+    // 主键由「根 + 目录」派生：重复重建必定落回同一行，不会越建越多
+    expect(rows[0]?.workId).toBe(localWorkIdOf(rootId, 'movie'));
+  });
+
+  it('字幕配对：同主干与「主干 + .」都算，不同主干不算', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['a/ep1.mp4', 'video'],
+      ['a/ep1.srt', 'subtitle'],
+      ['b/ep2.mp4', 'video'],
+      ['b/ep2.chs.srt', 'subtitle'],
+      ['c/ep3.mp4', 'video'],
+      ['c/other.srt', 'subtitle'],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = byDir(await rowsOf(rootId));
+    expect(rows.get('a')?.hasSubtitle).toBe(true);
+    expect(rows.get('b')?.hasSubtitle).toBe(true);
+    expect(rows.get('c')?.hasSubtitle).toBe(false);
+  });
+
+  it('字幕在路径序里排在视频前面时也配对（流式折叠不能只判"视频先到"那一侧）', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    // `z.chs.srt` 排在 `z.mp4` 之前（'c' < 'm'），所以字幕先进桶
+    await seedFiles(rootId, [
+      ['d/z.chs.srt', 'subtitle'],
+      ['d/z.mp4', 'video'],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const rows = byDir(await rowsOf(rootId));
+    expect(rows.get('d')).toMatchObject({ hasSubtitle: true, fileCount: 1, subtitleCount: 1 });
+  });
+
+  it('可用性汇总：missing 与 permission_required 各标各的，availableCount 只数可用', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['ok/a.mp4', 'video', { availability: 'available' }],
+      ['gone/b.mp4', 'video', { availability: 'missing' }],
+      ['locked/c.mkv', 'video', { availability: 'permission_required' }],
+      // 没有 availability 格的 v10 存量行按可用读，不能算成缺失
+      ['legacy/d.mp4', 'video'],
+      // 可用性只数视频：一张取不到的海报不能说「这个作品有内容缺失」，
+      // 一个还在的字幕也不该给 availableCount 凑数
+      ['ok/fanart.jpg', 'image', { availability: 'missing' }],
+      ['gone/a.srt', 'subtitle', { availability: 'available' }],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = byDir(await rowsOf(rootId));
+    expect(rows.get('ok')).toMatchObject({
+      hasMissing: false,
+      hasPermissionIssue: false,
+      availableCount: 1,
+    });
+    expect(rows.get('gone')).toMatchObject({
+      hasMissing: true,
+      hasPermissionIssue: false,
+      availableCount: 0,
+    });
+    expect(rows.get('locked')).toMatchObject({
+      hasMissing: false,
+      hasPermissionIssue: true,
+      availableCount: 0,
+    });
+    expect(rows.get('legacy')).toMatchObject({ hasMissing: false, availableCount: 1 });
+  });
+
+  it('lastScannedAt 取目录内最大值，来源轮次与代次一并留痕', async () => {
+    const rootId = await seedRoot(URI_A, { scanGeneration: 4 });
+    await seedRun(rootId, { generation: 4 });
+    await seedFiles(rootId, [
+      ['e/a.mp4', 'video', { lastSeenAt: 300 }],
+      ['e/b.mp4', 'video', { lastSeenAt: 900 }],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = await rowsOf(rootId);
+    expect(rows[0]).toMatchObject({
+      lastScannedAt: 900,
+      sourceRunId: runIdOf(rootId),
+      scanGeneration: 4,
+    });
+    expect((rows[0]?.builtAt ?? 0).toString()).not.toBe('0');
+  });
+
+  it('只算自己那根：别的根的条目一条都不会混进来', async () => {
+    const rootA = await seedRoot(URI_A);
+    const rootB = await seedRoot(URI_B);
+    await seedRun(rootA);
+    await seedRun(rootB);
+    await seedFiles(rootA, [['shared/x.mp4', 'video']]);
+    await seedFiles(rootB, [
+      ['shared/y.mp4', 'video'],
+      ['shared/z.mp4', 'video'],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootA);
+    await settleRounds();
+    expect((await rowsOf(rootA)).map((r) => r.fileCount)).toEqual([1]);
+    expect(await localWorksRepo.countByRoot(rootB)).toBe(0);
+    expect(localWorkProjectionService.stateOf(rootB)).toBeNull();
+  });
+});
+
+describe('重建闸门（脏轮不动旧投影）', () => {
+  /** 先建出一版可辨认的旧投影，再改台账，看它动不动 */
+  async function seedWithPriorProjection(): Promise<string> {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['old/a.mp4', 'video']]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    expect(await dirsOf(rootId)).toEqual(['old']);
+    return rootId;
+  }
+
+  it('取消的轮次不重建，旧投影原样留着并标「本轮未重建」', async () => {
+    const rootId = await seedWithPriorProjection();
+    await addLatestRun(rootId, { state: 'canceled' });
+    await seedFiles(rootId, [['newer/b.mp4', 'video']]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(await dirsOf(rootId)).toEqual(['old']);
+    const status = localWorkProjectionService.stateOf(rootId);
+    expect(status?.state).toBe('ready');
+    expect(status?.lastSkipped).toBe('not_clean_terminal');
+  });
+
+  const dirtyCases: Array<[string, Partial<LocalScanStats>]> = [
+    ['枚举失败的目录', { failedDirs: 1 }],
+    ['超过深度上限', { skippedByDepth: 3 }],
+    ['条目数触顶', { written: LOCAL_SCAN_MAX_ENTRIES }],
+  ];
+  it.each(dirtyCases)('脏轮（%s）不重建，旧投影留着', async (_label, statsOver) => {
+    const rootId = await seedWithPriorProjection();
+    await addLatestRun(rootId, { stats: cleanStats(statsOver) });
+    await seedFiles(rootId, [['newer/b.mp4', 'video']]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(await dirsOf(rootId)).toEqual(['old']);
+    expect(localWorkProjectionService.stateOf(rootId)?.lastSkipped).toBe('dirty_run');
+  });
+
+  it('从没扫完过（interrupted）时既不建也不留：状态停在 none', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId, { state: 'interrupted' });
+    await seedFiles(rootId, [['a/x.mp4', 'video']]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    expect(await localWorksRepo.countByRoot(rootId)).toBe(0);
+    const status = localWorkProjectionService.stateOf(rootId);
+    expect(status?.state).toBe('none');
+    expect(status?.lastSkipped).toBe('not_clean_terminal');
+    expect(localWorkProjectionService.isAvailable()).toBe(false);
+  });
+
+  it('代次闸门：根上的 activeScanId 与台账对不上时整批丢弃（旧行不动）', async () => {
+    const rootId = await seedWithPriorProjection();
+    await addLatestRun(rootId);
+    await localRootRepo.save({
+      ...(await localRootRepo.get(rootId))!,
+      activeScanId: 'run-stale',
+    });
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(await dirsOf(rootId)).toEqual(['old']);
+    const status = localWorkProjectionService.stateOf(rootId);
+    expect(status?.state).toBe('failed');
+    expect(status?.lastError).toBe('fenced');
+  });
+
+  it('根记录已被删除时不动任何行，也不把状态说成可用', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['a/x.mp4', 'video']]);
+    await localRootRepo.remove(rootId);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    expect(await localWorksRepo.countByRoot(rootId)).toBe(0);
+    expect(localWorkProjectionService.stateOf(rootId)?.state).toBe('none');
+  });
+});
+
+describe('调度：事件驱动、一次一根、可取消', () => {
+  it('扫描完成事件自动触发重建：整根替换成当前内容，不需要界面点名', async () => {
+    // 这条同时钉住一个真实踩过的坑：冷启动「所有根都已有投影」= 队列空 = 那一轮同步跑完，
+    // 若串行闸门写在 promise 变量上（`worker = (async () => { ...; worker = null })()`），
+    // 清理会先于赋值执行，闸门从此永久占住，之后每次 completed 都排不进队且全程无报错。
+    // 预置一行对不上当前索引的旧投影（`stale-dir`）：事件生效后它必须消失。
+    // 只断言「有行」是空转——冷启动也会建，看不出事件有没有接上。
+    const rootId = await seedCleanRootWithProjection();
+    await localWorksRepo.replaceRoot(rootId, [
+      {
+        workId: localWorkIdOf(rootId, 'stale-dir'),
+        rootId,
+        dirPath: 'stale-dir',
+        title: 'stale-dir',
+        fileCount: 1,
+        subtitleCount: 0,
+        hasSubtitle: false,
+        hasMissing: false,
+        hasPermissionIssue: false,
+        availableCount: 1,
+        lastScannedAt: 50,
+        sourceRunId: RUN_ID,
+        scanGeneration: 1,
+        builtAt: 700,
+      },
+    ]);
+    localWorkProjectionService.start();
+    await settleRounds();
+    expect(await dirsOf(rootId)).toEqual(['stale-dir']);
+
+    appEvents.emit('localScan:changed', { rootId, runId: RUN_ID, state: 'completed' });
+    await settleRounds();
+    expect(await dirsOf(rootId)).toEqual(['a']);
+  });
+
+  /**
+   * 造「投影已就位、台账干净」的现场：冷启动核对看到已有行就不会自己开游标，
+   * 于是「spy 有没有被调用」只反映被测的那次事件，而不是启动补建——否则用例是空转的。
+   */
+  async function seedCleanRootWithProjection(uri = URI_A): Promise<string> {
+    const rootId = await seedRoot(uri);
+    await seedRun(rootId);
+    await seedFiles(rootId, [['a/x.mp4', 'video']]);
+    await localWorksRepo.replaceRoot(rootId, [
+      {
+        workId: localWorkIdOf(rootId, 'a'),
+        rootId,
+        dirPath: 'a',
+        title: 'a',
+        fileCount: 1,
+        subtitleCount: 0,
+        hasSubtitle: false,
+        hasMissing: false,
+        hasPermissionIssue: false,
+        availableCount: 1,
+        lastScannedAt: 100,
+        sourceRunId: RUN_ID,
+        scanGeneration: 1,
+        builtAt: 777,
+      },
+    ]);
+    return rootId;
+  }
+
+  it('非 completed 的终态事件不排队（暂停 / 取消 / 失败 / 在跑都不该整根重读）', async () => {
+    const rootId = await seedCleanRootWithProjection();
+    const spy = vi.spyOn(localFileRepo, 'scanPathsInOrder');
+    localWorkProjectionService.start();
+    await settleRounds();
+    expect(spy).not.toHaveBeenCalled();
+
+    for (const state of ['paused', 'canceled', 'failed', 'running'] as const) {
+      appEvents.emit('localScan:changed', { rootId, runId: RUN_ID, state });
+    }
+    await settleRounds();
+    expect(spy, '这四种状态都不该触发整根折叠').not.toHaveBeenCalled();
+  });
+
+  it('completed 事件在同样现场下确实会排队（上一条的反证，防止 spy 断言空转）', async () => {
+    const rootId = await seedCleanRootWithProjection();
+    const spy = vi.spyOn(localFileRepo, 'scanPathsInOrder');
+    localWorkProjectionService.start();
+    await settleRounds();
+
+    appEvents.emit('localScan:changed', { rootId, runId: RUN_ID, state: 'completed' });
+    await settleRounds();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('stop 之后事件不再触发重建（重复装配不能留下野监听）', async () => {
+    const rootId = await seedCleanRootWithProjection();
+    localWorkProjectionService.start();
+    await settleRounds();
+    localWorkProjectionService.stop();
+    localWorkProjectionService.stop();
+
+    const spy = vi.spyOn(localFileRepo, 'scanPathsInOrder');
+    appEvents.emit('localScan:changed', { rootId, runId: RUN_ID, state: 'completed' });
+    await settleRounds();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('重建在飞时再来事件只记「还要再跑」：整根读两轮，不是并发三条游标', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['a/x.mp4', 'video'],
+      ['b/y.mp4', 'video'],
+    ]);
+    const gate = gateNextScan([rootId]);
+
+    localWorkProjectionService.requestRebuild(rootId);
+    for (let i = 0; i < 20 && !gate.blocked; i += 1) await tick(1);
+    expect(gate.blocked, '第一轮应卡在整根折叠里').toBe(true);
+
+    localWorkProjectionService.requestRebuild(rootId);
+    localWorkProjectionService.requestRebuild(rootId);
+    expect(localWorkProjectionService.stateOf(rootId)?.state).toBe('pending');
+
+    gate.release();
+    await settleRounds();
+
+    // 合流生效 = 2 轮（在飞那轮 + 「还要再跑」那轮）；没合流会是 3 轮
+    expect(gate.spy).toHaveBeenCalledTimes(2);
+    expect(await dirsOf(rootId)).toEqual(['a', 'b']);
+    expect(localWorkProjectionService.stateOf(rootId)?.state).toBe('ready');
+  });
+
+  it('取消：在跑的那根状态落回事实、整队清空，半个批次也不写库', async () => {
+    const rootA = await seedRoot(URI_A);
+    const rootB = await seedRoot(URI_B);
+    await seedRun(rootA);
+    await seedRun(rootB);
+    await seedFiles(rootA, [['a/x.mp4', 'video']]);
+    await seedFiles(rootB, [['b/y.mp4', 'video']]);
+    const gate = gateNextScan([rootA]);
+
+    localWorkProjectionService.requestRebuild(rootA);
+    localWorkProjectionService.requestRebuild(rootB);
+    for (let i = 0; i < 20 && !gate.blocked; i += 1) await tick(1);
+    expect(gate.blocked, 'rootA 应卡在整根折叠里').toBe(true);
+
+    localWorkProjectionService.cancel();
+    gate.release();
+    await settleRounds();
+
+    // A 被中断在批边界：不写半个批次；B 因为整队清空而根本不该读
+    expect(await localWorksRepo.countByRoot(rootA)).toBe(0);
+    expect(await localWorksRepo.countByRoot(rootB)).toBe(0);
+    const status = localWorkProjectionService.stateOf(rootA);
+    expect(status?.state).toBe('none');
+    expect(status?.lastSkipped).toBe('canceled');
+  });
+
+  it('单根重建抛错只脏那根，别的根照常重建', async () => {
+    const rootA = await seedRoot(URI_A);
+    const rootB = await seedRoot(URI_B);
+    await seedRun(rootA);
+    await seedRun(rootB);
+    await seedFiles(rootA, [['a/x.mp4', 'video']]);
+    await seedFiles(rootB, [['b/y.mp4', 'video']]);
+    const original = localFileRepo.scanPathsInOrder.bind(localFileRepo);
+    vi.spyOn(localFileRepo, 'scanPathsInOrder').mockImplementation(((
+      ...args: Parameters<typeof original>
+    ) => {
+      if (args[0] === rootA) return Promise.reject(new Error('桥挂了'));
+      return original(...args);
+    }) as typeof localFileRepo.scanPathsInOrder);
+
+    localWorkProjectionService.requestRebuild(rootA);
+    await settleRounds();
+    expect(localWorkProjectionService.stateOf(rootA)?.state).toBe('failed');
+    expect(localWorkProjectionService.stateOf(rootA)?.lastError).toBe('桥挂了');
+
+    await localWorkProjectionService.ensureForKnownRoots();
+    expect(localWorkProjectionService.stateOf(rootB)?.state).toBe('ready');
+    expect(await dirsOf(rootB)).toEqual(['b']);
+    expect(await localWorksRepo.countByRoot(rootA)).toBe(0);
+    // 一个根失败不影响「库里有可用投影」这个结论
+    expect(localWorkProjectionService.isAvailable()).toBe(true);
+  });
+});
+
+describe('冷启动核对（pending → ready 那段）', () => {
+  it('有投影的根直接标 ready 且不重跑；缺投影但有合格轮的补建；没扫过的标 none', async () => {
+    const built = await seedRoot('local-fs:primary:Built');
+    const pending = await seedRoot('local-fs:primary:Pending');
+    const never = await seedRoot('local-fs:primary:Never');
+    await seedRun(built);
+    await seedRun(pending);
+    await seedFiles(built, [['x/a.mp4', 'video']]);
+    await seedFiles(pending, [['y/b.mp4', 'video']]);
+    await localWorksRepo.replaceRoot(built, [
+      {
+        workId: localWorkIdOf(built, 'x'),
+        rootId: built,
+        dirPath: 'x',
+        title: 'x',
+        fileCount: 1,
+        subtitleCount: 0,
+        hasSubtitle: false,
+        hasMissing: false,
+        hasPermissionIssue: false,
+        availableCount: 1,
+        lastScannedAt: 100,
+        sourceRunId: RUN_ID,
+        scanGeneration: 1,
+        builtAt: 777,
+      },
+    ]);
+    const spy = vi.spyOn(localFileRepo, 'scanPathsInOrder');
+
+    await localWorkProjectionService.ensureForKnownRoots();
+
+    expect(localWorkProjectionService.stateOf(built)?.state).toBe('ready');
+    expect(localWorkProjectionService.stateOf(pending)?.state).toBe('ready');
+    expect(localWorkProjectionService.stateOf(never)?.state).toBe('none');
+    // 已有投影的根不重跑：整根读只发生一次（给缺投影那根补建）
+    expect(spy).toHaveBeenCalledTimes(1);
+    // 状态里的 builtAt 是「本次进程内的重建时刻」，冷启动没重建过就是 0；
+    // 库里那行的 builtAt 才是上次建立时刻，冷启动不许改写它（否则「索引有多旧」永远显示成刚刚）
+    expect(localWorkProjectionService.stateOf(built)?.builtAt).toBe(0);
+    expect((await rowsOf(built))[0]?.builtAt).toBe(777);
+    expect(await localWorksRepo.countByRoot(pending)).toBe(1);
+  });
+
+  it('扫描侧整库广播（rootId 与 state 皆 null）走全量核对', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['a/x.mp4', 'video']]);
+    const spy = vi.spyOn(localFileRepo, 'scanPathsInOrder');
+    localWorkProjectionService.start();
+    await settleRounds();
+    // 装配期那一次核对已经把所有根过了一遍，只读一次整根
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await dirsOf(rootId)).toEqual(['a']);
+
+    spy.mockClear();
+    appEvents.emit('localScan:changed', { rootId: null, runId: null, state: null });
+    await settleRounds();
+    // 已就绪的根不该被整库广播再读一遍（扫描侧每批都可能广播）
+    expect(spy, '整库广播不该把已建好的根重跑').not.toHaveBeenCalled();
+
+    // 反证：投影缺失时，同一次广播必须把它补回来——否则上一条断言只是空转
+    await localWorksRepo.deleteByRoot(rootId);
+    localWorkProjectionService.forget(rootId);
+    appEvents.emit('localScan:changed', { rootId: null, runId: null, state: null });
+    await settleRounds();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await dirsOf(rootId)).toEqual(['a']);
+  });
+
+  it('根被移除后状态自动摘掉：不会替一个不存在的根说「可用」', async () => {
+    const rootA = await seedRoot(URI_A);
+    const rootB = await seedRoot(URI_B);
+    await seedRun(rootA);
+    await seedRun(rootB);
+    await seedFiles(rootA, [['a/x.mp4', 'video']]);
+    await seedFiles(rootB, [['b/y.mp4', 'video']]);
+    await localWorkProjectionService.ensureForKnownRoots();
+    expect(localWorkProjectionService.isAvailable()).toBe(true);
+
+    await localRootRepo.remove(rootA);
+    await localWorksRepo.deleteByRoot(rootA);
+    await localWorkProjectionService.ensureForKnownRoots();
+    expect(localWorkProjectionService.stateOf(rootA)).toBeNull();
+    expect(localWorkProjectionService.stateOf(rootB)?.state).toBe('ready');
+    expect(localWorkProjectionService.isAvailable()).toBe(true);
+
+    await localRootRepo.remove(rootB);
+    await localWorksRepo.deleteByRoot(rootB);
+    await localWorkProjectionService.ensureForKnownRoots();
+    expect(localWorkProjectionService.isAvailable()).toBe(false);
+  });
+
+  it('statuses 是 shallowRef 快照：整表替换，界面 watch 引用即可看到状态翻转', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['a/x.mp4', 'video']]);
+    const before = localWorkProjectionService.statuses.value;
+    await localWorkProjectionService.ensureForKnownRoots();
+    expect(localWorkProjectionService.statuses.value).not.toBe(before);
+    expect(localWorkProjectionService.statuses.value[rootId]?.state).toBe('ready');
+  });
+});

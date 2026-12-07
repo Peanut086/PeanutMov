@@ -13,6 +13,7 @@ import { episodeRepo } from '@/db/repositories/episodeRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
+import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
@@ -23,6 +24,7 @@ import { settingsService } from '@/services/settingsService';
 import { sourceRegistry } from '@/sources/registry';
 import { healthOfError } from '@/sources/base/BaseAdapter';
 import {
+  LOCAL_WORKS_QUERY_SCAN_CAP,
   PAGE_SIZE,
   SEARCH_LOCAL_LIMIT,
   TIMEOUT_SEARCH_LOAD_ALLOWANCE_MS,
@@ -59,6 +61,7 @@ import type {
   Episode,
   GetDetailParams,
   LibraryFilters,
+  LocalWorkRecord,
   MediaDetail,
   MediaItem,
   SubtitleTrack,
@@ -70,6 +73,14 @@ import type {
   SourceAdapter,
   SourceHealth,
 } from '@/types';
+import {
+  normalizeLibraryQuery,
+  type LibraryQuery,
+  type LibraryQueryInput,
+  type LibrarySortKey,
+  type LocalLibraryQueryResult,
+  type LocalWorkListItem,
+} from '@/types/libraryQuery';
 
 export interface BrowseQuery {
   sourceId: string;
@@ -85,6 +96,11 @@ export interface BrowseQuery {
 export interface LibraryService {
   listCategories(sourceId: string, opts?: { refresh?: boolean }): Promise<Category[]>;
   browse(query: BrowseQuery): Promise<PageResult<MediaItem>>;
+  /**
+   * 本地片库统一查询（HM-02B / 决策 U5）：读 `localWorks` 作品投影，keyset 游标续页。
+   * 与 `browse` 不同，它不联网、不回源，结果的新鲜度完全取决于最近一次干净扫描后的重建。
+   */
+  queryLocalLibrary(input: LibraryQueryInput): Promise<LocalLibraryQueryResult>;
   /**
    * 失效源的最佳替代源；无候选返回 null（CHG-05 / 17.6.3）。
    * 只读查询，**不切换**：切换编排在 `libraryStore`（必须告知用户）。
@@ -842,6 +858,104 @@ function pickSubtitleUrls(
   return chosen.map((track) => ({ url: track.url, lang: track.lang, format: track.format }));
 }
 
+/* ---------- HM-02B：本地片库查询（只读 `localWorks` 投影，不碰桥、不碰扫描） ---------- */
+
+/**
+ * 本批能据实排序的键。`year` / `versionCount` 的数据源（MD-01 / PL-01）还没落地，
+ * 地址里带了它们时按 `lastScannedAt` 走，并由 `localIgnoredDimensions()` 报给界面明说。
+ */
+const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>(['lastScannedAt', 'title', 'fileCount']);
+type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount';
+
+/**
+ * 游标 = `排序值 + '|' + workId`（决策 U6）。`workId` 由 `stableId` 派生不含竖线，
+ * 目录名可能含，所以解析按**最后一个**竖线切；游标只在本轮排序方式下有意义。
+ */
+const CURSOR_SEP = '|';
+
+interface CursorKey {
+  value: string;
+  workId: string;
+}
+
+function parseCursor(cursor: string): CursorKey | null {
+  const at = cursor.lastIndexOf(CURSOR_SEP);
+  if (at <= 0) return null;
+  return { value: cursor.slice(0, at), workId: cursor.slice(at + 1) };
+}
+
+function localSortValue(row: LocalWorkRecord, by: LocalSortKey): string {
+  if (by === 'title') return row.title;
+  return String(by === 'fileCount' ? row.fileCount : row.lastScannedAt);
+}
+
+/**
+ * 标题比较走 `localeCompare`（中文目录按当地拼读顺序，数字段按数值），
+ * 排序与游标跳过用同一个函数，所以翻页不会出现「同一行既在上一页又在下一页」。
+ */
+function compareTitles(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+/** 三态比较的返回值（不用嵌套三元，同 AGENTS 代码风格约定） */
+function sign(value: number): number {
+  if (value < 0) return -1;
+  return value > 0 ? 1 : 0;
+}
+
+function compareValues(a: string, b: string, by: LocalSortKey): number {
+  if (by === 'title') return compareTitles(a, b);
+  const na = Number(a);
+  const nb = Number(b);
+  if (Number.isFinite(na) && Number.isFinite(nb)) return sign(na - nb);
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/** 全序比较器：排序值相同再比 `workId`，否则同值行的先后每轮随机，翻页就会重漏 */
+function compareWorkRows(a: LocalWorkRecord, b: LocalWorkRecord, by: LocalSortKey, direction: number): number {
+  const primary = compareValues(localSortValue(a, by), localSortValue(b, by), by);
+  if (primary !== 0) return direction * primary;
+  if (a.workId === b.workId) return 0;
+  return a.workId < b.workId ? -1 : 1;
+}
+
+/** 这一行在展示序里是否严格排在游标之后（游标那行已被重建删掉时也成立） */
+function sortsAfterCursor(row: LocalWorkRecord, by: LocalSortKey, direction: number, cursor: CursorKey): boolean {
+  const primary = compareValues(localSortValue(row, by), cursor.value, by);
+  if (primary !== 0) return direction * primary > 0;
+  return row.workId > cursor.workId;
+}
+
+/** 可用性筛选只看视频（口径同投影里的 `availableCount`） */
+function matchesLocalWork(row: LocalWorkRecord, query: LibraryQuery, wanted: Set<string> | null): boolean {
+  if (wanted && !wanted.has(row.workId)) return false;
+  if (query.hasSubtitle !== null && query.hasSubtitle !== row.hasSubtitle) return false;
+  if (query.availability === 'available') return row.availableCount > 0;
+  if (query.availability === 'missing') return row.hasMissing;
+  if (query.availability === 'permission_required') return row.hasPermissionIssue;
+  return true;
+}
+
+/** 投影行 → 列表项。没有可信来源的四格一律 `null`（见 `LocalWorkListItem` 的注释） */
+function toLocalWorkListItem(row: LocalWorkRecord): LocalWorkListItem {
+  return {
+    workId: row.workId,
+    title: row.title,
+    posterUrl: null,
+    mediaKind: null,
+    year: null,
+    rootIds: [row.rootId],
+    episodeCount: null,
+    fileCount: row.fileCount,
+    versionCount: null,
+    hasSubtitle: row.hasSubtitle,
+    hasMissing: row.hasMissing,
+    hasPermissionIssue: row.hasPermissionIssue,
+    lastScannedAt: row.lastScannedAt,
+  };
+}
+
 export const libraryService: LibraryService = {
   async listCategories(sourceId, opts): Promise<Category[]> {
     const source = await requireSource(sourceId);
@@ -954,6 +1068,62 @@ export const libraryService: LibraryService = {
       pageSize: result.pageSize,
       total: result.total,
       hasMore: result.hasMore,
+    };
+  },
+
+  /**
+   * 本地片库分页查询（HM-02B）。
+   *
+   * 只读 `localWorks` 投影（`localWorkProjectionService` 仅在干净扫描轮后整根重建）：
+   * 流式收集 → 内存排序 → 游标切片。作品行数量级是「目录数」，远小于文件数，所以不为
+   * `title` 建索引——v11 只建了 `by-root`，而索引一旦建出就删不掉（migrations 规则 1）。
+   *
+   * 三条边界：
+   * - `year` / `mediaKind` / `versionCount` 本批给不出真值，一律不生效，由调用方按
+   *   `localIgnoredDimensions()` 向用户明说（脏地址不能悄悄吃掉）；
+   * - 扫到 `LOCAL_WORKS_QUERY_SCAN_CAP` 行即收工并回报 `scanTruncated`；
+   * - 取消走 `E_ABORTED`（调用方静默处理，不写成错误态）。
+   */
+  async queryLocalLibrary(input: LibraryQueryInput): Promise<LocalLibraryQueryResult> {
+    const query = normalizeLibraryQuery(input);
+    const signal = input.signal;
+    const by: LocalSortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
+      ? (query.sort.by as LocalSortKey)
+      : 'lastScannedAt';
+    const direction = query.sort.direction === 'asc' ? 1 : -1;
+    const wanted = query.workIds.length > 0 ? new Set(query.workIds) : null;
+
+    const matched: LocalWorkRecord[] = [];
+    let scanned = 0;
+    let cancelled = false;
+    let truncated = false;
+    await localWorksRepo.scanWorks(query.rootId, (batch) => {
+      if (signal?.aborted) {
+        cancelled = true;
+        return false;
+      }
+      for (const row of batch) {
+        scanned += 1;
+        if (matchesLocalWork(row, query, wanted)) matched.push(row);
+      }
+      if (scanned >= LOCAL_WORKS_QUERY_SCAN_CAP) {
+        truncated = true;
+        return false;
+      }
+    });
+    if (cancelled || signal?.aborted) throw new AppError('E_ABORTED', '本地片库查询已取消');
+
+    matched.sort((a, b) => compareWorkRows(a, b, by, direction));
+    const cursor = query.cursor ? parseCursor(query.cursor) : null;
+    const rest = cursor ? matched.filter((row) => sortsAfterCursor(row, by, direction, cursor)) : matched;
+    const pageRows = rest.slice(0, query.pageSize);
+    const hasMore = rest.length > pageRows.length;
+    const last = pageRows[pageRows.length - 1];
+    return {
+      items: pageRows.map(toLocalWorkListItem),
+      nextCursor: hasMore && last ? `${localSortValue(last, by)}${CURSOR_SEP}${last.workId}` : null,
+      hasMore,
+      scanTruncated: truncated,
     };
   },
 

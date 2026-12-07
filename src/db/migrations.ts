@@ -50,6 +50,14 @@
  *   本身没有结构可迁；也不给 `availability` 建索引——v10 已落库的几十万条都没有这一格，
  *   新索引会整批漏掉它们（IndexedDB 不索引缺键记录），「缺失计数」反而静默偏小，
  *   比不建索引更糟。口径沿用 v10 那句：可选字段由代码层 `?? 默认值` 兼容读取。
+ * - v11（2026-12-07，HM-02B）：新增 `localWorks` store（本地作品投影，一个目录一行）。
+ *   迁移内**不回填**：投影只能由「一轮干净走完的扫描」产出，升级当场既没有轮次也没有代次，
+ *   回填等于凭空造一批不可信的「作品」；首装/升级后由 `localWorkProjectionService`
+ *   的冷启动 pending 自动补建（HM-02B 批次 B）。
+ *   不进备份（沿用 v9/v10 口径）：可整根重建的派生数据，且 `workId` 语义在 MD-01
+ *   （文件名解析）落地后必然变，把它搬到别的设备只会搬出一份过期的片库假象。
+ *   回滚方式：`git revert` 后 v10 及以下客户端忽略多出的 store；装过 v11 的设备装回 v10 包
+ *   同样走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -208,5 +216,17 @@ export function upgrade(
     const localFiles = db.createObjectStore('localFiles', { keyPath: 'id' });
     localFiles.createIndex('by-root', 'rootId');
     localFiles.createIndex('by-root-path', ['rootId', 'relativePath']);
+  }
+  // v11（HM-02B）：localWorks（本地作品投影）。纯新增 store，**迁移内不回填任何数据**——
+  // versionchange 窗口里读不到业务数据（同 v7/v9 的说明），且投影的资格闸门是「一轮干净扫描」，
+  // 升级当场既没有轮次也没有代次可比，回填等于凭空造一批不可信的「作品」。
+  // 首装/升级后由 `localWorkProjectionService` 的冷启动 pending 自动补建（批次 B）。
+  // 不进备份（沿用 v9/v10 决策口径）：派生数据，重建即可，且 `workId` 语义会随 MD-01 变，
+  // 把按它组织的行搬到别的设备只会搬出一份过期的片库假象。
+  // 回滚方式：`git revert` 后 v10 及以下客户端忽略多出的 store；装过 v11 的设备装回 v10 包
+  // 会走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不 deleteDatabase），需清应用数据才能降级。
+  if (oldVersion < 11) {
+    const localWorks = db.createObjectStore('localWorks', { keyPath: 'workId' });
+    localWorks.createIndex('by-root', 'rootId');
   }
 }

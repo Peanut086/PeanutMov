@@ -1,0 +1,378 @@
+/**
+ * 本地片库查询（HM-02B 批次 C）：`libraryService.queryLocalLibrary`。
+ *
+ * 这一层是「投影表 → 界面列表」的唯一通道，用例分三类：
+ * 1. **据实**：能筛能排的维度（根/字幕/可用性/workIds + lastScannedAt/title/fileCount）逐条钉；
+ *    给不出真值的四格一律 `null`，不许拿 `0`/`'other'` 冒充「这片没有封面/没有版本」。
+ * 2. **分页不变量**：游标续页不重不漏、同值行有确定先后、游标那行被重建删掉后仍能续；
+ *    换排序方式时旧游标不会把人带到莫名其妙的深处。
+ * 3. **不越界**：`year`/`mediaKind`/`versionCount` 不参与筛选与排序，但必须被
+ *    `localIgnoredDimensions()` 报出来（脏地址悄悄吃掉 = 用户以为筛过了）。
+ *
+ * 触顶（`LOCAL_WORKS_QUERY_SCAN_CAP` 真值 20000）在 `queryLocalLibraryCap.spec.ts` 用替身常量单独跑。
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { libraryService } from '@/services/libraryService';
+import { AppError } from '@/shared/errors';
+import { stableId } from '@/shared/id';
+import { localIgnoredDimensions, normalizeLibraryQuery } from '@/types/libraryQuery';
+import type { LocalWorkRecord } from '@/types';
+
+import { resetAll } from './helpers';
+
+const ROOT_A = 'lr:a';
+const ROOT_B = 'lr:b';
+
+function work(rootId: string, dirPath: string, over: Partial<LocalWorkRecord> = {}): LocalWorkRecord {
+  return {
+    workId: stableId('lw', rootId, dirPath),
+    rootId,
+    dirPath,
+    title: dirPath ? dirPath.slice(dirPath.lastIndexOf('/') + 1) : 'Movies',
+    fileCount: 1,
+    subtitleCount: 0,
+    hasSubtitle: false,
+    hasMissing: false,
+    hasPermissionIssue: false,
+    availableCount: 1,
+    lastScannedAt: 100,
+    sourceRunId: 'run-1',
+    scanGeneration: 1,
+    builtAt: 1_000,
+    ...over,
+  };
+}
+
+/** 同一根整根替换（仓储只有这一个写入口，测试也不绕过去直接 put） */
+async function seed(rows: LocalWorkRecord[]): Promise<void> {
+  const byRoot = new Map<string, LocalWorkRecord[]>();
+  for (const row of rows) {
+    const list = byRoot.get(row.rootId) ?? [];
+    list.push(row);
+    byRoot.set(row.rootId, list);
+  }
+  for (const [rootId, list] of byRoot) await localWorksRepo.replaceRoot(rootId, list);
+}
+
+beforeEach(async () => {
+  await resetAll();
+});
+
+describe('queryLocalLibrary 的形状与据实', () => {
+  it('投影行映射成列表项：没有可信来源的四格是 null，不是 0 或 other', async () => {
+    await seed([work(ROOT_A, '士兵突击', { fileCount: 30, lastScannedAt: 500 })]);
+
+    const result = await libraryService.queryLocalLibrary({});
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toEqual({
+      workId: stableId('lw', ROOT_A, '士兵突击'),
+      title: '士兵突击',
+      posterUrl: null,
+      mediaKind: null,
+      year: null,
+      rootIds: [ROOT_A],
+      episodeCount: null,
+      fileCount: 30,
+      versionCount: null,
+      hasSubtitle: false,
+      hasMissing: false,
+      hasPermissionIssue: false,
+      lastScannedAt: 500,
+    });
+    expect(result.hasMore).toBe(false);
+    expect(result.nextCursor).toBeNull();
+    expect(result.scanTruncated).toBe(false);
+  });
+
+  it('空投影表回空列表：与「投影还没建」是两件事（后者由 localIndexState 说）', async () => {
+    const result = await libraryService.queryLocalLibrary({});
+    expect(result).toEqual({ items: [], nextCursor: null, hasMore: false, scanTruncated: false });
+  });
+
+  it('rootId 只圈该根，不串到别的根的同名目录', async () => {
+    await seed([
+      work(ROOT_A, 'Dune'),
+      work(ROOT_B, 'Dune', { lastScannedAt: 900 }),
+    ]);
+
+    const onlyB = await libraryService.queryLocalLibrary({ rootId: ROOT_B });
+
+    expect(onlyB.items).toHaveLength(1);
+    expect(onlyB.items[0]?.workId).toBe(stableId('lw', ROOT_B, 'Dune'));
+    const all = await libraryService.queryLocalLibrary({});
+    expect(all.items).toHaveLength(2);
+  });
+
+  it('hasSubtitle 三态：null 不设限，true/false 各取一侧', async () => {
+    await seed([
+      work(ROOT_A, '有字幕', { hasSubtitle: true }),
+      work(ROOT_A, '没字幕', { hasSubtitle: false }),
+    ]);
+
+    expect((await libraryService.queryLocalLibrary({ hasSubtitle: true })).items.map((i) => i.title)).toEqual([
+      '有字幕',
+    ]);
+    expect((await libraryService.queryLocalLibrary({ hasSubtitle: false })).items.map((i) => i.title)).toEqual([
+      '没字幕',
+    ]);
+    expect((await libraryService.queryLocalLibrary({ hasSubtitle: null })).items).toHaveLength(2);
+    // 地址里的字符串形态也认（`?sub=1` 回来的是 '1'）
+    expect((await libraryService.queryLocalLibrary({ hasSubtitle: '0' as never })).items.map((i) => i.title)).toEqual([
+      '没字幕',
+    ]);
+  });
+
+  it('availability 只看视频：海报/nfo 缺失不算作品缺失', async () => {
+    await seed([
+      work(ROOT_A, '全好', { availableCount: 2, lastScannedAt: 400 }),
+      work(ROOT_A, '有缺失', { availableCount: 1, hasMissing: true, lastScannedAt: 300 }),
+      work(ROOT_A, '要权限', { availableCount: 0, hasPermissionIssue: true, lastScannedAt: 200 }),
+      work(ROOT_A, '全不可用', { availableCount: 0, lastScannedAt: 100 }),
+    ]);
+
+    const titles = async (availability: 'available' | 'missing' | 'permission_required') =>
+      (await libraryService.queryLocalLibrary({ availability })).items.map((i) => i.title);
+
+    expect(await titles('available')).toEqual(['全好', '有缺失']);
+    expect(await titles('missing')).toEqual(['有缺失']);
+    expect(await titles('permission_required')).toEqual(['要权限']);
+  });
+
+  it('workIds 命中集合内且**按展示序**返回，重复 id 不重复出条目', async () => {
+    await seed([
+      work(ROOT_A, '甲', { lastScannedAt: 300 }),
+      work(ROOT_A, '乙', { lastScannedAt: 100 }),
+      work(ROOT_A, '丙', { lastScannedAt: 200 }),
+    ]);
+    const wanted = [stableId('lw', ROOT_A, '甲'), stableId('lw', ROOT_A, '丙')];
+
+    const result = await libraryService.queryLocalLibrary({ workIds: [...wanted, wanted[0]] });
+
+    expect(result.items.map((i) => i.title)).toEqual(['甲', '丙']);
+  });
+
+  it('pageSize 越界回落到合法区间（脏地址不能把整表读回来）', async () => {
+    const rows = Array.from({ length: 5 }, (_, i) => work(ROOT_A, `片${i}`));
+    await seed(rows);
+
+    expect((await libraryService.queryLocalLibrary({ pageSize: 1 })).items).toHaveLength(5);
+    expect(normalizeLibraryQuery({ pageSize: 1 }).pageSize).toBe(20);
+    expect(normalizeLibraryQuery({ pageSize: 10_000 }).pageSize).toBe(100);
+    expect(normalizeLibraryQuery({ pageSize: null }).pageSize).toBe(30);
+  });
+});
+
+describe('queryLocalLibrary 排序', () => {
+  beforeEach(async () => {
+    await seed([
+      work(ROOT_A, 'Chapters 2', { lastScannedAt: 100, fileCount: 3 }),
+      work(ROOT_A, 'Chapters 10', { lastScannedAt: 300, fileCount: 1 }),
+      work(ROOT_A, '苹果', { lastScannedAt: 200, fileCount: 2 }),
+    ]);
+  });
+
+  it('默认按 lastScannedAt 倒序', async () => {
+    const result = await libraryService.queryLocalLibrary({});
+    expect(result.items.map((i) => i.title)).toEqual(['Chapters 10', '苹果', 'Chapters 2']);
+  });
+
+  it('title 升序走数字感知比较（Chapters 2 排在 Chapters 10 前）', async () => {
+    const asc = await libraryService.queryLocalLibrary({ sort: { by: 'title', direction: 'asc' } });
+    const titles = asc.items.map((i) => i.title);
+    // 只钉「数字段按数值比」这一件事：字符串 `Chapters 10` < `Chapters 2`，
+    // 而拉丁与汉字的相对先后取决于运行环境 locale，不该由用例锁死
+    expect(titles).toHaveLength(3);
+    expect(titles.indexOf('Chapters 2')).toBeLessThan(titles.indexOf('Chapters 10'));
+    const desc = await libraryService.queryLocalLibrary({ sort: { by: 'title', direction: 'desc' } });
+    expect(desc.items.map((i) => i.title)).toEqual([...titles].reverse());
+  });
+
+  it('fileCount 排序', async () => {
+    const result = await libraryService.queryLocalLibrary({ sort: { by: 'fileCount', direction: 'asc' } });
+    expect(result.items.map((i) => i.fileCount)).toEqual([1, 2, 3]);
+  });
+
+  it('同值行的先后是确定的（workId 升序），不会每轮随机', async () => {
+    await seed([
+      work(ROOT_B, '同值甲', { lastScannedAt: 300 }),
+      work(ROOT_B, '同值乙', { lastScannedAt: 300 }),
+      work(ROOT_B, '同值丙', { lastScannedAt: 300 }),
+    ]);
+
+    const first = await libraryService.queryLocalLibrary({ rootId: ROOT_B, sort: { by: 'lastScannedAt' } });
+    const again = await libraryService.queryLocalLibrary({ rootId: ROOT_B, sort: { by: 'lastScannedAt' } });
+
+    const expected = [...first.items.map((i) => i.workId)].sort();
+    expect(first.items.map((i) => i.workId)).toEqual(expected);
+    expect(again.items.map((i) => i.workId)).toEqual(expected);
+  });
+});
+
+describe('queryLocalLibrary 游标分页', () => {
+  /** `LIBRARY_MIN_PAGE_SIZE` 是 20，所以分页用例必须铺够 45 行才真的出现页边界 */
+  const rows = (n: number) =>
+    Array.from({ length: n }, (_, i) => work(ROOT_A, `片${String(i).padStart(2, '0')}`, { lastScannedAt: i + 1 }));
+  const PAGE = 20;
+
+  it('逐页取完不重不漏，末页没有游标', async () => {
+    await seed(rows(45));
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    for (;;) {
+      const page = await libraryService.queryLocalLibrary({
+        sort: { by: 'lastScannedAt', direction: 'desc' },
+        pageSize: PAGE,
+        cursor,
+      });
+      pages += 1;
+      seen.push(...page.items.map((i) => i.title));
+      if (!page.hasMore) {
+        expect(page.nextCursor).toBeNull();
+        break;
+      }
+      expect(page.nextCursor, `第 ${pages} 页该带游标`).toBeTruthy();
+      cursor = page.nextCursor;
+      expect(pages, '不该无限翻页').toBeLessThan(10);
+    }
+
+    expect(pages).toBe(3);
+    expect(seen).toHaveLength(45);
+    expect(new Set(seen).size).toBe(45);
+    expect(seen).toEqual(rows(45).map((r) => r.title).reverse());
+  });
+
+  it('游标那行在翻页途中被重建删掉：续页既不退回首页也不整页空掉', async () => {
+    await seed(rows(45));
+    const page1 = await libraryService.queryLocalLibrary({ pageSize: PAGE, sort: { by: 'lastScannedAt', direction: 'desc' } });
+    expect(page1.items.map((i) => i.title)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `片${String(44 - i).padStart(2, '0')}`),
+    );
+
+    // 整根重跑：只剩片00~片29（游标指向的「片25」已经不在了）
+    await seed(rows(30));
+    const page2 = await libraryService.queryLocalLibrary({
+      pageSize: PAGE,
+      cursor: page1.nextCursor,
+      sort: { by: 'lastScannedAt', direction: 'desc' },
+    });
+
+    // 游标是「值 + 主键」的比较，不依赖那一行还存在：从片24 接着往下，而不是回到片44
+    expect(page2.items[0]?.title).toBe('片24');
+    expect(page2.items.map((i) => i.title)).not.toContain('片25');
+    expect(page2.items).toHaveLength(20);
+  });
+
+  it('目录名带竖线时游标仍解析正确（按最后一个竖线切）', async () => {
+    const pipeRows = Array.from({ length: 25 }, (_, i) =>
+      work(ROOT_A, `片|${String(i).padStart(2, '0')}`, { lastScannedAt: 100 }),
+    );
+    await seed(pipeRows);
+
+    const page1 = await libraryService.queryLocalLibrary({ pageSize: PAGE, sort: { by: 'title', direction: 'asc' } });
+    expect(page1.items[19]?.title).toBe('片|19');
+    expect(page1.nextCursor).toContain('片|19|');
+    const page2 = await libraryService.queryLocalLibrary({
+      pageSize: PAGE,
+      cursor: page1.nextCursor,
+      sort: { by: 'title', direction: 'asc' },
+    });
+
+    expect(page2.items.map((i) => i.title)).toEqual(
+      Array.from({ length: 5 }, (_, i) => `片|${String(20 + i).padStart(2, '0')}`),
+    );
+  });
+
+  it('排序值全并列时靠 workId 续页：同值行不重不漏', async () => {
+    const tied = Array.from({ length: 25 }, (_, i) => work(ROOT_B, `同值${i}`, { lastScannedAt: 500 }));
+    await seed(tied);
+    const expectedOrder = tied.map((r) => r.workId).sort();
+
+    const page1 = await libraryService.queryLocalLibrary({ rootId: ROOT_B, pageSize: PAGE });
+    const page2 = await libraryService.queryLocalLibrary({
+      rootId: ROOT_B,
+      pageSize: PAGE,
+      cursor: page1.nextCursor,
+    });
+
+    expect(page1.items.map((i) => i.workId)).toEqual(expectedOrder.slice(0, 20));
+    expect(page2.items.map((i) => i.workId)).toEqual(expectedOrder.slice(20));
+    expect(page2.hasMore).toBe(false);
+  });
+
+  it('畸形游标降级成首页而不是报错（地址是用户可以手改的）', async () => {
+    await seed(rows(3));
+
+    const result = await libraryService.queryLocalLibrary({ cursor: '不是游标', pageSize: PAGE });
+
+    expect(result.items.map((i) => i.title)).toEqual(['片02', '片01', '片00']);
+  });
+});
+
+describe('queryLocalLibrary 的边界与取消', () => {
+  it('year / mediaKind / versionCount 与它们的排序不参与查询，但被点名披露', async () => {
+    await seed([
+      work(ROOT_A, '甲', { lastScannedAt: 300 }),
+      work(ROOT_A, '乙', { lastScannedAt: 100 }),
+    ]);
+    const dirty = normalizeLibraryQuery({
+      yearRange: { from: 1990, to: 2000 },
+      mediaKind: 'movie',
+      versionCount: 'multi',
+      sort: { by: 'versionCount' },
+    });
+
+    const result = await libraryService.queryLocalLibrary(dirty);
+
+    // 结果等于「什么都没筛」：不能猜、不能当成空集
+    expect(result.items.map((i) => i.title)).toEqual(['甲', '乙']);
+    expect(localIgnoredDimensions(dirty)).toEqual(['year', 'mediaKind', 'versionCount', 'sort:versionCount']);
+    expect(localIgnoredDimensions(normalizeLibraryQuery({ sort: { by: 'year' } }))).toContain('sort:year');
+    expect(localIgnoredDimensions(normalizeLibraryQuery({}))).toEqual([]);
+  });
+
+  it('非法排序键回落到 lastScannedAt，不抛错', async () => {
+    await seed([work(ROOT_A, '甲', { lastScannedAt: 1 }), work(ROOT_A, '乙', { lastScannedAt: 9 })]);
+
+    const result = await libraryService.queryLocalLibrary({ sort: { by: 'unknown' as never } });
+
+    expect(result.items.map((i) => i.title)).toEqual(['乙', '甲']);
+  });
+
+  it('请求开始前已取消 → E_ABORTED，且不会把结果写回', async () => {
+    await seed([work(ROOT_A, '甲')]);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(libraryService.queryLocalLibrary({ signal: controller.signal })).rejects.toMatchObject({
+      code: 'E_ABORTED',
+    });
+  });
+
+  it('扫描途中取消 → 同一批不再收集，抛 E_ABORTED', async () => {
+    await seed(Array.from({ length: 5 }, (_, i) => work(ROOT_A, `片${i}`)));
+    const controller = new AbortController();
+    const pending = libraryService.queryLocalLibrary({
+      pageSize: 2,
+      signal: controller.signal,
+      // 第一批回调里就取消：批边界是唯一的让出点（口径同扫描侧）
+    });
+    controller.abort();
+
+    await expect(pending).rejects.toBeInstanceOf(AppError);
+    await expect(pending).rejects.toMatchObject({ code: 'E_ABORTED' });
+  });
+
+  it('仓储只被流式读取，不整体读回（投影的意义就是不必全表进内存）', async () => {
+    await seed([work(ROOT_A, '甲')]);
+    const spy = vi.spyOn(localWorksRepo, 'scanWorks');
+
+    await libraryService.queryLocalLibrary({ rootId: ROOT_A });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toBe(ROOT_A);
+  });
+});

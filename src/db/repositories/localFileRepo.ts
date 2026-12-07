@@ -153,6 +153,44 @@ export const localFileRepo = {
   },
 
   /**
+   * 整根**按路径序**流式遍历（HM-02B 的作品投影用）。
+   *
+   * 为什么不能复用 `scanEntries`：那条走 `by-root`，同根内是**主键序**（`fileId` 随机），
+   * 同一目录的条目散落全表，要按目录结算就得先把整根路径索引全握在手里。
+   * `by-root-path` 是 `[rootId, relativePath]` 的字典序，**同一目录前缀必然连续**
+   * （前缀在字典序里就是一个连续区间），于是可以「读完一个目录 → 立刻结算这个目录 → 释放」，
+   * 内存只占当前那一个目录。不新建索引、不升版本——这个复合索引 v10 就建好了。
+   *
+   * 回调同步、`return false` 提前收工，纪律同 `scanEntries`（事务里 await 非 IDB 会作废游标）。
+   */
+  async scanPathsInOrder(
+    rootId: string,
+    onBatch: (entries: LocalFileEntry[]) => boolean | void,
+    batchSize = LOCAL_SCAN_RECONCILE_BATCH,
+  ): Promise<{ scanned: number; stoppedEarly: boolean }> {
+    return withTx(['localFiles'], 'readonly', async (tx) => {
+      const index = tx.objectStore(STORE_NAMES.localFiles).index('by-root-path');
+      // 空前缀的整根区间，与 listPathsUnder 的 dirPrefix='' 分支同一口径
+      const range = IDBKeyRange.bound([rootId, ''], [rootId, MAX_PATH_BOUND]);
+      const buffer: LocalFileEntry[] = [];
+      let scanned = 0;
+      let cursor = await index.openCursor(range);
+      while (cursor) {
+        buffer.push(cursor.value);
+        scanned += 1;
+        if (buffer.length >= batchSize) {
+          if (onBatch(buffer.splice(0, buffer.length)) === false) {
+            return { scanned, stoppedEarly: true };
+          }
+        }
+        cursor = await cursor.continue();
+      }
+      if (buffer.length > 0 && onBatch(buffer) === false) return { scanned, stoppedEarly: true };
+      return { scanned, stoppedEarly: false };
+    });
+  },
+
+  /**
    * 批量改可用性（决策 W3/W4）：只动 `availability` 一格，其余字段原样写回。
    *
    * 刻意不 `getAll` 再整体 `putBatch`：一条根的条目可能远多于这批要改的数；

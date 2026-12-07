@@ -22,6 +22,8 @@
  */
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localScanService } from '@/services/localScanService';
+import { availabilityOf } from '@/services/localFingerprint';
+import { dirOfPath, hasSubtitleSidecar, stemOfPath } from '@/shared/localPaths';
 import {
   LOCAL_OVERVIEW_RECENT_LIMIT,
   LOCAL_OVERVIEW_SUBTITLE_CAP,
@@ -102,36 +104,9 @@ function blank(rootId: string, status: LocalOverviewStatus, durationMs = 0): Loc
   };
 }
 
-/* ---------- 路径口径（只在核对内部用，不外溢成第二套匹配规则） ---------- */
-
-function dirOfPath(path: string): string {
-  const idx = path.lastIndexOf('/');
-  return idx < 0 ? '' : path.slice(0, idx);
-}
-
-/** 文件名主干（去最后一段扩展名、小写）：字幕与视频的配对只看它 */
-function stemOfPath(path: string): string {
-  const name = path.slice(path.lastIndexOf('/') + 1);
-  const dot = name.lastIndexOf('.');
-  return (dot > 0 ? name.slice(0, dot) : name).toLowerCase();
-}
-
-/**
- * 字幕侧车是否属于这个视频：同目录 + 主干相同，或主干以「视频主干 + `.`」开头。
- *
- * 后半句是为了 `士兵突击.S01E10.zh.srt` 这类多语言命名——它们确实就是这一集的字幕。
- * 再宽的模糊匹配（剥掉季集号再比、按相似度比）就会把隔壁那部的字幕算进来，
- * 而界面上只有「含字幕」三个字可说，猜错了用户没有任何途径发现。
- */
-function hasSubtitleSidecar(
-  dir: string,
-  videoStem: string,
-  stemsByDir: Map<string, string[]>,
-): boolean {
-  const stems = stemsByDir.get(dir);
-  if (!stems) return false;
-  return stems.some((stem) => stem === videoStem || stem.startsWith(`${videoStem}.`));
-}
+/* ---------- 路径口径 ----------
+ * 与 HM-02B 的作品投影共用 `@/shared/localPaths`：同一个文件的「有没有字幕」
+ * 只能有一个算法，否则首页和片库页会对同一份索引给出矛盾答案。 */
 
 /** 「更新」= 首次入库时间倒序；同值（一轮批量扫入必然同值）再按最近见到、最后按路径，
  *  保证同一份索引两次核对给出同一个列表，界面上的条目不会莫名换序 */
@@ -172,7 +147,7 @@ function consumeRows(pass: Pass, rows: LocalFileEntry[]): void {
   for (const row of rows) {
     pass.total += 1;
     pass.kindCounts[row.kind] = (pass.kindCounts[row.kind] ?? 0) + 1;
-    const availability = row.availability ?? 'available';
+    const availability = availabilityOf(row);
     if (availability === 'missing') pass.missing += 1;
     else if (availability === 'permission_required') pass.permissionRequired += 1;
 

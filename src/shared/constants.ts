@@ -32,9 +32,10 @@ export const DB_NAME = 'cinema-db';
  * v8（B-06 改版）：skipMarks store——片头/片尾标记从「按 mediaId 存 kv 的绝对秒」改成
  *    「按作品身份 + 季集号存记录，并带采集时的时长做投影分母」；
  * v9（IM-01）：localRoots store（本地目录根 + 权限状态）；
- * v10（IM-02）：scanRuns / localFiles 两张 store（扫描任务台账 + 本地文件索引）。
+ * v10（IM-02）：scanRuns / localFiles 两张 store（扫描任务台账 + 本地文件索引）；
+ * v11（HM-02B）：localWorks store（本地作品投影，可整根重建的派生数据，不进备份）。
  */
-export const DB_VERSION = 10;
+export const DB_VERSION = 11;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -377,6 +378,18 @@ export const LOCAL_OVERVIEW_RECENT_LIMIT = 20;
  * 「这个文件没有字幕」——把不知道说成知道，是这条线一直在防的口径。
  */
 export const LOCAL_OVERVIEW_SUBTITLE_CAP = 4000;
+
+/* ---------- 本地作品投影（HM-02B） ---------- */
+/**
+ * 一次作品查询最多走过多少行投影（`localWorks`）。
+ *
+ * 作品是目录粒度，量级远小于文件，但它仍然随目录结构无界增长（相册式深树、临时目录、
+ * `.git` 之类都会造行）。触顶时把 `scanTruncated` 置真让界面写「结果可能不完整」，
+ * 而不是安静地少给——口径同 `LOCAL_OVERVIEW_SUBTITLE_CAP`：宁可说不知道，不能说没有。
+ */
+export const LOCAL_WORKS_QUERY_SCAN_CAP = 20_000;
+/** 重建投影时每批写库多少行（与 `LOCAL_SCAN_BATCH_SIZE` 同量级，让单事务不至于太长） */
+export const LOCAL_WORKS_REBUILD_BATCH = 200;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;

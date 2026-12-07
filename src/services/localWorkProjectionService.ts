@@ -1,0 +1,607 @@
+/**
+ * 本地作品投影构建（HM-02B 批次 B，DB v11 / `localWorks`）
+ *
+ * 一句话职责：**把 `localFiles` 按目录折叠成「作品」行，一轮干净扫描结束后整根替换**。
+ * 它不发起扫描、不改任何索引条目，只读 `localFiles`、只写 `localWorks`。
+ *
+ * 四条口径是这块能上线的前提：
+ *
+ * 1. **「作品」= 一个目录**（决策 U1）。`title` 就是目录名，不算片名、不读 NFO、不判季集数——
+ *    那些分别属于待实施的 MD-01 / MD-02 / PL-01。本批把目录说成作品是**真话**，
+ *    把目录说成《某片》2016 年 12 集是假话。
+ * 2. **按路径序单遍流过去**（`localFileRepo.scanPathsInOrder`）。`by-root` 走的是主键序，
+ *    同目录条目散落全表；`by-root-path` 是 `[rootId, relativePath]` 字典序，
+ *    **同一目录前缀必然连续**，于是「读完一个目录 → 立刻结算 → 释放」，
+ *    内存只占当前那一个目录，不需要 HM-01 那种两遍游标 + 全量字幕索引 + 触顶上限。
+ * 3. **只有干净走完的整轮才有资格重建**（沿用 IM-03 决策 W3 的闸门）。取消 / 中断 / 失败 /
+ *    超深 / 触顶一律不重建，保留旧投影并在界面标「本轮未重建」。宁可让投影旧一点，
+ *    也不能把半个片库说成「只有这些」。
+ * 4. **写只有一个事务，且事务里重校验代次**（同 `reconcileLocalFiles`）。
+ *    桥调用与游标读都在事务外，事务里只做「复校根记录 → 删旧行 → 写新行」。
+ *
+ * 重建的触发是**事件驱动、串行、一次一根**：订 `localScan:changed`，终态且合格才排队。
+ * 重建中再来事件只记「还要再跑」（合流写法同 HM-01 首页卡片的 `refresh()`）——
+ * bootstrap 的冷启动补标会对每个根发一次事件，那阵风暴不该变成十轮整根读。
+ */
+import { shallowRef } from 'vue';
+
+import { withTx } from '@/db/index';
+import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { scanRunRepo } from '@/db/repositories/scanRunRepo';
+import { appEvents } from '@/services/events';
+import { availabilityOf } from '@/services/localFingerprint';
+import { dirOfPath, stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
+import { LOCAL_SCAN_MAX_ENTRIES } from '@/shared/constants';
+import { toErrorShape } from '@/shared/errors';
+import { stableId } from '@/shared/id';
+import { logger } from '@/shared/logger';
+import type {
+  LocalFileEntry,
+  LocalScanState,
+  LocalWorkProjectionOutcome,
+  LocalWorkProjectionReport,
+  LocalWorkRecord,
+} from '@/types';
+
+/** 根主键同款前缀，避免与别的 `stableId` 键空间撞车 */
+export function localWorkIdOf(rootId: string, dirPath: string): string {
+  return stableId('lw', rootId, dirPath);
+}
+
+/** 单个根的重建状态。四态与界面的四句可说话一一对应 */
+export type LocalWorkRootState =
+  /** 没有投影行，且从没成功重建过（首装 / 根刚加进来） */
+  | 'none'
+  /** 排队或正在重建 */
+  | 'pending'
+  /** 投影可用 */
+  | 'ready'
+  /** 最近一次重建失败，旧投影（如果有）继续留着用 */
+  | 'failed';
+
+export interface LocalWorkRootStatus {
+  rootId: string;
+  state: LocalWorkRootState;
+  works: number;
+  builtAt: number;
+  /** 最近一次重建被跳过的原因（`dirty_run` / `not_clean_terminal` / `fenced`）；正常重建后清掉 */
+  lastSkipped: string | null;
+  /** `failed` 时的原文原因，只进日志与详情 */
+  lastError: string | null;
+  durationMs: number;
+}
+
+function blankStatus(rootId: string, state: LocalWorkRootState): LocalWorkRootStatus {
+  return { rootId, state, works: 0, builtAt: 0, lastSkipped: null, lastError: null, durationMs: 0 };
+}
+
+/* ---------- 单目录结算（全部是事实，不含推断） ---------- */
+
+interface DirBucket {
+  dirPath: string;
+  videoCount: number;
+  subtitleCount: number;
+  /** 该目录内的视频/字幕主干，只用来配对，结算完随对象一起释放 */
+  videoStems: string[];
+  subtitleStems: string[];
+  hasSubtitle: boolean;
+  hasMissing: boolean;
+  hasPermissionIssue: boolean;
+  availableCount: number;
+  lastSeenAt: number;
+}
+
+function newBucket(dirPath: string): DirBucket {
+  return {
+    dirPath,
+    videoCount: 0,
+    subtitleCount: 0,
+    videoStems: [],
+    subtitleStems: [],
+    hasSubtitle: false,
+    hasMissing: false,
+    hasPermissionIssue: false,
+    availableCount: 0,
+    lastSeenAt: 0,
+  };
+}
+
+/**
+ * 一条记录进桶。字幕配对用「同主干或主干 + `.` 前缀」，与 HM-01 首页小标共用
+ * `@/shared/localPaths` 的同一算法，差别只是这里按目录滚动、不需要跨目录留索引。
+ *
+ * 顺序无要求：视频可能先进桶、字幕后到，也可能反过来，所以两个方向都要判一次。
+ *
+ * 可用性三项**只数视频**：`hasMissing` 在界面上的话是「这个作品有内容缺失」，
+ * 一张取不到的海报、一个删掉的 nfo 不该替作品说这句话；`availableCount` 喂给
+ * 「仅看可用」筛选，口径也必须是「还能播的有几集」。字幕缺不缺由 `hasSubtitle` 单独说。
+ */
+function accept(bucket: DirBucket, row: LocalFileEntry): void {
+  if (row.lastSeenAt > bucket.lastSeenAt) bucket.lastSeenAt = row.lastSeenAt;
+  if (row.kind === 'subtitle') {
+    bucket.subtitleCount += 1;
+    const stem = stemOfPath(row.relativePath);
+    bucket.subtitleStems.push(stem);
+    // 字幕后到：回头确认它是不是某个已经进来的视频的字幕
+    if (!bucket.hasSubtitle && bucket.videoStems.length > 0 && videoHasAnySubtitle(bucket)) {
+      bucket.hasSubtitle = true;
+    }
+    return;
+  }
+  if (row.kind !== 'video') return;
+
+  const availability = availabilityOf(row);
+  if (availability === 'missing') bucket.hasMissing = true;
+  else if (availability === 'permission_required') bucket.hasPermissionIssue = true;
+  else bucket.availableCount += 1;
+
+  bucket.videoCount += 1;
+  const stem = stemOfPath(row.relativePath);
+  bucket.videoStems.push(stem);
+  if (!bucket.hasSubtitle && videoHasSubtitle(bucket, stem)) bucket.hasSubtitle = true;
+}
+
+/** 这个视频主干在该目录里有没有对应字幕 */
+function videoHasSubtitle(bucket: DirBucket, videoStem: string): boolean {
+  return bucket.subtitleStems.some((stem) => subtitleStemMatchesVideo(stem, videoStem));
+}
+
+/** 桶里只要有任何一个视频配上字幕，该目录就算「含字幕」 */
+function videoHasAnySubtitle(bucket: DirBucket): boolean {
+  return bucket.videoStems.some((stem) => videoHasSubtitle(bucket, stem));
+}
+
+function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
+  return {
+    workId: localWorkIdOf(ctx.rootId, bucket.dirPath),
+    rootId: ctx.rootId,
+    dirPath: bucket.dirPath,
+    title: titleOf(bucket.dirPath, ctx.rootDisplayName),
+    fileCount: bucket.videoCount,
+    subtitleCount: bucket.subtitleCount,
+    hasSubtitle: bucket.hasSubtitle,
+    hasMissing: bucket.hasMissing,
+    hasPermissionIssue: bucket.hasPermissionIssue,
+    availableCount: bucket.availableCount,
+    lastScannedAt: bucket.lastSeenAt,
+    sourceRunId: ctx.runId,
+    scanGeneration: ctx.generation,
+    builtAt: ctx.builtAt,
+  };
+}
+
+/** 根目录本身（`dirPath === ''`）用授权时的展示名，不猜一个「根目录」 */
+function titleOf(dirPath: string, rootDisplayName: string): string {
+  if (!dirPath) return rootDisplayName;
+  return dirPath.slice(dirPath.lastIndexOf('/') + 1);
+}
+
+interface BuildContext {
+  rootId: string;
+  rootDisplayName: string;
+  runId: string;
+  generation: number;
+  builtAt: number;
+}
+
+/**
+ * 整根折叠：按路径序单遍流，目录切换即结算。
+ *
+ * 只收录「目录内有视频」的行——纯字幕目录、纯 NFO/海报目录不是作品，
+ * 列出来只会让片库看起来多出一堆空壳。根目录下的散文件同样成行（`dirPath = ''`）。
+ *
+ * `signal` 在每批边界检查（与扫描侧同一口径：不做真抢占，只保证不再往下读），
+ * 中断时把已经折叠的结果丢掉——半根的产物不能当成整根重建。
+ */
+async function foldRoot(
+  ctx: BuildContext,
+  signal?: AbortSignal,
+): Promise<{ rows: LocalWorkRecord[]; files: number; aborted: boolean }> {
+  const rows: LocalWorkRecord[] = [];
+  let bucket: DirBucket | null = null;
+  let files = 0;
+  let aborted = false;
+  const settle = (): void => {
+    if (!bucket || bucket.videoCount === 0) {
+      bucket = null;
+      return;
+    }
+    rows.push(finish(bucket, ctx));
+    bucket = null;
+  };
+  const out = await localFileRepo.scanPathsInOrder(ctx.rootId, (entries) => {
+    if (signal?.aborted) {
+      aborted = true;
+      return false;
+    }
+    for (const row of entries) {
+      files += 1;
+      const dir = dirOfPath(row.relativePath);
+      if (bucket && bucket.dirPath !== dir) settle();
+      if (!bucket) bucket = newBucket(dir);
+      accept(bucket, row);
+    }
+  });
+  if (aborted || out.stoppedEarly) return { rows: [], files, aborted: true };
+  settle();
+  return { rows, files, aborted: false };
+}
+
+/* ---------- 重建资格（决策 W3 的闸门搬到投影侧） ---------- */
+
+interface Eligibility {
+  eligible: boolean;
+  outcome: LocalWorkProjectionOutcome | null;
+  runId: string;
+  generation: number;
+}
+
+/**
+ * 这一轮有没有资格重建投影。判据与 `reconcileLocalFiles` 的 `cleanRun` 逐条同形：
+ * 终态必须是 `completed`，且没触条目上限、没有失败目录、没有超深目录。
+ *
+ * 为什么重建要单独判一次而不是复用对账的结论：对账的 `dirty_run` 只写进返回值，
+ * 台账里没有「这轮干净」这一格（IM-03 刻意不加字段以免升版本），所以只能就地重算。
+ * 重算的输入（`stats` 四个数）都是台账原值，两处判据不会分岔。
+ */
+async function judge(rootId: string): Promise<Eligibility> {
+  const root = await localRootRepo.get(rootId);
+  if (!root) return { eligible: false, outcome: 'skipped_not_clean_terminal', runId: '', generation: 0 };
+  const run = await scanRunRepo.latestByRoot(rootId);
+  if (!run || run.state !== 'completed') {
+    return { eligible: false, outcome: 'skipped_not_clean_terminal', runId: run?.id ?? '', generation: run?.generation ?? 0 };
+  }
+  const stats = run.stats;
+  const clean =
+    (stats.failedDirs ?? 0) === 0 &&
+    (stats.skippedByDepth ?? 0) === 0 &&
+    (stats.written ?? 0) < LOCAL_SCAN_MAX_ENTRIES;
+  if (!clean) {
+    return { eligible: false, outcome: 'skipped_dirty_run', runId: run.id, generation: run.generation };
+  }
+  return { eligible: true, outcome: null, runId: run.id, generation: run.generation };
+}
+
+/* ---------- 单根重建 ---------- */
+
+async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalWorkProjectionReport> {
+  const startedAt = Date.now();
+  const report = (
+    outcome: LocalWorkProjectionOutcome,
+    over: Partial<LocalWorkProjectionReport> = {},
+  ): LocalWorkProjectionReport => ({
+    rootId,
+    outcome,
+    works: 0,
+    files: 0,
+    durationMs: Date.now() - startedAt,
+    reason: null,
+    ...over,
+  });
+
+  const verdict = await judge(rootId);
+  if (signal?.aborted) return report('skipped_not_clean_terminal', { reason: 'aborted' });
+  if (!verdict.eligible) {
+    return report(verdict.outcome ?? 'skipped_not_clean_terminal');
+  }
+  const root = await localRootRepo.get(rootId);
+  if (!root) return report('skipped_not_clean_terminal', { reason: 'root_missing' });
+
+  const builtAt = Date.now();
+  const { rows, files, aborted } = await foldRoot(
+    {
+      rootId,
+      rootDisplayName: root.displayName,
+      runId: verdict.runId,
+      generation: verdict.generation,
+      builtAt,
+    },
+    signal,
+  );
+  // 折叠没走完 = 这一轮的投影是半根，写进去就是把「还没数完」说成「就这些」，直接弃
+  if (aborted) return report('skipped_not_clean_terminal', { reason: 'aborted', files });
+
+  // 写：一个事务，先复校代次闸门再整根替换（与 reconcileLocalFiles 同一道闸）
+  const written = await withTx(['localRoots', 'localWorks'], 'readwrite', async (tx) => {
+    const fresh = await localRootRepo.get(rootId, tx);
+    if (
+      !fresh ||
+      (fresh.activeScanId ?? null) !== verdict.runId ||
+      (fresh.scanGeneration ?? 0) !== verdict.generation
+    ) {
+      return null;
+    }
+    await localWorksRepo.replaceRoot(rootId, rows, tx);
+    return rows.length;
+  });
+  if (written === null) {
+    logger.warn('本地作品投影重建被代次闸门丢弃', { rootId, runId: verdict.runId });
+    return report('fenced', { files });
+  }
+  // 这条 info 是真机验收读数的来源（整根折叠到底花多久），别删
+  logger.info('本地作品投影重建完成', {
+    rootId,
+    works: rows.length,
+    files,
+    durationMs: Date.now() - startedAt,
+  });
+  return report('rebuilt', { works: rows.length, files });
+}
+
+/* ---------- 进程内状态与调度 ---------- */
+
+/** rootId → 投影状态（shallowRef + 整对象替换，同 localScanService.runs 的纪律） */
+const statuses = shallowRef<Record<string, LocalWorkRootStatus>>({});
+/** 排队待重建的根（重建中再来事件只置这一个标记，不并发第二个游标） */
+const queued = new Set<string>();
+/**
+ * 在跑标记 + 当前那轮的 promise。
+ *
+ * 只用一个 promise 变量当闸门是会把自己锁死的：`worker = (async () => { ... finally { worker = null } })()`
+ * 里，若队列恰好是空的，整个函数体同步跑完，`worker = null` 先执行、赋值后执行，
+ * 于是 `worker` 永久停在一个已完成的 promise 上——冷启动「所有根都已有投影」正是这种空队列，
+ * 之后每次扫描完成事件都排不进队，投影再也不会更新（且全程无报错）。
+ * 所以闸门用同步写入的布尔量，promise 只给调用方等收尾。
+ */
+let pumping = false;
+let current: Promise<void> = Promise.resolve();
+let inFlight: AbortController | null = null;
+let inFlightRoot: string | null = null;
+let subscribed = false;
+
+function setStatus(rootId: string, next: Partial<LocalWorkRootStatus> & { state: LocalWorkRootState }): void {
+  const prev = statuses.value[rootId];
+  statuses.value = { ...statuses.value, [rootId]: { ...blankStatus(rootId, next.state), ...prev, ...next } };
+}
+
+function stateOf(rootId: string): LocalWorkRootStatus | null {
+  return statuses.value[rootId] ?? null;
+}
+
+/** 一次一根、串行；跑完回头看有没有积压，有就接着来 */
+function drain(): Promise<void> {
+  if (pumping) return current;
+  pumping = true;
+  current = (async () => {
+    try {
+      while (queued.size > 0) {
+        const [rootId] = [...queued];
+        if (!rootId) break;
+        queued.delete(rootId);
+        const controller = new AbortController();
+        inFlight = controller;
+        inFlightRoot = rootId;
+        setStatus(rootId, { state: 'pending' });
+        try {
+          const report = await rebuildOnce(rootId, controller.signal);
+          if (controller.signal.aborted) continue;
+          applyReport(rootId, report);
+        } catch (e) {
+          const shape = toErrorShape(e);
+          // 状态里存原文而不是 `shape.message`：后者会被统一成「操作失败，请重试」，
+          // 真机日志就分不清是桥挂了还是库挂了（与扫描侧同一口径）
+          const raw = String((e as Error)?.message ?? shape.message);
+          logger.warn('本地作品投影重建失败', { rootId, error: raw, code: shape.code });
+          setStatus(rootId, {
+            state: 'failed',
+            lastError: raw,
+            lastSkipped: null,
+            durationMs: 0,
+          });
+        } finally {
+          if (inFlight === controller) {
+            inFlight = null;
+            inFlightRoot = null;
+          }
+        }
+      }
+    } finally {
+      pumping = false;
+    }
+  })();
+  return current;
+}
+
+function applyReport(rootId: string, report: LocalWorkProjectionReport): void {
+  switch (report.outcome) {
+    case 'rebuilt':
+      setStatus(rootId, {
+        state: 'ready',
+        works: report.works,
+        builtAt: Date.now(),
+        lastSkipped: null,
+        lastError: null,
+        durationMs: report.durationMs,
+      });
+      return;
+    case 'skipped_dirty_run':
+      setStatus(rootId, {
+        // 旧投影原样留着（如果有），只是标一句「本轮未重建」——不清空、不假装算过
+        state: (statuses.value[rootId]?.works ?? 0) > 0 ? 'ready' : 'none',
+        lastSkipped: 'dirty_run',
+        durationMs: report.durationMs,
+      });
+      return;
+    case 'skipped_not_clean_terminal':
+      setStatus(rootId, {
+        state: (statuses.value[rootId]?.works ?? 0) > 0 ? 'ready' : 'none',
+        lastSkipped: 'not_clean_terminal',
+        durationMs: report.durationMs,
+      });
+      return;
+    case 'fenced':
+      setStatus(rootId, { state: 'failed', lastError: 'fenced', durationMs: report.durationMs });
+      return;
+    default:
+      setStatus(rootId, { state: 'failed', lastError: report.reason ?? 'unknown', durationMs: report.durationMs });
+  }
+}
+
+/**
+ * 扫描终态事件 → 排队重建。
+ *
+ * `state === null` 是冷启动补标那一次广播（整库级别，rootId 也是 null）：
+ * 那种场合不能猜哪些根要重算，交给 `ensureForKnownRoots()` 全量核对一遍。
+ */
+function onScanChanged(payload: {
+  rootId: string | null;
+  runId: string | null;
+  state: LocalScanState | null;
+}): void {
+  if (payload.rootId) {
+    if (payload.state === 'completed') localWorkProjectionService.requestRebuild(payload.rootId);
+    return;
+  }
+  void localWorkProjectionService.ensureForKnownRoots().catch((e: unknown) => {
+    logger.warn('本地作品投影冷启动补建失败', { error: toErrorShape(e).message });
+  });
+}
+
+/* ---------- 对外 ---------- */
+
+export const localWorkProjectionService = {
+  /** 响应式快照：rootId → 投影状态（界面 watch 引用即可，同 `localScanService.runs`） */
+  statuses,
+
+  stateOf,
+
+  /** 全库是否至少有一个根的投影可用（`libraryStore.localAvailable` 的判定源） */
+  isAvailable(): boolean {
+    return Object.values(statuses.value).some((s) => s.state === 'ready');
+  },
+
+  /** 显式要求重建某个根（设置页/首页的「建立索引」入口，以及冷启动补建共用） */
+  requestRebuild(rootId: string): void {
+    queued.add(rootId);
+    void drain().catch((e: unknown) => {
+      logger.warn('本地作品投影重建排队失败', { rootId, error: toErrorShape(e).message });
+    });
+  },
+
+  /**
+   * 对已知根逐个核对：投影缺失且该根有合格扫描 → 排队补建。
+   *
+   * **串行、一次一根**（与 `drain` 同一个队列），冷启动 10 个根不会同时开 10 条游标。
+   * 已有投影的根直接标 `ready`，不重跑——重建的代价是整根读，冷启动把它花光是浪费。
+   */
+  async ensureForKnownRoots(): Promise<void> {
+    const roots = await localRootRepo.list();
+    // 根已经不在了（移除/清账）就把它的状态一起摘掉：留着会让 `isAvailable()` 替一个
+    // 不存在的根说话，界面据此以为本地片库还能查。
+    const alive = new Set(roots.map((r) => r.id));
+    for (const id of [...queued]) if (!alive.has(id)) queued.delete(id);
+    if (Object.keys(statuses.value).some((id) => !alive.has(id))) {
+      const next: Record<string, LocalWorkRootStatus> = {};
+      for (const [id, st] of Object.entries(statuses.value)) if (alive.has(id)) next[id] = st;
+      statuses.value = next;
+    }
+    for (const root of roots) {
+      const known = statuses.value[root.id];
+      if (known && (known.state === 'ready' || known.state === 'pending')) continue;
+      const count = await localWorksRepo.countByRoot(root.id);
+      if (count > 0) {
+        setStatus(root.id, {
+          state: 'ready',
+          works: count,
+          builtAt: known?.builtAt ?? 0,
+          lastSkipped: known?.lastSkipped ?? null,
+          lastError: null,
+        });
+        continue;
+      }
+      const verdict = await judge(root.id);
+      if (!verdict.eligible) {
+        setStatus(root.id, blankOf(root.id, 'none', verdict.outcome));
+        continue;
+      }
+      queued.add(root.id);
+    }
+    await drain();
+  },
+
+  /**
+   * 清掉某个根在本进程内的状态。
+   *
+   * 正常移除链路不需要显式调用它：`localScanService.purgeRoot` 收尾会发一次整库级广播，
+   * `ensureForKnownRoots()` 借那次广播把已消失的根摘干净。这里留给测试与「只清状态不动库」的场合。
+   */
+  forget(rootId: string): void {
+    queued.delete(rootId);
+    if (!statuses.value[rootId]) return;
+    const next = { ...statuses.value };
+    delete next[rootId];
+    statuses.value = next;
+  },
+
+  /**
+   * 取消重建：排队的根全部丢弃，在跑的那一根在下一个批边界收手（与扫描侧同一口径）。
+   *
+   * 中断后必须把状态从 `pending` 落回事实——它停在界面上就是一个永远转圈的圈。
+   * 有旧投影就还是 `ready`（旧投影没被碰过，仍然可用），没有就回到 `none`。
+   */
+  cancel(): void {
+    queued.clear();
+    const controller = inFlight;
+    const rootId = inFlightRoot;
+    inFlight = null;
+    inFlightRoot = null;
+    controller?.abort();
+    if (!rootId) return;
+    setStatus(rootId, {
+      state: (statuses.value[rootId]?.works ?? 0) > 0 ? 'ready' : 'none',
+      lastSkipped: 'canceled',
+      lastError: null,
+    });
+  },
+
+  /** 启动装配：订事件 + 冷启动补建。幂等，重复调用只接一次监听 */
+  start(): void {
+    if (!subscribed) {
+      appEvents.on('localScan:changed', onScanChanged);
+      subscribed = true;
+    }
+    void localWorkProjectionService.ensureForKnownRoots().catch((e: unknown) => {
+      logger.warn('本地作品投影冷启动补建失败', { error: toErrorShape(e).message });
+    });
+  },
+
+  stop(): void {
+    if (!subscribed) return;
+    appEvents.off('localScan:changed', onScanChanged);
+    subscribed = false;
+  },
+};
+
+/** 跳过原因的稳定读法：与 `applyReport` 写的 `lastSkipped` 同一份映射，避免两处各念一遍 */
+const SKIPPED_REASON: Partial<Record<LocalWorkProjectionOutcome, string>> = {
+  skipped_dirty_run: 'dirty_run',
+  skipped_not_clean_terminal: 'not_clean_terminal',
+};
+
+function blankOf(
+  rootId: string,
+  state: LocalWorkRootState,
+  outcome: LocalWorkProjectionOutcome | null,
+): LocalWorkRootStatus {
+  return {
+    ...blankStatus(rootId, state),
+    lastSkipped: outcome === null ? null : SKIPPED_REASON[outcome] ?? null,
+  };
+}
+
+/** 测试用：清进程内状态与订阅（与仓内其它 `__reset*` 口径一致） */
+export function __resetLocalWorkProjection(): void {
+  queued.clear();
+  inFlight?.abort();
+  inFlight = null;
+  inFlightRoot = null;
+  pumping = false;
+  current = Promise.resolve();
+  statuses.value = {};
+  if (subscribed) {
+    appEvents.off('localScan:changed', onScanChanged);
+    subscribed = false;
+  }
+}

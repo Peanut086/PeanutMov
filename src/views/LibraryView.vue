@@ -9,7 +9,7 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, nextTick } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
-import type { LibraryFilters, MediaItem } from '@/types';
+import type { LibraryFilters, LocalRootRecord, MediaItem } from '@/types';
 import type {
   LibraryAvailabilityFilter,
   LibraryQueryInput,
@@ -29,10 +29,15 @@ import PosterPeek from '@/components/media/PosterPeek.vue';
 import CategoryTabs from '@/components/media/CategoryTabs.vue';
 import FilterSheet from '@/components/media/FilterSheet.vue';
 import HueSpectrumBar from '@/components/media/HueSpectrumBar.vue';
+import LocalWorkList from '@/components/library/LocalWorkList.vue';
+import LibraryFilterSheet from '@/components/library/LibraryFilterSheet.vue';
+import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
 import IconRefresh from '@/components/icons/IconRefresh.vue';
 import IconChevron from '@/components/icons/IconChevron.vue';
 import IconClose from '@/components/icons/IconClose.vue';
+import { localWorkProjectionService } from '@/services/localWorkProjectionService';
+import { localRootService } from '@/services/localRootService';
 import type { PeekActive, PeekClip, PeekDismissReason, PeekRequest } from '@/services/peekPreviewService';
 import {
   buildLibraryQuery,
@@ -157,9 +162,183 @@ const libraryModeOptions = computed(() => [
 
 async function setLibraryMode(local: boolean): Promise<void> {
   filterOpen.value = false;
+  localFilterOpen.value = false;
   sourceOpen.value = false;
   try {
     await library.setMode(local);
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+/* ---------- HM-02B 批次 D：本地片库这一侧的界面派生数据 ---------- */
+
+const localFilterOpen = ref(false);
+/** 目录名只在本地模式用得着，进页/回页时补拉一次；拉不到就留空，chip 会退回「未命名目录」 */
+const localRoots = ref<LocalRootRecord[]>([]);
+
+const localRootNames = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {};
+  for (const root of localRoots.value) map[root.id] = root.displayName;
+  return map;
+});
+
+/** 逐根投影明细（按根筛选时只剩那一条）：聚合状态说不清的「哪个根建了多少」在这里念 */
+const localIndexDetail = computed(() => {
+  const scoped = Object.values(localWorkProjectionService.statuses.value).filter((status) => {
+    const rootId = library.localQuery.rootId;
+    return !rootId || status.rootId === rootId;
+  });
+  return scoped.sort((a, b) => b.builtAt - a.builtAt);
+});
+
+const localReadyRoots = computed(() => localIndexDetail.value.filter((s) => s.state === 'ready'));
+
+const localWorksTotal = computed(() =>
+  localReadyRoots.value.reduce((sum, status) => sum + status.works, 0),
+);
+
+/** 工具行那句摘要：只说这一屏当前据实知道的事，不预告「还会有多少」 */
+const localSummaryText = computed(() => {
+  const state = library.localIndexState;
+  if (state === 'ready') {
+    const rootPart = `${localReadyRoots.value.length} 个目录`;
+    return `${localWorksTotal.value.toLocaleString()} 部作品 · ${rootPart}已建索引`;
+  }
+  if (state === 'pending') return '正在建立作品索引';
+  if (state === 'failed') return '作品索引建立失败';
+  return '还没有作品索引';
+});
+
+/** 「本轮没重建」的原因码 → 人话。真值出处是投影服务写进 `lastSkipped` 的那几个字面量 */
+const SKIPPED_LABEL: Record<string, string> = {
+  dirty_run: '上一轮扫描没有跑干净（取消或失败），已保留旧的索引内容',
+  not_clean_terminal: '上一轮扫描有目录没走完，已保留旧的索引内容',
+  fenced: '该目录后来又开始了新一轮扫描，旧结果不再适用',
+};
+
+const localIndexNote = computed(() => {
+  const skipped = localIndexDetail.value.find((s) => s.lastSkipped !== null);
+  if (!skipped?.lastSkipped) return null;
+  const name = localRootNames.value[skipped.rootId] ?? '某个目录';
+  const reason = SKIPPED_LABEL[skipped.lastSkipped] ?? `未重建（${skipped.lastSkipped}）`;
+  return `${name}：${reason}。`;
+});
+
+/** 本批给不出真值的维度：地址里带了就必须明说，不能让用户以为筛过了 */
+const IGNORED_LABEL: Record<string, string> = {
+  year: '年代',
+  mediaKind: '类型',
+  versionCount: '版本数',
+  'sort:year': '按年代排序',
+  'sort:versionCount': '按版本数排序',
+};
+
+const localIgnoredNote = computed(() => {
+  const keys = library.localIgnoredFilters;
+  if (keys.length === 0) return null;
+  const names = keys.map((key) => IGNORED_LABEL[key] ?? key).join('、');
+  return `${names} 本批还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等 MD-01 / MD-02 / PL-01 接入后自动生效。`;
+});
+
+const localTruncatedNote = computed(() => {
+  if (!library.localScanTruncated) return null;
+  return '这一页为了响应速度提前收工了，列表可能不完整——缩小目录范围或改用「名称」排序再看。';
+});
+
+const localNotes = computed(() =>
+  [
+    localIgnoredNote.value,
+    localTruncatedNote.value,
+    localPartialNote.value,
+    localIndexNote.value,
+  ].filter((note): note is string => note !== null),
+);
+
+/**
+ * 逐根明细行（pending / failed 两屏用）：聚合状态只能说「有一个根就绪就算能查」，
+ * 用户想知道的是「哪个还没好」，这里给的就是那一层。
+ */
+const localPendingLines = computed(() =>
+  localIndexDetail.value.map((status) => {
+    const name = localRootNames.value[status.rootId] ?? '未命名目录';
+    if (status.state === 'ready') return `${name}：已建 ${status.works.toLocaleString()} 部`;
+    if (status.state === 'failed') return `${name}：${status.lastError ?? '重建未成功'}`;
+    if (status.state === 'pending') return `${name}：正在建立…`;
+    return `${name}：还没建立过`;
+  }),
+);
+
+/** 有根失败但整屏仍可查：列表照出，但必须说清「这不是全部」 */
+const localPartialNote = computed(() => {
+  if (library.localIndexState !== 'ready') return null;
+  const failed = localIndexDetail.value.filter((s) => s.state === 'failed');
+  if (failed.length === 0) return null;
+  const names = failed.map((s) => localRootNames.value[s.rootId] ?? '未命名目录').join('、');
+  return `${names} 的索引没建起来，这一屏只包含已建好目录的内容。`;
+});
+
+const showLocalSkeleton = computed(
+  () => library.localState === 'loading' && library.localItems.length === 0,
+);
+
+/** 「列表空」与「索引没建」是两件事：前者才说「没有符合条件的内容」（外层已按索引状态分好支） */
+const showLocalEmpty = computed(
+  () => library.localState === 'empty' && !showLocalSkeleton.value,
+);
+
+const localEmptyReason = computed<'filtered' | 'no-works'>(() => {
+  const q = library.localQuery;
+  const filtered =
+    q.rootId !== null ||
+    q.hasSubtitle !== null ||
+    q.availability !== null ||
+    q.workIds.length > 0 ||
+    q.mediaKind !== null ||
+    q.versionCount !== null ||
+    q.yearRange.from !== null ||
+    q.yearRange.to !== null;
+  return filtered ? 'filtered' : 'no-works';
+});
+
+async function loadLocalRoots(): Promise<void> {
+  try {
+    localRoots.value = await localRootService.list();
+  } catch {
+    // 目录名只是几行文字的出处，取不到就退回「未命名目录」，不把整页变成报错
+    localRoots.value = localRootService.roots.value;
+  }
+}
+
+async function applyLocalFilters(next: LibraryQueryInput): Promise<void> {
+  localFilterOpen.value = false;
+  try {
+    await library.setLocalQuery(next);
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+async function rebuildLocalIndex(): Promise<void> {
+  try {
+    await library.rebuildLocalIndex();
+    toast.info('已开始建立本地作品索引');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+function cancelLocalRebuild(): void {
+  library.cancelLocalRebuild();
+  toast.info('已取消建立索引');
+}
+
+async function loadLocalNextPage(): Promise<void> {
+  try {
+    await library.loadLocalNextPage();
+    if (library.localState === 'error' && library.localItems.length === 0) {
+      toast.error(library.localError?.message ?? '加载失败');
+    }
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
@@ -269,17 +448,21 @@ const localChips = computed(() => {
   const chips: Array<{ label: string; remove: () => void }> = [];
   const q = localQuery.value;
   if (q.rootId) {
-    chips.push({ label: `本地目录：${q.rootId}`, remove: () => removeLocalFilter({ rootId: null }) });
+    // 地址里存的是根 id（哈希），用户看不出来是哪个目录，所以 chip 念名字
+    chips.push({
+      label: `本地目录：${localRootNames.value[q.rootId] ?? '未命名目录'}`,
+      remove: () => removeLocalFilter({ rootId: null }),
+    });
   }
   if (q.mediaKind) {
     chips.push({
-      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}`,
+      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}（未生效）`,
       remove: () => removeLocalFilter({ mediaKind: null }),
     });
   }
   if (q.yearRange.from !== null || q.yearRange.to !== null) {
     chips.push({
-      label: `年代：${localYearLabel(q.yearRange.from, q.yearRange.to)}`,
+      label: `年代：${localYearLabel(q.yearRange.from, q.yearRange.to)}（未生效）`,
       remove: () => removeLocalFilter({ yearRange: { from: null, to: null } }),
     });
   }
@@ -297,7 +480,7 @@ const localChips = computed(() => {
   }
   if (q.versionCount) {
     chips.push({
-      label: `版本：${VERSION_LABELS[q.versionCount]}`,
+      label: `版本：${VERSION_LABELS[q.versionCount]}（未生效）`,
       remove: () => removeLocalFilter({ versionCount: null }),
     });
   }
@@ -375,10 +558,25 @@ const errorHint = computed(() => {
   return '可能原因：该线路已失效，且没有其他可用线路。请到源管理检查或新增源。';
 });
 
+/*
+ * 无限滚动的两条分页共用一个哨兵：本地模式用游标续作品投影，源模式用页号续爬虫结果。
+ * 判据各走各的状态（`localHasMore` / `hasMore`），加载态也各判各的——混用会让本地翻到
+ * 第二页时源侧的 `refreshing` 把哨兵卡住（或反过来）。
+ */
 const { sentinelRef, pause: pauseInfiniteScroll, resume: resumeInfiniteScroll } = useInfiniteScroll({
-  hasMore: () => !library.localMode && library.hasMore && !isOffline.value,
-  loading: () => library.state === 'refreshing',
+  hasMore: () => {
+    if (library.localMode) return library.localHasMore && library.localIndexState === 'ready';
+    return library.hasMore && !isOffline.value;
+  },
+  loading: () => {
+    if (library.localMode) return library.localState === 'refreshing';
+    return library.state === 'refreshing';
+  },
   onLoadMore: async () => {
+    if (library.localMode) {
+      await loadLocalNextPage();
+      return;
+    }
     try {
       await library.loadNextPage();
       if (library.state === 'error') toast.error(library.error?.message ?? '加载失败');
@@ -405,12 +603,23 @@ onDeactivated(() => {
 onActivated(() => {
   resumeInfiniteScroll();
   void library.resumePendingBrowse();
+  if (library.localMode) void loadLocalRoots();
 });
 
 onBeforeUnmount(() => {
   pauseInfiniteScroll();
   library.cancelPendingBrowse();
 });
+
+// 目录名有两个消费方：chips 的文案与筛选弹层的选项。进本地模式补拉一次，
+// 否则「刚加的目录在筛选里看不见」；首装时这条也只多一次已缓存的读取。
+watch(
+  () => library.localMode,
+  (local) => {
+    if (local) void loadLocalRoots();
+  },
+  { immediate: true },
+);
 
 /** 当前库页状态在地址上的形状（读写两端共用，免得两处各拼一份键） */
 function currentLibraryQuery(): RouteQueryLike {
@@ -536,13 +745,13 @@ async function applyFilters(next: LibraryFilters): Promise<void> {
 }
 
 async function resetFilters(): Promise<void> {
+  filterOpen.value = false;
+  localFilterOpen.value = false;
   if (library.localMode) {
     await library.resetLocalQuery();
-    filterOpen.value = false;
     return;
   }
   await library.resetFilters();
-  filterOpen.value = false;
 }
 
 /** 选择源列表：按名称排序 + 关键字过滤 */
@@ -742,9 +951,11 @@ function openSettings(): void {
       </template>
 
       <div v-else class="library-toolbar">
-        <div class="library-mode-row__local-summary">
-          本地查询条件 {{ activeFilterCount }} 项
-        </div>
+        <button class="library-toolbar__btn" type="button" @click="localFilterOpen = true">
+          <span class="library-toolbar__label">筛选{{ activeLocalFilterCount > 0 ? `（${activeLocalFilterCount}）` : '' }}</span>
+          <IconChevron :size="14" direction="down" />
+        </button>
+        <p class="library-mode-row__local-summary truncate-1">{{ localSummaryText }}</p>
         <button
           class="library-toolbar__icon"
           type="button"
@@ -789,16 +1000,115 @@ function openSettings(): void {
       </button>
     </div>
 
+    <!-- 本地模式的三句实况披露：条件未生效 / 这一页扫到上限 / 本轮没重建 -->
+    <div v-if="library.localMode && localNotes.length > 0" class="library-local-notes">
+      <p v-for="note in localNotes" :key="note">{{ note }}</p>
+    </div>
+
     <PullToRefresh :loading="refreshing" @refresh="refresh">
     <div class="library-body" data-scroll="page">
       <template v-if="library.localMode">
-        <EmptyState
-          variant="source"
-          title="本地片库尚未接入"
-          description="当前版本已经保存本地查询条件，但 v9 本地扫描数据域尚未建立，因此不会把「没有数据」说成「没有符合条件的内容」。"
-          action-text="返回在线源"
-          @action="setLibraryMode(false)"
-        />
+        <!-- 索引已就绪：这一屏才是「查过了」，空与有都据实说 -->
+        <template v-if="library.localIndexState === 'ready'">
+          <div v-if="showLocalSkeleton" class="library-local-loading" role="status">
+            <LoadingSpinner :size="22" label="正在查询本地片库" />
+            <span>正在读取本地作品…</span>
+          </div>
+
+          <template v-else-if="showLocalEmpty">
+            <EmptyState
+              v-if="localEmptyReason === 'filtered'"
+              variant="search"
+              title="没有符合条件的本地作品"
+              description="索引里有内容，但当前条件（目录 / 字幕 / 可用性）一条都没命中。放宽条件或清除筛选试试。"
+              action-text="清除筛选"
+              @action="resetFilters"
+            />
+            <EmptyState
+              v-else
+              variant="box"
+              title="这些目录里没有可浏览的作品"
+              description="索引已建立，但没有一个目录含可播放的视频文件。往目录里放好片子后，回首页跑一轮本地扫描即可。"
+              action-text="重新查询"
+              @action="refresh"
+            />
+          </template>
+
+          <template v-else>
+            <div v-if="library.localState === 'error'" class="library-inline-error" role="alert">
+              <span>{{ library.localError?.message ?? '读取本地作品失败，以下为已取到的内容' }}</span>
+              <button class="btn btn--secondary btn--sm" type="button" @click="refresh">重试</button>
+            </div>
+
+            <LocalWorkList :items="library.localItems" :root-names="localRootNames" />
+
+            <p class="library-local-tip">
+              作品条目还不能点开：从目录到选集需要版本与集数识别（MD-02 / PL-01），接入后才能给出可播通道。
+            </p>
+
+            <div ref="sentinelRef" class="library-sentinel" aria-hidden="true" />
+
+            <LoadMoreFooter
+              :loading="library.localState === 'refreshing'"
+              :has-more="library.localHasMore"
+              :failed="library.localState === 'error' && library.localItems.length > 0"
+              :no-more-text="stateText"
+              @load-more="loadLocalNextPage"
+            />
+          </template>
+        </template>
+
+        <!-- 排队或正在重建：给出逐根进度，并留一条取消路径 -->
+        <div v-else-if="library.localIndexState === 'pending'" class="library-local-index" role="status">
+          <div class="library-local-index__head">
+            <LoadingSpinner :size="20" label="正在建立本地作品索引" />
+            <p class="library-local-index__title">正在建立作品索引</p>
+          </div>
+          <p class="library-local-index__desc">
+            一轮完整扫描跑完后，按目录重建作品投影；建好会自动载入这一屏。
+          </p>
+          <ul class="library-local-index__list">
+            <li v-for="line in localPendingLines" :key="line">{{ line }}</li>
+          </ul>
+          <button class="btn btn--secondary btn--md" type="button" @click="cancelLocalRebuild">
+            取消建立
+          </button>
+        </div>
+
+        <!-- 重建失败：说清是哪一个根、为什么，不把失败说成「本地没内容」 -->
+        <template v-else-if="library.localIndexState === 'failed'">
+          <EmptyState
+            variant="source"
+            title="作品索引建立失败"
+            :description="localPendingLines[0] ?? '投影重建过程出错，已有的扫描结果没有被覆盖。'"
+            action-text="重试建立索引"
+            @action="rebuildLocalIndex"
+          />
+          <ul v-if="localPendingLines.length > 1" class="library-local-index__list">
+            <li v-for="line in localPendingLines" :key="line">{{ line }}</li>
+          </ul>
+          <div class="library-local-index__actions">
+            <button class="btn btn--secondary btn--md" type="button" @click="setLibraryMode(false)">
+              返回在线源
+            </button>
+          </div>
+        </template>
+
+        <!-- 从没建过投影：这一屏是「还没查」，不是「查了没有」 -->
+        <template v-else>
+          <EmptyState
+            variant="box"
+            title="还没有本地作品索引"
+            description="媒体库需要一轮完整扫描才能按目录列出本地作品。建立索引只会读取已授权目录的现有扫描结果，不会重新扫描文件。"
+            action-text="建立索引"
+            @action="rebuildLocalIndex"
+          />
+          <div class="library-local-index__actions">
+            <button class="btn btn--secondary btn--md" type="button" @click="setLibraryMode(false)">
+              返回在线源
+            </button>
+          </div>
+        </template>
       </template>
 
       <template v-else>
@@ -958,6 +1268,15 @@ function openSettings(): void {
       :dimensions="currentDimensions"
       :areas="areas"
       @apply="applyFilters"
+      @reset="resetFilters"
+    />
+
+    <!-- 本地片库筛选：只消费 LibraryQuery，本批给不出真值的维度在弹层里禁用并写明原因 -->
+    <LibraryFilterSheet
+      v-if="library.localMode"
+      v-model="localFilterOpen"
+      :query="localQuery"
+      @apply="applyLocalFilters"
       @reset="resetFilters"
     />
 
@@ -1204,6 +1523,80 @@ function openSettings(): void {
 
 .library-sentinel {
   height: 1px;
+}
+
+/* ---------- HM-02B 批次 D：本地片库这一侧的三句披露与三屏占位 ---------- */
+
+.library-local-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) var(--layout-page-padding-x) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-warning-soft);
+  font: var(--text-caption);
+  color: var(--color-text-primary);
+}
+
+.library-local-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 120px;
+  padding: var(--space-5) 0;
+  font: var(--text-label);
+  color: var(--color-text-secondary);
+}
+
+/* 列表底部那句「为什么点不开」：说明性文字，比每行挂个禁用态更安静 */
+.library-local-tip {
+  margin-top: var(--space-3);
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.library-local-index {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: var(--border-default);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-bg-surface);
+}
+
+.library-local-index__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.library-local-index__title {
+  font: var(--text-label-strong);
+  color: var(--color-text-primary);
+}
+
+.library-local-index__desc {
+  font: var(--text-caption);
+  color: var(--color-text-secondary);
+}
+
+.library-local-index__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font: var(--text-caption);
+  color: var(--color-text-secondary);
+  list-style: disc;
+  padding-left: var(--space-4);
+}
+
+.library-local-index__actions {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--layout-page-padding-x) var(--space-5);
 }
 
 .sheet-list {
