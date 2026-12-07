@@ -17,6 +17,15 @@ import type { AppErrorShape, UnsupportedFormatReason } from '@/types';
 export type SourceFailureKind =
   | 'source_dead'
   | 'source_busy'
+  /**
+   * P1-3：本机爬虫并发已满（原生线程池 8 线程 + 排队预算用尽）。
+   *
+   * 这是这套分类里第一条**不是源站问题**的失败：12-07 日志里 99 次「线程池满」+ 135 次
+   * 「排队超时」+ 103 次「调用超时」集中发生在 12–13 点的批量预热与搜索扇出重叠处，
+   * 而它们此前一律以 `E_SOURCE_UNAVAILABLE` 出门 → `healthOfError` 记 unreachable，
+   * 于是本机把自己的排队压力算成了几十个健康站点的死刑。
+   */
+  | 'native_saturated'
   | 'timeout'
   /** OPT-26（P0-②-1）：`E_UNSUPPORTED_FORMAT` 一族按 `reason` 分成四档，见 `classifyUnsupportedFormat` */
   | 'magnet_link'
@@ -90,10 +99,12 @@ export const SAFE_MODE_MESSAGE = '安全模式保护中：爬虫源已暂停';
 export const QUARANTINE_MESSAGE = '该爬虫因连续崩溃被隔离';
 /**
  * P0-1：短时冷却——崩过一次但当场没有 tombstone 实锤，只拦半小时，不进隔离名单。
+ * P1-4 加了第二种成因：同一构件（jar+api）在窗口内连续抛同类执行异常（源站结构改了，
+ * 每次都在同一行倒下去），同样只冷却半小时。
  * 原生抛的原文是 `spider cooling down (…)`（见 SpiderPlugin.spiderBlockMessage），
- * 分类认 `cooling down` 关键字，两边措辞要一起改。
+ * 分类认 `cooling down` 关键字，两边措辞要一起改；文案不再声称是"崩过"，凭据在退出台账里。
  */
-export const COOLDOWN_MESSAGE = '该爬虫刚崩过一次，短时冷却中';
+export const COOLDOWN_MESSAGE = '该爬虫近期反复失败，短时冷却中';
 /** 订阅 api 类名与 jar 内容不匹配 */
 export const SPIDER_MISMATCH_MESSAGE = '爬虫类缺失，源配置与 jar 不匹配';
 /**
@@ -104,6 +115,15 @@ export const SPIDER_MISMATCH_MESSAGE = '爬虫类缺失，源配置与 jar 不�
  * 即时重试第二次（更挤原生池）、自动换线路（同源另一条线仍是同一个实例）、线路健康计一次失败。
  */
 export const SOURCE_BUSY_MESSAGE = '该源正忙，上一次请求还没跑完';
+/**
+ * P1-3：本机爬虫并发已满——原生 spider 线程池（8 线程 / 排队预算）被搜索扇出与后台预热
+ * 一起压满，本次调用根本没轮到执行。
+ *
+ * 与「该源正忙」必须分开说：前者是**这一个源**上一次调用还没落定（同源重投只会更挤），
+ * 后者是**本机**这一轮排不出人（源站毫发无损，健康度不该动它一笔）。混成一句会让用户
+ * 去换一个其实完全正常的源，也会让源健康把一次设备侧拥塞记成源失效。
+ */
+export const NATIVE_SATURATED_MESSAGE = '本机爬虫并发已满，稍后自动恢复';
 /** 爬虫 jar 之间的依赖冲突（同一 dex 里同类名不同签名） */
 export const JAR_CONFLICT_MESSAGE = '爬虫 jar 依赖冲突，无法加载';
 /** 源返回了结果但全部与关键词无关（典型：采集站关闭搜索，返回最新目录） */
@@ -229,6 +249,21 @@ export function isSourceBusyMessage(raw: string | null | undefined): boolean {
 }
 
 /**
+ * P1-3：判定原生是否在说「本机排不出人」而不是「这个源有问题」。
+ *
+ * 原生 spider 线程池是 core 8 / 排队 32（`SpiderPlugin.spiderExecutor`），三种拒绝各有原文：
+ * `…繁忙（线程池满）`（提交即拒）、`…排队已满（本机并发上限）`（后台任务提交前就拒）、
+ * `…排队超时`（投进去但在队列里等过上限）。它们都是本机拥塞，与源站无关。
+ *
+ * 词表刻意不含裸「超时」：`爬虫加载超时（75 秒）`是真的执行太久，归 `timeout` 并计入源健康
+ * 档位，混进来会让慢源躲过记录。
+ */
+export function isNativeSaturatedMessage(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string' || raw.length === 0) return false;
+  return /线程池满|排队已满|排队超时/.test(raw);
+}
+
+/**
  * 用户可见文案收敛：
  * - 脚本内部异常 → 「规则脚本异常（源站问题）」
  * - jar 依赖冲突 → 「爬虫 jar 依赖冲突，无法加载」
@@ -290,6 +325,12 @@ export function classifySourceFailure(error: AppErrorShape | null | undefined): 
   if (error.message === QUARANTINE_MESSAGE || /quarantined/i.test(text)) return 'quarantined';
   // P0-1：冷却不是隔离——到点自动放行，也不进隔离名单。混在一起说会让用户去解一份没有记录的隔离。
   if (error.message === COOLDOWN_MESSAGE || /cooling down/i.test(text)) return 'cooldown';
+  // P1-3：本机并发拥塞先于「该源正忙」判定——两条都借 `E_SOURCE_BUSY` 出门（下游那些
+  // 「不记线路失败、不立刻重投」的名单要共用），但给用户的说法完全不同：一句是源站的事，
+  // 一句是本机的事。晚一步就会把设备侧拥塞说成"这个源正忙"，把用户支去换一个好源。
+  if (error.message === NATIVE_SATURATED_MESSAGE || isNativeSaturatedMessage(text)) {
+    return 'native_saturated';
+  }
   // P1-3：串行闸门拒绝 ≠ 源失效，必须先于 jar 冲突/脚本/内部异常判定——
   // 原生那句 `IllegalStateException(源正忙…)` 只要晚一步就会被 `source_internal` 接走，
   // 而 `source_internal` 在可重试档里，于是"忙"又被立刻重投一次。
@@ -375,6 +416,11 @@ const GUIDANCE: Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>> =
     hint: '这个源是同一个爬虫进程在服务，上一次请求还压在原生线程里没跑完（不是源站下线，也不是网络问题）。App 已经给它排过一次队；再等几秒或换个源都行，但此刻连着重试只会让后面的请求一起排队。换同一源的另一条线路没有用——线路共用同一个爬虫实例。',
     actions: ['switch-source', 'retry'],
   },
+  native_saturated: {
+    title: NATIVE_SATURATED_MESSAGE,
+    hint: '这台机器同时压着太多爬虫请求（原生爬虫线程池 8 条 + 排队预算已被搜索扇出与后台预热占满），这一次根本没轮到执行——源站没有故障，App 也不会因此给它记一笔坏。稍等几秒重试即可；搜索正在进行时，后台预热与线路探测会自动让路。',
+    actions: ['retry', 'switch-source'],
+  },
   timeout: {
     title: '解析超时',
     hint: '源站响应过慢，可能是瞬时拥塞。可以稍后重试，或直接换源。',
@@ -422,7 +468,7 @@ const GUIDANCE: Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>> =
   },
   cooldown: {
     title: COOLDOWN_MESSAGE,
-    hint: '这个爬虫在进程崩溃时正在加载，但当场没有原生崩溃实锤，所以只短时冷却半小时，到点自动放行（健康中心的「冷却中」可立即放行）。先换源看，不必去解一份不存在的隔离。',
+    hint: '这个爬虫的构件签名（同一 jar + 类名）刚被原生压上半小时短时冷却，两种成因之一：崩过一次但当场没有原生崩溃实锤，或同一构件连续抛出同类执行异常（源站结构改了）。到点自动放行，健康中心的「冷却中」可立即放行。先换源看，不必去解一份不存在的隔离。',
     actions: ['switch-source', 'health-check', 'retry'],
   },
   spider_mismatch: {

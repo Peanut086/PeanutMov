@@ -313,7 +313,9 @@ public class CrashSentinel {
      * 隔错东西；{@code isQuarantined} 因此在 api 级之外再认 {@code :*} 通配。
      *
      * <p>为什么要把冷却与隔离分开报：两者对用户的说法完全不同（"这个源崩过、7 天内不再用" vs
-     * "刚崩过一次，半小时后再试"），混成一句会让健康管理和加载失败提示都不诚实。
+     * "近期反复失败，半小时后再试"），混成一句会让健康管理和加载失败提示都不诚实。
+     * 冷却现在有两种成因（P0-1 的可疑崩溃在途、P1-4 的同一构件连续同类异常），所以这句只说
+     * "反复失败"，具体凭据留给退出台账那一行。
      */
     public static synchronized String spiderBlockReason(Context context, String jarMd5, String api) {
         if (jarMd5 == null || jarMd5.isEmpty()) return null;

@@ -26,9 +26,11 @@ import { logger } from '@/shared/logger';
 import {
   classifySourceFailure,
   isMagnetUrl,
+  isNativeSaturatedMessage,
   isSourceBusyMessage,
   COOLDOWN_MESSAGE,
   MAGNET_MESSAGE,
+  NATIVE_SATURATED_MESSAGE,
   QUARANTINE_MESSAGE,
   SAFE_MODE_MESSAGE,
   SPIDER_MISMATCH_MESSAGE,
@@ -48,7 +50,12 @@ import { clearSourceBlock, isSourceBlocked, noteSourceBlocked } from '@/services
 import { isNative } from '@/shared/platform';
 import { withGithubMirrorFallback } from '@/shared/githubMirror';
 import { httpClient } from '@/sources/base/httpClient';
-import { Spider as SpiderNative, type SpiderMethod, type SpiderProxyResult } from '@/native/spiderPlugin';
+import {
+  Spider as SpiderNative,
+  type SpiderCallOrigin,
+  type SpiderMethod,
+  type SpiderProxyResult,
+} from '@/native/spiderPlugin';
 import { Drpy as DrpyNative, type DrpyMethod } from '@/native/drpyPlugin';
 import { sniffPlayUrl } from '@/native/snifferPlugin';
 import { BaseAdapter, type ProbeResult } from '@/sources/base/BaseAdapter';
@@ -338,7 +345,71 @@ export type NativeCallOrigin = 'foreground' | 'probe';
  * `deadlineAt` 是「发起时刻 + 超时预算」这个**上界**（不是实测耗时，原生侧的队列长度
  * 在 JS 不可观测）；`origin` 决定后来者怎么办——探测看见前台在飞就必须让路。
  */
-type NativeCallMark = { deadlineAt: number; origin: NativeCallOrigin };
+type NativeCallMark = { startedAt: number; deadlineAt: number; origin: NativeCallOrigin };
+/**
+ * P1-3：一条原生调用在原生侧的**最坏**总时长（排队上限 30s + 执行上限 30s，再留 5s 余量）。
+ *
+ * 超过这个点原生仍然回「源正忙」，挡着的那条就一定是再也回不来的了——原生看门狗早就
+ * 给那次调用回了错，worker 线程却没从 jar 里回来（爬虫内部的同步 HTTP / 死锁），
+ * F1 那把实例锁于是永久占着。此时唯一能腾出位置的办法是换一个实例，
+ * 见 `raceJarNative` 里的回收分支。
+ */
+const NATIVE_HARD_DEADLINE_MS = 65_000;
+/**
+ * P1-3：JS 侧的发起场景 → 原生排队档位。
+ *
+ * 只有一处映射：`probe`（详情页线路探测 / 体检 / 预热）降成原生的 `background`，
+ * 用户可感知的调用留 `foreground`。之所以不在原生侧自己判断"谁算后台"——原生只看到
+ * 一个 handle 和一组参数，它不知道这次调用背后是用户点了播放还是后台在铺索引。
+ */
+function nativeOriginOf(origin: NativeCallOrigin): SpiderCallOrigin {
+  return origin === 'probe' ? 'background' : 'foreground';
+}
+/**
+ * P1-3：本进程当前压在原生 spider 池里、尚未回执的调用数（跨所有源，含 jar 加载）。
+ *
+ * 预热用它做发起前的预算判断：原生侧现在会按档位拒绝超预算的后台任务，但"投进去被拒"
+ * 仍要付一次桥接往返和一条 warn 日志。12-07 那轮里前台确实被推到 30 秒开外（排队超时 135
+ * 次 / 线程池满 99 次），同一小时日志连着两秒出现两个源的 `jar 加载迟到回执，回收孤儿句柄`
+ * ——发起前看一眼在飞数，比被拒后重来便宜。
+ *
+ * 只统计 jar 通路（`Spider` 插件那 8 条线程）：drpy 走独立插件与独立线程，不占这份预算。
+ */
+let nativeCallsInFlightCount = 0;
+export function nativeCallsInFlight(): number {
+  return nativeCallsInFlightCount;
+}
+/**
+ * P1-3：后台预热允许蹭的爬虫池在飞预算。
+ *
+ * 池子只有 8 条线程，≥4 条在飞说明搜索扇出或点播正占着一半，这时再往里塞 jar 加载
+ * 就是把前台推出 30 秒的那一笔（风暴的构成推断见 `warmup` 里那段档位说明）。
+ */
+const WARMUP_NATIVE_BUDGET = 4;
+/**
+ * 预热发起前的预算判据。放在适配器层而不是调用方，是因为预热的入口不止一条
+ * （详情页顺手补一手、批量扫描、当前源+前 5），而只有这里知道自己要占的是爬虫池。
+ */
+export function isPrewarmBudgetExhausted(): boolean {
+  return nativeCallsInFlightCount >= WARMUP_NATIVE_BUDGET;
+}
+
+/**
+ * P1-3：包一层在飞计数后返回原 promise。
+ *
+ * 计数在**原生真正回执**时回落，而不是 JS 放弃等待时：JS 侧 raceNative 超时后那条调用
+ * 还在跑（僵尸），预热此时挤进去撞的还是同一个实例同一把锁。
+ */
+function trackNativeInFlight<T>(run: () => Promise<T>): Promise<T> {
+  nativeCallsInFlightCount += 1;
+  const promise = Promise.resolve().then(run);
+  void promise
+    .finally(() => {
+      nativeCallsInFlightCount = Math.max(0, nativeCallsInFlightCount - 1);
+    })
+    .catch(() => {});
+  return promise;
+}
 /**
  * P1-5：被原生 F1 闸门挡回（「源正忙」）时的排队预算。
  *
@@ -448,6 +519,13 @@ function nativeErrorOf(e: unknown, fallback: AppError): AppError {
   if (message.includes('cooling down')) {
     return new AppError('E_SOURCE_UNAVAILABLE', COOLDOWN_MESSAGE, { detail: message, cause: e });
   }
+  // P1-3：本机并发已满 ≠ 源慢，必须先于 `超时` 分支。
+  // 原生这三种拒绝（`繁忙（线程池满）` / `排队已满` / `排队超时`）里后两种带"超时"字样，
+  // 落进下面那条 `message.includes('超时')` 就会被说成「源响应超时」并计入源健康档位——
+  // 而这条请求根本没轮到执行，源站什么都没做错。
+  if (isNativeSaturatedMessage(message)) {
+    return new AppError('E_SOURCE_BUSY', NATIVE_SATURATED_MESSAGE, { detail: message, cause: e });
+  }
   if (message.includes('超时')) {
     return new AppError('E_TIMEOUT', message);
   }
@@ -531,6 +609,13 @@ export class SpiderAdapter extends BaseAdapter {
   private readonly warmingUp = new Set<string>();
   /** P1-6：正在加载中的 sourceId → 加载 Promise（预热与真实调用共用一次加载） */
   private readonly loading = new Map<string, Promise<string>>();
+  /**
+   * P1-3：这次加载是按哪个发起场景进的队列。
+   *
+   * 与 `loading` 同生命周期，单独一张表而不改它的值类型：既有测试与调用方都按
+   * `Map<string, Promise<string>>` 用它，没必要为了一个附带判定改动共享结构。
+   */
+  private readonly loadingOrigin = new Map<string, NativeCallOrigin>();
   /**
    * F3：sourceId → 冷却（截止时刻 + 成因，jar 爬虫专用）。
    * 成因决定后来者怎么办：`busy` 排队等空位，`zombie` 不陪等直接快速失败，
@@ -620,6 +705,15 @@ export class SpiderAdapter extends BaseAdapter {
       if (reachable.viaMirror) this.jarVariants.set(source.id, reachable.viaMirror);
     }
     // B 段：完整加载 + homeContent，测「jar 活着但源站死了」
+    /*
+     * P1-3 复核后定下的口径：体检**不**降成 `probe` 档。降档会把 OPT-26（P0-③-1）那条
+     * 契约一起翻掉——探测到点而原生仍在跑时，`probe_abort` 不登记僵尸闸门、也不改判错误码，
+     * 于是 `E_TIMEOUT` 原样上报、`healthOfError` 记 'timeout' 并进自动禁用计数。
+     * 那次挂死很可能只是本机 8 条爬虫线程被预热与搜索扇出占满（真机 12-07：线程池满 99 次、
+     * 排队超时 135 次），把自家排队算成源站超时正是本批次要消灭的归因错误。
+     * 原生排队降权由**发起方**承担：预热（`warmup`）与搜索扇出（libraryService 的
+     * `origin: 'probe'`）走后台档；体检是用户点名要结论的动作，保留前台档的闸门与倒计时。
+     */
     await this.load(source, signal);
     const response = await this.invoke(source, 'homeContent', [true], undefined, signal);
     const categories = categoriesOf(source, response.class, response);
@@ -677,11 +771,15 @@ export class SpiderAdapter extends BaseAdapter {
    * 取消/超时都必须生效。否则预热先起的 jar 加载（原生 75s）会让搜索的 20s
    * 预算失效——真机实测「单个源把整轮聚合搜索拖到 75s」。
    */
-  private async ensureLoaded(source: Source, signal?: AbortSignal): Promise<string> {
+  private async ensureLoaded(
+    source: Source,
+    signal?: AbortSignal,
+    origin: NativeCallOrigin = 'foreground',
+  ): Promise<string> {
     this.assertEnabled(source);
     const existing = this.handles.get(source.id);
     if (existing) return existing;
-    return raceNative(() => this.load(source, signal), signal, NATIVE_LOAD_TIMEOUT_MS);
+    return raceNative(() => this.load(source, signal, origin), signal, NATIVE_LOAD_TIMEOUT_MS);
   }
 
   /**
@@ -691,6 +789,10 @@ export class SpiderAdapter extends BaseAdapter {
    */
   override async warmup(source: Source): Promise<void> {
     if (!isNative()) return;
+    // P1-3：池子已经压着 ≥WARMUP_NATIVE_BUDGET 条在飞调用时连发起都不必。原生按档位
+    // 也会当场拒掉超预算的后台任务，但那次拒绝仍要付一次桥接往返、一条 warn 日志，
+    // 还要先跑完下面那串判据（含一次 IndexedDB 的加载抑制查询）。
+    if (isPrewarmBudgetExhausted()) return;
     const ext = extOf(source);
     if (ext.kind === 'js') {
       // drpy：规则地址缺失就不预热（加载时会报更明确的错）
@@ -713,7 +815,10 @@ export class SpiderAdapter extends BaseAdapter {
     if (this.handles.has(source.id) || this.warmingUp.has(source.id)) return;
     this.warmingUp.add(source.id);
     try {
-      await this.load(source);
+      // P1-3：预热走后台档位——jar 加载是爬虫池里最重的活（原生 75s 上限）。12-07 的排队
+      // 风暴集中在 12–13 点，那段正是预热扫描与搜索扇出重叠的窗口（代码档位：4 路加载 +
+      // 8 路扇出）；日志能数出拒绝次数，不能逐条还原是谁占的位，所以这里按档位推断。
+      await this.load(source, undefined, 'probe');
       logger.debug('爬虫源预热完成', source.name);
     } catch (e) {
       logger.debug('爬虫源预热失败（静默）', source.name, e);
@@ -807,19 +912,46 @@ export class SpiderAdapter extends BaseAdapter {
    * 预热（warmup）与真实调用可能同时触发加载，若各自跑一遍会出现两次 jar 下载/加载，
    * 既拖慢首屏也会让原生侧重复初始化。
    */
-  private async load(source: Source, signal?: AbortSignal): Promise<string> {
+  private async load(
+    source: Source,
+    signal?: AbortSignal,
+    origin: NativeCallOrigin = 'foreground',
+  ): Promise<string> {
     const existing = this.handles.get(source.id);
     if (existing) return existing;
     const inflight = this.loading.get(source.id);
-    if (inflight) return inflight;
-    const task = this.loadInner(source, signal).finally(() => {
+    if (inflight) {
+      /*
+       * P1-3：前台请求复用一个由预热发起的加载时，不继承后台档位的拒绝。
+       *
+       * 后台队列只有 8 格（原生 `BACKGROUND_QUEUE_CAP`），挤满时原生当场回一句「排队已满」；
+       * 这句对本机是准确的，对**用户这次点播放**是不公平的——前台有 32 格预算，同一份构件
+       * 换档位重投通常立刻排上。原样继承会把一次本机拥塞写成用户可见的失败。
+       * 反向（后台复用前台的加载）不需要重投：等它出结果就行。
+       */
+      if (origin === 'foreground' && this.loadingOrigin.get(source.id) === 'probe') {
+        // 重投走 `load` 而不是 `loadInner`：此刻这条 `loading` 记录已被自己的 finally 摘掉
+        // （反应处理器按注册顺序跑），重新进来会登记一份以前台档位发起的新加载，
+        // 并发的前台调用共享它。直接调 `loadInner` 等于每个等待方各起一次 jar 加载，
+        // 原生侧同 jar 串行只是把它排队，多出来的实例没人 unload。
+        return inflight.catch(() => this.load(source, signal, origin));
+      }
+      return inflight;
+    }
+    const task = this.loadInner(source, signal, origin).finally(() => {
       this.loading.delete(source.id);
+      this.loadingOrigin.delete(source.id);
     });
     this.loading.set(source.id, task);
+    this.loadingOrigin.set(source.id, origin);
     return task;
   }
 
-  private async loadInner(source: Source, signal?: AbortSignal): Promise<string> {
+  private async loadInner(
+    source: Source,
+    signal?: AbortSignal,
+    origin: NativeCallOrigin = 'foreground',
+  ): Promise<string> {
     const ext = extOf(source);
     if (!isNative()) {
       throw new AppError('E_NOT_IMPLEMENTED', '爬虫源仅支持在 App 内使用');
@@ -849,12 +981,13 @@ export class SpiderAdapter extends BaseAdapter {
         // F4：竞速失败（超时/取消）后原生可能仍完成加载并返回句柄——那时句柄无人认领、
         // 也永远不会被 unload（实例+jar 状态滞留）。保留 promise 引用，迟到回执时回收。
         let delivered = false;
-        const loadPromise = Promise.resolve().then(() =>
+        const loadPromise = trackNativeInFlight(() =>
           SpiderNative.load({
             jarUrl: `${candidate}${md5Suffix}`,
             api: ext.api ?? '',
             initExt,
             userAgent: source.headers['User-Agent'] ?? source.headers['user-agent'] ?? null,
+            origin: nativeOriginOf(origin),
           }),
         );
         void loadPromise.then(
@@ -966,7 +1099,7 @@ export class SpiderAdapter extends BaseAdapter {
     // F3：上一次调用还在原生线程里跑时，不对同一实例发第二次并发调用；
     // P1-5：剩余时间很短的「源忙」排队等它落定再投，不再把用户支去等 30 秒
     await this.reserveNativeCall(source, signal, origin);
-    const handle = await this.ensureLoaded(source, signal);
+    const handle = await this.ensureLoaded(source, signal, origin);
     const effectiveTimeout = timeoutMs ?? NATIVE_INVOKE_TIMEOUT_MS;
     const isJar = extOf(source).kind !== 'js';
     try {
@@ -1020,7 +1153,14 @@ export class SpiderAdapter extends BaseAdapter {
   ): Promise<{ json: string | null; logs?: string[] }> {
     return this.raceJarNative(
       source,
-      () => SpiderNative.invoke({ handle, method, args, arrayArgs }),
+      handle,
+      () => SpiderNative.invoke({
+        handle,
+        method,
+        args,
+        arrayArgs,
+        origin: nativeOriginOf(origin),
+      }),
       signal,
       timeoutMs,
       origin,
@@ -1045,6 +1185,8 @@ export class SpiderAdapter extends BaseAdapter {
    */
   private async raceJarNative<T>(
     source: Source,
+    /** 本次调用实际用的实例句柄——回收时要按它做身份判定，不能盲删缓存 */
+    handle: string,
     run: () => Promise<T>,
     signal: AbortSignal | undefined,
     timeoutMs: number,
@@ -1054,11 +1196,12 @@ export class SpiderAdapter extends BaseAdapter {
   ): Promise<T> {
     for (let attempt = 0; ; attempt += 1) {
       // Promise.resolve().then 包装：mock/Web 代理可能**同步**抛错，直接取值会绕过 promise 轨道
-      const callPromise = Promise.resolve().then(run);
+      // （`trackNativeInFlight` 内部同样用微任务包一层，两条都保留）
+      const callPromise = trackNativeInFlight(run);
       // 僵尸真正结束时提前解除冷却（raceNative 的放弃 ≠ 原生任务的结束）。
       // finally 的返回 promise 会原样转发拒绝，必须再 catch 兜住，否则 unhandled。
       let callSettled = false;
-      const call = { deadlineAt: Date.now() + timeoutMs, origin };
+      const call = { startedAt: Date.now(), deadlineAt: Date.now() + timeoutMs, origin };
       this.markNativeCall(source.id, call);
       void callPromise
         .finally(() => {
@@ -1072,8 +1215,47 @@ export class SpiderAdapter extends BaseAdapter {
       try {
         return await raceNative(() => callPromise, signal, timeoutMs);
       } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        /*
+         * P1-3：句柄悬空。原生 `handleOnDestroy` 会把实例表清空（Activity 被系统回收后
+         * 重建、WebView 与 JS 状态却还活着），此后每条调用都只会拿到
+         * `spider instance not found`。此前 JS 侧的句柄缓存从不失效，于是这个源
+         * 直到 App 重启都只会重复这一句——用户看到的是"这个源坏了"，实际是缓存里那个
+         * 指向已销毁实例的字符串。摘掉它，下一次 `ensureLoaded` 会重新加载。
+         */
+        if (message.includes('spider instance not found')) {
+          if (this.handles.get(source.id) === handle) {
+            this.handles.delete(source.id);
+            this.invokeCooldown.delete(source.id);
+            logger.warn('爬虫句柄已失效，下次调用会重新加载', source.name);
+          }
+          throw new AppError('E_INVALID_STATE', '爬虫实例已失效，正在重新加载，请稍后重试', {
+            detail: source.name,
+            cause: e,
+          });
+        }
         const busy = this.busyKindOf(e, callSettled, origin);
         if (busy) {
+          /*
+           * P1-3：僵尸锁死回收。原生看门狗对一条调用的最坏总时长是 65 秒（见
+           * `NATIVE_HARD_DEADLINE_MS`）；过了这个点还在回「源正忙」，挡着的那条就一定是
+           * 再也回不来的——worker 线程卡在 jar 内部，F1 那把实例锁永不释放，
+           * 于是这个源之后每一次调用都只能拿到同一句忙。排队、冷却、等 30 秒闸门
+           * 都救不了它，唯一能腾出位置的是换一个实例。
+           *
+           * 不在这次里重投：`run` 闭包绑的是旧句柄，重投只会撞 `spider instance not found`。
+           * 交给下一次调用重新加载（jar 已在磁盘，加载是秒级）。
+           * 代价要如实说：卡死那条线程不会被中断（原生没有取消通道），它会一直占着
+           * 8 条线程之一直到进程结束——回收保证"这个源还能用"，不保证"池子恢复满编"。
+           */
+          if (this.stuckCallMs(source.id) >= NATIVE_HARD_DEADLINE_MS) {
+            this.recycleInstance(source.id, handle);
+            throw new AppError('E_SOURCE_BUSY', '该源上一次调用疑似卡死，已回收实例，请重试', {
+              detail: source.name,
+              cause: e,
+              retryAfterMs: 0,
+            });
+          }
           const cooldownUntil = this.enterBusyCooldown(source.id, busy);
           // 只对「另一个调用还在跑」排队：僵尸那 30 秒不该让详情页陪着卡。
           // `probe_abort` 不登记闸门（见 `enterBusyCooldown`），所以紧随其后的前台调用
@@ -1195,6 +1377,33 @@ export class SpiderAdapter extends BaseAdapter {
   }
 
   /**
+   * P1-3：这一源最早的在飞调用已经飞了多久（毫秒）。
+   *
+   * 只看还没落定的登记项：在飞调用真正回执时它的 `finally` 会把登记摘掉，所以这里能
+   * 拿到非零值就意味着 JS 侧仍然确信原生有人在跑。没有登记时返回 0（无证据不回收）。
+   */
+  private stuckCallMs(sourceId: string): number {
+    const marks = this.nativeCallDeadlines.get(sourceId);
+    if (!marks || marks.size === 0) return 0;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const call of marks) oldest = Math.min(oldest, call.startedAt);
+    return Math.max(0, Date.now() - oldest);
+  }
+
+  /**
+   * P1-3：回收一个已经用不上的爬虫实例（句柄缓存摘掉 + 让原生把它从实例表里删掉）。
+   *
+   * 只摘自己这一条：缓存里可能已经是别次加载换上的新句柄，盲删会把好句柄丢了。
+   * 顺带清 `invokeCooldown`——那个闸门拦的是旧实例，新实例没有义务再等它的 30 秒。
+   */
+  private recycleInstance(sourceId: string, handle: string): void {
+    if (this.handles.get(sourceId) === handle) this.handles.delete(sourceId);
+    this.invokeCooldown.delete(sourceId);
+    void Promise.resolve(SpiderNative.unload({ handle })).catch(() => {});
+    logger.warn('爬虫实例已回收', { sourceId, handle });
+  }
+
+  /**
    * P2-⑪：这一源上是否压着前台调用（用户点播放/下载/投屏）。
    *
    * 不看 `deadlineAt` 是否过期：JS 侧超时放弃后原生那条仍在跑（僵尸），探测此时挤进去
@@ -1234,6 +1443,20 @@ export class SpiderAdapter extends BaseAdapter {
     return Math.max(0, Math.min(ZOMBIE_COOLDOWN_MS, cooldownUntil - Date.now()));
   }
 
+  /** P1-3：闸门只在看没看「过没过点」时才算存在——过期条目顺手摘掉 */
+  private activeCooldownOf(
+    sourceId: string,
+  ): { until: number; kind: NativeBusyKind } | undefined {
+    const entry = this.invokeCooldown.get(sourceId);
+    if (!entry) return undefined;
+    if (entry.until > Date.now()) return entry;
+    // 不删就会一直挡在门前的后果是真的：`waitForNativeIdle` 每轮都读到这条已过期的闸门，
+    // 于是僵尸档到点后的第一个调用要先白轮询 2 秒（busy 档 5 秒）才发现「其实没人挡路」，
+    // 等完还得靠 `reserveNativeCall` 末尾那次「窗口已过就放行」的补救把条目摘掉。
+    this.invokeCooldown.delete(sourceId);
+    return undefined;
+  }
+
   /**
    * P1-5：等这个源排到空位——在飞调用落定时它的 finally 会摘掉冷却，这里只是轮询确认，
    * 不并发发第二次（串行闸门不松口）。预算就是预算：不超过 BUSY_WAIT_MAX_MS。
@@ -1253,7 +1476,7 @@ export class SpiderAdapter extends BaseAdapter {
     for (;;) {
       // 与 raceNative 同一口径：排队等待被取消也是 E_ABORTED，不能让 DOMException 串到错误面板
       if (signal?.aborted) throw new AppError('E_ABORTED');
-      const cooldown = this.invokeCooldown.get(sourceId);
+      const cooldown = this.activeCooldownOf(sourceId);
       // P2-⑪：冷却摘了不等于原生空着——前台还压着一条（或一条刚被 JS 放弃的僵尸）时，
       // 后台在这里继续等，不等它排到空位就去撞 F1，用户那边多出来的就是「该源正忙」。
       if (cooldown === undefined && this.probeMayAdmit(sourceId, origin)) return true;
@@ -1346,7 +1569,7 @@ export class SpiderAdapter extends BaseAdapter {
     origin: NativeCallOrigin = 'foreground',
   ): Promise<void> {
     if (origin === 'probe') await this.yieldToForeground(source.id, signal);
-    const cooldown = this.invokeCooldown.get(source.id);
+    const cooldown = this.activeCooldownOf(source.id);
     if (cooldown === undefined && this.probeMayAdmit(source.id, origin)) return;
     const zombieBudgetMs = origin === 'probe' ? 0 : BUSY_ZOMBIE_RETRY_WINDOW_MS;
     if (await this.waitForNativeIdle(source.id, signal, zombieBudgetMs, origin)) return;
@@ -1355,13 +1578,8 @@ export class SpiderAdapter extends BaseAdapter {
      * （`yieldToForeground` 的预算用满就放行，真撞上自有 F1 挡回并按 `probe_abort` 处置）。
      * 这时编一句「该源正忙」抛出去，等于把一次正常的后台放弃写成用户可见的故障。
      */
-    const pending = this.invokeCooldown.get(source.id);
+    const pending = this.activeCooldownOf(source.id);
     if (pending === undefined) return;
-    if (pending.until <= Date.now()) {
-      // 窗口已过：摘掉冷却，允许下一次真正尝试，不再无限期锁死这个源
-      this.invokeCooldown.delete(source.id);
-      return;
-    }
     throw new AppError(
       'E_SOURCE_BUSY',
       this.busyMessage(source.id, pending.kind),
@@ -1828,7 +2046,7 @@ export class SpiderAdapter extends BaseAdapter {
      * 它自带单线程队列，不存在并发重入。
      */
     if (extOf(source).kind !== 'js') await this.reserveNativeCall(source, signal, origin);
-    const handle = await this.ensureLoaded(source, signal);
+    const handle = await this.ensureLoaded(source, signal, origin);
 
     // 方向3：设置本地代理归属，确保 9978 代理请求路由到正确的爬虫
     try {
@@ -1855,6 +2073,7 @@ export class SpiderAdapter extends BaseAdapter {
       } else {
         result = await this.raceJarNative(
           source,
+          handle,
           () =>
             SpiderNative.invoke({
               handle,
@@ -1862,6 +2081,7 @@ export class SpiderAdapter extends BaseAdapter {
               args: [flag, id, ''],
               // vipFlags 是 List 形参，走 arrayArgs 避免被桥接展平
               arrayArgs: { 2: [] },
+              origin: nativeOriginOf(origin),
             }),
           signal,
           invokeTimeout,
@@ -1884,7 +2104,7 @@ export class SpiderAdapter extends BaseAdapter {
     origin: NativeCallOrigin = 'foreground',
   ): Promise<SpiderProxyResult> {
     signal?.throwIfAborted();
-    const handle = await this.ensureLoaded(source, signal);
+    const handle = await this.ensureLoaded(source, signal, origin);
     if (extOf(source).kind === 'js') {
       // drpy 规则没有 TVBox 的 proxy(Map) 契约；parse=1 的场景走 resolveViaParse
       throw new AppError('E_NO_PLAY_URL', 'drpy 源不支持爬虫代理地址');
@@ -1896,7 +2116,8 @@ export class SpiderAdapter extends BaseAdapter {
       // OPT-26（P0-③-3）：proxy 与 invoke 打的是同一个 9978 处理线程，登记口径共用 raceJarNative
       const result = await this.raceJarNative(
         source,
-        () => SpiderNative.proxy({ handle, url }),
+        handle,
+        () => SpiderNative.proxy({ handle, url, origin: nativeOriginOf(origin) }),
         signal,
         NATIVE_PROXY_TIMEOUT_MS,
         origin,

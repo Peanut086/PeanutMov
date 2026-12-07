@@ -153,6 +153,8 @@ describe('summarizeSearchFailures（OPT-04 失败源汇总）', () => {
 describe('SEARCH_FAILURE_LABELS（分类标签穷举）', () => {
   const KINDS: SourceFailureKind[] = [
     'source_dead',
+    // 本机爬虫池排队已满：不是源的错，标签要与「源正忙」分开
+    'native_saturated',
     'source_busy',
     'timeout',
     // OPT-26（P0-②-1）：`E_UNSUPPORTED_FORMAT` 一族按成因分成四档，标签各自独立
@@ -179,10 +181,10 @@ describe('SEARCH_FAILURE_LABELS（分类标签穷举）', () => {
   ];
 
   // P1-3 加 source_busy 是 18 项，OPT-26 把「格式不支持」拆成四档后是 21 项，
-  // A8② 的线路假内容再加一档；
+  // A8② 的线路假内容再加一档，线程池饱和独立成 `native_saturated` 后是 23 项；
   // `SEARCH_FAILURE_LABELS` 是 Record<SourceFailureKind, string>，
   // 少一类会先编译失败，本条只钉「每类都有非空标签」和「没有多余键」。
-  it('22 类失败原因都有非空标签', () => {
+  it('23 类失败原因都有非空标签', () => {
     for (const kind of KINDS) {
       expect(SEARCH_FAILURE_LABELS[kind].trim().length).toBeGreaterThan(0);
     }

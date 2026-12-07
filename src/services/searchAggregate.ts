@@ -632,6 +632,8 @@ export function titleDedupKey(title: string, year: number | null): string {
 
 export const SEARCH_FAILURE_LABELS: Record<SourceFailureKind, string> = {
   source_dead: '源站已失效',
+  // P1-3：本机线程池排队已满不是源的错，汇总里要跟「源正忙」分开说，否则用户会去换源
+  native_saturated: '本机并发已满',
   source_busy: '源正忙',
   timeout: '解析超时',
   // OPT-26（P0-②-1）：`E_UNSUPPORTED_FORMAT` 拆成四档，汇总里「格式不支持」必须说清是哪一种

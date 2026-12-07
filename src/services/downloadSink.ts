@@ -211,9 +211,21 @@ export class NativeFsSink implements DownloadSink {
     const dir = this.filePath.slice(0, this.filePath.lastIndexOf('/'));
     await ensureDir(dir);
 
-    // 检查 .part 文件实际大小（以文件为准，不信 DB）
-    const partStat = await stat(this.partPath);
-    const actualSize = partStat.exists ? partStat.size : 0;
+    /*
+     * P1-5：只在真的要拿 `.part` 尺寸时才 stat（以文件为准，不信 DB）。
+     *
+     * 12-07 日志里那 11 行 `OS-PLUG-FILE-0008 'stat'/'deleteFile' failed … does not exist`
+     * 我第一版报告归因成「目录名未净化」，那是错的：按当天原始行重数，11 条里只有 5 条路径带
+     * `#`——而那个 `#` 是超长截断自己写进名字的哈希后缀，不是源侧字符；且全仓零条
+     * ENAMETOOLONG，名字过长根本不在现场。真实形态是从 0 开始的新任务在探一个
+     * **必然不存在**的文件——这条分支下面连 `actualSize` 都不读（直接走 resetToZero），
+     * 却每次都留下一行插件级拒绝。与 `resetToZero` 去掉那次 `deleteFile` 同一条道理。
+     */
+    let actualSize = 0;
+    if (init.startBytes > 0 && init.task.resumable) {
+      const partStat = await stat(this.partPath);
+      actualSize = partStat.exists ? partStat.size : 0;
+    }
 
     let adopted = false;
     if (init.startBytes > 0 && init.task.resumable && actualSize === 0) {

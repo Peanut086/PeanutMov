@@ -19,6 +19,15 @@ export type SpiderMethod =
   | 'searchContent'
   | 'playerContent';
 
+/**
+ * P1-3：原生排队档位。原生 spider 池只有 8 条线程，此前预热 / 线路探测与用户点播放
+ * 抢同一条 FIFO 队列——12-07 真机日志里用户可感知的调用能排在一堆 jar 加载后面 30 秒。
+ * 现在原生按档位分队（前台优先、后台排队深度更小且更早放弃），档位由调用方声明。
+ *
+ * 缺省（不传）按 `foreground` 处理：未接线的调用方不该被更小的后台预算误伤。
+ */
+export type SpiderCallOrigin = 'foreground' | 'background';
+
 export interface SpiderLoadOptions {
   /** 爬虫 jar 地址，可带 `;md5;hash` 后缀 */
   jarUrl: string;
@@ -28,6 +37,8 @@ export interface SpiderLoadOptions {
   initExt?: string | null;
   /** 并发执行时的自定义 header 注入点（预留） */
   userAgent?: string | null;
+  /** P1-3：排队档位，见 {@link SpiderCallOrigin} */
+  origin?: SpiderCallOrigin;
 }
 
 export interface SpiderInvokeOptions {
@@ -43,6 +54,8 @@ export interface SpiderInvokeOptions {
    * 必须通过 `arrayArgs` 按位置下标传入。
    */
   arrayArgs?: Record<number, string[]>;
+  /** P1-3：排队档位，见 {@link SpiderCallOrigin} */
+  origin?: SpiderCallOrigin;
 }
 
 /** 一次爬虫调用的结果：`json` 是爬虫返回的 JSON 字符串 */
@@ -92,8 +105,13 @@ export interface SpiderPlugin {
   load(options: SpiderLoadOptions): Promise<{ handle: string; native?: boolean }>;
   /** 调用调用爬虫方法，返回 JSON 字符串 */
   invoke(options: SpiderInvokeOptions): Promise<SpiderInvokeResult>;
-  /** 走爬虫代理取内容地址 */
-  proxy(options: { handle: string; url: string; headers?: Record<string, string> }): Promise<SpiderProxyResult>;
+  /** 走爬虫代理取内容地址（`origin` 见 {@link SpiderCallOrigin}：图片/嗅探类后台请求可降档） */
+  proxy(options: {
+    handle: string;
+    url: string;
+    headers?: Record<string, string>;
+    origin?: SpiderCallOrigin;
+  }): Promise<SpiderProxyResult>;
   /** 释放实例 */
   unload(options: { handle: string }): Promise<{ released: boolean }>;
   /** 设置本地代理当前归属的爬虫句柄（避免多爬虫场景下代理请求被错误路由） */

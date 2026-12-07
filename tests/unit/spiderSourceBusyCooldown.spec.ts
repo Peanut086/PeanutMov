@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AppError } from '@/shared/errors';
+import {
+  classifySourceFailure,
+  NATIVE_SATURATED_MESSAGE,
+} from '@/shared/sourceFailure';
+import { healthOfError } from '@/sources/base/BaseAdapter';
+
 import type { PlaybackSource, ResolvePlayParams, ResolvePlayOrigin, Source } from '@/types';
 
 /**
@@ -18,6 +25,10 @@ import type { PlaybackSource, ResolvePlayParams, ResolvePlayOrigin, Source } fro
  * P1-3 把 busy / zombie 两种成因对外统一成 `E_SOURCE_BUSY`（此前借道
  * `E_SOURCE_UNAVAILABLE`，于是被下游当成死源：即时重投第二次、换同源另一条线路、
  * 线路健康记一次连败）；等待预算改由 `busyStateOf` 的真实在飞剩余提供。
+ *
+ * 文件后半段是 12-07 P1-3 补的四种形态：本机线程池饱和（不挂闸门、不重投、不扣源分）、
+ * 僵尸过了原生最坏时长后的实例回收，`nativeCallsInFlight` 的增删收口，以及预热在飞预算
+ * 用满后不再发起加载——预算读的就是那个计数，漏减一次等于把预热永久关掉。
  */
 
 const HOME_JSON = JSON.stringify({
@@ -63,12 +74,24 @@ interface BusyState {
   inFlight: number;
   /** 被闸门挡回的次数（用于钉住「不循环」） */
   rejectedByLock: number;
+  /** 非空时原生直接以这句话拒绝（P1-3 的线程池饱和三种原文之一） */
+  saturate: string | null;
+  /** true = `load` 挂住不返回（P1-3 预热预算要的就是"加载在飞"这个形状） */
+  hangLoad: boolean;
 }
 
 function mockBusyPlugin() {
   const held: Held[] = [];
-  const state: BusyState = { hang: false, inFlight: 0, rejectedByLock: 0 };
-  const load = vi.fn().mockResolvedValue({ handle: 'sp-1' });
+  /** `hangLoad` 期间挂住的加载，按登记顺序释放（预热预算用例用） */
+  const heldLoads: Array<() => void> = [];
+  const state: BusyState = { hang: false, inFlight: 0, rejectedByLock: 0, saturate: null, hangLoad: false };
+  const load = vi.fn(() => {
+    if (!state.hangLoad) return Promise.resolve({ handle: 'sp-1' });
+    return new Promise<{ handle: string }>((resolve) => {
+      heldLoads.push(() => resolve({ handle: 'sp-1' }));
+    });
+  });
+  const unload = vi.fn().mockResolvedValue(undefined);
   const jsonFor = (method: string): string =>
     method === 'searchContent'
       ? SEARCH_JSON
@@ -78,6 +101,7 @@ function mockBusyPlugin() {
           ? PLAYER_JSON
           : HOME_JSON;
   const invoke = vi.fn((opts: { method: string }) => {
+    if (state.saturate) return Promise.reject(new Error(state.saturate));
     if (state.inFlight > 0) {
       state.rejectedByLock += 1;
       return Promise.reject(new Error(BUSY_MESSAGE));
@@ -104,14 +128,14 @@ function mockBusyPlugin() {
       load,
       invoke,
       proxy: vi.fn(),
-      unload: vi.fn(),
+      unload,
       isSupported: vi.fn(),
       setCurrentOwner: vi.fn(),
     },
     isSpiderAvailable: vi.fn().mockResolvedValue(true),
     spiderInvoke: vi.fn(),
   }));
-  return { load, invoke, held, state };
+  return { load, invoke, unload, held, heldLoads, state };
 }
 
 function mockHttpHead() {
@@ -173,6 +197,16 @@ async function rejectsWith(promise: Promise<unknown>): Promise<{ code: string; m
     (err: unknown) => err as { code: string; message: string },
   )) as { code: string; message: string };
   return e;
+}
+
+/** 同上，但要的是错误对象本身：分类、健康档、`toShape()` 都得拿真 AppError 才算数 */
+async function failureFrom(promise: Promise<unknown>): Promise<AppError> {
+  return promise.then(
+    () => {
+      throw new Error('预期失败但没有失败');
+    },
+    (err: unknown) => err as AppError,
+  );
 }
 
 /**
@@ -509,5 +543,129 @@ describe('SpiderAdapter 源忙冷却（P1-5 / OPT-26）', () => {
     expect(error.message).toContain('不必反复点');
     // 僵尸窗口不补刀：没往卡死的实例上再投一次
     expect(state.rejectedByLock).toBe(0);
+  });
+
+  /* ---------- P1-3：本机并发饱和与僵尸实例回收 ---------- */
+
+  it('原生回「线程池满」：说成本机并发已满，不给源挂闸门也不重投', async () => {
+    const plugin = mockBusyPlugin();
+    const { invoke, state } = plugin;
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource();
+
+    await adapter.listCategories(source);
+    state.saturate = '调用繁忙（线程池满），请稍后重试';
+
+    const error = await failureFrom(adapter.listCategories(source));
+    expect(error.code).toBe('E_SOURCE_BUSY');
+    // 关键在措辞：`source_busy` 那句会把用户支去找一个好源，而源站什么都没做错
+    expect(error.message).toBe(NATIVE_SATURATED_MESSAGE);
+    expect(classifySourceFailure(error.toShape())).toBe('native_saturated');
+    expect(healthOfError(error)).toBe('unknown');
+    // 闸门为空 + 没有立刻重投：往已满的队列再塞一条只会把后面的请求一起压住
+    expect(adapter.busyStateOf(source.id).kind).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('原生回「排队超时」：不许被「超时」字样接走成 timeout', async () => {
+    const plugin = mockBusyPlugin();
+    const { state } = plugin;
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource();
+
+    await adapter.listCategories(source);
+    state.saturate = '调用排队超时，请重试';
+
+    const error = await failureFrom(adapter.listCategories(source));
+    expect(error.code).toBe('E_SOURCE_BUSY');
+    expect(classifySourceFailure(error.toShape())).toBe('native_saturated');
+    // 归成 timeout 就进了源健康衰减与「自动禁用超时源」的计数——真机那 135 次全是本机排队
+    expect(healthOfError(error)).toBe('unknown');
+    expect(state.rejectedByLock).toBe(0);
+  });
+
+  it('僵尸过了原生最坏时长：回收实例，而不是把同一句忙重复到底', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const plugin = mockBusyPlugin();
+    const { load, invoke, unload, held, state } = plugin;
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource();
+
+    state.hang = true;
+    const running = adapter.listCategories(source);
+    const settled = rejectsWith(running);
+    await vi.advanceTimersByTimeAsync(30_100);
+    expect((await settled).code).toBe('E_SOURCE_BUSY');
+    expect(state.inFlight).toBe(1);
+
+    // 再等过原生看门狗的最坏总时长（排队 30s + 执行 30s + 余量 = 65s）：挡着的那条
+    // 一定回不来了，排队与冷却都救不了，只能换实例
+    await vi.advanceTimersByTimeAsync(35_000);
+    const second = await failureFrom(adapter.listCategories(source));
+    expect(second.code).toBe('E_SOURCE_BUSY');
+    expect(second.message).toContain('已回收实例');
+    expect(unload).toHaveBeenCalledWith({ handle: 'sp-1' });
+    // 回收是「换一个实例」的意思，不是「在这个实例上再试一次」
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(state.rejectedByLock).toBe(1);
+
+    // 句柄确实被摘掉：那条调用落定后，下一次会重新加载而不是继续往死实例上投
+    state.hang = false;
+    held[0]?.release();
+    await vi.advanceTimersByTimeAsync(1);
+    const categories = (await adapter.listCategories(source)) as Array<{ name: string }>;
+    expect(categories.map((c) => c.name)).toEqual(['电影', '剧集']);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('nativeCallsInFlight 随原生调用增删，失败与落定都要收口（预热预算的唯一依据）', async () => {
+    const plugin = mockBusyPlugin();
+    const { held, state } = plugin;
+    const { SpiderAdapter: Adapter, nativeCallsInFlight } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource();
+
+    expect(nativeCallsInFlight()).toBe(0);
+
+    state.hang = true;
+    const running = adapter.listCategories(source);
+    await waitDispatched(plugin);
+    expect(nativeCallsInFlight()).toBe(1);
+
+    held[0]?.release();
+    await running;
+    expect(nativeCallsInFlight()).toBe(0);
+
+    // 被原生拒绝的那次同样要收口：漏一次减数，后台预热就永久自认为「池子已满」而不再跑
+    state.saturate = '调用繁忙（线程池满），请稍后重试';
+    await failureFrom(adapter.listCategories(source));
+    expect(nativeCallsInFlight()).toBe(0);
+  });
+
+  it('在飞达预热预算后 warmup 连 jar 加载都不发起，收口即恢复（P1-3 ③）', async () => {
+    const plugin = mockBusyPlugin();
+    const { heldLoads } = plugin;
+    const { SpiderAdapter: Adapter, nativeCallsInFlight } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    plugin.state.hangLoad = true;
+
+    // 预算线 4（原生池子共 8 条线程）：前 4 个源的加载照常发起，第 5 个必须站在门外
+    for (let i = 0; i < 4; i += 1) void adapter.warmup({ ...makeSource(), id: `src-warm-${i}` });
+    await vi.waitFor(() => expect(nativeCallsInFlight()).toBe(4));
+    expect(plugin.load).toHaveBeenCalledTimes(4);
+
+    plugin.load.mockClear();
+    await adapter.warmup({ ...makeSource(), id: 'src-warm-9' });
+    expect(plugin.load).not.toHaveBeenCalled();
+
+    // 在飞落定后预算立刻恢复。这条判据只该"这一轮不凑热闹"，不该把预热永久关掉
+    plugin.state.hangLoad = false;
+    for (const release of heldLoads.splice(0)) release();
+    await vi.waitFor(() => expect(nativeCallsInFlight()).toBe(0));
+    await adapter.warmup({ ...makeSource(), id: 'src-warm-10' });
+    expect(plugin.load).toHaveBeenCalledTimes(1);
   });
 });

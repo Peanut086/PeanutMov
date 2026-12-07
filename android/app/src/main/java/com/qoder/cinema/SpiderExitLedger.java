@@ -34,6 +34,11 @@ import java.util.Iterator;
  * <p>处置口径：只有<b>构件级故障</b>（LinkageError / VerifyError / ExceptionInInitializerError /
  * 缺类缺方法）才按 api 签名隔离——它每次都会以同样方式失败，冷却半小时毫无意义；源站侧的
  * 空指针、HTTP 失败仍交回原有的失败分类，不动健康站点。
+ *
+ * <p>P1-4 补上一格：源站侧的逻辑异常<b>单次不处置、反复则冷却</b>。同一
+ * {@code jar+api+异常类} 在窗口内攒满阈值（见 {@link DeterministicFailureWindow}）就按签名
+ * 短时冷却半小时，与崩溃冷却同表同时长。这既不动"一次 NPE 不许隔离"的原口径，又能把
+ * 12-07 那种「一份坏 jar 挂 7 个源、29 分钟重跑 137 遍」的风暴收在 3 次以内。
  */
 final class SpiderExitLedger {
     private static final String TAG = "CrashExit";
@@ -47,6 +52,18 @@ final class SpiderExitLedger {
     private static final ArrayDeque<JSONObject> recent = new ArrayDeque<>();
     /** 当前线程正在执行的爬虫现场；由 executeJar / invoke / proxy 入口处设置 */
     private static final ThreadLocal<JSONObject> current = new ThreadLocal<>();
+
+    /**
+     * P1-4：确定性 jar 逻辑异常的熔断窗口——同一 {@code jar+api+异常类} 在 10 分钟内
+     * 连续 3 次即短时冷却（时长与崩溃冷却同档，30 分钟）。
+     *
+     * <p>为什么是 3 次：12-07 那份 jar 在退出台账里最早的三条 NPE 是 12:56:46.198、
+     * 12:56:46.470、12:56:59.169——13 秒内就凑满三次，之后到 13:25:41 累计 137 次（约 29 分钟）。
+     * 阈值 3 能在风暴刚起的那一轮就收口；取 2 会让「上游偶发返回了半截 JSON」这种一次性的坏数据
+     * 也压掉半小时，等于为一个孤立故障惩罚整个 api。
+     */
+    private static final DeterministicFailureWindow deterministic =
+            new DeterministicFailureWindow(3, 10 * 60 * 1000L);
 
     private SpiderExitLedger() {
     }
@@ -101,6 +118,17 @@ final class SpiderExitLedger {
             String signature = "spider:" + jarHash + ":" + api;
             CrashSentinel.quarantine(context, signature);
             tier = "QUARANTINE";
+        } else if (!swallowed && !structural && context != null
+                && !jarHash.isEmpty() && !api.isEmpty() && isDeterministicJarFailure(root)
+                && deterministic.record(jarHash + "|" + api + "|" + exitReason, System.currentTimeMillis())) {
+            // P1-4：同一构件反复以同一种逻辑异常失败 → 按签名短时冷却，让调用侧（含已加载
+            // 句柄上的 invoke）立刻停下，而不是每个挂在同一 jar 上的源各烧一轮完整调用。
+            // 只记真正回执给 JS 的失败：proxy 逐候选尝试会吞异常，一次请求就能凑满阈值。
+            String signature = "spider:" + jarHash + ":" + api;
+            CrashSentinel.startCooldown(context, signature, CrashResponse.SPIDER_COOLDOWN_MS);
+            tier = "COOLDOWN";
+            AppLog.w(TAG, "deterministic jar failure storm, cooling down " + signature
+                    + " reason=" + exitReason);
         }
 
         JSONObject entry = new JSONObject();
@@ -239,6 +267,30 @@ final class SpiderExitLedger {
             if (name.contains("IncompatibleClassChangeError") || name.contains("NoClassDefFoundError")) {
                 return true;
             }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    /**
+     * P1-4：是否为「同样输入必然同样失败」的 jar 内部逻辑异常。
+     *
+     * <p>只认 jar 解析上游数据时自己炸掉的那几类：空指针、强转、下标越界、数字格式、算术。
+     * 12-07 日志里的 {@code getJSONArray(java.lang.String)' on a null object reference} 就是
+     * 第一类——上游给的形状和这个爬虫假设的不一致，不修 jar 或等源站改回去，重试多少次都是
+     * 同一句话。网络/IO 类异常不在名单里（那些是瞬时的，压下去反而误伤）。
+     *
+     * <p>刻意不含 {@code IllegalStateException}：那是我们自己闸门在用的文案（"源正忙…"），
+     * 算进去等于把一次正常的排队拒绝记成构件故障。
+     */
+    private static boolean isDeterministicJarFailure(Throwable t) {
+        Throwable cur = t;
+        for (int depth = 0; depth < 5 && cur != null; depth++) {
+            if (cur instanceof NullPointerException) return true;
+            if (cur instanceof ClassCastException) return true;
+            if (cur instanceof IndexOutOfBoundsException) return true; // 含 Array/StringIndexOutOfBounds
+            if (cur instanceof NumberFormatException) return true;
+            if (cur instanceof ArithmeticException) return true;
             cur = cur.getCause();
         }
         return false;

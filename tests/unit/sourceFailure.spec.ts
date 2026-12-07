@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AppErrorShape } from '@/types';
+import { AppError } from '@/shared/errors';
+import { healthOfError } from '@/sources/base/BaseAdapter';
 import {
   classifySourceFailure,
   guidanceOf,
   isJarLinkageMessage,
   isMagnetUrl,
+  isNativeSaturatedMessage,
   isQuotaExhaustedMessage,
   isRateLimitedMessage,
   isRuleScriptMessage,
@@ -13,6 +16,7 @@ import {
   isTransientFailure,
   JAR_CONFLICT_MESSAGE,
   magnetUrlOf,
+  NATIVE_SATURATED_MESSAGE,
   RULE_SCRIPT_MESSAGE,
   sanitizeSourceMessage,
   SOURCE_BUSY_MESSAGE,
@@ -255,6 +259,51 @@ describe('源正忙独立成档（P1-3）', () => {
     expect(guidance.hint).toContain('同一个爬虫进程');
     expect(guidance.hint).toContain('线路共用同一个爬虫实例');
     expect(guidance.actions).toEqual(['switch-source', 'retry']);
+  });
+});
+
+describe('本机并发饱和独立成档（12-07 P1-3）', () => {
+  /** 原生 `runSpider` 的三种拒绝原文（SpiderPlugin.java 254/255/271/308 行实测口径） */
+  const REJECT_AT_SUBMIT = '调用繁忙（线程池满），请稍后重试';
+  const REJECT_QUEUE_FULL = '加载排队已满（本机并发上限），跳过本轮';
+  const REJECT_QUEUE_TIMEOUT = '代理排队超时，请重试';
+
+  it('三种本机拒绝都归 native_saturated，而不是 source_busy / timeout', () => {
+    // 「排队超时」晚一步就会被 `超时` 字样接走 → timeout 档 → 记源健康一笔坏 + 建议换源，
+    // 而真机上这 135 次是本机 8 条线程被占满，源站什么都没做错。
+    expect(classifySourceFailure(shape('E_SOURCE_BUSY', NATIVE_SATURATED_MESSAGE))).toBe('native_saturated');
+    expect(classifySourceFailure(shape('E_SOURCE_UNAVAILABLE', REJECT_AT_SUBMIT))).toBe('native_saturated');
+    expect(classifySourceFailure(shape('E_UNKNOWN', REJECT_QUEUE_FULL))).toBe('native_saturated');
+    expect(classifySourceFailure(shape('E_SOURCE_BUSY', REJECT_QUEUE_TIMEOUT))).toBe('native_saturated');
+    expect(isNativeSaturatedMessage(REJECT_QUEUE_TIMEOUT)).toBe(true);
+  });
+
+  it('不认裸「超时」：真慢源仍留在 timeout 档', () => {
+    // 混进来会让慢源躲过健康记录，也就永远排不到「换源」的建议
+    expect(isNativeSaturatedMessage('爬虫加载超时（75 秒）')).toBe(false);
+    expect(classifySourceFailure(shape('E_TIMEOUT', '爬虫加载超时（75 秒）'))).toBe('timeout');
+    expect(classifySourceFailure(shape('E_UNKNOWN', '源响应超时（30 秒）'))).not.toBe('native_saturated');
+  });
+
+  it('同源的串行闸门拒绝仍归 source_busy：两句说法不能互相顶掉', () => {
+    expect(classifySourceFailure(shape('E_SOURCE_BUSY', '源正忙（上一次调用仍在原生线程执行），请稍后重试'))).toBe(
+      'source_busy',
+    );
+  });
+
+  it('饱和不进自动重投，健康结论也不扣源分', () => {
+    // 立刻重投只会把同一个已满的队列再塞一条；`E_SOURCE_BUSY` 载体的默认档是 unknown
+    expect(isTransientFailure('native_saturated')).toBe(false);
+    expect(healthOfError(new AppError('E_SOURCE_BUSY', NATIVE_SATURATED_MESSAGE))).toBe('unknown');
+  });
+
+  it('指导文案说的是本机而不是源站，动作先给重试', () => {
+    const guidance = guidanceOf(shape('E_SOURCE_BUSY', NATIVE_SATURATED_MESSAGE));
+    expect(guidance.kind).toBe('native_saturated');
+    expect(guidance.title).toBe(NATIVE_SATURATED_MESSAGE);
+    expect(guidance.hint).toContain('这台机器');
+    expect(guidance.hint).toContain('源站没有故障');
+    expect(guidance.actions).toEqual(['retry', 'switch-source']);
   });
 });
 

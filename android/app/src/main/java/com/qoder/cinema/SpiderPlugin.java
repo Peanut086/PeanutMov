@@ -104,20 +104,73 @@ public class SpiderPlugin extends Plugin {
      * Capacitor 的插件方法全部走 bridge 的单一 taskHandler 线程（Bridge.java post 到
      * 同一个 Handler），同步执行会串行阻塞所有 JS→原生调用（搜索、播放、网络派发
      * 全部排队），表现为「搜索极慢 / 播放超时 / 首页永远骨架屏」。
-     * OPT-21/E1: 有界线程池（core 8 / max 8 / queue 32）。LinkedBlockingQueue 要队列满才扩线程，
+     * OPT-21/E1: 有界线程池（core 8 / max 8）。LinkedBlockingQueue 要队列满才扩线程，
      * core 必须直接对齐 JS 侧搜索并发 8，否则实测退化为 2 线程串行（PERF-0：排队最高 13s）
+     *
+     * <p>P1-3 换成优先级队列：12-07 真机日志里 135 次「排队超时」+ 99 次「线程池满」集中在
+     * 12–13 点，那段时间正在跑批量预热（4 路 jar 加载）叠加搜索扇出（8 路）。痛点不是"跑不完"
+     * 而是"排错了人"——用户点播放的 playerContent 能排在一堆预热加载后面 30 秒，轮到执行时
+     * JS 侧预算早已过完。现在前台调用先跑，后台（预热 / 线路探测）排队有上限，超了当场拒绝，
+     * 而不是占着队列让前台等。
      */
+    private final java.util.concurrent.BlockingQueue<Runnable> spiderQueue =
+            new java.util.concurrent.PriorityBlockingQueue<>();
     private final ThreadPoolExecutor spiderExecutor = new java.util.concurrent.ThreadPoolExecutor(
             8, 8, 60L, java.util.concurrent.TimeUnit.SECONDS,
-            new java.util.concurrent.LinkedBlockingQueue<>(32),
+            spiderQueue,
             r -> {
                 Thread t = new Thread(r, "spider-worker");
                 t.setDaemon(true);
                 return t;
             },
+            // P1-3：队列本身不设容量上限（PriorityBlockingQueue 不支持），上限由提交处的
+            // FOREGROUND_QUEUE_CAP / BACKGROUND_QUEUE_CAP 把关；这里只兜"绕过判定的竞态"。
             new java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
     );
     { spiderExecutor.allowCoreThreadTimeOut(true); }
+    /** P1-3：前台调用允许的排队深度（与此前 LinkedBlockingQueue(32) 的容量同口径） */
+    private static final int FOREGROUND_QUEUE_CAP = 32;
+    /**
+     * P1-3：后台调用（预热 / 线路探测）允许的排队深度。
+     *
+     * <p>刻意远小于前台：后台结果本来就是"锦上添花"（预热是为了下一次更快，探测是为了线路排序），
+     * 排到 30 秒以上必然被 {@link #MAX_QUEUE_WAIT_MS} 判成僵尸后丢弃——那等于白占一个队列位
+     * 并把前台挤出预算。给它们 8 个位置，满了就直接回一句「排队已满」，让 JS 侧把这次放弃
+     * 记成本机拥塞而不是源故障。
+     */
+    private static final int BACKGROUND_QUEUE_CAP = 8;
+    /** P1-3：同优先级内保持先进先出（PriorityBlockingQueue 自身不保证顺序） */
+    private final java.util.concurrent.atomic.AtomicLong submissionSeq = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * P1-3：带优先级与入队序号的任务壳——前台（0）永远排在后台（1）之前，同级按提交顺序。
+     *
+     * <p>必须是 {@code Comparable}：{@code PriorityBlockingQueue} 出队时按 compareTo 排序，
+     * 非 Comparable 的元素会抛 ClassCastException，整个池直接不可用。
+     */
+    private final class PrioritizedSpiderTask implements Runnable, Comparable<PrioritizedSpiderTask> {
+        private final int priority;
+        private final long seq;
+        private final Runnable body;
+
+        PrioritizedSpiderTask(Runnable body, boolean background) {
+            this.body = body;
+            this.priority = background ? 1 : 0;
+            this.seq = submissionSeq.incrementAndGet();
+        }
+
+        @Override
+        public void run() {
+            body.run();
+        }
+
+        @Override
+        public int compareTo(PrioritizedSpiderTask other) {
+            int byPriority = Integer.compare(this.priority, other.priority);
+            return byPriority != 0 ? byPriority : Long.compare(this.seq, other.seq);
+        }
+    }
+
     /** 看门狗：超时后先给 JS 侧回错，避免调用方无限等待（任务线程本身无法强中断） */
     private final Handler watchdog = new Handler(Looper.getMainLooper());
     private static final long LOAD_TIMEOUT_MS = 75_000;
@@ -125,6 +178,13 @@ public class SpiderPlugin extends Plugin {
     private static final long PROXY_TIMEOUT_MS = 25_000;
     /** E2：排队等待上限——超过则视为僵尸任务（JS 侧预算早已放弃），不再执行 */
     private static final long MAX_QUEUE_WAIT_MS = 30_000;
+    /**
+     * P1-3：后台调用（预热 / 线路探测）的排队容忍度。
+     *
+     * <p>比前台短得多是有意的：预热为了下一次更快、探测为了线路排序，都是可放弃的。
+     * 排 30 秒再执行等于把已经没人等的结果算进健康统计，还顺手把前台挤出去。
+     */
+    private static final long BACKGROUND_QUEUE_WAIT_MS = 8_000;
 
     /** 后台任务接口（允许抛异常，统一转 call.reject） */
     private interface SpiderTask {
@@ -132,25 +192,47 @@ public class SpiderPlugin extends Plugin {
     }
 
     /**
-     * 把爬虫任务提交到线程池执行，带看门狗超时。
-     * 成功路径在任务内部 resolve；失败或超时由这里统一 reject（二选一，不重复回调）。
+     * P1-3：调用方声明的请求档位。JS 侧（SpiderAdapter）把预热与线路探测标成
+     * {@code background}，其余（用户可感知的搜索/详情/播放）留空按前台处理。
+     *
+     * <p>只有显式的 "background" 才降档：缺省若按后台算，未传该字段的调用方
+     * （含 Web 端降级代理）会在不自知的情况下被更小的排队上限误伤。
      */
-    private void runSpider(PluginCall call, String op, long timeoutMs, SpiderTask task) {
-        runSpider(call, op, timeoutMs, null, task);
+    private static boolean isBackgroundOrigin(PluginCall call) {
+        return "background".equals(call.getString("origin", "foreground"));
     }
 
     /**
-     * F4：`abandoned`（可空）由调用方持有——看门狗超时回执时置位。任务随后完成时
+     * 把爬虫任务提交到线程池执行，带看门狗超时。
+     *
+     * <p>F4：{@code abandoned}（可空）由调用方持有——看门狗超时回执时置位。任务随后完成时
      * 据此判断"回执已发给谁"，丢弃本该成为孤儿的结果（如加载出的新句柄）。
+     *
+     * <p>P1-3：12-07 日志里「线程池满 99 / 排队超时 135 / 源正忙 152 / 调用超时 103」集中在
+     * 同一小时，根因是预热、探活与用户点击的搜索抢同一条 FIFO 队列——用户点播放时前面
+     * 可能压着十几个后台预热请求，只能等它们跑完。这里做三件事：
+     * <ol>
+     *   <li>队列换成优先级队列：前台（用户可感知的搜索/详情/播放）优先，预热与探活靠后，
+     *       同优先级按提交顺序，不饿死后台任务；</li>
+     *   <li>提交前按调用方给的档位看队列深度，超预算<b>当场拒绝而不是排队</b>——
+     *       后台任务排到 30 秒后即使轮到，结果也早没人读了（见 {@code BACKGROUND_QUEUE_WAIT_MS}），
+     *       不如立刻让上层知道这次没做；</li>
+     *   <li>拒绝文案带上「线程池满 / 排队已满 / 排队超时」三种之一，前端
+     *       {@code isNativeSaturatedMessage} 据此把它归成 {@code native_saturated}：
+     *       这是本机负载问题，不该扣源的健康分。</li>
+     * </ol>
+     *
+     * <p>成功路径在任务内部 resolve；失败或超时由这里统一 reject（二选一，不重复回调）。
      */
     private void runSpider(PluginCall call, String op, long timeoutMs,
-                           AtomicBoolean abandoned, SpiderTask task) {
+                           AtomicBoolean abandoned, boolean background, SpiderTask task) {
         final AtomicBoolean settled = new AtomicBoolean(false);
         final String label = "爬虫" + op;
         // PERF-0：排队/执行分段计时（纯观测）
         final long submittedAt = android.os.SystemClock.elapsedRealtime();
         final AtomicBoolean started = new AtomicBoolean(false);
-        
+        final long queueWaitCap = background ? BACKGROUND_QUEUE_WAIT_MS : MAX_QUEUE_WAIT_MS;
+
         final Runnable timeoutTask = () -> {
             if (settled.compareAndSet(false, true)) {
                 if (abandoned != null) abandoned.set(true);
@@ -159,14 +241,30 @@ public class SpiderPlugin extends Plugin {
                 call.reject(label + "超时（" + (timeoutMs / 1000) + " 秒），请重试或更换源");
             }
         };
+
+        // P1-3：优先级队列无界，AbortPolicy 只在池关闭时触发，所以饱和判定必须自己做。
+        // 这里在提交前拦截，而不是等任务排到队首才发现"太晚了"——省下一次无用的排队。
+        final int queueDepth = spiderQueue.size();
+        final int cap = background ? BACKGROUND_QUEUE_CAP : FOREGROUND_QUEUE_CAP;
+        if (queueDepth >= cap) {
+            if (settled.compareAndSet(false, true)) {
+                Log.w(TAG, op + " refused at submit (background=" + background
+                        + ", queued=" + queueDepth + "/" + cap + ")");
+                call.reject(background
+                        ? label + "排队已满（本机并发上限），跳过本轮"
+                        : label + "繁忙（线程池满），请稍后重试");
+            }
+            return;
+        }
+
         // E2：提交时只挂兜底表（防永不执行/线程挂死）；执行表在任务真正开始时重挂
-        watchdog.postDelayed(timeoutTask, timeoutMs + MAX_QUEUE_WAIT_MS);
+        watchdog.postDelayed(timeoutTask, timeoutMs + queueWaitCap);
         try {
-            spiderExecutor.execute(() -> {
+            spiderExecutor.execute(new PrioritizedSpiderTask(() -> {
                 started.set(true);
                 final long startedAt = android.os.SystemClock.elapsedRealtime();
                 if (settled.get()) return;
-                if (startedAt - submittedAt > MAX_QUEUE_WAIT_MS) {
+                if (startedAt - submittedAt > queueWaitCap) {
                     if (settled.compareAndSet(false, true)) {
                         watchdog.removeCallbacks(timeoutTask);
                         Log.w(TAG, op + " queue wait " + (startedAt - submittedAt) + "ms exceeds cap, skip");
@@ -201,12 +299,12 @@ public class SpiderPlugin extends Plugin {
                             + "ms pool=" + spiderExecutor.getPoolSize() + " active=" + spiderExecutor.getActiveCount()
                             + " queued=" + spiderExecutor.getQueue().size());
                 }
-            });
+            }, background));
         } catch (java.util.concurrent.RejectedExecutionException rex) {
-            // OPT-21: 线程池满时明确报错
+            // 优先级队列无界，正常饱和已在提交前拦掉；走到这里只剩池已关闭这一种可能
             if (settled.compareAndSet(false, true)) {
                 watchdog.removeCallbacks(timeoutTask);
-                Log.w(TAG, op + " rejected (pool full)", rex);
+                Log.w(TAG, op + " rejected (pool shut down)", rex);
                 call.reject(label + "繁忙（线程池满），请稍后重试");
             }
         }
@@ -779,7 +877,7 @@ public class SpiderPlugin extends Plugin {
         // 任务照常完成并登记句柄 → 该句柄永远不会被 unload，实例与 jar 状态滞留。
         // 用 abandoned 标记在收尾时丢弃；更常见的 JS 侧迟到回执由前端 unload 兜底。
         final AtomicBoolean abandoned = new AtomicBoolean(false);
-        runSpider(call, "加载", LOAD_TIMEOUT_MS, abandoned, () -> {
+        runSpider(call, "加载", LOAD_TIMEOUT_MS, abandoned, isBackgroundOrigin(call), () -> {
             // 首次加载爬虫时拉起 127.0.0.1:9978 本地代理：壳子系爬虫（AppTT 等）在
             // playerContent 内部会同步请求它换直链，晚了就会 ECONNREFUSED 降级
             SpiderProxyServer.start(this::routeProxy);
@@ -935,7 +1033,15 @@ public class SpiderPlugin extends Plugin {
 
         // 参数转换较轻量，先在桥接线程做完，重活（爬虫执行）进线程池
         Object[] javaArgs = toJavaArgs(args, arrayArgs);
-        runSpider(call, "调用", INVOKE_TIMEOUT_MS, () -> {
+        runSpider(call, "调用", INVOKE_TIMEOUT_MS, null, isBackgroundOrigin(call), () -> {
+            // P1-4：保护态也要在调用侧看一次。此前这张闸门只装在 load 上（REV-24/F2'），
+            // 句柄一旦缓存好就再没人问过——于是 12-07 那种「同一 jar 的 NPE 风暴中途被冷却」
+            // 拦不住任何后续调用：已经加载好的 7 个源各自把整条链路重跑一遍才拿到错。
+            // 放在线程池里而不是桥接线程：spiderBlockReason 要读 SharedPreferences。
+            String blockReason = CrashSentinel.spiderBlockReason(getContext(), target.jarMd5, target.api);
+            if (blockReason != null) {
+                throw new IllegalStateException(spiderBlockMessage(blockReason, target.jarMd5, target.api));
+            }
             // F1：拿不到锁 = 上一次调用（可能已被看门狗放弃）还在跑，直接拒，
             // 让 JS 侧快速失败而不是并发重入。锁由在途任务结束时释放；
             // 若爬虫线程真挂死，该实例持续 busy——宁可对这一个源报错，也不并发重入。
@@ -985,7 +1091,7 @@ public class SpiderPlugin extends Plugin {
             return;
         }
 
-        runSpider(call, "代理", PROXY_TIMEOUT_MS, () -> {
+        runSpider(call, "代理", PROXY_TIMEOUT_MS, null, isBackgroundOrigin(call), () -> {
             Object[] result = callProxy(target, url);
             JSObject ret = new JSObject();
             ret.put("url", result.length > 0 && result[0] != null ? String.valueOf(result[0]) : null);
@@ -1026,7 +1132,10 @@ public class SpiderPlugin extends Plugin {
      */
     private static String spiderBlockMessage(String blockReason, String jarMd5, String api) {
         if ("cooldown".equals(blockReason)) {
-            return "spider cooling down (suspicious crash, auto-release in "
+            // P1-4：冷却有两种成因（崩溃现场在途 / 同一构件连续同类异常），这句话不再替它
+            // 声称是哪一种——真凭据在退出台账那一行（exitReason + responseTier），
+            // 在这里写死"suspicious crash"会把一次 NPE 风暴说成崩溃。
+            return "spider cooling down (auto-release in "
                     + (CrashResponse.SPIDER_COOLDOWN_MS / 60000L) + "min): spider:" + jarMd5 + ":" + api;
         }
         if ("jar-quarantined".equals(blockReason)) {

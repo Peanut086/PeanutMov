@@ -456,6 +456,8 @@ describe('SpiderAdapter', () => {
     expect(proxy).toHaveBeenCalledWith({
       handle: 'sp-1',
       url: 'https://pan.example.com/raw?token=x',
+      // P1-3：桥载荷带上排队档位——用户点播放是前台档
+      origin: 'foreground',
     });
     expect(play.url).toBe('https://cdn.example.com/direct.m3u8');
     expect(play.format).toBe('hls');
@@ -490,6 +492,7 @@ describe('SpiderAdapter', () => {
     expect(proxy).toHaveBeenCalledWith({
       handle: 'sp-1',
       url: 'proxy://do=push&url=https%3A%2F%2Fcdn.example.com%2Fb.m3u8',
+      origin: 'foreground',
     });
     expect(play.url).toBe('https://cdn.example.com/b.m3u8');
   });

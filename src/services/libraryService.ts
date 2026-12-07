@@ -50,7 +50,7 @@ import { enforceSourceCacheCap } from '@/services/metadataCacheQuota';
 import { ensureStoragePersisted } from '@/services/storagePersistence';
 import { logger } from '@/shared/logger';
 import { isOnline } from '@/native/network';
-import { isNativeBearingSpiderSource } from '@/sources/spider/SpiderAdapter';
+import { isNativeBearingSpiderSource, isPrewarmBudgetExhausted } from '@/sources/spider/SpiderAdapter';
 import type {
   AppErrorShape,
   BrowseParams,
@@ -440,7 +440,14 @@ function prewarm(adapter: object, source: Source, opts?: { yieldToPlayback?: boo
   void Promise.resolve(warmup.call(adapter, source)).catch(() => undefined);
 }
 
-/** F7：批量预热并发上限——原生 spider 池是 core 2 / max 8 / queue 32，留出余量给真实请求 */
+/**
+ * F7：批量预热并发上限。
+ *
+ * 旧注释写的是「原生 spider 池 core 2 / max 8 / queue 32」，与代码不符：实测就是
+ * core 8 / max 8，排队 32 是按 FIFO 算的余量。P1-3 起原生按档位分队
+ * （前台 32 格、后台 8 格、后台排队只容忍 8 秒），4 路仍然合适——
+ * 保护前台已经不靠"留余量"，靠的是档位，加上 `warmup` 那道在飞预算。
+ */
 const WARMUP_SWEEP_CONCURRENCY = 4;
 /** F7：启动后预热的起跑延迟，避开首屏渲染与下载队列自检那一段最忙的时间 */
 const WARMUP_SWEEP_START_DELAY_MS = 12000;
@@ -522,6 +529,10 @@ async function runWarmupBatch(
           // 让路：真实搜索在途时立刻停止领取新源
           // P1-3：用户点播在途时同样收手——预热加载的正是点播要等的那批爬虫实例
           if (searchInFlight > 0 || isPlaybackDemandInFlight()) return;
+          // P1-3：爬虫池在飞已达预热预算（≥4），剩下的源本轮不领。判据本身也装在
+          // `SpiderAdapter.warmup` 里，这里提前收手是为了让未处理的个数如实计入 `deferred`，
+          // 而不是把整份名单空跑一遍（每个源都要付一次 IndexedDB 的加载抑制查询）。
+          if (isPrewarmBudgetExhausted()) return;
           // G5：串行档预算耗尽，剩下的源不碰
           if (Date.now() > deadlineAt) return;
           const source = sources[cursor++];
@@ -560,7 +571,8 @@ async function runWarmupBatch(
  * 4. G5：串行档每轮另有 20s 预算，超预算的源本轮不碰（熔断标记一置就是 24h，
  *    不设上限等于每次冷启动都为 25+ 个源付 50s+ 的串行代价）。
  *
- * `warmup` 内部对同源去重、失败静默，所以本函数可重复调用且不打扰用户。
+ * `warmup` 内部对同源去重、失败静默，且自带爬虫池在飞预算判据（P1-3：≥4 条在飞就不再发起），
+ * 所以本函数可重复调用且不打扰用户。
  */
 async function warmupSources(opts?: { delayMs?: number }): Promise<number> {
   if (warmupSweepRunning) return 0;
@@ -1504,7 +1516,10 @@ export const libraryService: LibraryService = {
           const retryError = readableSourceError(retryErr);
           // P1-3：重投后被闸门挡回（源正忙）不能算源已失效——判死会把还能播的源写进失败名单，
           // 用户接下来看到的是"所有源都不可用"。原样抛出，交给分档文案。
-          if (classifySourceFailure(retryError.toShape()) === 'source_busy') throw retryError;
+          // P1-3（本机拥塞档）：`native_saturated` 同理，而且更该原样抛——那条请求
+          // 根本没轮到执行，源站什么都没做，拿它去 markSourceFailed 是纯粹的误伤。
+          const retryKind = classifySourceFailure(retryError.toShape());
+          if (retryKind === 'source_busy' || retryKind === 'native_saturated') throw retryError;
           if (retryError.code === 'E_NETWORK' || retryError.code === 'E_TIMEOUT' || retryError.code === 'E_HTTP_5XX') {
             await markSourceFailed(source.id, retryError);
             throw new AppError('E_SOURCE_UNAVAILABLE', undefined, { detail: retryError.message });
