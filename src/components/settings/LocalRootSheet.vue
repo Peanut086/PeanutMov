@@ -18,6 +18,7 @@ import type { LocalRootRecord, LocalRootState } from '@/types';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
+import { LOCAL_FS_CAPABILITY_HINT } from '@/native/localFs';
 import { isCheckStale, localRootService } from '@/services/localRootService';
 import { LOCAL_ROOT_MAX_COUNT } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
@@ -42,13 +43,8 @@ const STATE_META: Record<LocalRootState, { label: string; tone: 'ok' | 'warn' | 
   unsupported: { label: '该端不支持', tone: 'idle' },
 };
 
-/** 能力缺失的原因 → 一句说得出下一步的话（不给"未知错误"） */
-const CAPABILITY_HINT: Record<string, string> = {
-  fs_access_api_missing:
-    '当前浏览器不支持选择本地目录（需要 File System Access API，Chrome / Edge 可用）。',
-  native_bridge_missing: '当前安装包还没有接入本地目录能力，升级到新版本后即可使用。',
-  native_bridge_error: '本地目录能力暂时不可用，重启应用后再试。',
-};
+/** 能力缺失的原因 → 一句说得出下一步的话（不给"未知错误"），与首页就绪卡同源 */
+const CAPABILITY_HINT = LOCAL_FS_CAPABILITY_HINT;
 
 const loading = ref(true);
 const busy = ref(false);

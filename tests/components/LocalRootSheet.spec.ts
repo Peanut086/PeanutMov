@@ -23,32 +23,37 @@ const h = vi.hoisted(() => ({
   accessCalls: 0,
 }));
 
-vi.mock('@/native/localFs', () => ({
-  LOCAL_ROOTS_PLUGIN: 'LocalRoots',
-  getLocalFsProvider: () =>
-    Promise.resolve({
-      capability: async () => ({
-        supported: h.supported,
-        mode: h.supported ? 'fs-access' : 'none',
-        reason: h.reason,
+// 只替 provider：能力文案（LOCAL_FS_CAPABILITY_HINT）必须用真模块那一份，
+// 否则「能力缺失要给解释」这条断言测的是自己写的桩字面量。
+vi.mock('@/native/localFs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/native/localFs')>();
+  return {
+    ...actual,
+    getLocalFsProvider: () =>
+      Promise.resolve({
+        capability: async () => ({
+          supported: h.supported,
+          mode: h.supported ? 'fs-access' : 'none',
+          reason: h.reason,
+        }),
+        pickRoot: async () => {
+          h.pickCalls += 1;
+          if (h.pickCancel) return null;
+          return { uri: h.pickUri, displayName: '片库', handle: null };
+        },
+        listPersisted: async () => [],
+        probe: async () =>
+          h.probeOk
+            ? { ok: true, sampleCount: 5 }
+            : { ok: false, code: 'E_PERMISSION_REQUIRED', reason: 'permission_denied', decision: null },
+        requestAccess: async () => {
+          h.accessCalls += 1;
+          return h.probeOk ? 'granted' : 'denied';
+        },
+        release: async () => undefined,
       }),
-      pickRoot: async () => {
-        h.pickCalls += 1;
-        if (h.pickCancel) return null;
-        return { uri: h.pickUri, displayName: '片库', handle: null };
-      },
-      listPersisted: async () => [],
-      probe: async () =>
-        h.probeOk
-          ? { ok: true, sampleCount: 5 }
-          : { ok: false, code: 'E_PERMISSION_REQUIRED', reason: 'permission_denied', decision: null },
-      requestAccess: async () => {
-        h.accessCalls += 1;
-        return h.probeOk ? 'granted' : 'denied';
-      },
-      release: async () => undefined,
-    }),
-}));
+  };
+});
 
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import LocalRootSheet from '@/components/settings/LocalRootSheet.vue';

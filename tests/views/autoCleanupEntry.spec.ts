@@ -6,6 +6,7 @@ import type { CleanupUndoEntry } from '@/types';
 import DownloadsView from '@/views/DownloadsView.vue';
 import SettingsView from '@/views/SettingsView.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
+import LocalRootSheet from '@/components/settings/LocalRootSheet.vue';
 import { AppError } from '@/shared/errors';
 import { useSettingsStore } from '@/stores/settingsStore';
 
@@ -76,6 +77,29 @@ vi.mock('@/composables/useCompletionCeremony', () => ({
 vi.mock('@/composables/useDebounce', () => ({
   useDebounce: (fn: () => void) => Object.assign(fn, { flush: vi.fn(), cancel: vi.fn() }),
 }));
+/** IM-01：设置页那行只念服务层缓存，测试直接喂缓存内容（探针与落库由 service/sheet 两处 spec 覆盖） */
+const localRoots = vi.hoisted(() => ({
+  rootsRef: null as unknown as { value: Array<Record<string, unknown>> },
+}));
+vi.mock('@/services/localRootService', async () => {
+  const { shallowRef } = await import('vue');
+  const roots = shallowRef<Array<Record<string, unknown>>>([]);
+  localRoots.rootsRef = roots;
+  return {
+    isCheckStale: () => false,
+    localRootIdOf: (uri: string) => `lr:${uri}`,
+    localRootService: {
+      roots,
+      capability: async () => ({ supported: true, mode: 'saf-tree', reason: null }),
+      list: async () => roots.value,
+      add: vi.fn(),
+      refresh: vi.fn(),
+      refreshAll: vi.fn(),
+      ensureRootAccess: vi.fn(),
+      remove: vi.fn(),
+    },
+  };
+});
 vi.mock('@/stores/downloadStore', async () => {
   const { ref } = await import('vue');
   const tasks = ref<Array<Record<string, unknown>>>([]);
@@ -243,6 +267,38 @@ describe('DownloadsView B6 自动清理撤销入口', () => {
   });
 });
 
+/**
+ * 设置页整具壳（B6 与 IM-01 两段共用）。
+ *
+ * 行、面板都是 stub：要验的是"视图把什么值交给行、点了之后开哪个面板"，
+ * 不是面板内部的排版——那部分由 `tests/components/LocalRootSheet.spec.ts` 覆盖。
+ */
+function mountSettings() {
+  return shallowMount(SettingsView, {
+    global: {
+      renderStubDefaultSlot: true,
+      stubs: {
+        SafeArea: { template: '<div><slot /></div>' },
+        AppHeader: { template: '<header><slot name="actions" /></header>' },
+        BottomSheet: {
+          props: ['title', 'modelValue'],
+          template: '<div class="sheet" :data-title="title"><slot /></div>',
+        },
+        SettingsRow: {
+          props: ['label', 'value', 'description', 'chevron', 'danger', 'switchValue'],
+          emits: ['click', 'update:switchValue'],
+          template: '<button class="row" type="button" @click="$emit(\'click\')"></button>',
+        },
+        SettingsGroup: { props: ['title'], template: '<section><slot /></section>' },
+        SourceManageSection: { template: '<div />' },
+        DanmakuSettingsSheet: { template: '<div />' },
+        ErrorState: { template: '<div>error</div>' },
+        LoadingSpinner: { template: '<div />' },
+      },
+    },
+  });
+}
+
 describe('SettingsView B6 看完自动清理开关', () => {
   beforeEach(async () => {
     setActivePinia(createPinia());
@@ -250,32 +306,6 @@ describe('SettingsView B6 看完自动清理开关', () => {
     await settings.load();
     vi.spyOn(settings, 'update').mockResolvedValue(undefined as never);
   });
-
-  function mountSettings() {
-    return shallowMount(SettingsView, {
-      global: {
-        renderStubDefaultSlot: true,
-        stubs: {
-          SafeArea: { template: '<div><slot /></div>' },
-          AppHeader: { template: '<header><slot name="actions" /></header>' },
-          BottomSheet: {
-            props: ['title', 'modelValue'],
-            template: '<div class="sheet" :data-title="title"><slot /></div>',
-          },
-          SettingsRow: {
-            props: ['label', 'value', 'description', 'chevron', 'danger', 'switchValue'],
-            emits: ['click', 'update:switchValue'],
-            template: '<button class="row" type="button" @click="$emit(\'click\')"></button>',
-          },
-          SettingsGroup: { props: ['title'], template: '<section><slot /></section>' },
-          SourceManageSection: { template: '<div />' },
-          DanmakuSettingsSheet: { template: '<div />' },
-          ErrorState: { template: '<div>error</div>' },
-          LoadingSpinner: { template: '<div />' },
-        },
-      },
-    });
-  }
 
   /** 行本身是 stub，按组件 props 定位才不依赖 DOM 顺序与文案 */
   function cleanupRow(wrapper: ReturnType<typeof mountSettings>) {
@@ -332,5 +362,58 @@ describe('SettingsView B6 看完自动清理开关', () => {
 
     expect(h.toast.success).not.toHaveBeenCalled();
     expect(h.toast.error).toHaveBeenCalledWith('存储空间不足，设置未能保存');
+  });
+});
+
+describe('SettingsView IM-01 本地目录入口', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.load();
+    localRoots.rootsRef.value = [];
+  });
+
+  /** 与 B6 段同理：按组件 props 定位，别依赖行在 DOM 里的位置 */
+  function localRootsRow(wrapper: ReturnType<typeof mountSettings>) {
+    return wrapper.findAllComponents(SettingsRow).find((row) => row.props('label') === '本地目录');
+  }
+
+  it('一个目录都没有时写「未添加」，不用「0 个可访问」冒充核验结果', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    const row = localRootsRow(wrapper);
+    expect(row?.props('value')).toBe('未添加');
+    expect(row?.props('description')).toContain('读取状态');
+  });
+
+  it('有需处理的目录时把两个数分开说，不混成「N 个可访问」', async () => {
+    localRoots.rootsRef.value = [
+      { id: 'lr:a', displayName: 'Movies', state: 'granted' },
+      { id: 'lr:b', displayName: 'Download', state: 'revoked' },
+    ];
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    expect(localRootsRow(wrapper)?.props('value')).toBe('2 个 · 1 个需处理');
+  });
+
+  it('核验在途时如实写「核验中」，不把中间态说成结论', async () => {
+    localRoots.rootsRef.value = [
+      { id: 'lr:a', displayName: 'Movies', state: 'granted' },
+      { id: 'lr:b', displayName: 'Download', state: 'checking' },
+    ];
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    expect(localRootsRow(wrapper)?.props('value')).toBe('2 个 · 核验中');
+  });
+
+  it('点行开的是本地目录面板（与首页就绪卡同一个组件）', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    await localRootsRow(wrapper)?.trigger('click');
+    expect(wrapper.findComponent(LocalRootSheet).props('modelValue')).toBe(true);
   });
 });

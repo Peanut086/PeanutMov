@@ -98,6 +98,20 @@ const NATIVE_BRIDGE_MISSING: LocalFsCapability = {
   reason: 'native_bridge_missing',
 };
 
+/**
+ * 能力缺失原因 → 一句说得出下一步的话。
+ *
+ * 放在桥层是因为这些 `reason` 字面量由桥自己产生（Web 侧 `fs_access_api_missing`、原生侧
+ * `native_bridge_*`），界面只是转述；首页就绪卡与目录面板都要用，抄两份迟早会漂移成
+ * 同一个问题在两处给出不同的解释。
+ */
+export const LOCAL_FS_CAPABILITY_HINT: Record<string, string> = {
+  fs_access_api_missing:
+    '当前浏览器不支持选择本地目录（需要 File System Access API，Chrome / Edge 可用）。',
+  native_bridge_missing: '当前安装包还没有接入本地目录能力，升级到新版本后即可使用。',
+  native_bridge_error: '本地目录能力暂时不可用，重启应用后再试。',
+};
+
 async function nativeCapability(): Promise<LocalFsCapability> {
   if (!bridgeAvailable()) return NATIVE_BRIDGE_MISSING;
   try {

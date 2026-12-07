@@ -18,6 +18,7 @@ import {
   initDoubanRuntime,
   initDownloads,
   initLineHealth,
+  initLocalRoots,
   initMediaCustomization,
   initSessionRestore,
   initSettings,
@@ -95,6 +96,10 @@ async function bootstrap(): Promise<void> {
   // F7：延迟一段时间后批量预热爬虫源，让「装完/重启后第一次搜索」不必现场加载 jar
   // （内部并发 ≤4，搜索一在途就自动让路）
   initSpiderWarmup();
+
+  // IM-01：本地目录根核验（冷启动一遍 + 回前台一遍，无常驻定时器）。不 await——
+  // 探针要逐个查 ContentResolver，首屏不该为此等着；结果翻转由 localRoots:changed 驱动界面。
+  initLocalRoots();
 
   // OPT-10：弹幕/EPG 纯缓存的 TTL 过期 + 超上限淘汰（内部只开两个小事务，
   // 不 await——读时过期已覆盖功能正确性，这里只解决「再也不会被读到」的占用滞留）

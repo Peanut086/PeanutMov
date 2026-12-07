@@ -15,6 +15,7 @@ import type { Router } from 'vue-router';
 
 import type { ComplianceGateLike } from '@/router';
 import { cacheRepo } from '@/db/repositories/cacheRepo';
+import { onAppStateChange, type AppLifecycleState } from '@/native/appLifecycle';
 import { settingsService } from '@/services/settingsService';
 import { bindSessionRestore } from '@/services/sessionRestoreService';
 import { seedService } from '@/services/seedService';
@@ -233,6 +234,43 @@ export function initSpiderWarmup(): void {
 }
 
 let unbindToasts: (() => void) | null = null;
+let localRootsBound = false;
+
+/**
+ * IM-01 批次 C：本地目录根的核验接线（冷启动 + 回前台，决策 U3）。
+ *
+ * 刻意不挂 `setInterval`：Android 没有「持久授权被用户撤销」的广播，探针是唯一可信的判定，
+ * 但 10 个根 × 每根最多列举 200 条的代价不该由常驻定时器长期付。用户看得见的新鲜度来自三处
+ * ——冷启动跑一遍、回前台再跑一遍、进「本地目录」面板时那一次；同一根的并发核验由服务层
+ * 合并在途任务，不会重复打桥。
+ *
+ * 不 await：首屏不该等探针。状态翻转走 `localRoots:changed`，首页就绪卡与设置页各自订阅刷新。
+ * 动态导入与 P1-6 同因——静态引入会把 `localRootRepo` + `localFs` 桥压进首屏 chunk。
+ * 幂等：重复调用（如热更/测试重装）只接一次生命周期监听。
+ */
+export function initLocalRoots(): void {
+  if (localRootsBound) return;
+  localRootsBound = true;
+  void import('@/services/localRootService').then(({ localRootService }) => {
+    void localRootService.refreshAll().catch((e: unknown) => {
+      logger.warn('本地目录根启动核验失败（不阻塞启动）', toAppError(e, 'E_DB').message);
+    });
+    let lastState: AppLifecycleState | null = null;
+    onAppStateChange((state) => {
+      if (state === lastState) return;
+      lastState = state;
+      if (state !== 'active') return;
+      void localRootService.refreshAll().catch((e: unknown) => {
+        logger.warn('本地目录根回前台核验失败（不阻塞使用）', toAppError(e, 'E_DB').message);
+      });
+    });
+  });
+}
+
+/** 测试用：清掉「已装配」标记，让 `initLocalRoots` 可重复验证（监听本身由 appLifecycle 的 reset 清） */
+export function __resetLocalRootsBinding(): void {
+  localRootsBound = false;
+}
 
 /**
  * 数据层事件 → 全局 Toast 桥接。

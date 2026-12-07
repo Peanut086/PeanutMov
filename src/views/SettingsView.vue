@@ -27,6 +27,7 @@ import DanmakuSettingsSheet from '@/components/player/DanmakuSettingsSheet.vue';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
 import SourceManageSection from '@/components/source/SourceManageSection.vue';
+import LocalRootSheet from '@/components/settings/LocalRootSheet.vue';
 import ErrorState from '@/components/common/ErrorState.vue';
 import { formatBytes } from '@/components/common/format';
 import { useDownloadStore } from '@/stores/downloadStore';
@@ -44,6 +45,7 @@ import {
   requestStoragePersistence,
   type PersistenceStatus,
 } from '@/services/storagePersistence';
+import { localRootService } from '@/services/localRootService';
 import { toErrorShape } from '@/shared/errors';
 import { logApi, type DebugLogStatus } from '@/native/logs';
 import { Share } from '@capacitor/share';
@@ -68,6 +70,21 @@ const seekStepOpen = ref(false);
 const seekDetentOpen = ref(false);
 const longPressRateOpen = ref(false);
 const clearDataOpen = ref(false);
+/** IM-01：本地目录授权管理面板（首页就绪卡用的是同一个面板组件） */
+const localRootsOpen = ref(false);
+/**
+ * 行内摘要只念缓存里的事实：核验由 `initLocalRoots`（冷启动 + 回前台）和面板自己触发，
+ * 这里不额外打探针——设置页每次进入都拉一轮 ContentResolver 查询不值得。
+ * 一条都没添加时写「未添加」而不是「0 个可访问」，别让数量看起来像核验过。
+ */
+const localRootsLabel = computed(() => {
+  const list = localRootService.roots.value;
+  if (list.length === 0) return '未添加';
+  const pending = list.filter((r) => r.state === 'checking').length;
+  if (pending > 0) return `${list.length} 个 · 核验中`;
+  const bad = list.filter((r) => r.state !== 'granted').length;
+  return bad === 0 ? `${list.length} 个可访问` : `${list.length} 个 · ${bad} 个需处理`;
+});
 const keepDemo = ref(true);
 const clearing = ref(false);
 const cacheCleared = ref(false);
@@ -872,6 +889,14 @@ async function exportLogs(): Promise<void> {
             chevron
             @click="clearCache"
           />
+          <!-- IM-01：本地目录授权（面板内做核验 / 重新授权 / 移除） -->
+          <SettingsRow
+            label="本地目录"
+            description="管理已授权的本地目录及其读取状态"
+            :value="localRootsLabel"
+            chevron
+            @click="localRootsOpen = true"
+          />
           <SettingsRow
             label="暂停历史记录"
             description="开启后不再 观看内容不会被记录到历史"
@@ -1107,6 +1132,9 @@ async function exportLogs(): Promise<void> {
 
     <!-- v1.7/CHG-22：弹幕设置 -->
     <DanmakuSettingsSheet v-model:open="danmakuOpen" />
+
+    <!-- IM-01：本地目录管理。面板自己读 localRootService 缓存，这里只负责开合 -->
+    <LocalRootSheet v-model="localRootsOpen" />
 
     <!-- OPT-15：预加载存储上限选择 -->
     <BottomSheet v-model="preloadLimitOpen" title="预加载存储上限">
