@@ -87,6 +87,7 @@ describe('parseLocalNfo', () => {
     expect(meta?.episodeMeta.map((item) => item.title)).toEqual(['平凡的世界', '平凡的世界']);
     expect(meta?.episodeMeta[0]?.season).toBe(1);
     expect(meta?.episodeMeta[0]?.fileNameKey).toBe('平凡的世界 [s01e01] 1080p');
+    expect(meta?.kind).toBe('series');
   });
 
   it('movie.nfo：只有片名与年份', () => {
@@ -95,6 +96,17 @@ describe('parseLocalNfo', () => {
     expect(meta?.plot).toBeNull();
     expect(meta?.year).toBe(2010);
     expect(meta?.episodeMeta).toEqual([]);
+    expect(meta?.episodeCount).toBe(0);
+    expect(meta?.kind).toBe('movie');
+  });
+
+  // MD-02 / 决策 U2：类型只由根元素决定，与「有没有分集」无关——电影的 nfo 里也可能写
+  // `<episodelist>`，反过来判不出 anime/variety（Kodi 没有这两个概念，硬给就是凭空发明）
+  it('kind 只看根标签：series 算剧集，带分集列表的电影仍是电影', () => {
+    expect(parseLocalNfo('<series><title>某剧</title></series>')?.kind).toBe('series');
+    expect(parseLocalNfo('<movie><title>某片</title><episodelist><episode>S01E01.mp4</episode></episodelist></movie>')?.kind).toBe('movie');
+    // 没有可认的根元素 → 整份 nfo 视为无元数据，而不是「类型未知的一部剧」
+    expect(parseLocalNfo('<episodedetails><title>S01E01</title></episodedetails>')).toBeNull();
   });
 
   it('对象块分集（含 ids 嵌套）优先用标签里的集号', () => {
@@ -132,7 +144,15 @@ describe('parseLocalNfo', () => {
       title: null,
       plot: null,
       year: null,
+      kind: 'series',
+      episodeCount: 0,
       episodeMeta: [],
+    });
+    // 决策 U3 的正例：块数与「解析得出集号」的条数是两件事——`<episode>无编号名</episode>`
+    // 也算声明了一集，缺这一格就会让「nfo 说 24 集」退化成「只有 23 集认得出编号」
+    expect(parseLocalNfo('<tvshow><episode>花絮一则</episode><episode>S01E02.mp4</episode></tvshow>')).toMatchObject({
+      episodeCount: 2,
+      episodeMeta: [{ number: 1 }, { number: 2 }],
     });
     expect(() => parseLocalNfo('<tvshow><title>未闭合')).not.toThrow();
   });

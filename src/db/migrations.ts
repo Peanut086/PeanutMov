@@ -75,6 +75,15 @@
  *   不进备份（决策 X4 同一口径）：`fileId` 随机生成，换机重扫必然换值；`BACKUP_SCHEMA_VERSION` 保持 5。
  *   回滚方式：`git revert` 后 v12 及以下客户端忽略多出的 store，封面退回纯推断口径；装过 v13 的设备
  *   装回 v12 包走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v14（2026-12-08，MD-02）：新增 `workMetadata` store（目录级 NFO 采出来的年份/类型/集数
+ *   与逐格出处）。与 `localWorks` 分表而不是加字段：投影行的定义是「全部是事实、不含推断」
+ *   且只有「整根替换」一个写入口，把 NFO 声明混进去会让一次无关的投影重建顺手清掉元数据
+ *   （详见 `LocalWorkMetadata` 的注释）。
+ *   迁移内**不回填**：versionchange 窗口里既没有桥可用也没有合格轮次可比（同 v11 那句），
+ *   升级后由 `localMetadataService` 的冷启动补采在下一次干净扫描后填上。
+ *   不进备份（沿用 v9/v10/v11/v12/v13 口径）：全部可由设备上的 `.nfo` 重算，搬过去只会搬出一份过期声明。
+ *   回滚方式：`git revert` 后 v13 及以下客户端忽略多出的 store；装过 v14 的设备装回 v13 包
+ *   同样走 `E_VERSION_UNSUPPORTED`，需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -269,5 +278,16 @@ export function upgrade(
   if (oldVersion < 13) {
     const posters = db.createObjectStore('localPosterOverrides', { keyPath: 'fileId' });
     posters.createIndex('by-root', 'rootId');
+  }
+  // v14（MD-02）：workMetadata（目录级 NFO 元数据 + 字段级出处）。纯新增 store，不碰既有数据，
+  // 迁移内也不回填——元数据要「一轮干净走完的扫描」＋一次桥读取才产得出，升级当场两者都没有
+  // （同 v11 那句）。不建 by-year/by-kind 索引：升级规则 1 禁止删既有索引，而这两个维度当前
+  // 只在 ≤ LOCAL_METADATA_SCAN_CAP 行内存 join + 排序，索引收益为零、迁移债是永久的。
+  // 不进备份：全部可由设备上的 .nfo 重算（沿用 v9/v10/v11/v12/v13 口径）。
+  // 回滚方式：git revert 后 v13 及以下客户端忽略多出的 store；装过 v14 的设备装回 v13 包
+  // 会走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不 deleteDatabase），需清应用数据才能降级。
+  if (oldVersion < 14) {
+    const workMetadata = db.createObjectStore('workMetadata', { keyPath: 'workId' });
+    workMetadata.createIndex('by-root', 'rootId');
   }
 }

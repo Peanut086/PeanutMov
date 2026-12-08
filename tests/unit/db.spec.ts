@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：24 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides）与全部索引均存在', async () => {
+  it('建表：25 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -70,6 +70,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'skipMarks',
         'sources',
         'subscriptions',
+        'workMetadata',
       ].sort(),
     );
 
@@ -92,6 +93,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localWorks',
         'localParseOverrides',
         'localPosterOverrides',
+        'workMetadata',
       ],
       'readonly',
     );
@@ -142,6 +144,10 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 索引口径照抄 v12——「这个目录换过封面没」是在折叠里对着本目录候选比主键，不需要按目录查
     expect([...tx.objectStore('localPosterOverrides').indexNames].sort()).toEqual(['by-root']);
     expect(tx.objectStore('localPosterOverrides').keyPath).toBe('fileId');
+    // v14（MD-02）新增 workMetadata：与 localWorks 同一个 `workId` 口径，只有 by-root。
+    // 分表而不是往投影行里塞字段：投影只有「整根重建」一个口子，混进去会让一次无关的重建顺手清掉元数据
+    expect([...tx.objectStore('workMetadata').indexNames].sort()).toEqual(['by-root']);
+    expect(tx.objectStore('workMetadata').keyPath).toBe('workId');
     await tx.done;
   });
 

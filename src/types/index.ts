@@ -1506,6 +1506,12 @@ export interface LocalPosterRef {
  * 读出来按「未知」处理即可，不必为此升版本。**空 = 还不知道**这条口径不变——
  * 认不出年份就留 `null`，不许回落 `0`；认不出类型也不许填 `'other'`。
  * 仍然没有来源的一格是 `versionCount`（PL-01）：本批没有任何可信来源，填进去就是把猜的当真的显示。
+ *
+ * 本行那三格 `year / mediaKind / episodeCount` 是**文件名推断**的结果；同名的三格另有两处来源——
+ * 用户的显式确认（`localParseOverrides`，DB v12，按 `fileId` 钉）和目录级 NFO 的声明
+ * （`workMetadata`，DB v14，按 `workId` 关联）。三者同时存在时按方案 §5.3 的优先级取：
+ * **用户确认 > NFO（文件里写着的）> 文件名推断**，上一级没写的格子才由下一级补上——
+ * 推断值冒充声明值是把猜的当真的，反过来丢弃声明则是把已知的当没有。
  */
 export interface LocalWorkRecord {
   /** `rootId` + 目录相对路径（根目录本身为空串），见文件头注释的语义边界 */
@@ -1633,6 +1639,96 @@ export interface LocalWorkProjectionReport {
   files: number;
   durationMs: number;
   /** `failed` 时的原文原因，只进日志与详情，不当用户文案 */
+  reason: string | null;
+}
+
+/**
+ * 一格里数据的出处（MD-02 / 决策 U4）。
+ *
+ * 沿用 `SkipBoundary` 那条纪律：机器读出来的与用户手填的永远不混成一类，消费方必须能
+ * 看到「这一格是谁说的、什么时候说的」。本批只会写入 `'nfo'`；`'user'` 与 `'accepted'`
+ * 是决策 U1 推迟到作品身份键稳定之后的档位——留联合位而不留实现，是为了让读侧的优先级
+ * 今天就能按最终形状写，不必等覆盖机制上线时再重写一遍判定。
+ */
+export type MetadataFieldSource = 'user' | 'accepted' | 'nfo';
+
+export interface MetadataFieldProvenance {
+  source: MetadataFieldSource;
+  /** 0~1。NFO 是文件的显式声明，本批恒为 1；不引入打分模型（打分属 MD-01 的文件名层） */
+  confidence: number;
+  /** 采集时刻（本服务写入的时间），不是 NFO 的 mtime——mtime 可被 touch 改，说不得「我们何时知道」 */
+  updatedAt: number;
+}
+
+/** `LocalWorkMetadata` 里可被独立标注出处的字段 */
+export type MetadataField = 'year' | 'mediaKind' | 'episodeCount';
+
+/**
+ * 一条作品元数据（DB v12 / `workMetadata` store，MD-02）。
+ *
+ * 与 `localWorks` 分表放（决策 U4）的原因有两条，都是那两条纪律的延续：
+ *
+ * 1. `localWorkProjectionService` 的目录结算被定义为「全部是事实，不含推断」，且写入口只有
+ *    「整根替换」。NFO 读出来的值是**外部声明**（可能写错、可能是分集级），混进投影行会
+ *    让那句「只含事实」不再成立，还会让一次无关的投影重建顺手清掉元数据。
+ * 2. 采集节奏不同：投影只在干净整轮后重建，元数据只在「NFO 内容变了」时重读。合成一张表
+ *    就要在每轮重建里带上一次桥调用，而投影服务今天恰恰是靠「不碰桥」才敢整根重跑。
+ *
+ * **刻意没有 `title`**：NFO 的 `<title>` 与用户认得的那个目录名不是一回事，在覆盖编辑与
+ * 「为什么这样显示」一起上线（决策 U1 推迟的批次）之前替换列表标题，只会让用户找不到
+ * 自己那个目录，而且无从得知名字换了。年份/类型/集数没有这个问题——它们本来就没人知道。
+ *
+ * 不进备份：内容全部可由 `<root>/…/tvshow.nfo` 重算，搬过去只会搬出一份过期声明
+ * （口径同 v9 `localRoots` / v10 `localFiles` / v11 `localWorks`，见 migrations 头）。
+ *
+ * 键的语义跟着 `workId` 走，因此**同样不许被用户数据引用**（见 `LocalWorkRecord` 的警告）：
+ * 这张表是「采集结果」而不是「用户资产」，`workId` 换键的后果是重采一次，而不是丢东西。
+ */
+export interface LocalWorkMetadata {
+  /** 与 `localWorks.workId` 同源（`localWorkIdOf(rootId, dirPath)`） */
+  workId: string;
+  rootId: string;
+  /** 冗余存一份目录路径：`workId` 换语义时这是唯一能重绑定上的信息 */
+  dirPath: string;
+  /** 以下三格只在 NFO 真的声明了值时出现——缺格就是「没读到」，不是 0 也不是 'other' */
+  year?: number;
+  mediaKind?: MediaType;
+  episodeCount?: number;
+  /** 逐格出处；某格有值但这里没有对应项 = 老数据，界面按「来源未知」处理 */
+  provenance: Partial<Record<MetadataField, MetadataFieldProvenance>>;
+  /** 采自哪个文件的相对路径（同目录内按 `tvshow > movie > series` 择一） */
+  nfoPath: string;
+  /** 该 nfo 的 `localFiles.id`，桥读取与排错都靠它 */
+  nfoFileId: string;
+  /** 采集时该 nfo 行的内容代次（缺省按 1 读）——重采与幂等的唯一判据 */
+  nfoRevision: number;
+  builtAt: number;
+  sourceRunId: string;
+  /** 采集时所持的扫描代次，写事务里与根记录比对 */
+  scanGeneration: number;
+}
+
+/** 单根一轮 NFO 采集的结果（服务层与界面/日志之间的一句话契约） */
+export type LocalMetadataOutcome =
+  | 'collected'
+  | 'skipped_dirty_run'
+  | 'skipped_not_clean_terminal'
+  | 'fenced'
+  | 'failed';
+
+export interface LocalMetadataReport {
+  rootId: string;
+  outcome: LocalMetadataOutcome;
+  /** 这一轮写入的元数据行数 */
+  rows: number;
+  /** 因预算没读的 nfo 数（不写任何行，下轮补） */
+  skippedBudget: number;
+  /** 读了但拿不准（截断 / 解码失败 / 桥报错）而保留旧行的 nfo 数 */
+  unreadable: number;
+  /** 成功读到但内容不含任何一格，据此删掉了旧行 */
+  cleared: number;
+  dirs: number;
+  durationMs: number;
   reason: string | null;
 }
 

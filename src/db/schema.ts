@@ -24,6 +24,7 @@ import type {
   LocalPosterOverride,
   LocalRootRecord,
   LocalScanRun,
+  LocalWorkMetadata,
   LocalWorkRecord,
   MediaItem,
   PlayLine,
@@ -72,6 +73,8 @@ export const STORE_NAMES = {
   localParseOverrides: 'localParseOverrides',
   /** v13（MD-03）：用户为某部作品指定的封面图（同样按 fileId 钉） */
   localPosterOverrides: 'localPosterOverrides',
+  /** v14（MD-02）：目录级 NFO 采出来的作品元数据（可重采的派生数据，不被用户数据引用） */
+  workMetadata: 'workMetadata',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -301,6 +304,21 @@ export interface CinemaDB extends DBSchema {
   localPosterOverrides: {
     key: string;
     value: LocalPosterOverride;
+    indexes: {
+      'by-root': string;
+    };
+  };
+  /**
+   * v14（MD-02）：作品元数据。主键 = `workId`（与 `localWorks` 同一把键，一一对应但不共表，
+   * 理由见 `LocalWorkMetadata` 的注释）。
+   *
+   * 只建 `by-root`：采集要按根清行，查询要按根 join，两者都用它。不建 `by-year` /
+   * `by-kind`——片库查询本来就是「流式收集 + 内存排序」（`queryLocalLibrary` 同款口径），
+   * 有 NFO 的目录只是片库的一个子集，为它建索引等于把一次浪费焊死在库里（升级规则 1）。
+   */
+  workMetadata: {
+    key: string;
+    value: LocalWorkMetadata;
     indexes: {
       'by-root': string;
     };

@@ -52,6 +52,25 @@ export interface LocalShowMeta {
   plot: string | null;
   /** `<premiered>` 的年份，缺失时退 `<year>` / `<aired>` */
   year: number | null;
+  /**
+   * 类型判定（MD-02 / 决策 U2）：只由 nfo 的**根元素**说，`<movie>` → 电影，
+   * `<tvshow>` / `<series>` → 剧集。
+   *
+   * 口径是「有 nfo 才有，没有即 null」，绝不从「有没有分集」「目录里有几个视频」反推：
+   * 那种推断会把单片目录（`movie.nfo` 缺失的一部电影）说成剧集，而 MD-02 的整条立场是
+   * 「本地元数据层只陈述文件里写了什么」。也**判不出** `anime` / `variety`——Kodi 的
+   * nfo 体系没有这两个概念，硬给就是凭空发明；它们仍归 MD-01/MD-03。
+   */
+  kind: 'movie' | 'series' | null;
+  /**
+   * nfo 声明的集数（MD-02 / 决策 U3）：目录级 nfo 里 `<episode>` / `<episodedetails>`
+   * 块的**个数**。
+   *
+   * 它与「目录里有几个视频文件」是两回事，也**不许**在拿不到时回退成文件数——
+   * 后者正是本项目要修的病灶：花絮把集数顶上去、缺片把集数压下来。0 就是 0（这份 nfo
+   * 没声明任何分集），由调用方按「没有这个字段」处理（写 `null`，界面念「集数未知」）。
+   */
+  episodeCount: number;
   episodeMeta: LocalEpisodeMeta[];
 }
 
@@ -195,13 +214,17 @@ function parseEpisodeElement(element: Element): LocalEpisodeMeta | null {
   };
 }
 
-/** 分集记录：`<episode>` / `<episodedetails>`，排除作为另一条分集子节点的那些 */
-function collectEpisodes(root: Element): LocalEpisodeMeta[] {
+/** 分集记录：`<episode>` / `<episodedetails>`，排除作为另一条分集子节点的那些，按文档序 */
+function episodeBlocks(root: Element): Element[] {
   const blocks = [
     ...descendantsByLocalName(root, 'episode'),
     ...descendantsByLocalName(root, 'episodedetails'),
   ].filter((el) => !hasEpisodeAncestor(el, root));
   blocks.sort((a, b) => compareDocumentPosition(a, b));
+  return blocks;
+}
+
+function toEpisodeMeta(blocks: readonly Element[]): LocalEpisodeMeta[] {
   return blocks
     .map((block) => parseEpisodeElement(block))
     .filter((meta): meta is LocalEpisodeMeta => meta !== null)
@@ -260,12 +283,19 @@ export function parseLocalNfo(xml: string | null | undefined): LocalShowMeta | n
   const root = findKnownRoot(doc, knownRoot);
   if (!root) return null;
 
-  const meta = collectEpisodes(root);
+  const blocks = episodeBlocks(root);
+  // 类型只认根元素这个名字（决策 U2）：`<movie>` 是电影，`<tvshow>` / `<series>` 是剧集。
+  // 不看有没有分集——一部电影的 nfo 里也可能有 `<episodelist>`，反过来空剧集目录也不构成剧集。
+  const rootName = (root.localName || root.nodeName).toLowerCase();
   return {
     title: scalar(root, 'title'),
     plot: stripHtml(scalar(root, 'plot') ?? scalar(root, 'outline') ?? undefined),
     year: yearOf(root),
-    episodeMeta: meta,
+    kind: rootName === 'movie' ? 'movie' : 'series',
+    // 数的是**声明块**，不是「能解析出众集号的那几块」：`<episode>某某.mp4</episode>` 解析不出
+    // 集号也照样是一集（决策 U3 的口径是「nfo 说了多少集」，与目录里实际有几个文件无关）
+    episodeCount: blocks.length,
+    episodeMeta: toEpisodeMeta(blocks),
   };
 }
 

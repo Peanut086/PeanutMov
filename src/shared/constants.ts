@@ -35,9 +35,10 @@ export const DB_NAME = 'cinema-db';
  * v10（IM-02）：scanRuns / localFiles 两张 store（扫描任务台账 + 本地文件索引）；
  * v11（HM-02B）：localWorks store（本地作品投影，可整根重建的派生数据，不进备份）；
  * v12（MD-01）：localParseOverrides store（用户对单文件识别结果的确认，按 fileId 存，不进备份）；
- * v13（MD-03）：localPosterOverrides store（用户为某部作品指定的封面图，按 fileId 存，不进备份）。
+ * v13（MD-03）：localPosterOverrides store（用户为某部作品指定的封面图，按 fileId 存，不进备份）；
+ * v14（MD-02）：workMetadata store（目录级 NFO 采出来的作品元数据 + 字段级来源，不进备份）。
  */
-export const DB_VERSION = 13;
+export const DB_VERSION = 14;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -506,6 +507,20 @@ export const LOCAL_WORKS_REBUILD_BATCH = 200;
  * 口径同 `LOCAL_WORKS_QUERY_SCAN_CAP`——宁可说没列全，不能说没有。
  */
 export const LOCAL_PARSE_REVIEW_MAX_FILES = 300;
+
+/* ---------- 本地 NFO 元数据（MD-02） ---------- */
+/**
+ * 一轮最多读多少份目录级 NFO（MD-02 / 决策 V2）。
+ *
+ * **刻意不与 `LOCAL_SCAN_HASH_BUDGET_PER_RUN` 共用**：两者都走 `readSample`，合用一份预算
+ * 会让读 NFO 挤掉内容指纹，表现为 MD-02 上线后 `stats.hashSkipped` 上升、IM-03 的
+ * 「touch 还是真换内容」判定退化——那是比「年代没填上」严重得多的倒退。
+ * NFO 虽然是小文件，但仍是逐文件一次 `openInputStream` + 一次 base64 过桥，成本量级与
+ * 指纹采样同级，所以闸门也必须同规格存在。触顶即本轮不读，下轮补（宁缺勿假）。
+ */
+export const LOCAL_NFO_BUDGET_PER_RUN = 200;
+/** 一次读回多少行 NFO 元数据用于 join（行 = 一个有可用 NFO 的目录，量级小于 `localWorks`） */
+export const LOCAL_METADATA_SCAN_CAP = 20_000;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
