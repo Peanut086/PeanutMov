@@ -66,9 +66,11 @@ public class LocalRootsPlugin extends Plugin {
 
     private static final String TAG = "LocalRoots";
 
-    /** 前端靠这两个前缀分流错误码（见 {@code localFs.ts} 的 probe 兜底归一），改动要同步 */
+    /** 前端靠这三个前缀分流错误码（见 {@code localFs.ts} 的 probe 兜底归一），改动要同步 */
     private static final String ERR_PERMISSION = "E_PERMISSION_REQUIRED";
     private static final String ERR_ROOT_UNAVAILABLE = "E_ROOT_UNAVAILABLE";
+    /** {@code readBytes} 专用：超限是「这个文件不该挂」，不是「目录到不了」，混在一起会把拒绝说成故障 */
+    private static final String ERR_TOO_LARGE = "E_TOO_LARGE";
 
     /** probe 的兜底列举上限，与前端 {@code LOCAL_ROOT_PROBE_LIMIT} 同值；前端总会显式传 */
     private static final int DEFAULT_PROBE_LIMIT = 200;
@@ -94,6 +96,14 @@ public class LocalRootsPlugin extends Plugin {
     private static final int DEFAULT_POSTER_BYTES = 8 * 1024 * 1024;
     /** JPEG 质量，与前端 {@code LOCAL_POSTER_JPEG_QUALITY}（0.82）同值；改一侧要改另一侧 */
     private static final int POSTER_JPEG_QUALITY = 82;
+
+    /**
+     * {@code readBytes} 的整文件上限，与前端 {@code LOCAL_SUBTITLE_MAX_BYTES} 同值（MD-04 批次 B）。
+     *
+     * <p>比采样段上限大是因为用途不同：采样只要能区分内容，字幕必须拿全。代价是这里的一次调用
+     * 峰值内存约等于文件大小的 4 倍（字节数组 + base64 串 + JS 侧解码），所以宁可拒绝也不能放开。
+     */
+    private static final int MAX_READ_BYTES = 4 * 1024 * 1024;
 
     /** 正在等用户重新指认的那个目录（同一时刻只可能有一个授权流程在跑） */
     private Uri pendingAuthTarget;
@@ -533,7 +543,73 @@ public class LocalRootsPlugin extends Plugin {
         }
     }
 
+    /**
+     * 读取一个文件的**全部**字节（MD-04 批次 B，前端契约见 {@code localFs.ts} 的 readFileBytes）。
+     *
+     * <p>存在的理由不是 {@code readSample} 不能读全文件，而是它**会静默截断**：{@link #clampSample}
+     * 把单段压在 {@code MAX_SAMPLE_BYTES}，超出部分根本不回，采样那边这是"只比了头部"，字幕那边
+     * 同样的行为就是拿半截内容解出半截 cue 还照样上屏——用户以为字幕只有这么多句。所以本方法
+     * 多读 1 字节用于判定，越界一律 reject {@code E_TOO_LARGE}，宁可挂不上也不交半成品。
+     *
+     * <p>不做的事：不为大文件开分片协议。字幕是文本，超过 {@code MAX_READ_BYTES} 就没有可靠挂载
+     * 的意义（{@code .sub} 位图字幕本来也不走这条路），拒绝 + 说明比支持半个更诚实。
+     */
+    @PluginMethod
+    public void readBytes(PluginCall call) {
+        Uri tree = parseTree(call.getString("uri"));
+        if (tree == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：记录里的目录标识在当前系统里不成立");
+            return;
+        }
+        if (!hasPersistedRead(tree)) {
+            call.reject(ERR_PERMISSION + "：系统已不再保留该目录的持久授权");
+            return;
+        }
+        String relativePath = call.getString("relativePath");
+        String documentId = sampleDocumentId(tree, call.getString("documentId"), relativePath);
+        if (documentId == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：既没有目录文档标识也无法由相对路径推出");
+            return;
+        }
+        int max = clampRead(call.getInt("maxBytes"));
+        Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, documentId);
+        try (InputStream in = getContext().getContentResolver().openInputStream(file)) {
+            if (in == null) {
+                call.reject(ERR_ROOT_UNAVAILABLE + "：系统没有打开这个文件");
+                return;
+            }
+            byte[] data = readUpTo(in, max + 1);
+            if (data.length > max) {
+                call.reject(ERR_TOO_LARGE + "：文件 " + data.length + " 字节，超过上限 " + max);
+                return;
+            }
+            Long size = call.getLong("size");
+            if (size == null) {
+                size = queryDocumentSize(file);
+            }
+            JSObject out = new JSObject();
+            // 空文件回 null + size 0，前端据此区分"这是空的"与"没读到"（口径同 readSample 的 head）
+            out.put("data", data.length == 0 ? null : Base64.encodeToString(data, Base64.NO_WRAP));
+            out.put("size", size != null ? size : (long) data.length);
+            call.resolve(out);
+        } catch (SecurityException error) {
+            AppLog.w(TAG, "readBytes denied: " + file, error);
+            call.reject(ERR_PERMISSION + "：" + error.getMessage());
+        } catch (Throwable error) {
+            AppLog.w(TAG, "readBytes failed: " + file, error);
+            call.reject(ERR_ROOT_UNAVAILABLE + "：" + error.getMessage());
+        }
+    }
+
     /* ---------- 内部工具 ---------- */
+
+    /** 整文件读取请求量归一：不传或传得不合法时按上限走，前端永远别想越过 {@link #MAX_READ_BYTES} */
+    private int clampRead(Integer requested) {
+        if (requested == null || requested <= 0) {
+            return MAX_READ_BYTES;
+        }
+        return Math.min(requested, MAX_READ_BYTES);
+    }
 
     /** 采样请求量归一：前端没给或给得不合法（≤0 / 超上限）时收到安全范围内 */
     private int clampSample(Integer requested, int fallback) {

@@ -7,7 +7,10 @@
  * - 时间轴 `00:00:01,500 --> 00:00:03,000` → `00:00:01.500 --> 00:00:03.000`
  * - 保留多行文本与 HTML 标签
  * - 可选 `position` 等附加参数会被保留（去掉逗号冲突）
+ *
+ * 编码判定不在这里，见 `subtitleCodec`（批次 A 起 `decodeSubtitle` 只是它的转发口）。
  */
+import { decodeSubtitleBytes } from '@/player/subtitleCodec';
 
 const BOM = '\uFEFF';
 
@@ -128,20 +131,13 @@ export function parseVtt(input: string): ParsedCue[] {
   return cues;
 }
 
-/** 二进制/文本 → 字符串的编码探测（UTF-8 → GBK） */
+/**
+ * 二进制/文本 → 字符串的编码探测（MD-04 批次 A 起委托给 `subtitleCodec`）。
+ *
+ * 保留这个导出名与签名：远程轨、已下载轨、手动选择三条既有路径都从这里进（`SubtitleManager`），
+ * 换名字会让一次「字幕编码」改动顺带改到三条不相干的调用链。新代码直接用
+ * `decodeSubtitleBytes`——它还能带用户指定的编码，并把「认不出」如实报成 `confident: false`。
+ */
 export function decodeSubtitle(buffer: ArrayBuffer): string {
-  const utf8 = tryDecode(buffer, 'utf-8', true);
-  if (utf8 !== null) return utf8;
-  const gbk = tryDecode(buffer, 'gbk', true);
-  if (gbk !== null) return gbk;
-  // 最后兜底：宽容解码（避免整条字幕不可用）
-  return new TextDecoder('utf-8', { fatal: false }).decode(buffer);
-}
-
-function tryDecode(buffer: ArrayBuffer, label: string, fatal: boolean): string | null {
-  try {
-    return new TextDecoder(label, { fatal }).decode(buffer);
-  } catch {
-    return null;
-  }
+  return decodeSubtitleBytes(buffer).text;
 }

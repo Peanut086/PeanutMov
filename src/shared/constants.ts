@@ -349,6 +349,15 @@ export const LOCAL_SCAN_VIDEO_EXTENSIONS: readonly string[] = [
 ];
 /** 字幕：IM-02 只负责认出来并落索引，挂载与解析归播放侧 */
 export const LOCAL_SCAN_SUBTITLE_EXTENSIONS: readonly string[] = ['srt', 'ass', 'ssa', 'vtt', 'sub'];
+/**
+ * 侧车字幕一次读入的字节上限（MD-04 批次 B，原生 `LocalRootsPlugin.readBytes` 同值）。
+ *
+ * 为什么必须有这个闸门：SAF 的字节只能走 JSON 桥的 base64，一次调用的峰值内存约是文件大小的
+ * 4 倍（原始字节 + base64 串 + 解码缓冲）。一集重度.typeset 的 ASS 能到 1–3MB，而 `.sub`
+ * （VobSub 位图）动辄几十 MB——没有上限就等于「挂个字幕」把 WebView 顶到 OOM。
+ * 超限**拒绝挂载**并说明原因，绝不截断：截断会把最后几条字幕变成半截 cue，比不挂更误导。
+ */
+export const LOCAL_SUBTITLE_MAX_BYTES = 4 * 1024 * 1024;
 /** 侧车元数据与海报（MD-01/02/03 消费），本批只负责认出来 */
 export const LOCAL_SCAN_NFO_EXTENSIONS: readonly string[] = ['nfo'];
 export const LOCAL_SCAN_IMAGE_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp'];

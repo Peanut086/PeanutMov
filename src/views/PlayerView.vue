@@ -785,6 +785,9 @@ const {
   retrySubtitle,
   addLocalSubtitle,
   setSubtitleOffset,
+  setTrackSubtitleOffset,
+  setSubtitleCharset,
+  applySubtitleCharsetToOthers,
   toggleFullscreen,
   exitFullscreen,
   onGesture,
@@ -1900,6 +1903,9 @@ onBeforeUnmount(() => {
   pageAlive = false;
   ++loadEpoch;
   pageAbort.abort();
+  // MD-04：已下载字幕的 Blob URL 记在 downloadService 的缓存里，不随组件销毁。
+  // 换集时装配下一集会就地回收上一批，这里兜住"看完直接退出"——漏掉就把整场观看的字幕留在内存里。
+  downloadService.releaseLocalSubtitles();
   // P0-2：换源搜索的超时器与在飞请求随实例收口；本轮预算只有在"不是自己引起的导航"
   // 时才收回——换线引起的重建必须把 deadline 与已试线路带过去，否则又回到无限重试。
   cancelAlternateSourceSearch();
@@ -3707,6 +3713,9 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
       @select="selectSubtitle"
       @retry="retrySubtitle"
       @local-file="addLocalSubtitle"
+      @charset="setSubtitleCharset"
+      @charset-others="applySubtitleCharsetToOthers"
+      @track-offset="setTrackSubtitleOffset"
       @update-settings="onSubtitleSettings"
     />
     <QualitySheet

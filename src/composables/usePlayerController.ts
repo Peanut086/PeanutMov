@@ -21,6 +21,14 @@ import { logger } from '@/shared/logger';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useUiStore } from '@/stores/uiStore';
 import { useSleepTimer } from '@/composables/useSleepTimer';
+import type { SubtitleCharset } from '@/player/subtitleCodec';
+import {
+  ensureSubtitlePrefsLoaded,
+  isPersistable,
+  prefsOf,
+  setSubtitleCharsetPref,
+  setSubtitleOffsetPref,
+} from '@/services/subtitlePrefsService';
 
 /**
  * 亮度/音量的系统落点（由 View 注入 `deviceService` 能力——播放器层不直接 import Service，
@@ -625,6 +633,34 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       // 播放不中断：失败轨已在面板标记「不可用」，这里只补一条 Toast（AC-46）
       ui.toast(toErrorShape(e).message, 'error');
     }
+    applyPersistedSubtitlePrefs(id);
+  }
+
+  /**
+   * 把记忆里这条字幕的修正（编码档位 + 独立偏移）真正下发到播放器（MD-04 批次 D）。
+   *
+   * 必须在 `setSubtitle` **之后**调用：编码档只有落在「当前激活的那条」上才会触发重解重载
+   * （见 `SubtitleManager.setCharset`），先下发再激活等于拿旧的 cues 顶上画面。
+   * 面板滑杆读的是轨道投影上的生效偏移（独立档优先、回落全局），所以这里下发完，界面自己会跟上。
+   *
+   * 记忆里已有同一档位时跳过：换档等于重解重载，同一份修正下发两遍没有意义。
+   * 失败只记 debug——面板按实况显示「未应用」，不该在每次点字幕时刷告警（P3-9 口径）。
+   */
+  function applyPersistedSubtitlePrefs(id: string | null): void {
+    const c = controller.value;
+    if (!c || !id) return;
+    const track = c.getSubtitleTracks().find((t) => t.id === id);
+    if (!track) return;
+    const prefs = prefsOf(track.bindingKey);
+    if (prefs.charset && prefs.charset !== c.getSubtitleCharsetOverride(id)) {
+      void c.setSubtitleCharset(id, prefs.charset).catch((e: unknown) => {
+        logger.debug(
+          '字幕编码修正未生效',
+          `${id} → ${prefs.charset ?? '-'}：${toErrorShape(e).message}`,
+        );
+      });
+    }
+    if (prefs.offsetSec !== null) c.setSubtitleTrackOffset(id, prefs.offsetSec);
   }
 
   /** 重试失败字幕轨（AC-46）：成功则激活，失败再提示一次 */
@@ -639,13 +675,14 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     }
   }
 
-  async function addLocalSubtitle(file: File): Promise<void> {
+  async function addLocalSubtitle(file: File, charset?: SubtitleCharset | null): Promise<void> {
     const c = controller.value;
     if (!c) return;
     try {
-      const track = await c.addLocalSubtitle(file);
+      const track = await c.addLocalSubtitle(file, charset ?? null);
       player.patch({ activeSubtitleId: track.id });
-      ui.toast(`已加载字幕：${track.label}`, 'success');
+      const extra = charset ? `（按 ${charset.toUpperCase()} 读取）` : '';
+      ui.toast(`已加载字幕：${track.label}${extra}`, 'success');
     } catch (e) {
       ui.toast(toErrorShape(e).message, 'error');
     }
@@ -654,6 +691,64 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
   function setSubtitleOffset(offsetSec: number): void {
     localSubtitles.value = { ...localSubtitles.value, offsetSec };
     controller.value?.setSubtitleOffset(offsetSec);
+  }
+
+  /**
+   * 某条字幕的独立偏移（MD-04 批次 D）：`null` = 跟随全局。
+   * 记忆按 `bindingKey` 落盘，所以刚外挂进来还没有持久身份的轨也能当场调，只是下次不认。
+   */
+  async function setTrackSubtitleOffset(id: string, offsetSec: number | null): Promise<void> {
+    const c = controller.value;
+    if (!c) return;
+    c.setSubtitleTrackOffset(id, offsetSec);
+    const bindingKey = c.getSubtitleTracks().find((t) => t.id === id)?.bindingKey;
+    if (!isPersistable(bindingKey)) return;
+    try {
+      await setSubtitleOffsetPref(bindingKey, offsetSec);
+    } catch (e) {
+      ui.toast(toErrorShape(e).message, 'error');
+    }
+  }
+
+  /**
+   * 编码修正（MD-04 批次 D）：`null` = 回到自动探测。
+   * 先落记忆再下发——落库失败要让用户看见（面板会退回原档位），但本次会话的修正仍然生效，
+   * 因为「这次看清楚字」比「记住与否」重要。
+   */
+  async function setSubtitleCharset(id: string, charset: SubtitleCharset | null): Promise<void> {
+    const c = controller.value;
+    if (!c) return;
+    const track = c.getSubtitleTracks().find((t) => t.id === id);
+    if (isPersistable(track?.bindingKey)) {
+      try {
+        await setSubtitleCharsetPref(track.bindingKey, charset);
+      } catch (e) {
+        ui.toast(toErrorShape(e).message, 'error');
+      }
+    }
+    try {
+      await c.setSubtitleCharset(id, charset);
+    } catch (e) {
+      ui.toast(toErrorShape(e).message, 'error');
+      // 解不动的那一档播放器已经撤了（留着它，下次点这条只会再撞一次同一失败），记忆必须跟着撤：
+      // 库里还写着 big5、面板却显示「自动」，就是界面在说自己没做过的事。
+      if (charset !== null && isPersistable(track?.bindingKey)) {
+        await setSubtitleCharsetPref(track.bindingKey, null).catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * 「其余轨道按此编码」（决策 U3 的批量档）：一次观看里挂多条同源字幕时，编码是同一件事。
+   * 逐条走 `setSubtitleCharset`，让每条的落盘与生效判定各走自己的路——某条解不动照样会 Toast，
+   * 不把批量失败折叠成一句「部分成功」。
+   */
+  async function applySubtitleCharsetToOthers(charset: SubtitleCharset | null): Promise<void> {
+    const c = controller.value;
+    if (!c) return;
+    const activeId = player.activeSubtitleId;
+    const others = c.getSubtitleTracks().filter((t) => t.id !== activeId);
+    for (const track of others) await setSubtitleCharset(track.id, charset);
   }
 
   /* ---------- 全屏 ---------- */
@@ -861,6 +956,12 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
 
   onMounted(() => {
     document.addEventListener('visibilitychange', handleVisibility);
+    // 字幕修正记忆（MD-04 批次 D）：进页面就预读。不预读的话，用户点字幕时播放器按「没有
+    // 修正」解析、面板按记忆显示「已记住 GB18030」——界面说自己没做过的事，比完全没记更糟。
+    void ensureSubtitlePrefsLoaded().then(() => {
+      // 续播场景下读库完成时可能已经挂上字幕了，补下发一次；空档时这就是个 no-op
+      applyPersistedSubtitlePrefs(player.activeSubtitleId);
+    });
   });
 
   onBeforeUnmount(() => {
@@ -950,6 +1051,9 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     retrySubtitle,
     addLocalSubtitle,
     setSubtitleOffset,
+    setTrackSubtitleOffset,
+    setSubtitleCharset,
+    applySubtitleCharsetToOthers,
     toggleFullscreen,
     exitFullscreen,
     toggleControls,

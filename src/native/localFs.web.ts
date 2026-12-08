@@ -19,6 +19,7 @@ import {
   LOCAL_SCAN_CHILD_LIMIT,
   LOCAL_SCAN_SAMPLE_HEAD_BYTES,
   LOCAL_SCAN_SAMPLE_TAIL_BYTES,
+  LOCAL_SUBTITLE_MAX_BYTES,
   LOCAL_POSTER_JPEG_QUALITY,
   LOCAL_POSTER_MAX_EDGE,
   LOCAL_POSTER_MAX_SOURCE_BYTES,
@@ -355,6 +356,36 @@ async function readImage(
 }
 
 /**
+ * 整文件读取（MD-04 批次 B，侧车字幕的 Web 侧）。
+ *
+ * 与原生 `readBytes` 同一条硬口径：**超限就拒绝，绝不截断**。这里比原生多一道 `size` 预检
+ * （`getFile()` 拿到的长度就是当下实况，不用像原生那样"多读一字节"才知道越界）。
+ * 空文件回长度为 0 的字节而不是 null：`readSample` 用 null 表示「这一段没读到」，而整文件
+ * 读取没有「段」的概念，0 字节就是 0 字节，由服务层去说「这个字幕是空的」。
+ */
+async function readFileBytes(
+  handle: LocalDirectoryHandle,
+  file: LocalSampleFile,
+  opts?: { maxBytes?: number },
+): Promise<Uint8Array> {
+  const maxBytes = opts?.maxBytes ?? LOCAL_SUBTITLE_MAX_BYTES;
+  if (typeof file.size === 'number' && file.size > maxBytes) throw new Error(`E_TOO_LARGE:${file.size}`);
+  const dirHandle = await resolveDir(handle, parentPath(file.relativePath));
+  if (typeof dirHandle.getFileHandle !== 'function') throw new Error('handle_not_readable');
+  const fileHandle = await dirHandle.getFileHandle(baseName(file.relativePath), { mode: 'read' });
+  if (typeof fileHandle?.getFile !== 'function') throw new Error('handle_not_readable');
+  const meta = await fileHandle.getFile();
+  const size = typeof meta?.size === 'number' ? meta.size : null;
+  if (size != null && size > maxBytes) throw new Error(`E_TOO_LARGE:${size}`);
+  if (typeof meta?.arrayBuffer !== 'function') throw new Error('handle_not_readable');
+  const buffer = await meta.arrayBuffer();
+  const bytes = buffer ? new Uint8Array(buffer) : new Uint8Array(0);
+  // 长度格不可信（中途被换过 / provider 少给）时，按实际读到的字节再判一次
+  if (bytes.length > maxBytes) throw new Error(`E_TOO_LARGE:${bytes.length}`);
+  return bytes;
+}
+
+/**
  * 浏览器抛的 DOMException 名字 → 桥的错误码前缀。
  *
  * 只有两类需要区分得起来：`NotAllowedError` 是授权问题（重新授权有解），
@@ -445,7 +476,11 @@ export const webLocalFsProvider: LocalFsProvider = {
       // 已经在下面几个 throw 里带了错误码前缀的原样透传，浏览器抛的 DOMException 才翻译。
       // 「目录中途没了」与「授权掉了」必须分开报：前者该标条目缺失，后者该问用户重新授权。
       const message = String((e as { message?: string })?.message ?? e ?? '');
-      if (message.startsWith('E_PERMISSION_REQUIRED:') || message.startsWith('E_ROOT_UNAVAILABLE:')) {
+      if (
+        message.startsWith('E_PERMISSION_REQUIRED:')
+        || message.startsWith('E_ROOT_UNAVAILABLE:')
+        || message.startsWith('E_TOO_LARGE:')
+      ) {
         throw e;
       }
       // DOMException 的 `name` 才是有用信息（NotFoundError / NotAllowedError），自造的哨兵错误
@@ -464,6 +499,26 @@ export const webLocalFsProvider: LocalFsProvider = {
       // 与 readSample 同一套透传规则：已经带码的原样走，浏览器抛的才翻译。
       const message = String((e as { message?: string })?.message ?? e ?? '');
       if (message.startsWith('E_PERMISSION_REQUIRED:') || message.startsWith('E_ROOT_UNAVAILABLE:')) {
+        throw e;
+      }
+      const name = String((e as { name?: string })?.name ?? '');
+      throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+    }
+  },
+
+  async readFileBytes(target, file, opts): Promise<Uint8Array> {
+    const handle = target.handle ?? null;
+    if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    try {
+      return await readFileBytes(handle, file, opts);
+    } catch (e) {
+      // 与 readSample 同一套归一：自带的错误码前缀原样透传，浏览器抛的 DOMException 才翻译
+      const message = String((e as { message?: string })?.message ?? e ?? '');
+      if (
+        message.startsWith('E_PERMISSION_REQUIRED:')
+        || message.startsWith('E_ROOT_UNAVAILABLE:')
+        || message.startsWith('E_TOO_LARGE:')
+      ) {
         throw e;
       }
       const name = String((e as { name?: string })?.name ?? '');

@@ -19,7 +19,7 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
-import { LOCAL_ROOT_PROBE_LIMIT, LOCAL_SCAN_CHILD_LIMIT, LOCAL_SCAN_SAMPLE_HEAD_BYTES, LOCAL_SCAN_SAMPLE_TAIL_BYTES, LOCAL_POSTER_MAX_EDGE, LOCAL_POSTER_MAX_SOURCE_BYTES } from '@/shared/constants';
+import { LOCAL_ROOT_PROBE_LIMIT, LOCAL_SCAN_CHILD_LIMIT, LOCAL_SCAN_SAMPLE_HEAD_BYTES, LOCAL_SCAN_SAMPLE_TAIL_BYTES, LOCAL_POSTER_MAX_EDGE, LOCAL_POSTER_MAX_SOURCE_BYTES, LOCAL_SUBTITLE_MAX_BYTES } from '@/shared/constants';
 import { logger } from '@/shared/logger';
 import { isNative } from '@/shared/platform';
 import type {
@@ -103,10 +103,28 @@ export interface LocalFsProvider {
     opts?: { maxEdge?: number; maxBytes?: number },
   ): Promise<Uint8Array | null>;
   /**
+   * 读一个**小文件**的全部字节（MD-04 批次 B：侧车字幕的取数面）。
+   *
+   * 与 `readSample` 的分工不是「一个读头尾、一个读全部」这么简单：采样是**可以退化**的
+   * （读不到尾部就只比头部），字幕内容不能——截断一半的 SRT 会解出半截 cue 并照样显示，
+   * 那比挂载失败更难解释。所以超限一律 **throw `E_TOO_LARGE:`** 而不是回一段截断的字节，
+   * 并且 `maxBytes` 在上限内才是硬约束（原生侧多读 1 字节用于判定，绝不吸进内存再丢）。
+   *
+   * 失败前缀与 `readSample` 同一套：`E_PERMISSION_REQUIRED:` / `E_ROOT_UNAVAILABLE:` /
+   * `E_TOO_LARGE:<字节数>`，由服务层归一，桥层不编状态。空文件回长度为 0 的字节，
+   * 不与「读不到」混为一谈（口径同 `readSample` 的 head/tail 用 null 表示缺失）。
+   */
+  readFileBytes(
+    target: LocalRootTarget,
+    file: LocalSampleFile,
+    opts?: { maxBytes?: number },
+  ): Promise<Uint8Array>;
+  /**
    * 用户手势下重新要到授权（IM-01「重新授权」按钮的落点）。
    *
-   * 只能由点击触发：Web 端 `requestPermission` 在非手势里必定返回 denied，
-   * 原生端会拉起系统目录选择器。返回最终决策，调用方紧接着再 probe 一次定状态。
+   * 只能由点击触发：Web 端 `requestPermission` 在非手势里必定返回 denied，原生端会拉起系统目录
+   * 选择器（两端下一步不同：Web 是在已有句柄上追问，原生是重新指认目录）。
+   * 返回最终决策，调用方紧接着再 probe 一次定状态。
    */
   requestAccess(target: LocalRootTarget): Promise<LocalPermissionDecision>;
   /** 放开授权。失败只记日志：记录已经要删了，不能因为撤销失败把删除卡住 */
@@ -152,6 +170,17 @@ interface LocalRootsBridge {
     maxEdge: number;
     maxBytes: number;
   }): Promise<{ image: string | null }>;
+  /**
+   * 原生侧的整文件读取（MD-04 批次 B）。同 `readSample`，字节只能走 base64；超限由原生侧
+   * 判并 reject `E_TOO_LARGE:`——原生才知道真实长度，让前端判等于信一个可能过期的 stat。
+   */
+  readBytes(options: {
+    uri: string;
+    documentId: string | null;
+    relativePath: string;
+    size: number | null;
+    maxBytes: number;
+  }): Promise<{ data: string | null; size: number | null }>;
   requestAccess(options: { uri: string }): Promise<{ decision: LocalPermissionDecision }>;
   release(options: { uri: string }): Promise<void>;
 }
@@ -346,6 +375,37 @@ const nativeProvider: LocalFsProvider = {
     return decodeBase64(result?.image);
   },
 
+  async readFileBytes(target, file, opts): Promise<Uint8Array> {
+    if (!bridgeAvailable()) throw new Error('E_PERMISSION_REQUIRED:native_bridge_missing');
+    const maxBytes = opts?.maxBytes ?? LOCAL_SUBTITLE_MAX_BYTES;
+    // 索引里已知超限就先挡一道，省一次注定失败的桥调用；这不能代替原生侧的判定——
+    // 枚举到读取之间文件可能被换大，信 stat 就是把截断内容当好内容。
+    if (typeof file.size === 'number' && file.size > maxBytes) throw new Error(`E_TOO_LARGE:${file.size}`);
+    const result = await LocalRootsBridge.readBytes({
+      uri: target.uri,
+      documentId: file.documentId ?? null,
+      relativePath: file.relativePath,
+      size: file.size ?? null,
+      maxBytes,
+    });
+    const size = typeof result?.size === 'number' && Number.isFinite(result.size) ? result.size : null;
+    const bytes = decodeBase64(result?.data);
+    if (bytes === null) {
+      // `data` 为空有两种来源：真的 0 字节，或桥回来的形态不对。只有前者能当成空文件
+      if (size === null || size === 0) return new Uint8Array(0);
+      throw new Error('E_ROOT_UNAVAILABLE:empty_bridge_payload');
+    }
+    if (bytes.length > maxBytes) throw new Error(`E_TOO_LARGE:${bytes.length}`);
+    return bytes;
+  },
+
+  /**
+   * 用户手势下重新要到授权（IM-01「重新授权」按钮的落点）。
+   *
+   * 只能由点击触发：Web 端 `requestPermission` 在非手势里必定返回 denied，原生端会拉起系统目录
+   * 选择器（两端下一步不同：Web 是在已有句柄上追问，原生是重新指认目录）。
+   * 返回最终决策，调用方紧接着再 probe 一次定状态。
+   */
   async requestAccess(target): Promise<LocalPermissionDecision> {
     if (!bridgeAvailable()) return 'denied';
     try {

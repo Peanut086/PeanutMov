@@ -46,6 +46,17 @@ export async function readKv<T>(key: string): Promise<T | null> {
   return kvRepo.get<T>(key);
 }
 
+/**
+ * 当前仍存活的 Blob URL（MD-04 批次 C 的泄漏断言用）。
+ *
+ * 台账由 `tests/setup.ts` 挂在 globalThis：`revokeObjectURL` 若是空函数，「销毁后不泄漏」
+ * 就只能测桩本身，所以这里要能真的数出来还剩几个。
+ */
+export function liveBlobUrls(): string[] {
+  const ledger = (globalThis as Record<string, unknown>).__blobUrlLedger;
+  return ledger instanceof Set ? [...(ledger as Set<string>)] : [];
+}
+
 export { sourceRegistry };
 
 /** 构造一个最小可用的 alist 源（避免各 spec 重复） */

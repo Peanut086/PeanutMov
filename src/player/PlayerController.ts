@@ -71,6 +71,7 @@ import {
 } from '@/player/NativeEngine';
 import { getExoPlayerStatus, type ExoPlayerStatus } from '@/native/exoPlayerPlugin';
 import { SubtitleManager } from '@/player/SubtitleManager';
+import type { SubtitleCharset } from '@/player/subtitleCodec';
 import { GestureRecognizer, type GestureIntent } from '@/player/GestureRecognizer';
 import { ProgressReporter, type ProgressSnapshot } from '@/player/ProgressReporter';
 import { FullscreenController } from '@/player/FullscreenController';
@@ -1769,18 +1770,23 @@ export class PlayerController {
 
   /* ================= 字幕 ================= */
 
+  /** 把字幕侧的状态一次性推给面板（激活轨、轨道含编码结论、失败集、当前文本） */
+  private emitSubtitleState(text = this.subtitles.textAt(this.engine?.getCurrentTime() ?? 0)): void {
+    this.emit('subtitlechange', {
+      activeId: this.subtitles.getActiveId(),
+      tracks: this.subtitles.getTracks(),
+      text,
+      failedIds: this.subtitles.getFailedIds(),
+    });
+  }
+
   async setSubtitle(id: string | null): Promise<void> {
     try {
       await this.subtitles.setActive(id);
     } finally {
       // 失败也要同步：`failedIds` 变化需让面板立刻显示「不可用」（AC-46），
       // 错误继续向上抛给 View 弹 Toast，播放不中断。
-      this.emit('subtitlechange', {
-        activeId: this.subtitles.getActiveId(),
-        tracks: this.subtitles.getTracks(),
-        text: this.subtitles.textAt(this.engine?.getCurrentTime() ?? 0),
-        failedIds: this.subtitles.getFailedIds(),
-      });
+      this.emitSubtitleState();
     }
   }
 
@@ -1788,15 +1794,42 @@ export class PlayerController {
     this.subtitles.setOffset(offsetSec);
   }
 
+  /**
+   * 某一条字幕的独立偏移（MD-04 批次 D）：`null` = 跟随全局。
+   * 与全局档不同，这条改了不一定换文本（当前正显示的那句可能仍在窗口内），
+   * 但面板要立刻读出新的生效值，所以照旧同步一次状态。
+   */
+  setSubtitleTrackOffset(id: string, offsetSec: number | null): void {
+    this.subtitles.setTrackOffset(id, offsetSec);
+    this.emitSubtitleState();
+  }
+
+  /**
+   * 手选字符集（MD-04 批次 D 的「编码修正」）。`null` = 回到自动探测。
+   * 管理器会重解这条；解不动就抛错（面板据此显示「仍无法解析」），状态无论如何都要同步。
+   */
+  async setSubtitleCharset(id: string, charset: SubtitleCharset | null): Promise<void> {
+    try {
+      await this.subtitles.setCharset(id, charset);
+    } finally {
+      this.emitSubtitleState();
+    }
+  }
+
+  /** 该轨用户手选过的字符集（未选 = null = 自动档） */
+  getSubtitleCharsetOverride(id: string): SubtitleCharset | null {
+    return this.subtitles.getCharsetOverride(id);
+  }
+
+  /** 当前轨道列表（含已解析那条的编码结论与样式丢失标记），原生字幕菜单也读这一份 */
+  getSubtitleTracks(): SubtitleTrack[] {
+    return this.subtitles.getTracks();
+  }
+
   /** 重试加载失败的字幕轨（AC-46）：成功后标记消失并激活 */
   async retrySubtitle(id: string): Promise<void> {
     await this.subtitles.retry(id);
-    this.emit('subtitlechange', {
-      activeId: this.subtitles.getActiveId(),
-      tracks: this.subtitles.getTracks(),
-      text: this.subtitles.textAt(this.engine?.getCurrentTime() ?? 0),
-      failedIds: this.subtitles.getFailedIds(),
-    });
+    this.emitSubtitleState();
   }
 
   /** 当前失败的字幕轨 id（AC-46） */
@@ -1804,14 +1837,13 @@ export class PlayerController {
     return this.subtitles.getFailedIds();
   }
 
-  async addLocalSubtitle(file: File): Promise<SubtitleTrack> {
-    const track = await this.subtitles.addLocal(file);
-    this.emit('subtitlechange', {
-      activeId: this.subtitles.getActiveId(),
-      tracks: this.subtitles.getTracks(),
-      text: '',
-      failedIds: this.subtitles.getFailedIds(),
-    });
+  /**
+   * 挂载本地字幕文件。`charset` 是用户的编码修正（MD-04 批次 D），透传给管理器；
+   * 不传 = 自动探测，与远程轨、侧车轨同一口径。
+   */
+  async addLocalSubtitle(file: File, charset?: SubtitleCharset | null): Promise<SubtitleTrack> {
+    const track = await this.subtitles.addLocal(file, undefined, charset ?? null);
+    this.emitSubtitleState('');
     return track;
   }
 

@@ -131,6 +131,15 @@ export const KV_PREFIX_BACKUP_FILE = 'backup-file:';
 export const KV_PREFIX_MEDIA_MERGE = 'media.merge.';
 /** B9②：用户自定义元数据（片名 / 海报 / 分集名），按 mediaId 存 */
 export const KV_PREFIX_MEDIA_OVERLAY = 'media.overlay.';
+/**
+ * MD-04 批次 D：用户为某一条字幕指定的字符集（值 = `SubtitleCharset`）。
+ * 键后缀是 `SubtitleTrack.bindingKey`（侧车轨 = 本地 `fileId`，下载轨 = `<taskId>:<lang>`），
+ * **不是** `track.id`：手动选择那一路的 id 每次重进都变，落进去就是再也对不上的记录。
+ * 与 MD-01 的 `localParseOverrides` 同口径：不可跨机重放（fileId 随机），故不进备份白名单。
+ */
+export const KV_PREFIX_SUBTITLE_CHARSET = 'subtitle-charset:';
+/** MD-04 批次 D：某一条字幕的时间偏移（秒，-60~60），按同一 `bindingKey` 存 */
+export const KV_PREFIX_SUBTITLE_OFFSET = 'subtitle-offset:';
 
 /** `danmakuLikes:${mediaId}#${episodeNumber}` */
 export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
@@ -145,6 +154,16 @@ export function mediaMergeKeyOf(root: string): string {
 /** `media.overlay.<mediaId>` */
 export function mediaOverlayKeyOf(mediaId: string): string {
   return `${KV_PREFIX_MEDIA_OVERLAY}${mediaId}`;
+}
+
+/** `subtitle-charset:<bindingKey>` —— 见 `KV_PREFIX_SUBTITLE_CHARSET` 的键位口径 */
+export function subtitleCharsetKeyOf(bindingKey: string): string {
+  return `${KV_PREFIX_SUBTITLE_CHARSET}${bindingKey}`;
+}
+
+/** `subtitle-offset:<bindingKey>` */
+export function subtitleOffsetKeyOf(bindingKey: string): string {
+  return `${KV_PREFIX_SUBTITLE_OFFSET}${bindingKey}`;
 }
 
 /* ---------- key → 落库形状 ---------- */
@@ -181,6 +200,8 @@ export interface KvSchema {
   [key: `backup-file:${string}`]: string;
   [key: `media.merge.${string}`]: MediaMergeRelation;
   [key: `media.overlay.${string}`]: MediaOverlay;
+  [key: `subtitle-charset:${string}`]: string;
+  [key: `subtitle-offset:${string}`]: number;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
@@ -223,6 +244,8 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_PREFIX_BACKUP_FILE,
   KV_PREFIX_MEDIA_MERGE,
   KV_PREFIX_MEDIA_OVERLAY,
+  KV_PREFIX_SUBTITLE_CHARSET,
+  KV_PREFIX_SUBTITLE_OFFSET,
   KV_KEY_SKIPMARK_PREFIX,
   KV_KEY_SKIPBIAS_PREFIX,
   KV_KEY_SKIPCAL_PREFIX,

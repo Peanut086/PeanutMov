@@ -5,6 +5,8 @@
 
 /** EPG 节目条目定义在 `epgService`（既有契约）；此处仅做类型引用（type-only，无运行时循环依赖） */
 import type { EpgProgramme } from '@/services/epgService';
+/** 字幕字符集枚举定义在解码层（同为 type-only），避免「有哪些编码」这件事在本仓有两份清单 */
+import type { SubtitleCharset, SubtitleDecodeEvidence } from '@/player/subtitleCodec';
 
 export type Timestamp = number;
 
@@ -278,14 +280,65 @@ export interface PlayLine {
   index: number;
 }
 
+/**
+ * 字幕轨的格式档位。`ass` 涵盖 `.ass` 与 `.ssa`（同一族，转换口径见 `subtitleCodec`）；
+ * 它是 MD-04 起的**降级挂载**：只还原对白与粗斜下划线，样式丢失如实上报。
+ */
+export type SubtitleFormat = 'vtt' | 'srt' | 'ass';
+
+/**
+ * 一条字幕当前的编码结论（`SubtitleManager.getCharsetState` 的投影，MD-04 批次 D）。
+ * 面板靠它答得出「现在是 GB18030，依据是你指定的」，也说得出「编码未能确认，可手动指定」。
+ */
+export interface SubtitleCharsetState {
+  /** 实际采用的字符集；`confident` 为假时它只是兜底用的那一个，不是结论 */
+  charset: SubtitleCharset;
+  confident: boolean;
+  /** 这个结论是不是用户手选出来的（手选档不再显示「未确认」） */
+  manual: boolean;
+  evidence: SubtitleDecodeEvidence;
+}
+
 export interface SubtitleTrack {
-  /** 会话内唯一，如 `remote:0` / `local:1699...` */
+  /** 会话内唯一，如 `remote:0` / `downloaded:<taskId>:<lang>` / `sidecar:<fileId>:r<revision>` */
   id: string;
   label: string;
   lang: string;
   url: string;
-  format: 'vtt' | 'srt';
-  source: 'remote' | 'local' | 'downloaded';
+  /** `ass` 是降级挂载（只还原对白与粗斜下划线），样式丢失见 `styleLost`（MD-04 / 决策 U5） */
+  format: SubtitleFormat;
+  /** `sidecar` = 视频同目录的字幕文件，由 `localSubtitleService` 配对而来 */
+  source: 'remote' | 'local' | 'downloaded' | 'sidecar';
+  /**
+   * 侧车字幕对应的本地文件身份（`localFiles.id` / `revision`，决策 V2/W5）。
+   * 远程与手动选择的文件没有这层身份 → 不填。缓存键与失效判定都靠它，见 `localFileCacheKey`。
+   */
+  fileId?: string;
+  revision?: number;
+  /** 实际生效的字符集；结论没把握时不写这格（宁缺毋滥，口径同 MD-01 决策 X5），完整状态见 `charsetState` */
+  encoding?: SubtitleCharset;
+  /** 编码结论的完整状态（含「没把握」那一档），只有解析过的轨才有 */
+  charsetState?: SubtitleCharsetState;
+  /** 该轨含本层还原不了的样式（ASS 的定位/颜色/淡入淡出…） */
+  styleLost?: boolean;
+  /**
+   * 跨会话稳定的修正键（编码与偏移的落盘主键，MD-04 批次 D）。
+   *
+   * 刻意不用 `id`：手动选择那一路的 `id` 是 `local:<Date.now()>`，每次都不一样，
+   * 拿它落盘等于写一条再也对不上的记录。没有稳定身份的轨道就是**不提供持久化修正**，
+   * 只在本次会话内可调——这是如实缺，不是漏实现。
+   */
+  bindingKey?: string;
+  /**
+   * 面板投影字段（非轨道元数据）：当前生效的偏移秒数，独立档优先、回落全局（MD-04 批次 D）。
+   * 由 `SubtitleManager.getTracks()` 填，上游构造轨道时不写。
+   */
+  offsetSec?: number;
+  /**
+   * 面板投影字段：这条字幕**自己**的偏移档位；缺省 = 跟随全局。
+   * 与 `offsetSec` 分开是因为两者回答不同的问题：滑杆要显示生效值，勾选项要显示"这条有没有独立档"。
+   */
+  trackOffsetSec?: number;
 }
 
 export interface Episode {

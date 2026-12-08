@@ -649,6 +649,15 @@ export function isHlsDownload(input: { format: MediaFormat; url: string }): bool
 /** Web 端字幕 ObjectURL 缓存（taskId → urls），避免每次进播放页都新建并泄漏 */
 const subtitleUrlCache = new Map<string, string[]>();
 
+/**
+ * 最近一次挂载字幕轨的本地任务。
+ *
+ * 换集是泄漏的主路径：连着看十集下载内容，若只等"离开播放页"再回收，就会攒下十组永久有效的
+ * Blob URL（每组都是一整份字幕文本）。播放侧切集后只保留解析好的 cues，不再引用旧地址，
+ * 所以旧任务那批地址在**装配新任务字幕的这一刻**就可以当场回收。
+ */
+let lastSubtitleTaskId: string | null = null;
+
 const LANG_LABELS: Record<string, string> = {
   zh: '中文',
   'zh-cn': '中文',
@@ -678,14 +687,20 @@ export function revokeLocalSubtitleUrls(taskId?: string): void {
       }
     }
     subtitleUrlCache.delete(key);
+    if (key === lastSubtitleTaskId) lastSubtitleTaskId = null;
   }
 }
 
 /** 把 `task.subtitlePaths` 映射为 `SubtitleTrack[]`（source='downloaded'，FR-64） */
 async function localSubtitlesOf(task: DownloadTask): Promise<SubtitleTrack[]> {
+  // 换集回收放在最前面：这一集有没有字幕都要把上一集那批地址放掉，否则空字幕的那一集反而让旧账一直挂着
+  if (lastSubtitleTaskId && lastSubtitleTaskId !== task.id) revokeLocalSubtitleUrls(lastSubtitleTaskId);
+  lastSubtitleTaskId = task.id;
+
   const entries = task.subtitlePaths ?? [];
   if (entries.length === 0) return [];
 
+  // 同一任务重新挂载（重进播放页 / 重试）先清自己旧的那批，别让缓存里留两组地址
   revokeLocalSubtitleUrls(task.id);
   const objectUrls: string[] = [];
   const tracks: SubtitleTrack[] = [];
@@ -702,12 +717,16 @@ async function localSubtitlesOf(task: DownloadTask): Promise<SubtitleTrack[]> {
         objectUrls.push(url);
       }
       tracks.push({
-        id: `downloaded:${entry.lang}`,
+        // 轨 id 必须带 taskId：只按语言编号会让「第 3 集的 zh」在切到第 4 集后仍是同一个 id，
+        // `SubtitleManager` 的已加载缓存照原样命中，表现就是新一集顶着上一集的字幕。
+        // 任务本身即一份固定内容的文件（不会像侧车那样换代次），所以落盘键与会话 id 同值。
+        id: `downloaded:${task.id}:${entry.lang}`,
         label: subtitleLabelOf(entry.lang),
         lang: entry.lang,
         url,
         format: entry.format,
         source: 'downloaded',
+        bindingKey: `downloaded:${task.id}:${entry.lang}`,
       });
     } catch (e) {
       // 单条字幕挂载失败不影响视频播放（AC-151 失败隔离）

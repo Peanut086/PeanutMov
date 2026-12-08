@@ -77,10 +77,36 @@ if (typeof window !== 'undefined') {
   }
 }
 
-if (typeof URL !== 'undefined' && typeof URL.createObjectURL !== 'function') {
+/**
+ * Blob URL 台账（MD-04 批次 C）。
+ *
+ * 原来的桩把 `revokeObjectURL` 写成空函数，于是「离开播放页不许留悬空 Blob URL」这条验收
+ * 无论怎么测都是绿的——测的是桩，不是产品代码。这里包一层计数器：转调真实实现（happy-dom 有就给，
+ * 没有就用自增串），同时把还活着的地址记进 `__blobUrlLedger`，用例据此断言收支平衡。
+ *
+ * happy-dom 的实现只认它自己的 `Blob`，IndexedDB 取回的是 Node `Blob`，会抛 `ERR_INVALID_ARG_TYPE`。
+ * 真实浏览器两种都收，所以这里按环境差异退化成自增串：账要记，环境不配合也不能让用例误判成泄漏。
+ */
+if (typeof URL !== 'undefined') {
+  const created = typeof URL.createObjectURL === 'function' ? URL.createObjectURL.bind(URL) : null;
+  const revoked = typeof URL.revokeObjectURL === 'function' ? URL.revokeObjectURL.bind(URL) : null;
   let counter = 0;
-  URL.createObjectURL = (): string => `blob:test/${(counter += 1)}`;
-  URL.revokeObjectURL = (): void => {};
+  const ledger = new Set<string>();
+  URL.createObjectURL = ((blob: Blob) => {
+    let url: string;
+    try {
+      url = created ? created(blob) : `blob:test/${(counter += 1)}`;
+    } catch {
+      url = `blob:test/${(counter += 1)}`;
+    }
+    ledger.add(url);
+    return url;
+  }) as typeof URL.createObjectURL;
+  URL.revokeObjectURL = ((url: string) => {
+    ledger.delete(url);
+    if (revoked) revoked(url);
+  }) as typeof URL.revokeObjectURL;
+  (globalThis as Record<string, unknown>).__blobUrlLedger = ledger;
 }
 
 /* ---------- MediaError（happy-dom 不提供，VideoEngine 的错误码映射依赖它） ---------- */

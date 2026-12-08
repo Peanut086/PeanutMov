@@ -855,7 +855,12 @@ function pickSubtitleUrls(
         }
         return candidates.slice(0, 1);
       })();
-  return chosen.map((track) => ({ url: track.url, lang: track.lang, format: track.format }));
+  // ASS 被排除在"随视频下载"之外：那条链路的落盘只认 srt/vtt（`saveSubtitleBlob` 的 mime 分支写死
+  // 这两种），ASS 的挂载走 MD-04 的侧车路径。跳过而不是替它记一个近似格式——宁可少挂也别挂错。
+  return chosen.flatMap((track) => {
+    const format: 'vtt' | 'srt' | null = track.format === 'ass' ? null : track.format;
+    return format === null ? [] : [{ url: track.url, lang: track.lang, format }];
+  });
 }
 
 /* ---------- HM-02B：本地片库查询（只读 `localWorks` 投影，不碰桥、不碰扫描） ---------- */
