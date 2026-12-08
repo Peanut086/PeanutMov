@@ -5,6 +5,8 @@
 - [src/main.ts](file://src/main.ts)
 - [src/stores/bootstrap.ts](file://src/stores/bootstrap.ts)
 - [src/services/events.ts](file://src/services/events.ts)
+- [src/composables/useEventSubscriptions.ts](file://src/composables/useEventSubscriptions.ts)
+- [src/views/HomeView.vue](file://src/views/HomeView.vue)
 - [src/stores/settingsStore.ts](file://src/stores/settingsStore.ts)
 - [src/services/settingsService.ts](file://src/services/settingsService.ts)
 - [src/App.vue](file://src/App.vue)
@@ -29,6 +31,7 @@
 - `bootstrap.ts` 是 `main.ts` 与业务服务之间的唯一装配入口，避免入口文件直接 import 服务实现。
 - UI 只读 Pinia Store；写逻辑进入 service，service 通过 Pinia 读取状态并通过事件总线广播结果。
 - `events.ts` 提供的 `appEvents` 支持类型化的事件命名、参数结构与幂等处理器。
+- `useEventSubscriptions` 把订阅收集与释放收敛到组件作用域，配合 AppEventRegistrar 限制可注册事件集合。
 - Android 生命周期、离线状态、网络故障和存储写入都需要被显式处理，不能假设本地操作总是成功。
 
 ## 分层架构总览
@@ -54,12 +57,14 @@ flowchart TB
   end
 
   Events["事件总线<br/>appEvents"]
+  Subscriptions["useEventSubscriptions"]
 
   Views --> Stores
   Stores --> Services
   Services --> DB
   Services --> Native
-  Views -.-> Events
+  Views -.-> Subscriptions
+  Subscriptions --> Events
   Services --> Events
   Events --> Views
 ```
@@ -204,7 +209,7 @@ sequenceDiagram
 
 - `AppEventMap`：以事件名为键，payload 对象为值的映射。
 - `AppEventName`：所有有效事件名的联合类型。
-- `AppEventBus`：内部类提供 `on`、`off`、`emit`、`clear`。
+- `EventBus`：内部类提供 `on`、`off`、`emit`、`clear`。
 - `appEvents`：唯一的单例总线实例。
 
 当前定义的事件包括：
@@ -218,12 +223,13 @@ sequenceDiagram
 | `live:changed` | `{ reason }` | 直播域数据变化，含 import/restore |
 | `history:changed` | `{ id }` | 观看历史变化 |
 | `favorites:changed` | `{ id }` | 收藏变化 |
-| `downloads:changed` | `{ id } | downloads:changed` | `{ id }` | 下载项变化 |
+| `downloads:changed` | `{ id }` | 下载项变化 |
 | `local:missing` | `{ taskId, mediaId, episodeId, text }` | 已下载任务本地文件缺失 |
 | `settings:changed` | `{ patch }` | 设置变更，patch 为变更记录 |
 | `toast` | `{ text, type }` | 通用轻提示 |
 | `play:stage` | `{ stage, detail? }` | 播放链路阶段上报 |
 | `offline:optimize` | `OfflineOptimizeSnapshot` | 离线 `.ts` 转封装进度 |
+| `cleanup:auto` | `{ removed, freedBytes }` | 清理轮结束后刷新列表与撤销入口 |
 
 **分节来源**
 - [src/services/events.ts:1-83](file://src/services/events.ts#L1-L83)
@@ -233,7 +239,7 @@ sequenceDiagram
 #### 命名约定
 - 使用小写字母、冒号分隔领域和操作，例如 `settings:changed`、`downloads:changed`。
 - 冒号左边是资源名称，右边是变更原因。
-- 特殊事件如 `toast`、`play:stage`、`offline:optimize` 属于应用层基础能力。
+- 特殊事件如 `toast`、`play:stage`、`offline:optimize`、`cleanup:auto` 属于应用层基础能力。
 
 #### 参数结构
 - payload 必须是一个稳定对象，避免空对象承载无意义信息。
@@ -243,8 +249,76 @@ sequenceDiagram
 #### 幂等要求
 - 同一个事件的多次派发不应导致重复写入或 UI 错乱。
 - Store 应在收到 `settings:changed` 后重新从 service 拉取最新设置，而不是信任旧快照再次合并。
-- handler 抛异常会被 try/catch 捕获，不影响其他订阅者继续接收。
+- handler 抛异常会被 try/catch 捕获并记录日志，不影响其他订阅者继续接收。
 
+### 统一订阅 composable：useEventSubscriptions
+`useEventSubscriptions(register)` 用于**替代在每个视图中手工维护 unsubscribers 的模式**。它的行为约定如下：
+
+1. **接收一个注册函数**，形参为 `on`。
+2. **内部收集 `appEvents.on` 返回的取消函数**，保存在局部数组中。
+3. **把 `register` 与 `on` 立即调用**，让订阅在 setup 阶段生效。
+4. **在 `onBeforeUnmount` 中批量释放**，按入栈顺序逐个调用每个取消函数。
+
+因此，典型用法是把所有 `on(event, handler)` 放入一个闭包中交给 `useEventSubscriptions`，不再声明 `let unsubscribe`，也不再编写独立的 unmount 钩子。
+
+```typescript
+useEventSubscriptions((on) => {
+  on('downloads:changed', () => { isDirty = true; });
+  on('favorites:changed', () => { isDirty = true; });
+  on('history:changed', () => { isDirty = true; });
+});
+```
+
+这一模式的收益：
+
+- **不会泄漏订阅**：每次组件销毁都会释放对应回调，即使某个处理器抛出异常也不影响其他订阅的清理。
+- **事件名受类型约束**：`on` 的参数类型为 `AppEventName`，拼错事件名会在编译期报错。
+- **handler 参数带类型**：`AppEventMap[K]` 让 payload 形状自动推导，无需手写接口。
+- **首次加载即可建立订阅**：由于 `register(on)` 立即执行，订阅早于组件渲染完成，能覆盖服务端提前 emit 的历史事件（前提是 Store 本身在首次加载后再发一次完整状态）。
+
+#### AppEventRegistrar 暴露的类型化接口
+`useEventSubscriptions` 导出 `AppEventRegistrar`，即：
+
+```ts
+export type AppEventRegistrar = <K extends AppEventName>(
+  event: K,
+  handler: (payload: AppEventMap[K]) => void,
+) => () => void;
+```
+
+该类型把 `event` 限制为 `AppEventName`，并把 `payload` 固定为 `AppEventMap[K]`，形成「事件名 → 载荷」一一对应的契约。使用方式有两种等价形态：
+
+- **内联形式**：直接在组件中 `useEventSubscriptions((on) => {...})`，由 TypeScript 推导出 `on` 的实际签名。
+- **外部注册函数形式**：把回调抽成具名函数后传入，仍受 `AppEventRegistrar` 约束，适合跨文件或共享的场景。
+
+`HomeView` 是第一个消费者：它以事件驱动的方式把 `downloads:changed`、`favorites:changed`、`history:changed` 三个事件归并为 `isDirty` 标志，由 KeepAlive 下的 `onActivated` 触发的 `load()` 统一重新读取全部数据，从而避免在事件回调中执行昂贵 I/O。
+
+**分节来源**
+- [src/composables/useEventSubscriptions.ts:1-35](file://src/composables/useEventSubscriptions.ts#L1-L35)
+- [src/views/HomeView.vue:184-191](file://src/views/HomeView.vue#L184-L191)
+- [src/views/HomeView.vue:193-215](file://src/views/HomeView.vue#L193-L215)
+
+#### 何时仍然手写 appEvents.on
+`useEventSubscriptions` 适用于**整个组件作用域的生命周期订阅**。若存在以下场景，可退回到直接使用 `appEvents.on`：
+
+- 在 Store 的 `$dispose` 中手动取消某条订阅，且需要把取消函数传给上层。
+- 条件订阅：只有满足某些状态才注册，且需要在状态回滚时单独注销。
+- 单元测试中需要精确断言 `on/off/emit/clear` 的行为。
+
+无论采用哪种方式，都必须保证取消，避免出现「组件销毁后还在触发 store 刷新」。
+
+### 事件发射与处理器行为
+事件发射对每个订阅者按 `Set` 副本逐一执行：
+
+- 处理器应尽量轻量。
+- 持有大量 DOM 节点或闭包会拖慢广播路径。
+- Store 订阅刷新建议通过 Pinia 的 computed 和惰性更新机制，而不是立即触发昂贵重建。
+- 任一处理器抛出的异常会被 `logger.warn` 记录，其余订阅者照常运行。
+
+**分节来源**
+- [src/services/events.ts:53-71](file://src/services/events.ts#L53-L71)
+
+### 时序图
 ```mermaid
 flowchart TD
   Start["业务操作提交"] --> Persist["写入持久化层"]
@@ -261,7 +335,7 @@ flowchart TD
 
 **分节来源**
 - [src/services/events.ts:1-42](file://src/services/events.ts#L1-L42)
-- [src/services/events.ts:65-83](file://src/services/events.ts#L65-L83)
+- [src/services/events.ts:65-85](file://src/services/events.ts#L65-L85)
 
 ## 新增业务服务的标准步骤
 
@@ -286,7 +360,7 @@ flowchart TD
    使用 Pinia 的 `useXxxStore()` 读取当前应用状态，不要在 service 中构造状态。
 
 7. **在视图中消费**  
-   视图只访问 store 的响应式字段，或在事件中做轻量反馈。
+   视图只访问 store 的响应式字段，或使用 `useEventSubscriptions((on) => {...})` 订阅相关事件做轻量反馈。
 
 8. **编写测试**  
    用现有的 `tests/unit` 和 `tests/services` 风格覆盖初始化、幂等、异常和事件回调。
@@ -299,6 +373,7 @@ flowchart LR
   Service --> Event["appEvents"]
   Service --> Store["yourFeatureStore"]
   Store --> View["设置/功能视图"]
+  Registrar["AppEventRegistrar<br/>useEventSubscriptions"] --> View
   Bootstrap["stores/bootstrap.ts"] --> Service
   Main["src/main.ts"] --> Bootstrap
 ```
@@ -307,6 +382,7 @@ flowchart LR
 - [src/main.ts:26-96](file://src/main.ts#L26-L96)
 - [src/stores/bootstrap.ts:1-28](file://src/stores/bootstrap.ts#L1-L28)
 - [src/services/events.ts:10-40](file://src/services/events.ts#L10-L40)
+- [src/composables/useEventSubscriptions.ts:12-17](file://src/composables/useEventSubscriptions.ts#L12-L17)
 
 **分节来源**
 - [src/services/events.ts:10-40](file://src/services/events.ts#L10-L40)
@@ -457,9 +533,11 @@ settingsService 的写队列本质是把高并发设置更新归并为有序事�
 - 处理器应尽量轻量。
 - 持有大量 DOM 节点或闭包会拖慢广播路径。
 - Store 订阅刷新建议通过 Pinia 的 computed 和惰性更新机制，而不是立即触发昂贵重建。
+- 推荐把事件仅用来置位 flag（如 `isDirty`），真正的数据刷新集中在 `load()` 中批量执行，参考 `HomeView` 的做法。
 
 **分节来源**
 - [src/services/events.ts:53-71](file://src/services/events.ts#L53-L71)
+- [src/views/HomeView.vue:184-215](file://src/views/HomeView.vue#L184-L215)
 
 ## 常见问题排查
 
@@ -490,10 +568,12 @@ settingsService 的写队列本质是把高并发设置更新归并为有序事�
 - Store 中使用 `let unsubscribe` 保存返回的取消函数，并在 `$dispose` 中调用。
 - 初次加载完成后建立订阅。
 - 对于不可变快照场景，必要时在 subscribe 后立即同步一次当前状态。
+- 若在视图中订阅，改用 `useEventSubscriptions`，避免忘记手动调用取消函数。
 
 **参考路径**
 - [src/stores/settingsStore.ts:60-96](file://src/stores/settingsStore.ts#L60-L96)
 - [src/stores/settingsStore.ts:147-159](file://src/stores/settingsStore.ts#L147-L159)
+- [src/composables/useEventSubscriptions.ts:21-33](file://src/composables/useEventSubscriptions.ts#L21-L33)
 
 ### 问题三：异步初始化竞态
 **现象**：首页在设置还未就绪时就渲染，出现 null 分支或默认 UI。
@@ -545,6 +625,36 @@ settingsService 的写队列本质是把高并发设置更新归并为有序事�
 - [src/main.ts:28-46](file://src/main.ts#L28-L46)
 - [src/stores/bootstrap.ts:1-17](file://src/stores/bootstrap.ts#L1-L17)
 
+### 问题六：useEventSubscriptions 的订阅未被释放
+**现象**：KeepAlive 来回切换 tab 时，事件回调累积，每次切换都重复执行刷新逻辑。
+
+**原因**：
+- 未使用 `useEventSubscriptions`，而是每次渲染都 `appEvents.on`。
+- 或在 `useEventSubscriptions` 的外部自行调用 `appEvents.on` 而未收集其返回值。
+
+**解决方案**：
+- 统一把 `on(...)` 放入 `useEventSubscriptions((on) => {...})` 参数函数中。
+- 不要在注册函数之外额外订阅，如需条件订阅请在闭包内判断。
+- 若需要知道某条订阅是否已被释放，请改用 `appEvents.on` 并自行管理生命周期。
+
+**参考路径**
+- [src/views/HomeView.vue:184-191](file://src/views/HomeView.vue#L184-L191)
+- [src/composables/useEventSubscriptions.ts:19-33](file://src/composables/useEventSubscriptions.ts#L19-L33)
+
+### 问题七：AppEventRegistrar 报类型错误
+**现象**：把字符串字面量传给 `on` 时 TS 报错，无法通过编译。
+
+**原因**：
+- `AppEventRegistrar` 的参数类型是 `<K extends AppEventName>`，只有 `AppEventMap` 中已声明的事件名才是合法取值。
+
+**解决方案**：
+- 在 `AppEventMap` 中补齐目标事件名及其 payload，再在 `on('事件名', handler)` 中引用。
+- 若是临时调试用的私有事件，可先在 `AppEventMap` 中补充占位类型，避免破坏全局类型契约。
+
+**参考路径**
+- [src/composables/useEventSubscriptions.ts:12-17](file://src/composables/useEventSubscriptions.ts#L12-L17)
+- [src/services/events.ts:12-40](file://src/services/events.ts#L12-L40)
+
 ## 总结
 
 PeanutMov 的扩展点应始终遵守以下纪律：
@@ -554,7 +664,9 @@ PeanutMov 的扩展点应始终遵守以下纪律：
 3. **视图只读 store**。不要在视图中直接写数据源，也不要直接广播全局事件。
 4. **`bootstrap.ts` 是唯一服务注入装配层**。新增启动期任务应加函数并挂在 `main.ts` 的启动序列中。
 5. **事件是跨模块广播的工具**，不是替代 service 的业务封装。事件名称、payload 必须类型化且幂等。
-6. **Android 生命周期、离线状态和网络/存储错误都必须显式处理**，不能依赖“通常没问题”。
-7. **性能优先体现在首屏不阻塞、写入串行化、事件处理器轻量化和懒加载**。
+6. **统一订阅优先使用 `useEventSubscriptions`**。它会接管取消函数的收集与释放，并在 `onBeforeUnmount` 中批量回收。
+7. **`AppEventRegistrar` 限定可注册事件集合**，任何新的业务事件都应先在 `AppEventMap` 中声明，以保证类型安全。
+8. **Android 生命周期、离线状态和网络/存储错误都必须显式处理**，不能依赖“通常没问题”。
+9. **性能优先体现在首屏不阻塞、写入串行化、事件处理器轻量化、事件置位 + 批量刷新的模式和懒加载**。
 
 按这些规则，新增业务能力的代价会集中在 service 和少量 store 代码中，视图仍然保持可读、可测试、可替换。

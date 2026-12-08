@@ -5,10 +5,10 @@
     "progress_status": "completed",
     "wiki_present_status": "COMPLETED",
     "recovery_checkpoint": "wiki_generation_completed",
-    "last_commit_id": "08a5505cf45fe56157372754aab3ab6b5335079d",
-    "last_commit_update": "2026-12-06T09:12:00Z",
-    "gmt_create": "2026-12-06T09:12:00Z",
-    "gmt_modified": "2026-12-06T09:12:00Z",
+    "last_commit_id": "d7731730c865338bb47d53ab8a73412cce5a269c",
+    "last_commit_update": "2026-12-07T13:54:43Z",
+    "gmt_create": "2026-12-07T13:54:43Z",
+    "gmt_modified": "2026-12-07T13:54:43Z",
     "extend_info": "{\"language\":\"zh\",\"active\":true,\"branch\":\"main\"}"
   },
   "wiki_catalogs": [
@@ -19,9 +19,9 @@
       "description": "player-architecture",
       "prompt": "创建播放器子系统架构文档，重点说明 PlayerController 作为播放器状态机的设计：idle、loading、ready、playing、paused、ended、error 等状态如何流转，以及错误路径的恢复逻辑。解释三大播放引擎的职责边界：VideoEngine 对应原生 <video> 元素直放、HlsEngine 负责 hls.js 流解析与分片处理、NativeEngine 通过 Capacitor 桥接 Android ExoPlayer；给出 URL、MIME、编码能力判断和 DASH/DRM 不支持时的回退策略。说明 PlayerController 如何统一事件总线对外暴露 play/pause/seek/setRate/setVolume 等接口，并记录引擎链日志。面向初学者讲解“为什么需要多引擎”，面向专家提供扩展新引擎的实现要点、性能权衡（内存、解码负载、首帧时间）和调试建议。包含播放链路时序图、失败原因对照表，以及常见问题排查方法。",
       "progress_status": "completed",
-      "dependent_files": "src/player/PlayerController.ts,src/player/VideoEngine.ts,src/player/HlsEngine.ts,src/player/NativeEngine.ts,src/player/constants.ts,src/services/playTraceService.ts,src/composables/usePlaybackSession.ts,tests/composables/playbackSession.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/player/PlayerController.ts,src/player/VideoEngine.ts,src/player/HlsEngine.ts,src/player/NativeEngine.ts,src/player/constants.ts,src/services/playTraceService.ts,src/composables/usePlaybackSession.ts,tests/composables/playbackSession.spec.ts,src/shared/errors.ts,android/app/src/main/java/com/qoder/cinema/ExoPlayerPlugin.java",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "kk_dependent_files": [
@@ -32,7 +32,9 @@
         "src/player/constants.ts",
         "src/services/playTraceService.ts",
         "src/composables/usePlaybackSession.ts",
-        "tests/composables/playbackSession.spec.ts"
+        "tests/composables/playbackSession.spec.ts",
+        "src/shared/errors.ts",
+        "android/app/src/main/java/com/qoder/cinema/ExoPlayerPlugin.java"
       ]
     },
     {
@@ -43,8 +45,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/services/skipMarkService.ts,src/composables/useSkipIntro.ts,src/services/skipCalibration.ts,src/services/skipRecalibrate.ts,src/services/skipFrameMatch.ts,src/db/repositories/skipMarkRepo.ts,src/db/migrations.ts,src/types/index.ts,src/shared/constants.ts,src/views/SkipMarksView.vue,src/components/player/SeekBar.vue,src/components/player/SkipMarkSheet.vue,src/views/PlayerView.vue,src/services/backupService.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,tests/unit/skipProjection.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "6c031243-c1d6-4f3c-b6d2-42e44864af57",
       "layer_level": 1,
       "kk_dependent_files": [
@@ -74,8 +76,8 @@
       "prompt": "为 DownloadEngine、DownloadQueue 和 DownloadPhaseRegistry 协作机制撰写详细文档。说明下载任务从创建、入队、阶段执行到完成或失败的完整生命周期，包括 downloadService 如何编排任务状态、downloadStore 如何暴露 UI 状态，以及 DownloadsView 的分组展示（进行中、已排队、已完成、失败）如何映射到内部任务表。解释任务的 priority、lineId、fileKey、progress、state、retries、lastError 等关键字段语义，并说明 phase 注册表如何扩展分片下载、合并、校验等阶段。补充 Android 前台任务、暂停/恢复、并发限制、重复任务检测和任务去重策略的实际调用路径；提供典型下载请求、暂停后继续、清理失败任务、观察进度更新和 UI 同步的代码示例。说明常见故障：任务卡在 queued/running、重复提交、状态不同步，以及如何通过日志和 store snapshot 排查。",
       "progress_status": "completed",
       "dependent_files": "src/services/downloadEngine.ts,src/services/downloadQueue.ts,src/services/downloadPhaseRegistry.ts,src/services/downloadService.ts,src/stores/downloadStore.ts,src/views/DownloadsView.vue",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "layer_level": 1,
       "kk_dependent_files": [
@@ -88,6 +90,33 @@
       ]
     },
     {
+      "id": "5d1c4498-e4bf-45f7-9e3e-ddebd8ed23f9",
+      "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
+      "name": "本地目录根与权限状态机",
+      "description": "local-directory-root",
+      "prompt": "",
+      "progress_status": "completed",
+      "dependent_files": "src/services/localRootService.ts,src/native/localFs.ts,src/native/localFs.web.ts,src/components/settings/LocalRootSheet.vue,src/db/repositories/localRootRepo.ts,src/db/schema.ts,src/types/index.ts,src/shared/constants.ts,src/shared/errors.ts,src/services/events.ts,android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java,src/components/home/LocalLibraryReadinessCard.vue",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
+      "parent_id": "71ed8f04-f8fd-4fac-8c83-66d04a5e18db",
+      "layer_level": 1,
+      "kk_dependent_files": [
+        "src/services/localRootService.ts",
+        "src/native/localFs.ts",
+        "src/native/localFs.web.ts",
+        "src/components/settings/LocalRootSheet.vue",
+        "src/db/repositories/localRootRepo.ts",
+        "src/db/schema.ts",
+        "src/types/index.ts",
+        "src/shared/constants.ts",
+        "src/shared/errors.ts",
+        "src/services/events.ts",
+        "android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java",
+        "src/components/home/LocalLibraryReadinessCard.vue"
+      ]
+    },
+    {
       "id": "623b5c2a-d86b-4725-8ac5-0e7c451a3b25",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "name": "看完自动清理与 7 天撤销（B6）",
@@ -95,8 +124,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/services/autoCleanupService.ts,src/views/DownloadsView.vue,src/stores/bootstrap.ts,src/services/settingsService.ts,src/main.ts,src/services/replayService.ts,src/types/index.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,tests/unit/autoCleanupService.spec.ts,tests/services/historyFinishedLedger.spec.ts,tests/views/autoCleanupEntry.spec.ts,tests/unit/settingsAutoCleanup.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "29bbf9cd-a060-4df4-a621-f2767a3be509",
       "layer_level": 2,
       "kk_dependent_files": [
@@ -115,15 +144,32 @@
       ]
     },
     {
+      "id": "79281719-0fb2-4aa4-8963-72979b221753",
+      "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
+      "name": "原生规则脚本与模块内容校验（DrpyPlugin/CatvodLoader）",
+      "description": "native-rule-content-inspection",
+      "prompt": "",
+      "progress_status": "completed",
+      "dependent_files": "android/app/src/main/java/com/qoder/cinema/drpy/CatvodLoader.java,android/app/src/main/java/com/qoder/cinema/DrpyPlugin.java",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
+      "parent_id": "fdd4d662-8d61-42de-ac15-f4ed1173ee6b",
+      "layer_level": 2,
+      "kk_dependent_files": [
+        "android/app/src/main/java/com/qoder/cinema/drpy/CatvodLoader.java",
+        "android/app/src/main/java/com/qoder/cinema/DrpyPlugin.java"
+      ]
+    },
+    {
       "id": "95e58e14-6020-4865-ba1b-b2fda0415380",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "name": "媒体合并与元数据覆写",
       "description": "media-merge-overlay",
       "prompt": "",
       "progress_status": "completed",
-      "dependent_files": "src/services/mediaMerge.ts,src/services/mediaOverlay.ts,src/services/libraryRouteQuery.ts,src/components/media/MetaOverrideSheet.vue,src/native/fs.ts,tests/unit/mediaMerge.spec.ts,tests/unit/mediaOverlay.spec.ts,tests/unit/libraryRouteQuery.spec.ts,tests/unit/mediaToolDirBridge.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/services/mediaMerge.ts,src/services/mediaOverlay.ts,src/services/libraryRouteQuery.ts,src/components/media/MetaOverrideSheet.vue,src/native/fs.ts,tests/unit/mediaMerge.spec.ts,tests/unit/mediaOverlay.spec.ts,tests/unit/libraryRouteQuery.spec.ts,tests/unit/mediaToolDirBridge.spec.ts,src/types/libraryQuery.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "c2a363f6-f897-49b9-b87b-d19c85b0ce26",
       "layer_level": 1,
       "kk_dependent_files": [
@@ -135,7 +181,8 @@
         "tests/unit/mediaMerge.spec.ts",
         "tests/unit/mediaOverlay.spec.ts",
         "tests/unit/libraryRouteQuery.spec.ts",
-        "tests/unit/mediaToolDirBridge.spec.ts"
+        "tests/unit/mediaToolDirBridge.spec.ts",
+        "src/types/libraryQuery.ts"
       ]
     },
     {
@@ -146,8 +193,8 @@
       "prompt": "为 SourceAdapter 适配器架构编写设计文档。首先解释为什么需要统一媒体模型和 SourceAdapter 抽象，再说明 SiteAdapter、SpiderAdapter、DemoSource 之间的继承关系与职责边界：probe、testConnection、fetchSources、detailContent、playUrl 如何把不同协议转换为统一的 MediaItem、PlayLine、Episode 等契约类型。重点描述 SourceRegistry 如何集中注册和按 type 分发源实例，以及 BaseAdapter/httpClient 提供的鉴权、Header、重试能力。给出新增一个 SourceAdapter 的最小可运行示例，包括构造函数参数、生命周期方法实现、注册方式，以及在 sourceService 中的调度路径。补充 Web 环境降级约束、性能建议（分页、缓存、去重）和常见错误（空列表、无线路、字段缺失）排查方法。",
       "progress_status": "completed",
       "dependent_files": "src/sources/base/SiteAdapter.ts,src/sources/base/SpiderAdapter.ts,src/sources/base/DemoSource.ts,src/sources/registry.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "layer_level": 1,
       "kk_dependent_files": [
@@ -165,8 +212,8 @@
       "prompt": "为 PeanutMov 创建项目概览文档。说明该多端前端应用的定位：以 Vue 3 + TypeScript 构建的 Capacitor 混合应用，作为无服务端、本地优先的观影客户端。解释产品目标、适用终端（浏览器预览与 Android APK）、合规约束（首次同意声明、无第三方统计、禁止盗版）和核心能力（媒体库浏览、源适配、订阅导入、播放、下载、备份）。列出技术栈总览（Vue 3、Vite 6、Pinia、Capacitor 7、hls.js、IndexedDB、Vitest），并给出仓库目录结构说明。面向初学者提供“这是什么项目”的高层认知，同时给有经验开发者提供后续深入路径。不要展开具体实现细节。",
       "progress_status": "completed",
       "dependent_files": "package.json,capacitor.config.ts,vite.config.ts,index.html,.gitignore,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/sources/jellyfin/JellyfinAdapter.ts,src/views/PlayerView.vue,android/app/build.gradle",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "kk_dependent_files": [
         "package.json",
         "capacitor.config.ts",
@@ -187,8 +234,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/services/authedPosterService.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "5461ec6d-b677-4fb8-8213-aac573cc26df",
       "layer_level": 2,
       "kk_dependent_files": [
@@ -203,8 +250,8 @@
       "prompt": "创建 PeanutMov 全局类型契约与公共领域模型的接口文档。基于 src/types/index.ts，系统说明 Source、SourceInput、SourceAuth、MediaItem、PlayLine、Episode、Category、Subscription、DownloadTask、HistoryRecord、FavoriteEntry 等核心类型的定义、字段语义、必填字段和校验约束。对每个类型给出结构化表格（名称、类型、含义、示例值），并解释这些类型如何被 stores、services、sources 和 UI 层共同消费。说明类型编号（CHG-*、EXT-*、FIX-*、OPT-*、AC-*）作为版本化合约变更标识的规则，以及新增或修改公共类型时应遵循的演进原则。补充常见集成错误，例如源类型不匹配、PlayLine 缺失 url/fromSource/quality、Episode 缺少 number/title、DownloadTask 状态不一致等问题及排查方法。面向初学者先解释为什么需要冻结契约类型，再为有扩展需求的开发者提供直接引用该类型的示例代码片段。",
       "progress_status": "completed",
       "dependent_files": "src/types/index.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "layer_level": 1,
       "kk_dependent_files": [
@@ -219,8 +266,8 @@
       "prompt": "编写下载系统双后端存储与 HLS 分片的深度文档。对比 Android 原生文件下载（downloadPlugin + fs）与 Web Blob 存储的差异：目标目录、权限、断点续传、文件追加、大小限制和大文件回退策略。详细说明 hlsDownloader 如何把 HLS m3u8/m3u8-ts 拆成片段、按索引写入、并发请求与重试；localHlsIndex 如何持久化分段位置、size、hash、playableRange、mimeType 等元数据；当网络中断、浏览器刷新或 Android 后台重启后如何恢复。描述 index 损坏时的重建流程、碎片缺失处理、本地播放地址转换、以及 IndexedDB blobs 与真实文件系统之间的边界。给出添加新源 URL、启用 HLS 缓存、定位某个片段丢失和检查 localHlsIndex 记录的实操示例。补充调试建议：确认 CORS、User-Agent、Referer、鉴权头、分段顺序与时间戳，并说明在高延迟网络下调整并发与超时参数的注意事项。",
       "progress_status": "completed",
       "dependent_files": "src/native/downloadPlugin.ts,src/native/fs.ts,src/services/hlsDownloader.ts,src/services/localHlsIndex.ts,src/shared/constants.ts,src/services/downloadService.ts,src/shared/downloadIntegrity.ts,src/views/DownloadsView.vue,tests/unit/downloadIntegrity.spec.ts,tests/unit/downloadIntegrityUi.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "layer_level": 1,
       "order": 1,
@@ -245,8 +292,8 @@
       "prompt": "为 PeanutMov 编写快速开始指南。包含环境要求（Node.js/npm、JDK 21、Android SDK，适用于 Windows 平台）、依赖安装、开发服务器启动、预览、类型检查、单元测试命令，以及通过 Vite 构建 dist 目录后再同步到 Capacitor Android 工程打包的过程。说明 `scripts/cap:*`、`scripts/dev-install.cjs`、`.github/workflows/release.yml` 等脚本与发布工作流的作用，并指出常见环境问题和排查方式。示例必须来自本项目的实际 npm scripts 与配置文件。",
       "progress_status": "completed",
       "dependent_files": "package.json,vite.config.ts,capacitor.config.ts,android/build.gradle,android/gradle.properties,.github/workflows/release.yml",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 1,
       "kk_dependent_files": [
         "package.json",
@@ -258,6 +305,33 @@
       ]
     },
     {
+      "id": "777f6f4d-07af-49ec-bf74-0914bfe26df4",
+      "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
+      "name": "本地扫描索引与内容指纹（IM-02/IM-03）",
+      "description": "local-scan-index-and-fingerprint",
+      "prompt": "",
+      "progress_status": "completed",
+      "dependent_files": "src/services/localScanService.ts,src/stores/scanStore.ts,src/views/ScanView.vue,src/db/repositories/localFileRepo.ts,src/db/repositories/scanRunRepo.ts,src/services/localFingerprint.ts,src/db/schema.ts,src/shared/constants.ts,src/types/index.ts,android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java,tests/unit/dbMigrationV10.spec.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
+      "parent_id": "71ed8f04-f8fd-4fac-8c83-66d04a5e18db",
+      "layer_level": 1,
+      "order": 1,
+      "kk_dependent_files": [
+        "src/services/localScanService.ts",
+        "src/stores/scanStore.ts",
+        "src/views/ScanView.vue",
+        "src/db/repositories/localFileRepo.ts",
+        "src/db/repositories/scanRunRepo.ts",
+        "src/services/localFingerprint.ts",
+        "src/db/schema.ts",
+        "src/shared/constants.ts",
+        "src/types/index.ts",
+        "android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java",
+        "tests/unit/dbMigrationV10.spec.ts"
+      ]
+    },
+    {
       "id": "79f3dc98-df7a-4da1-b1e9-03b90b6638f9",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "name": "内置源适配：Demo、Alist、WebDAV、Jellyfin",
@@ -265,8 +339,8 @@
       "prompt": "为 Demo、Alist、WebDAV、Jellyfin 四个内置源编写使用与实现参考文档。每个源分别说明其协议特点、配置字段（baseUrl、auth/ext）、认证流程、列表/详情/线路解析逻辑，以及与 SourceAdapter 契约的映射关系。演示如何在设置页添加 Alist/WebDAV/Jellyfin 源并完成连接测试，列出必填字段、常见 HTTP 错误码及 CORS/跨域解决方案。对比四者的适用场景：本地 NAS 文件、远程目录挂载、自建媒体库，并说明它们在媒体库浏览中的显示方式与性能影响。补充调试技巧：日志输出、抓包要点、失败断言位置和恢复步骤。",
       "progress_status": "completed",
       "dependent_files": "src/sources/demo/source.ts,src/sources/alist/adapter.ts,src/sources/webdav/adapter.ts,src/sources/jellyfin/adapter.ts,src/sources/webdav/WebDavAdapter.ts,src/sources/alist/AlistAdapter.ts,tests/sources/localMetadata.spec.ts,android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java,android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "layer_level": 1,
       "order": 1,
@@ -290,8 +364,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/services/paletteService.ts,src/services/authedPosterService.ts,tests/unit/paletteAuthedHeaders.spec.ts,src/composables/useAuthedPoster.ts,src/components/media/PosterPeek.vue,tests/composables/useAuthedPoster.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "c2a363f6-f897-49b9-b87b-d19c85b0ce26",
       "layer_level": 1,
       "order": 1,
@@ -311,9 +385,9 @@
       "description": "source-adapter-api",
       "prompt": "创建 SourceAdapter 协议的统一接口与生命周期文档。围绕 SiteAdapter、SpiderAdapter 和 DemoSource，说明 adapter 的职责边界：probe/testConnection、媒体列表获取、详情页解析、播放线路解析、元信息填充、错误分类与健康上报。列出每个抽象方法的调用方、输入参数、返回值结构、异常行为和在 sourceService、libraryService 中的使用方式。给出一个最小可运行的 demoSource 实现示例和一个 alist/site 适配器扩展示例，说明如何实现必要字段映射到 MediaItem、PlayLine 和 Episode。解释源注册机制（SourceRegistry）和动态加载流程，包括禁用源、健康检测、冷却与重试对 adapter 调用的影响。说明与安全相关的约束，如 drpy spider 规则不能在前端直接执行、Web 环境下的降级路径和 CORS 限制。补充常见集成问题：URL 未标准化、poster 地址不可访问、playUrl 返回非法资源、分页或搜索未正确映射到 MediaItem.items 等，并提供定位和修复建议。",
       "progress_status": "completed",
-      "dependent_files": "src/sources/base/SiteAdapter.ts,src/sources/base/SpiderAdapter.ts,src/sources/base/DemoSource.ts,src/sources/registry.ts,src/types/index.ts,src/sources/base/BaseAdapter.ts,src/sources/webdav/WebDavAdapter.ts,tests/unit/spiderAdapter.spec.ts,tests/sources/spiderContract.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/sources/base/SiteAdapter.ts,src/sources/base/SpiderAdapter.ts,src/sources/base/DemoSource.ts,src/sources/registry.ts,src/types/index.ts,src/sources/base/BaseAdapter.ts,src/sources/webdav/WebDavAdapter.ts,tests/unit/spiderAdapter.spec.ts,tests/sources/spiderContract.spec.ts,src/sources/spider/SpiderAdapter.ts,src/sources/site/tvboxNormalize.ts,tests/unit/tvboxNormalize.spec.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "layer_level": 1,
       "order": 1,
@@ -326,7 +400,10 @@
         "src/sources/base/BaseAdapter.ts",
         "src/sources/webdav/WebDavAdapter.ts",
         "tests/unit/spiderAdapter.spec.ts",
-        "tests/sources/spiderContract.spec.ts"
+        "tests/sources/spiderContract.spec.ts",
+        "src/sources/spider/SpiderAdapter.ts",
+        "src/sources/site/tvboxNormalize.ts",
+        "tests/unit/tvboxNormalize.spec.ts"
       ]
     },
     {
@@ -336,9 +413,9 @@
       "description": "player-engines",
       "prompt": "详细说明 VideoEngine、HlsEngine、NativeEngine 三个引擎的实现细节和调用关系。对于 VideoEngine，说明它如何封装 HTMLVideoElement、监听 canplaythrough/error/timeupdate 等事件，以及如何适配普通 mp4/mkv/webm 文件。对于 HlsEngine，解释 HLS/MPEG-DASH 的分片加载、媒体元数据解析、懒初始化、重试与 stall 处理，以及与 PlayerController 的进度回调机制。对于 NativeEngine，说明如何通过 src/native/exoPlayerPlugin.ts 同步或异步桥接 ExoPlayer 状态，包括 PlayQueueItem、播放位置、缓冲、错误码映射。提供 DASH/DRM 兼容性检测 sourceGuard 的流程、无法支持格式时 UnsupportedFormatReason 的含义和 UI 提示路径。包含代码示例展示如何用 SourceGuard 决定是否进入 HLS 链，以及如何注册或扩展新的 EngineChain 实现。补充常见异常：HLS 首段延迟、DRM 白屏、ExoPlayer 类型不匹配、Web vs Android 行为差异及排错方法。",
       "progress_status": "completed",
-      "dependent_files": "src/player/VideoEngine.ts,src/player/HlsEngine.ts,src/player/NativeEngine.ts,src/player/sourceGuard.ts,src/player/types.ts,src/player/PlayerController.ts,src/views/PlayerView.vue,src/composables/usePlaybackSession.ts,src/composables/usePlayerDiagnostics.ts,src/composables/usePlayerTracks.ts,tests/composables/playerTracks.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/player/VideoEngine.ts,src/player/HlsEngine.ts,src/player/NativeEngine.ts,src/player/sourceGuard.ts,src/player/types.ts,src/player/PlayerController.ts,src/views/PlayerView.vue,src/composables/usePlaybackSession.ts,src/composables/usePlayerDiagnostics.ts,src/composables/usePlayerTracks.ts,tests/composables/playerTracks.spec.ts,android/app/src/main/java/com/qoder/cinema/LocalProxyPlugin.java,tests/player/engineChainLogging.spec.ts,tests/player/videoEngineResumeSeek.spec.ts,android/app/src/main/java/com/qoder/cinema/UpstreamBreaker.java",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "order": 1,
@@ -353,7 +430,11 @@
         "src/composables/usePlaybackSession.ts",
         "src/composables/usePlayerDiagnostics.ts",
         "src/composables/usePlayerTracks.ts",
-        "tests/composables/playerTracks.spec.ts"
+        "tests/composables/playerTracks.spec.ts",
+        "android/app/src/main/java/com/qoder/cinema/LocalProxyPlugin.java",
+        "tests/player/engineChainLogging.spec.ts",
+        "tests/player/videoEngineResumeSeek.spec.ts",
+        "android/app/src/main/java/com/qoder/cinema/UpstreamBreaker.java"
       ]
     },
     {
@@ -364,8 +445,8 @@
       "prompt": "为 Site 源和 Spider/drupy 源编写综合文档，区分两类来源的安全边界。先说明 site 源如何作为普通网页源工作，再深入讲解 SpiderAdapter：如何通过 src/native/drpyPlugin.ts 调用 Capacitor 原生插件，在 Android 端使用 QuickJS + Drpy Runtime + jar 规则执行 JS 规则，而非在浏览器环境中执行不受信任脚本。详细说明 drpy 规则的加载、校验、jar 健康探测、冷却退避和失败策略，以及在 Web 环境下应返回 UnsupportedFormatReason 或降级行为。给出一条最小 drpy 规则和 jar 探测调用的代码示例，标注 request/response 结构与安全限制。提供常见问题排查：规则语法错误、QJS/QuickJS 初始化失败、jar 缺失、类名/函数名不匹配、网络代理或超时问题，并说明如何通过日志、jarProbe 报告和测试用例定位。",
       "progress_status": "completed",
       "dependent_files": "src/sources/site/adapter.ts,src/sources/spider/driver.ts,src/native/drpyPlugin.ts,src/services/jarProbe.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "layer_level": 1,
       "order": 2,
@@ -384,8 +465,8 @@
       "prompt": "创建网页抓取与解析 Pipeline 的扩展 API 文档。重点说明 CrawlParser 如何通过 parserRegistry 注册，matchers 如何按优先级命中 URL，parsers 如何将 HTML、JSON 或 spider 输出转为统一的媒体条目与线路；并结合 contract、fingerprint、scheduler 说明解析任务的幂等性、去重和执行策略。文档应包括：parser 注册方式、match 条件、数据抽取函数签名、返回值契约、失败重试、并发控制和限流策略。给出一个实际 crawler parser 注册示例，描述如何使用它支持某个第三方 Web CMS 或 TVBox spider 输出的内容。说明该子系统与 SiteAdapter、SpiderAdapter、sourceService 的关系，以及它在浏览器和 Android WebView 中的差异。补充常见问题：正则匹配过宽或过窄、反爬导致 JSON 解析失败、重复条目、响应结构版本变化、spider 超时和资源耗尽。",
       "progress_status": "completed",
       "dependent_files": "src/sources/pipeline/parserRegistry.ts,src/sources/pipeline/matcher.ts,src/sources/pipeline/scheduler.ts,src/sources/pipeline/fingerprint.ts,src/sources/pipeline/contract.ts,src/sources/site/SiteAdapter.ts,src/sources/spider/SpiderAdapter.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "layer_level": 1,
       "order": 2,
@@ -407,8 +488,8 @@
       "prompt": "撰写离线播放与本地媒体修复链路的架构文档。说明点击剧集时 localPlayback 如何判断 PlayLine.isLocal、匹配 IndexedDB 中的 blob/fileKey，并把 URL 转成可播放本地地址。解释 remuxDelivery 在需要时将本地容器转换为播放器可接受的格式，以及 offlineRemuxMigration 如何处理旧版离线文件的升级和结构对齐。重点说明 localTsRepair 对 TS 流做帧级别修复、丢弃无效 PES/ES 包、补偿缺失 DTS/PTS，使损坏片段仍可回放的原理。结合播放器的断点续播，说明 resumeFrame、playTrace 与本地文件偏移量之间的关系，以及本地回放失败时如何回退到在线流并记录错误。提供从下载完成到离线播放的典型时序图，演示如何读取损坏 TS 的修复报告、查看 remux 产物、定位无法续播的问题，并给出性能优化建议，例如避免重复修复已知坏片段、复用 localHlsIndex 的时间轴、限制单次修复的最大范围。",
       "progress_status": "completed",
       "dependent_files": "src/player/localPlayback.ts,src/services/remuxDelivery.ts,src/services/offlineRemuxMigration.ts,src/services/localTsRepair.ts,src/views/DownloadsView.vue,src/components/download/DownloadItem.vue,src/components/download/DownloadSummary.vue,src/services/downloadBatch.ts,src/player/localEpisodeCatalog.ts,src/views/PlayerView.vue,src/types/index.ts,src/stores/bootstrap.ts,src/services/downloadService.ts,android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java,android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "layer_level": 1,
       "order": 2,
@@ -438,8 +519,8 @@
       "prompt": "创建播放器交互控制的详细文档。说明 GestureRecognizer 如何识别左滑/右滑（亮度/音量）、上滑/下滑（亮度/音量/进度）、双击暂停、触摸区域划分与防抖，并解释它如何与 PlayerController 交互，避免与字幕层、弹幕层、UI 控件冲突。详细说明 FullscreenController 的全屏请求、退出、状态订阅与容器类名注入；OrientationController 对横屏/竖屏方向变化、系统导航栏/Safe Area、Capacitor screen-orientation 的处理；PinchResizeRecognizer 的双指缩放逻辑及 HUD 显示。结合 PlayerControls.vue 的按钮、滑块、侧边面板，解释用户操作如何触发 PlayerController API。提供常见问题：Android 上全屏被切出、手势穿透到页面滚动、横竖屏切换导致播放器重启、刘海/挖孔遮挡、桌面浏览器模拟失效，以及对应的排查步骤和优化建议。",
       "progress_status": "completed",
       "dependent_files": "src/player/GestureRecognizer.ts,src/player/PinchResizeRecognizer.ts,src/player/FullscreenController.ts,src/player/OrientationController.ts,src/components/player/PlayerControls.vue,src/views/PlayerView.vue,src/composables/usePlayerController.ts,src/components/player/SeekBar.vue,tests/composables/playerScrubChrome.spec.ts,tests/composables/playerTracks.spec.ts,scripts/dev-install.cjs",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "order": 2,
@@ -465,8 +546,8 @@
       "prompt": "撰写 PeanutMov 的整体架构文档。描述五层划分：views/components/player 表现层、stores Pinia 状态层、services 服务层、sources/db&native 协议与持久化层。画出启动时序图，说明 main.ts → bootstrap.ts → router.isReady() → App.vue 装配过程。解释分层约束，包括 UI 不直接访问持久层、main.ts 只能通过 bootstrap 暴露的方法初始化服务、SCF 层不直接发起外部 HTTP 等规则。说明运行时错误容错策略和 fire-and-forget 初始化模式，并提供常见问题定位方法。使用代码库内的术语，例如 SourceAdapter、Service 层、Bootstrap、Store、Repository 等。",
       "progress_status": "completed",
       "dependent_files": "src/main.ts,src/App.vue,src/stores/bootstrap.ts,src/router/index.ts,src/services/events.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 2,
       "kk_dependent_files": [
         "src/main.ts",
@@ -485,8 +566,8 @@
       "prompt": "为下载系统的容错、防护与可配置行为编写参考文档。说明 useDownloadGuards 在导航离开、应用进入后台、锁屏、网络不可用、存储空间不足等情况下如何暂停、冻结或中止下载任务，以及它与 downloadStore/downloadService 的状态同步关系。解释 downloadRateLimiter 的速率限制、滑动窗口、抖动、峰值限制如何避免带宽饱和和源站封禁。描述 sourceFailure、sourceFailure.ts 中的失败分类（网络错误、404、超时、权限拒绝、格式不支持、空间不足等）如何影响 retryCount、nextRetryAt 和 UI 的错误提示。说明这些策略受 settingsStore 中哪些设置影响，以及开发者应如何在测试中模拟网络中断、IO 错误和空间不足。提供常见问题的诊断方法：区分 HTTP 4xx/5xx、CORS、Drpy/Jar 规则间接失败、Android 存储权限失败、IndexedDB 写入失败；给出重试阈值、最大并发数和日志采样参数的调优建议。确保内容对初学者友好，同时为有经验的开发者提供源码级实现线索和排查清单。",
       "progress_status": "completed",
       "dependent_files": "src/services/downloadRateLimiter.ts,src/composables/useDownloadGuards.ts,src/shared/sourceFailure.ts,src/services/sourceFailure.ts,src/shared/logBus.ts,src/shared/logger.ts,src/stores/settingsStore.ts,src/services/downloadService.ts,tests/unit/localArtifactGuard.spec.ts,src/services/storagePersistence.ts,src/services/metadataCacheQuota.ts,src/services/storageHeadroom.ts,src/shared/constants.ts,src/components/download/DownloadItem.vue,src/views/DownloadsView.vue,tests/views/downloadIntegrityEntry.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "layer_level": 1,
       "order": 3,
@@ -517,8 +598,8 @@
       "prompt": "创建 PeanutMov 的数据模型与 IndexedDB 数据库文档。详细说明 CinemaDB 中的所有 store：sources、media、lines、episodes、categories、history、favorites、downloads、blobs、kv、lives、danmakuCache、epgCache、epgSources、channelPrefs、reminders、subscriptions。对每个实体说明字段含义、主键关系、生命周期及与业务的关系。说明 Repository 模式和索引设计考虑。结合 src/types/index.ts 中的全局类型契约，解释 Source、MediaItem、PlayLine、Episode、Category、DownloadTask、Subscription、HistoryRecord 等关键类型。说明备份快照包含的范围、Brotli 压缩、加密密钥和恢复事务。包含数据流转图和典型查询场景，并补充迁移与版本管理注意事项。",
       "progress_status": "completed",
       "dependent_files": "src/db/schema.ts,src/db/index.ts,src/types/index.ts,src/shared/errors.ts,src/services/backupScheduler.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 3,
       "kk_dependent_files": [
         "src/db/schema.ts",
@@ -536,8 +617,8 @@
       "prompt": "为豆瓣源编写功能与集成文档。说明豆瓣源在本项目中仅作为“片单元信息”提供者，不参与实际播放地址解析，而是与 CMS 源（如 Alist/WebDAV/Jellyfin/Site）的媒体数据进行匹配。解释 DoubanAdapter、DoubanService、entity 的职责分工：搜索、推荐、热门片单、评分、标签，以及如何映射到 MediaItem 展示。说明豆瓣 API 请求频率、缓存策略、仅片单模式的运行约束，以及在 Android WebView 与 Chrome 环境中可能的差异。提供豆瓣链接导入与片单匹配的典型流程示例，并列举常见失败原因：403/反爬、IP 限制、Cookie/CORS 问题、标题不一致导致的匹配失败，以及用户可操作的解决步骤。",
       "progress_status": "completed",
       "dependent_files": "src/sources/douban/service.ts,src/sources/douban/adapter.ts,src/sources/douban/entity.ts,src/services/doubanService.ts,src/views/HomeView.vue,src/views/DoubanView.vue,src/sources/douban/doubanClient.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "layer_level": 1,
       "order": 3,
@@ -559,8 +640,8 @@
       "prompt": "全面说明播放器的字幕和弹幕子功能。SubtitleManager 如何根据 Line/Episode 携带的字幕地址拉取 .srt、进行 SrtConverter 解析、按 timecode 排序、切换轨道并驱动字幕 UI；SrtConverter 如何处理 VTT 兼容字段、空白行、重复时间戳和乱码。Danmaku 部分需说明 DanmakuProvider 抽象、DanmakuManager 的数据合并、去重、绘制管线，以及各平台 provider（如 Dandanplay、Bilibili、腾讯视频、优酷等）的数据来源；useDanmakuPick 如何为用户选择默认弹幕源，DanmakuStore 如何持久化偏好，DanmakuActions 如何暴露开关、透明度、密度、碰撞率等设置。给出使用示例：从 Episode 附带 subtitleUrl 到字幕渲染的完整流程，以及手动切换弹幕源时的缓存与刷新行为。说明性能考虑：大量弹幕帧节流、OffscreenCanvas 或 DOM 层级限制、移动端内存占用、网络超时重试策略，并列出常见的字幕错位、弹幕加载失败、时间轴漂移问题及其解决方案。",
       "progress_status": "completed",
       "dependent_files": "src/player/SubtitleManager.ts,src/player/SrtConverter.ts,src/services/danmaku/DanmakuProvider.ts,src/services/danmaku/DanmakuManager.ts,src/services/danmaku/DanmakuStore.ts,src/services/danmaku/providers/*.ts,src/composables/useDanmakuPick.ts,src/components/media/DanmakuActions.vue,src/player/PlayerController.ts,src/composables/usePlayerTracks.ts,tests/composables/playerTracks.spec.ts,tests/player/nativeEngineRouting.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "order": 3,
@@ -587,8 +668,8 @@
       "prompt": "创建 Capacitor 原生插件方法的 API 参考，覆盖 downloadPlugin、drpyPlugin、snifferPlugin、mediaToolPlugin、netdiskPlugin、exoPlayerPlugin。由于项目无服务端 API，此处按“前端 JS 封装 → Capacitor 插件调用 → Android 原生实现”的消息契约进行文档化。对每个插件列出：方法名、目的、入参对象结构、成功返回值、错误码或异常、平台兼容性（Android/Web）、调用方服务、异步回调事件以及与后端服务的协作关系。例如 downloadPlugin 应说明任务提交、进度事件、下载中断、落盘路径和断点续传相关字段；drpyPlugin 应强调 JS 规则仅在原生 QuickJS 环境执行、Web 环境下应拒绝或降级；exoPlayerPlugin 应说明 ExoPlayer 状态桥接方法与播放器控制流程。提供典型调用示例、错误分支处理和安全注意事项，包括权限、文件路径预算、恶意 jar 风险、代理和网络暴露面。补充调试技巧：如何在 WebView console 和 Android logcat 中观察插件调用，如何通过 unit tests 或 native plugin proxy 验证行为。",
       "progress_status": "completed",
       "dependent_files": "src/native/downloadPlugin.ts,src/native/drpyPlugin.ts,src/native/snifferPlugin.ts,src/native/mediaToolPlugin.ts,src/native/netdiskPlugin.ts,src/native/exoPlayerPlugin.ts,capacitor.config.ts,android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java,android/app/src/main/java/com/qoder/cinema/NetdiskCredentials.java,android/app/src/main/java/com/qoder/cinema/NetdiskPlatform.java,android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java,android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java,android/app/src/test/java/com/qoder/cinema/SpiderCrashAttributionTest.java,android/app/build.gradle",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "layer_level": 1,
       "order": 3,
@@ -617,8 +698,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/services/downloadBatch.ts,src/services/downloadReplacement.ts,tests/unit/downloadArtifactScan.spec.ts,src/services/downloadSink.ts,src/native/fs.ts,tests/unit/downloadExportShareCancel.spec.ts,tests/unit/backupExportShareCancel.spec.ts,tests/unit/downloadDeleteOrphan.spec.ts,tests/unit/downloadSinkAdoptBaseline.spec.ts,tests/views/downloadExportEntry.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "layer_level": 1,
       "order": 4,
@@ -642,9 +723,9 @@
       "description": "service-store-event-extension-api",
       "prompt": "创建 Service、Pinia Store 与事件总线 Extension API 文档。说明在 PeanutMov 中如何通过 bootstrap.ts 注入新 service/store、如何通过 events.ts 广播/订阅应用级事件、以及如何在不破坏 SCF 分层的前提下扩展业务逻辑。文档应明确：store 与 service 的职责边界、UI 只能读 store、service 通过 Pinia 读取状态并通过 events 广播结果、main.ts 不能直接 import services。给出添加一个新业务 service 的最小步骤：定义类型 → 写 service → 通过 bootstrap 初始化 → 暴露 store 属性 → 在视图中消费状态或使用 events。说明事件的命名约定、参数结构和幂等要求，以及如何处理 Android 应用生命周期、离线状态、网络故障和性能开销。包含一个示例，比如在设置中新增一项偏好后，通过 settingsService、settingsStore 和 appEvents 联动刷新 UI。补充常见问题：循环导入、事件丢失、异步初始化竞态、IndexedDB 写入失败导致的 store 不一致。",
       "progress_status": "completed",
-      "dependent_files": "src/services/events.ts,src/stores/bootstrap.ts,src/services/libraryService.ts,src/services/sourceService.ts,src/services/downloadEngine.ts,src/services/settingsService.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/services/events.ts,src/stores/bootstrap.ts,src/services/libraryService.ts,src/services/sourceService.ts,src/services/downloadEngine.ts,src/services/settingsService.ts,src/composables/useEventSubscriptions.ts,src/views/HomeView.vue",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "layer_level": 1,
       "order": 4,
@@ -654,7 +735,9 @@
         "src/services/libraryService.ts",
         "src/services/sourceService.ts",
         "src/services/downloadEngine.ts",
-        "src/services/settingsService.ts"
+        "src/services/settingsService.ts",
+        "src/composables/useEventSubscriptions.ts",
+        "src/views/HomeView.vue"
       ]
     },
     {
@@ -664,9 +747,9 @@
       "description": "player-progress-resume-playtrace",
       "prompt": "撰写播放器进度管理与继续观看功能的详细文档。说明 ProgressReporter 如何通过 setInterval/Web Animation 每约 5 秒触发一次进度上报，并向 HistoryStore 写入 timestamp、resumeAt、mediaId、episodeId；解释其防抖、去重、任务取消逻辑。详细说明 resumeFrameService 计算续播帧、播放 Trace、缓冲帧与当前进度的规则，以及 sessionRestoreService 如何在上次会话中断后恢复播放位置。PlayTraceService 则负责记录每次播放的开始、结束、错误、时长、回放次数、设备信息。文档要涵盖 IndexedDB history store 的写入模式、批量聚合、历史清理策略，以及用户在详情页看到“继续观看”条目的数据流。提供常见问题的定位方式：进度未保存、续播跳回开头、长时间观看频繁写盘、离线下载与在线播放共用 history 时的数据一致性，并给出测试断点和调试技巧。",
       "progress_status": "completed",
-      "dependent_files": "src/player/ProgressReporter.ts,src/services/playTraceService.ts,src/services/resumeFrameService.ts,src/stores/historyStore.ts,src/db/repositories/historyRepository.ts,src/services/sessionRestoreService.ts,src/composables/usePlayerController.ts,src/types/index.ts,src/services/historyService.ts,tests/composables/playerFinishedFlag.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/player/ProgressReporter.ts,src/services/playTraceService.ts,src/services/resumeFrameService.ts,src/stores/historyStore.ts,src/db/repositories/historyRepository.ts,src/services/sessionRestoreService.ts,src/composables/usePlayerController.ts,src/types/index.ts,src/services/historyService.ts,tests/composables/playerFinishedFlag.spec.ts,src/composables/usePlaybackSession.ts,src/shared/errors.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "order": 4,
@@ -680,7 +763,9 @@
         "src/composables/usePlayerController.ts",
         "src/types/index.ts",
         "src/services/historyService.ts",
-        "tests/composables/playerFinishedFlag.spec.ts"
+        "tests/composables/playerFinishedFlag.spec.ts",
+        "src/composables/usePlaybackSession.ts",
+        "src/shared/errors.ts"
       ]
     },
     {
@@ -691,8 +776,8 @@
       "prompt": "为片源系统编写综合文档，覆盖 SourceAdapter 适配器架构、SourceRegistry 注册机制、BaseAdapter 抽象、Demo/Alist/WebDAV/Jellyfin/Site/Spider/Douban 等具体源适配，以及爬虫解析 Pipeline。说明统一媒体模型的输入输出、probe/testConnection/列表/详情/线路解析的职责边界。重点解释 SpiderAdapter 与 drpy 原生插件、QuickJS jar 规则的执行安全模型，以及 Web 环境降级行为。说明 sourceService 如何调度多个 SourceAdapter、lineHealthService 如何实现健康分级、冷却退避和级联禁用。提供新增 SourceAdapter 和新的 CrawlParser 的扩展示例，并说明性能优化建议和常见连接失败排查方法。",
       "progress_status": "completed",
       "dependent_files": "src/sources/base/SiteAdapter.ts,src/sources/base/SpiderAdapter.ts,src/sources/base/DemoSource.ts,src/sources/registry.ts,src/sources/pipeline/parserRegistry.ts,src/sources/pipeline/scheduler.ts,src/sources/pipeline/matchers.ts,src/sources/alist/adapter.ts,src/sources/webdav/adapter.ts,src/sources/jellyfin/adapter.ts,src/sources/site/adapter.ts,src/sources/spider/driver.ts,src/sources/douban/service.ts,src/services/sourceService.ts,src/services/lineHealthService.ts,src/services/searchAggregate.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 4,
       "kk_dependent_files": [
         "src/sources/base/SiteAdapter.ts",
@@ -721,8 +806,8 @@
       "prompt": "为爬虫解析 Pipeline 编写架构文档。解释 ParserContract/Parser 接口如何将网页 HTML、JSON、RSS 等不同输入标准化为统一的 CrawlResult，再由 scheduler 进行多源并发、限流与合并。说明 matchers 如何按 URL 模式、域名、正则表达式匹配目标站点，parserRegistry 如何动态注册新的解析器，fingerprint 如何对结果指纹去重。给出新增一个 CrawlParser 的完整步骤：实现解析函数、注册命名空间、编写匹配规则、补充单元测试，并说明如何把它挂载到 site/spider 源的抓取链路中。补充性能优化建议：并发上限、请求间隔、HTML 处理成本、结果缓存策略，以及调试方法：match 失败、parse 空结果、重复条目、任务被中断等问题的排查路径。",
       "progress_status": "completed",
       "dependent_files": "src/sources/pipeline/parserRegistry.ts,src/sources/pipeline/scheduler.ts,src/sources/pipeline/matchers.ts,src/sources/pipeline/contract.ts,src/sources/pipeline/fingerprint.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "layer_level": 1,
       "order": 4,
@@ -742,8 +827,8 @@
       "prompt": "详细说明本地和离线播放能力的架构与实现。localPlayback.ts 在打开播放时检查 MediaItem/Episode 是否有本地 fileKey，并委托 remuxDelivery 或直接构建可播放 URL；episodeFallback.ts 处理剧集顺序异常、缺失在线链接、本地与远端组合时的降级策略；downloadReplacement.ts 将下载完成的本地文件替换为在线地址，供后续本地或混合回放。说明 remuxDelivery.ts 与 offlineRemuxMigration.ts 如何将早期下载的 TS/MKV 文件迁移为可回放容器，localHlsIndex.ts 与 localTsRepair.ts 如何管理 HLS 分片索引和本地修复产物；native/fs.ts 则在 Android 上访问真实文件系统路径。给出“在线→下载→离线播放→迁移→重建索引”的完整生命周期图和关键数据结构。解释何时优先用本地文件、何时退回到网络流，以及下载未完成、损坏分片、容器转换失败等情况的错误处理和用户提示。包含性能优化建议：避免大 Blob 反复拷贝、复用 IndexedDB blob、降低 remux 阶段 I/O 抖动。",
       "progress_status": "completed",
       "dependent_files": "src/player/localPlayback.ts,src/player/episodeFallback.ts,src/services/remuxDelivery.ts,src/services/offlineRemuxMigration.ts,src/services/downloadReplacement.ts,src/services/localHlsIndex.ts,src/native/fs.ts,src/composables/useSkipIntro.ts,src/services/skipMarkService.ts,src/stores/playerStore.ts,tests/unit/skipProjection.spec.ts,src/views/PlayerView.vue",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "order": 5,
@@ -769,9 +854,9 @@
       "description": "subscription-and-import",
       "prompt": "创建订阅与导入功能的详细文档。说明订阅文本格式、解析器支持语法、去重规则、逐条勾选预览流程和保存后自动刷新机制。解释 subscriptionParser、subscriptionEvalService、subscriptionLifecycleService 之间的调用链路，以及 importStore 如何协调导入状态。覆盖 spider 订阅的特殊字段、TTL 清理逻辑和重试策略。提供典型订阅条目示例、错误分支处理、批量导入最佳实践，以及与 SourceAdapter 的关系。补充调试手段和导入失败排查建议。",
       "progress_status": "completed",
-      "dependent_files": "src/services/subscriptionParser.ts,src/services/subscriptionEvalService.ts,src/services/subscriptionLifecycleService.ts,src/stores/importStore.ts,src/views/ImportSubscriptionView.vue,src/player/PlayerController.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/services/authedPosterService.ts,src/services/backupService.ts,tests/unit/backupEmbeddedCredentials.spec.ts,tests/unit/backupIntegrityA6.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/services/subscriptionParser.ts,src/services/subscriptionEvalService.ts,src/services/subscriptionLifecycleService.ts,src/stores/importStore.ts,src/views/ImportSubscriptionView.vue,src/player/PlayerController.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/services/authedPosterService.ts,src/services/backupService.ts,tests/unit/backupEmbeddedCredentials.spec.ts,tests/unit/backupIntegrityA6.spec.ts,src/services/sessionRestoreService.ts,src/App.vue,tests/services/p05SessionRestore.spec.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 5,
       "kk_dependent_files": [
         "src/services/subscriptionParser.ts",
@@ -784,7 +869,10 @@
         "src/services/authedPosterService.ts",
         "src/services/backupService.ts",
         "tests/unit/backupEmbeddedCredentials.spec.ts",
-        "tests/unit/backupIntegrityA6.spec.ts"
+        "tests/unit/backupIntegrityA6.spec.ts",
+        "src/services/sessionRestoreService.ts",
+        "src/App.vue",
+        "tests/services/p05SessionRestore.spec.ts"
       ]
     },
     {
@@ -795,8 +883,8 @@
       "prompt": "为源健康检测系统编写架构和运维文档。说明 sourceService 如何统一管理 sources store 的配置，并对多个 SourceAdapter 执行 probe、testConnection、列表刷新；解释 lineHealthService 如何依据响应时间、错误率、连续失败次数计算分级健康状态，如何实现自动禁用、级联禁用、冷却时间和重试退避。详细定义健康状态枚举、失败计数、阻断条件、恢复阈值，并画出「触发失败 → 冷却 → 降级/禁用 → 恢复」的状态流转图。提供故障诊断清单：误判高延迟源、频繁刷新导致过载、级联禁用扩散、手动启用后未恢复正常等场景。补充优化建议：探测与 refresh 的节流、批量探测、UI 提示时机，以及用户可观察的设置项或日志关键字。",
       "progress_status": "completed",
       "dependent_files": "src/services/sourceService.ts,src/services/lineHealthService.ts,src/services/sourceFailure.ts,src/shared/sourceFailure.ts,src/services/libraryService.ts,src/components/source/HealthBadge.vue,src/components/source/SourceManageSection.vue,src/stores/sourceStore.ts,tests/unit/healthOfError.spec.ts,tests/unit/searchHealthWriteback.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "layer_level": 1,
       "order": 5,
@@ -821,8 +909,8 @@
       "prompt": "创建 PeanutMov 类型契约版本化与兼容策略的接口参考。说明 CHG-*、EXT-*、FIX-*、OPT-*、AC-* 编号在各契约变更文档中的用途，并总结当前仓库中 v1.1、v1.7、v1.8、v1.8.1 等契约变更的主要约束。文档应规定：哪些变更属于类型扩展、向后兼容新增字段、破坏性移除或迁移行为；修改 src/types/index.ts 时如何评估对 sources、stores、services、native 插件的影响；在测试中是否需要补充对应.spec.ts 用例。结合实际契约文件给出修订模板，包括变更描述、受影响类型、旧字段处理方式、回滚风险和发布注意事项。补充常见问题，如源适配器仍返回旧版 PlayLine 结构、下载任务升级后状态不一致、备份恢复时 kv 键名变化等。",
       "progress_status": "completed",
       "dependent_files": "src/types/index.ts,docs/02-方案/契约变更-v1.1.md,docs/02-方案/契约变更-v1.7.md,docs/02-方案/契约变更-v1.8.md,docs/02-方案/契约变更-v1.8.1.md",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "layer_level": 1,
       "order": 5,
@@ -841,9 +929,9 @@
       "description": "media-library-and-detail",
       "prompt": "撰写媒体库与详情页文档。说明 LibraryView 的分类树、分页加载、搜索聚合、缓存和离线优先级；DetailVIew 的多线路选择、多剧集展示、未播集置灰、收藏与下载入口、海报共享封面转场。解释 libraryService、searchAggregate 与各 SourceAdapter 的交互，以及 view 层如何通过 store 读取数据而不直接调用 service。说明 useScrollNarrative、useInfiniteScroll 组合函数在长列表和滚动叙事中的作用。提供分类筛选、模糊搜索、空态展示和大量 poster 的性能优化建议。",
       "progress_status": "completed",
-      "dependent_files": "src/services/libraryService.ts,src/services/searchAggregate.ts,src/views/LibraryView.vue,src/views/DetailView.vue,src/composables/useScrollNarrative.ts,src/composables/useInfiniteScroll.ts,src/store/*,src/components/media/PosterGrid.vue,tests/components/posterGridSpacer.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/services/libraryService.ts,src/services/searchAggregate.ts,src/views/LibraryView.vue,src/views/DetailView.vue,src/composables/useScrollNarrative.ts,src/composables/useInfiniteScroll.ts,src/store/*,src/components/media/PosterGrid.vue,tests/components/posterGridSpacer.spec.ts,src/views/HomeView.vue,src/components/home/DoubanEntryCard.vue,src/components/home/HomeSectionHeader.vue,src/components/home/LocalLibraryReadinessCard.vue,src/stores/libraryStore.ts,src/App.vue,src/db/schema.ts,src/db/repositories/localFileRepo.ts,src/shared/localPaths.ts,src/components/library/LibraryFilterSheet.vue,src/components/library/LocalWorkList.vue,src/types/libraryQuery.ts,src/main.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 6,
       "kk_dependent_files": [
         "src/services/libraryService.ts",
@@ -854,7 +942,20 @@
         "src/composables/useInfiniteScroll.ts",
         "src/store/*",
         "src/components/media/PosterGrid.vue",
-        "tests/components/posterGridSpacer.spec.ts"
+        "tests/components/posterGridSpacer.spec.ts",
+        "src/views/HomeView.vue",
+        "src/components/home/DoubanEntryCard.vue",
+        "src/components/home/HomeSectionHeader.vue",
+        "src/components/home/LocalLibraryReadinessCard.vue",
+        "src/stores/libraryStore.ts",
+        "src/App.vue",
+        "src/db/schema.ts",
+        "src/db/repositories/localFileRepo.ts",
+        "src/shared/localPaths.ts",
+        "src/components/library/LibraryFilterSheet.vue",
+        "src/components/library/LocalWorkList.vue",
+        "src/types/libraryQuery.ts",
+        "src/main.ts"
       ]
     },
     {
@@ -865,8 +966,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/composables/useDanmakuPanel.ts,src/composables/usePlayerChrome.ts,tests/composables/playerChrome.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "parent_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "layer_level": 1,
       "order": 6,
@@ -883,9 +984,9 @@
       "description": "player-system",
       "prompt": "创建播放器系统的全面文档。说明 PlayerController 的状态机及其管理的 VideoEngine、HlsEngine、NativeEngine 三引擎链；解释何时选择 HLS、原生视频或 ExoPlayer 桥接，以及 DASH/DRM 不支持时的回退策略。详细说明手势控制（亮度/音量/进度）、全屏、横竖屏、缩放、字幕 SRT 转换与显示、弹幕提供者、进度上报（每 5 秒）、续播帧、playTrace、episodeFallback 和本地回放 localPlayback。覆盖 PlayView 与 UI 组件的结合、错误面板、跳转片段、倍速、音效、睡眠定时器等能力。提供播放链路时序图、常见播放失败原因和设备兼容性提示。",
       "progress_status": "completed",
-      "dependent_files": "src/player/PlayerController.ts,src/player/VideoEngine.ts,src/player/HlsEngine.ts,src/player/NativeEngine.ts,src/player/SubtitleManager.ts,src/player/SrtConverter.ts,src/player/GestureRecognizer.ts,src/player/FullscreenController.ts,src/player/OrientationController.ts,src/player/ProgressReporter.ts,src/player/sourceGuard.ts,src/player/localPlayback.ts,src/player/episodeFallback.ts,src/services/playTraceService.ts,src/services/resumeFrameService.ts,src/services/danmaku/*,src/views/PlayerView.vue,src/composables/useDanmakuPanel.ts,src/composables/usePlayerChrome.ts,tests/composables/playerChrome.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/player/PlayerController.ts,src/player/VideoEngine.ts,src/player/HlsEngine.ts,src/player/NativeEngine.ts,src/player/SubtitleManager.ts,src/player/SrtConverter.ts,src/player/GestureRecognizer.ts,src/player/FullscreenController.ts,src/player/OrientationController.ts,src/player/ProgressReporter.ts,src/player/sourceGuard.ts,src/player/localPlayback.ts,src/player/episodeFallback.ts,src/services/playTraceService.ts,src/services/resumeFrameService.ts,src/services/danmaku/*,src/views/PlayerView.vue,src/composables/useDanmakuPanel.ts,src/composables/usePlayerChrome.ts,tests/composables/playerChrome.spec.ts,src/composables/useInfiniteScroll.ts,src/views/LibraryView.vue",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 7,
       "kk_dependent_files": [
         "src/player/PlayerController.ts",
@@ -907,7 +1008,9 @@
         "src/views/PlayerView.vue",
         "src/composables/useDanmakuPanel.ts",
         "src/composables/usePlayerChrome.ts",
-        "tests/composables/playerChrome.spec.ts"
+        "tests/composables/playerChrome.spec.ts",
+        "src/composables/useInfiniteScroll.ts",
+        "src/views/LibraryView.vue"
       ]
     },
     {
@@ -918,8 +1021,8 @@
       "prompt": "为下载系统撰写深度文档。说明 DownloadEngine、DownloadQueue、DownloadPhaseRegistry 如何协作管理任务生命周期；Android 文件下载与 Web Blob 存储双后端差异；HLS 分片下载、localHlsIndex 索引、localTsRepair 修复、offlineRemuxMigration 和 remuxDelivery 的离线播放链路。解释 playTrace 与下载命中的关系、断点续传、重试、失败分类、速率限制和并发控制。补充 DownloadsView 的任务分组与状态展示，以及 useDownloadGuards 提供的防护行为。给出典型下载请求、中断恢复、HLS 离线播放和故障排查示例。",
       "progress_status": "completed",
       "dependent_files": "src/services/downloadEngine.ts,src/services/downloadQueue.ts,src/services/downloadPhaseRegistry.ts,src/services/downloadRateLimiter.ts,src/services/downloadReplacement.ts,src/services/hlsDownloader.ts,src/services/localHlsIndex.ts,src/services/localTsRepair.ts,src/services/offlineRemuxMigration.ts,src/services/remuxDelivery.ts,src/native/downloadPlugin.ts,src/native/fs.ts,src/player/localPlayback.ts,src/composables/useDownloadGuards.ts,src/views/DownloadsView.vue",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 8,
       "kk_dependent_files": [
         "src/services/downloadEngine.ts",
@@ -947,8 +1050,8 @@
       "prompt": "创建直播、EPG 与备份恢复的综合文档。说明 liveService 如何从源解析直播频道、LiveView 如何展示频道组、播放当前回看；epgService 与 epgSourceService 如何合并、缓存、清理 EPG 数据。说明历史、收藏、播放记录与 IndexedDB 的关系，以及 resumeFrame、playTrace 在继续观看中的作用。覆盖 backupScheduler 的定时快照、webdavService 的远端管理、压缩与恢复事务保护。提供直播源接入、EPG 刷新策略和备份恢复操作的实际步骤，并补充网络不稳定、EPG 时间偏移、备份恢复异常等问题的排查方法。",
       "progress_status": "completed",
       "dependent_files": "src/services/liveService.ts,src/services/epgService.ts,src/services/epgSourceService.ts,src/views/LiveView.vue,src/services/backupScheduler.ts,src/services/webdavService.ts,src/stores/historyStore.ts,src/stores/favoriteStore.ts,src/services/playTraceService.ts,docs/06-验收报告/EXT-06-验收报告-2026-11-07.md,src/services/backupService.ts,src/services/healthService.ts,android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java,src/player/PlayerController.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 9,
       "kk_dependent_files": [
         "src/services/liveService.ts",
@@ -974,9 +1077,9 @@
       "description": "settings-themes-and-capacitor-integration",
       "prompt": "编写设置、主题与 Capacitor 原生集成文档。说明 settingsStore 和 settingsService 如何持久化播放、下载、网络和通用偏好；useTheme 如何切换深色/浅色/跟随系统主题；useBackButton、useEdgeBackSwipe、useToast、useOnlineStatus 等 composable 如何提供移动端体验。覆盖 appLifecycle、castPlugin、exoPlayerPlugin、network、notificationScheduler、updatePlugin 等 native 封装与 Capacitor 插件桥接。说明 WebView 与 Android 原生能力的交互、Web 环境下的降级路径、权限和安全事项。补充边到边布局、Safe Area、悬浮通知、投屏 Intent、自动更新检测的配置示例和排障建议。",
       "progress_status": "completed",
-      "dependent_files": "src/services/settingsService.ts,src/stores/settingsStore.ts,src/stores/uiStore.ts,src/composables/useTheme.ts,src/composables/useBackButton.ts,src/composables/useEdgeBackSwipe.ts,src/composables/useToast.ts,src/composables/useOnlineStatus.ts,src/native/appLifecycle.ts,src/native/castPlugin.ts,src/native/exoPlayerPlugin.ts,src/native/network.ts,src/native/notificationScheduler.ts,src/native/updatePlugin.ts,src/components/log/CrashPane.vue,src/views/LogsView.vue,src/shared/redact.ts,src/db/kvKeys.ts,src/services/aliasService.ts,src/services/channelPrefsService.ts,src/services/backupService.ts,tests/arch/layerBoundaries.spec.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/native/netdiskPlugin.ts,src/services/netdiskConfig.ts,src/views/NetdiskSettingsView.vue",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/services/settingsService.ts,src/stores/settingsStore.ts,src/stores/uiStore.ts,src/composables/useTheme.ts,src/composables/useBackButton.ts,src/composables/useEdgeBackSwipe.ts,src/composables/useToast.ts,src/composables/useOnlineStatus.ts,src/native/appLifecycle.ts,src/native/castPlugin.ts,src/native/exoPlayerPlugin.ts,src/native/network.ts,src/native/notificationScheduler.ts,src/native/updatePlugin.ts,src/components/log/CrashPane.vue,src/views/LogsView.vue,src/shared/redact.ts,src/db/kvKeys.ts,src/services/aliasService.ts,src/services/channelPrefsService.ts,src/services/backupService.ts,tests/arch/layerBoundaries.spec.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/native/netdiskPlugin.ts,src/services/netdiskConfig.ts,src/views/NetdiskSettingsView.vue,android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java,android/app/src/main/java/com/qoder/cinema/MainActivity.java",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 10,
       "kk_dependent_files": [
         "src/services/settingsService.ts",
@@ -1004,7 +1107,9 @@
         "docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md",
         "src/native/netdiskPlugin.ts",
         "src/services/netdiskConfig.ts",
-        "src/views/NetdiskSettingsView.vue"
+        "src/views/NetdiskSettingsView.vue",
+        "android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java",
+        "android/app/src/main/java/com/qoder/cinema/MainActivity.java"
       ]
     },
     {
@@ -1015,8 +1120,8 @@
       "prompt": "为状态管理、路由与 UI 组件编写文档。说明 bootstrap.ts 如何集中装配所有 store 与后台服务；libraryStore、sourceStore、downloadStore、playerStore、historyStore、favoriteStore、settingsStore 的职责边界和数据来源。解释 vue-router 的路由守卫、meta、全屏/沉浸式/横竖屏控制和页面过渡。描述 App.vue 的全局 theme、toast、tabbar、导航元信息以及 layout 和 common 组件的组织原则。强调 store 只读、service 编排、事件总线 events 的使用模式。提供添加新 route、新 store、新通用组件的最佳实践和循环依赖规避建议。",
       "progress_status": "completed",
       "dependent_files": "src/stores/bootstrap.ts,src/stores/libraryStore.ts,src/stores/sourceStore.ts,src/stores/downloadStore.ts,src/stores/playerStore.ts,src/stores/historyStore.ts,src/stores/favoriteStore.ts,src/stores/settingsStore.ts,src/router/index.ts,src/App.vue,src/components/layout/*,src/components/common/*,src/services/events.ts,src/components/media/useVirtualGrid.ts,tests/components/virtualGridColumns.spec.ts,src/views/LibraryView.vue,src/shared/logBus.ts,tests/unit/logBus.spec.ts,src/components/common/PosterImage.vue,src/stores/cacheStore.ts,src/services/searchAggregate.ts,src/views/SearchView.vue,src/components/search/SearchSkippedDisclosure.vue,tests/unit/searchAutoSkippedRound.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 11,
       "kk_dependent_files": [
         "src/stores/bootstrap.ts",
@@ -1053,8 +1158,8 @@
       "prompt": "创建 PeanutMov 的公开接口与扩展 API 参考文档。由于该项目是无服务端前端应用，不存在 REST API，因此重点文档化：SourceAdapter 接口与生命周期、SiteAdapter/SpiderAdapter 的具体约定、demoSource 的最小实现、parserRegistry 的网页解析器注册方式、types/index.ts 中的全局契约类型；以及 native 层 Capacitor 插件方法（downloadPlugin、drpyPlugin、snifferPlugin、mediaToolPlugin、netdiskPlugin、exoPlayerPlugin）的数据结构和返回值。为每个接口列出目的、调用方、关键参数、返回类型、异常行为和示例代码。说明类型编号（CHG-*、EXT-*、FIX-*、OPT-*、AC-*）与版本化合约原则。补充常见集成错误和安全注意事项。",
       "progress_status": "completed",
       "dependent_files": "src/sources/base/SiteAdapter.ts,src/sources/base/SpiderAdapter.ts,src/sources/base/DemoSource.ts,src/sources/registry.ts,src/sources/pipeline/parserRegistry.ts,src/types/index.ts,src/services/*,src/native/downloadPlugin.ts,src/native/drpyPlugin.ts,src/native/snifferPlugin.ts,src/native/mediaToolPlugin.ts,src/native/netdiskPlugin.ts,src/native/exoPlayerPlugin.ts,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/composables/useAuthedPoster.ts,android/app/build.gradle,android/app/src/main/java/com/qoder/cinema/SpiderCrashAttribution.java,src/sources/webdav/WebDavAdapter.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 12,
       "kk_dependent_files": [
         "src/sources/base/SiteAdapter.ts",
@@ -1085,8 +1190,8 @@
       "prompt": "编写 PeanutMov 的测试指南。说明 Vitest 运行方式和测试目录组织：unit、components、player、services、sources、views、manual 的含义。解释如何使用 fake-indexeddb 隔离 IndexedDB 测试、@vue/test-utils 测试 Vue 组件、happy-dom 模拟 DOM。列举代表性用例，如下载生命周期、HLS 分片、播放器手势、订阅解析、源健康、直播、备份等。说明如何添加新测试、mock service、验证异步流程和处理定时器。补充覆盖率开关、CI 执行预期和常见断言问题。面向新手先教如何跑单测，再教如何写新测试。",
       "progress_status": "completed",
       "dependent_files": "vitest.config.ts,tests/setup.ts,tests/unit/*.spec.ts,tests/components/*.spec.ts,tests/player/*.spec.ts,tests/services/*.spec.ts,tests/sources/*.spec.ts,tests/views/*.spec.ts,tests/manual/*.ts,android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java,tests/unit/downloadDeleteOrphan.spec.ts,tests/unit/skipProjection.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 13,
       "kk_dependent_files": [
         "vitest.config.ts",
@@ -1111,8 +1216,8 @@
       "prompt": "创建构建、部署与发布文档。说明 Vite 构建产物、chunk 拆分策略、__APP_VERSION__ 与 __BUILD_TIME__ 常量注入、Capacitor sync 流程；解释 capacitor.config.ts 的应用 ID、webDir、WebView 边缘处理和 StatusBar 配置。说明 Android Gradle 工程与 JDK 21 环境要求，以及 patches/@capacitor__android.patch 的用途。介绍 .github/workflows/release.yml 的发布触发条件、产物命名和回滚注意事项。面向维护者提供本地签名、debug/APK 生成、发布包检查和回归测试建议，并说明常见构建失败问题。",
       "progress_status": "completed",
       "dependent_files": "vite.config.ts,capacitor.config.ts,android/build.gradle,android/capacitor.build.gradle,patches/@capacitor__android.patch,.github/workflows/release.yml,.github/workflows/ci.yml,scripts/bundle-budget.mjs,vitest.config.ts,package.json,scripts/format-check.mjs,docs/02-方案/开发计划-2026-12-01-近期迭代与中期路线图.md,src/native/fs.ts,src/services/backupService.ts,src/services/downloadService.ts,tests/unit/nativeShareUrl.spec.ts,tests/player/shortcutGuard.spec.ts,android/app/build.gradle,index.html,src/shared/cleartextRisk.ts,src/components/source/SourceForm.vue,src/components/source/SourceManageSection.vue,android/app/src/main/res/xml/network_security_config.xml,build/csp.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 14,
       "kk_dependent_files": [
         "vite.config.ts",
@@ -1148,9 +1253,9 @@
       "description": "troubleshooting-faq",
       "prompt": "为 PeanutMov 编写常见问题与排障指南。覆盖浏览器 CORS 与跨域、源健康检测误判、Drpy 爬虫规则加载失败、播放器格式或编码不支持、下载任务卡住或重复、IndexedDB 容量不足、备份恢复异常、EPG 时间异常、直播源不可用等问题。说明如何查看日志（logger、logBus）、错误码族（ErrorCode、UnsupportedFormatReason、AppErrorShape）、sourceFailure 状态以及如何配合线上日志定位问题。针对每个问题给出复现步骤、可能原因、解决方案和预防建议，并结合真实代码中的异常分支进行说明。",
       "progress_status": "completed",
-      "dependent_files": "src/shared/logger.ts,src/shared/logBus.ts,src/shared/errors.ts,src/services/sourceFailure.ts,src/services/sourceService.ts,src/services/lineHealthService.ts,src/player/sourceGuard.ts,src/services/downloadEngine.ts,src/services/backupScheduler.ts,src/db/index.ts,src/components/media/useVirtualRows.ts,src/views/LogsView.vue,src/shared/redact.ts,src/shared/logLine.ts,src/native/fs.ts,tests/unit/nativeFsPluginErrors.spec.ts,src/shared/cleartextRisk.ts,index.html,vite.config.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "dependent_files": "src/shared/logger.ts,src/shared/logBus.ts,src/shared/errors.ts,src/services/sourceFailure.ts,src/services/sourceService.ts,src/services/lineHealthService.ts,src/player/sourceGuard.ts,src/services/downloadEngine.ts,src/services/backupScheduler.ts,src/db/index.ts,src/components/media/useVirtualRows.ts,src/views/LogsView.vue,src/shared/redact.ts,src/shared/logLine.ts,src/native/fs.ts,tests/unit/nativeFsPluginErrors.spec.ts,src/shared/cleartextRisk.ts,index.html,vite.config.ts,src/shared/sourceFailure.ts,src/services/searchAggregate.ts,src/sources/spider/SpiderAdapter.ts,android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java,tests/unit/sourceFailure.spec.ts",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 15,
       "kk_dependent_files": [
         "src/shared/logger.ts",
@@ -1171,7 +1276,12 @@
         "tests/unit/nativeFsPluginErrors.spec.ts",
         "src/shared/cleartextRisk.ts",
         "index.html",
-        "vite.config.ts"
+        "vite.config.ts",
+        "src/shared/sourceFailure.ts",
+        "src/services/searchAggregate.ts",
+        "src/sources/spider/SpiderAdapter.ts",
+        "android/app/src/main/java/com/qoder/cinema/SpiderPlugin.java",
+        "tests/unit/sourceFailure.spec.ts"
       ]
     },
     {
@@ -1182,8 +1292,8 @@
       "prompt": "",
       "progress_status": "completed",
       "dependent_files": "src/services/backupService.ts,tests/unit/backupIntegrityA6.spec.ts,tests/unit/backupSkipMarks.spec.ts",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z",
       "order": 16,
       "kk_dependent_files": [
         "src/services/backupService.ts",
@@ -1202,8 +1312,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "3e986672-72d0-4f54-8f78-e2c1078af30d",
@@ -1214,8 +1324,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "5342374d-b92b-49af-91aa-596b66dcc7f2",
@@ -1226,8 +1336,20 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
+    },
+    {
+      "id": "5d1c4498-e4bf-45f7-9e3e-ddebd8ed23f9",
+      "catalog_id": "5d1c4498-e4bf-45f7-9e3e-ddebd8ed23f9",
+      "title": "本地目录根与权限状态机",
+      "description": "local-directory-root",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
+      "reference_count": 0,
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "623b5c2a-d86b-4725-8ac5-0e7c451a3b25",
@@ -1238,8 +1360,20 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
+    },
+    {
+      "id": "79281719-0fb2-4aa4-8963-72979b221753",
+      "catalog_id": "79281719-0fb2-4aa4-8963-72979b221753",
+      "title": "原生规则脚本与模块内容校验（DrpyPlugin/CatvodLoader）",
+      "description": "native-rule-content-inspection",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
+      "reference_count": 0,
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "95e58e14-6020-4865-ba1b-b2fda0415380",
@@ -1250,8 +1384,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "a2e566da-c12f-4363-8bb6-b11b86c3aeaa",
@@ -1262,8 +1396,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "bc48a0ce-8bd8-4b77-9a8d-0a76eb4cc69c",
@@ -1274,8 +1408,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "c93e7bb1-b83e-40d4-b0f2-372e34d51f17",
@@ -1286,8 +1420,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "fc688191-d4a3-405c-8ae4-cdbc55d10bb9",
@@ -1298,8 +1432,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "518489cb-c5ae-4782-b7a5-f73cf3b7d5b5",
@@ -1310,8 +1444,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "5dc8f86c-8e82-431c-a8cc-5d93368e05db",
@@ -1322,8 +1456,20 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
+    },
+    {
+      "id": "777f6f4d-07af-49ec-bf74-0914bfe26df4",
+      "catalog_id": "777f6f4d-07af-49ec-bf74-0914bfe26df4",
+      "title": "本地扫描索引与内容指纹（IM-02/IM-03）",
+      "description": "local-scan-index-and-fingerprint",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
+      "reference_count": 0,
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "79f3dc98-df7a-4da1-b1e9-03b90b6638f9",
@@ -1334,8 +1480,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "9e398cb4-bd19-41a0-bb32-25ffff38c4ba",
@@ -1346,8 +1492,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "c8cfd0f4-ad90-4c21-a593-119cd6f3e5b0",
@@ -1358,8 +1504,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "da8966bc-07de-4cbe-956e-f412bef5858b",
@@ -1370,8 +1516,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "7bf8dd17-eac9-4cd7-8305-9565c9392701",
@@ -1382,8 +1528,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "a424c057-1d13-43d4-9a08-fc1cf33bbb3d",
@@ -1394,8 +1540,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "aa05ca9a-4f68-456d-a861-b0d25f497b70",
@@ -1406,8 +1552,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "b2bc1eaf-7d8d-4ebe-a5d8-fb11318ce9d2",
@@ -1418,8 +1564,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "f86e7eaa-cc36-472b-9eab-ed0b460a514e",
@@ -1430,8 +1576,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "1ad86512-f55f-41bc-a6dd-a0a997332533",
@@ -1442,8 +1588,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "9317479e-45f4-4276-852f-75b85f2608ec",
@@ -1454,8 +1600,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "954b194b-2203-4a01-8e54-e3fd502886b8",
@@ -1466,8 +1612,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "a29969f1-cbad-41af-8fdb-784a6958c320",
@@ -1478,8 +1624,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "fdd4d662-8d61-42de-ac15-f4ed1173ee6b",
@@ -1490,8 +1636,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "29bbf9cd-a060-4df4-a621-f2767a3be509",
@@ -1502,8 +1648,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "5461ec6d-b677-4fb8-8213-aac573cc26df",
@@ -1514,8 +1660,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "73b2d5b3-d81c-4650-8c41-c48f8f94caa1",
@@ -1526,8 +1672,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
@@ -1538,8 +1684,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "e5b8b192-357a-44a3-bce5-43988587b895",
@@ -1550,8 +1696,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "046a0ad6-889f-44a6-82f9-c4cd29f4165a",
@@ -1562,8 +1708,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "0ba9ef97-2df5-4a3e-a0d4-90fddc76f8e9",
@@ -1574,8 +1720,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "2ea98539-c1dc-4e06-8685-5ca29f47fae8",
@@ -1586,8 +1732,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "c2c85f9f-2077-46f7-8954-01153749cfd3",
@@ -1598,8 +1744,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "6c031243-c1d6-4f3c-b6d2-42e44864af57",
@@ -1610,8 +1756,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "af06c887-83dc-4d05-98bb-4f4fcaf9a7eb",
@@ -1622,8 +1768,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
@@ -1634,8 +1780,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
@@ -1646,8 +1792,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "60a05712-4a3e-4c9b-bea1-64cad5556526",
@@ -1658,8 +1804,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "71ed8f04-f8fd-4fac-8c83-66d04a5e18db",
@@ -1670,8 +1816,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "c2a363f6-f897-49b9-b87b-d19c85b0ce26",
@@ -1682,8 +1828,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
@@ -1694,8 +1840,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "08c25fad-aeb5-4d04-ae50-9217785d0a69",
@@ -1706,8 +1852,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "52bb123d-3c21-427f-8865-4978d5deb07e",
@@ -1718,8 +1864,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "e5b52f16-d1e3-4d86-8838-b62cfc71af44",
@@ -1730,8 +1876,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": "82fc99bc-8f3a-4706-93e4-0fae36bffa17",
@@ -1742,8 +1888,8 @@
       "progress_status": "completed",
       "repo_id": "3e1def15-63d5-c180-864a-6778a7e457d5",
       "reference_count": 0,
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     }
   ],
   "knowledge_relations": [
@@ -1754,8 +1900,8 @@
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": 2,
@@ -1764,8 +1910,8 @@
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": 3,
@@ -1774,268 +1920,298 @@
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
       "id": 4,
+      "source_id": "71ed8f04-f8fd-4fac-8c83-66d04a5e18db",
+      "target_id": "5d1c4498-e4bf-45f7-9e3e-ddebd8ed23f9",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
+    },
+    {
+      "id": 5,
       "source_id": "29bbf9cd-a060-4df4-a621-f2767a3be509",
       "target_id": "623b5c2a-d86b-4725-8ac5-0e7c451a3b25",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 5,
+      "id": 6,
+      "source_id": "fdd4d662-8d61-42de-ac15-f4ed1173ee6b",
+      "target_id": "79281719-0fb2-4aa4-8963-72979b221753",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
+    },
+    {
+      "id": 7,
       "source_id": "c2a363f6-f897-49b9-b87b-d19c85b0ce26",
       "target_id": "95e58e14-6020-4865-ba1b-b2fda0415380",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 6,
+      "id": 8,
       "source_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "target_id": "a2e566da-c12f-4363-8bb6-b11b86c3aeaa",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 7,
+      "id": 9,
       "source_id": "5461ec6d-b677-4fb8-8213-aac573cc26df",
       "target_id": "c93e7bb1-b83e-40d4-b0f2-372e34d51f17",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 8,
+      "id": 10,
       "source_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "target_id": "fc688191-d4a3-405c-8ae4-cdbc55d10bb9",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 9,
+      "id": 11,
       "source_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "target_id": "518489cb-c5ae-4782-b7a5-f73cf3b7d5b5",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 10,
+      "id": 12,
+      "source_id": "71ed8f04-f8fd-4fac-8c83-66d04a5e18db",
+      "target_id": "777f6f4d-07af-49ec-bf74-0914bfe26df4",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
+    },
+    {
+      "id": 13,
       "source_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "target_id": "79f3dc98-df7a-4da1-b1e9-03b90b6638f9",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 11,
+      "id": 14,
       "source_id": "c2a363f6-f897-49b9-b87b-d19c85b0ce26",
       "target_id": "9e398cb4-bd19-41a0-bb32-25ffff38c4ba",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 12,
+      "id": 15,
       "source_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "target_id": "c8cfd0f4-ad90-4c21-a593-119cd6f3e5b0",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 13,
+      "id": 16,
       "source_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "target_id": "da8966bc-07de-4cbe-956e-f412bef5858b",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 14,
+      "id": 17,
       "source_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "target_id": "7bf8dd17-eac9-4cd7-8305-9565c9392701",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 15,
+      "id": 18,
       "source_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "target_id": "a424c057-1d13-43d4-9a08-fc1cf33bbb3d",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 16,
+      "id": 19,
       "source_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "target_id": "aa05ca9a-4f68-456d-a861-b0d25f497b70",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 17,
+      "id": 20,
       "source_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "target_id": "b2bc1eaf-7d8d-4ebe-a5d8-fb11318ce9d2",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 18,
+      "id": 21,
       "source_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "target_id": "1ad86512-f55f-41bc-a6dd-a0a997332533",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 19,
+      "id": 22,
       "source_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "target_id": "954b194b-2203-4a01-8e54-e3fd502886b8",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 20,
+      "id": 23,
       "source_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "target_id": "a29969f1-cbad-41af-8fdb-784a6958c320",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 21,
+      "id": 24,
       "source_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "target_id": "fdd4d662-8d61-42de-ac15-f4ed1173ee6b",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 22,
+      "id": 25,
       "source_id": "ae0f3a5d-b77a-434c-a6ac-c85525686987",
       "target_id": "29bbf9cd-a060-4df4-a621-f2767a3be509",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 23,
+      "id": 26,
       "source_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "target_id": "5461ec6d-b677-4fb8-8213-aac573cc26df",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 24,
+      "id": 27,
       "source_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "target_id": "73b2d5b3-d81c-4650-8c41-c48f8f94caa1",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 25,
+      "id": 28,
       "source_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "target_id": "e5b8b192-357a-44a3-bce5-43988587b895",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 26,
+      "id": 29,
       "source_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "target_id": "046a0ad6-889f-44a6-82f9-c4cd29f4165a",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 27,
+      "id": 30,
       "source_id": "8ef8d3cc-3113-42f8-91ff-57d81575a867",
       "target_id": "2ea98539-c1dc-4e06-8685-5ca29f47fae8",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 28,
+      "id": 31,
       "source_id": "d93588de-7c87-4ff9-8813-1e71c077de7a",
       "target_id": "c2c85f9f-2077-46f7-8954-01153749cfd3",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     },
     {
-      "id": 29,
+      "id": 32,
       "source_id": "e4d4ec8f-22eb-45e0-a512-2b1786759c02",
       "target_id": "af06c887-83dc-4d05-98bb-4f4fcaf9a7eb",
       "source_type": "WIKI_ITEM",
       "target_type": "WIKI_ITEM",
       "relationship_type": "PARENT_CHILD",
-      "gmt_create": "2026-12-06T09:12:00Z",
-      "gmt_modified": "2026-12-06T09:12:00Z"
+      "gmt_create": "2026-12-07T13:54:43Z",
+      "gmt_modified": "2026-12-07T13:54:43Z"
     }
   ]
 }

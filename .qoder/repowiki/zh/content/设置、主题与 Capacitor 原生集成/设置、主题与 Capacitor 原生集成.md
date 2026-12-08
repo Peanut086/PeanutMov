@@ -4,7 +4,7 @@
 **本文引用的文件**
 - [settingsStore.ts](file://src/stores/settingsStore.ts)
 - [settingsService.ts](file://src/services/settingsService.ts)
-- uiStore.ts（file://src/stores/uiStore.ts）
+- [uiStore.ts](file://src/stores/uiStore.ts)
 - [useTheme.ts](file://src/composables/useTheme.ts)
 - [useBackButton.ts](file://src/composables/useBackButton.ts)
 - [useEdgeBackSwipe.ts](file://src/composables/useEdgeBackSwipe.ts)
@@ -16,9 +16,12 @@
 - [network.ts](file://src/native/network.ts)
 - [notificationScheduler.ts](file://src/native/notificationScheduler.ts)
 - [updatePlugin.ts](file://src/native/updatePlugin.ts)
+- [localFs.ts](file://src/native/localFs.ts)
 - [netdiskPlugin.ts](file://src/native/netdiskPlugin.ts)
 - [netdiskConfig.ts](file://src/services/netdiskConfig.ts)
 - [NetdiskSettingsView.vue](file://src/views/NetdiskSettingsView.vue)
+- [MainActivity.java](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java)
+- [LocalRootsPlugin.java](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java)
 - [sourceService.ts](file://src/services/sourceService.ts)
 - [backupService.ts](file://src/services/backupService.ts)
 - [downloadService.ts](file://src/services/downloadService.ts)
@@ -41,16 +44,17 @@
 5. [主题系统：useTheme](#主题系统usetheme)
 6. [移动端交互 Composable](#移动端交互-composable)
 7. [网盘 Cookie 边界管理](#网盘-cookie-边界管理)
-8. [日志与崩溃记录](#日志与崩溃记录)
-9. [Capacitor 原生封装与桥接](#capacitor-原生封装与桥接)
-10. [WebView、Android 能力与安全边界](#webviewandroid-能力与安全边界)
-11. [配置示例与排障清单](#配置示例与排障清单)
-12. [性能与健壮性说明](#性能与健壮性说明)
-13. [总结](#总结)
+8. [本地目录根桥：IM-01 LocalRootsPlugin](#本地目录根桥im-01-localrootsplugin)
+9. [日志与崩溃记录](#日志与崩溃记录)
+10. [Capacitor 原生封装与桥接](#capacitor-原生封装与桥接)
+11. [WebView、Android 能力与安全边界](#webviewandroid-能力与安全边界)
+12. [配置示例与排障清单](#配置示例与排障清单)
+13. [性能与健壮性说明](#性能与健壮性说明)
+14. [总结](#总结)
 
 ## 引言
 
-本文件聚焦 PeanutMov 的 Android 原生集成面，围绕七个职责展开：
+本文件聚焦 PeanutMov 的 Android 原生集成面，围绕以下职责展开：
 
 | 维度 | 责任 |
 | --- | --- |
@@ -59,12 +63,13 @@
 | 主题与可访问性 | `useTheme` 支持深色、浅色、跟随系统主题，并处理切换闪烁与系统主题监听。 |
 | 移动端交互 | `useBackButton`、`useEdgeBackSwipe`、`useToast`、`useOnlineStatus` 统一返回键、侧滑、提示和在线状态体验。 |
 | 网盘 Cookie 边界 | `src/native/netdiskPlugin.ts` 暴露 write / read / backup / restore / delete 五类操作，将明文登录态写入 `jar` 约定路径 `/sdcard/TVBox/`，并在应用私有目录维护备份；退出登录由统一入口删除两侧副本并复位相关爬虫源健康标记。 |
+| 本地目录根桥 | IM-01 批次 B 新增 `LocalRootsPlugin`（SAF tree）提供 `capability/pickRoot/listPersisted/probe/requestAccess/release` 六个方法；前端契约见 `src/native/localFs.ts`。 |
 | 日志与崩溃 | `LogsView` 提供运行日志查看与导出；`CrashPane` 以脱敏日志分享崩溃证据。 |
 | 原生桥接 | 应用生命周期、网络状态、投屏、ExoPlayer、通知排期、自动更新等由 Web 逻辑通过 Capacitor 插件调用原生实现。 |
 
 ## 项目结构定位
 
-需要关注的代码分布在六层，其中数据层通过 `src/db/kvKeys.ts` 被表现层和服务层统一依赖，而网盘凭据则由 `src/native/netdiskPlugin.ts` 单独抽象：
+需要关注的代码分布在六层，其中数据层通过 `src/db/kvKeys.ts` 被表现层和服务层统一依赖，而网盘凭据、本地目录根、以及 WebView 之外的其他原生能力则由不同 Capacitor 插件分别抽象：
 
 ```mermaid
 graph TB
@@ -72,10 +77,12 @@ graph TB
     Stores --> Services["业务服务层<br/>settingsService / aliasService / channelPrefsService / backupService / netdiskConfig / sourceService"]
     Services --> KVReg["KV 键登记集中层<br/>db/kvKeys.ts"]
     Services --> Netdisk["网盘凭据工具<br/>services/netdiskConfig.ts"]
-    Netdisk --> Plugin["原生桥接<br/>native/netdiskPlugin.ts"]
-    Plugin --> AndroidNSD["Android 原生 Netdisk 插件"]
+    Netdisk --> NetdiskPlugin["原生桥接<br/>native/netdiskPlugin.ts"]
+    NetdiskPlugin --> AndroidNetdisk["Android 原生 Netdisk 插件"]
+    Services --> LocalRootsBridge["本地目录根桥<br/>native/localFs.ts"]
+    LocalRootsBridge --> AndroidLocalRoots["Android SAF LocalRootsPlugin"]
     Services --> Composables["组合式函数<br/>useTheme / useBackButton / useEdgeBackSwipe / useToast"]
-    Composables --> NativeBridge["其他原生桥接<br/>appLifecycle / castPlugin / exoPlayerPlugin"]
+    Composables --> NativeBridge["其他原生桥接<br/>appLifecycle / castPlugin / exoPlayerPlugin / network / notificationScheduler / updatePlugin"]
     NativeBridge --> Capacitor["@capacitor/* 插件"]
     TestGuard["分层边界守卫<br/>layerBoundaries.spec.ts"] --> KVReg
     TestGuard --> KVCall["kvRepo 键位与视图 import"]
@@ -83,9 +90,12 @@ graph TB
 
 **图表来源**
 - [settingsStore.ts:18-159](file://src/stores/settingsStore.ts#L18-L159)
+- [localFs.ts:13-67](file://src/native/localFs.ts#L13-L67)
 - [netdiskPlugin.ts:22-100](file://src/native/netdiskPlugin.ts#L22-L100)
 - [netdiskConfig.ts:1-92](file://src/services/netdiskConfig.ts#L1-L92)
 - [NetdiskSettingsView.vue:184-195](file://src/views/NetdiskSettingsView.vue#L184-L195)
+- [MainActivity.java:54-80](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java#L54-L80)
+- [LocalRootsPlugin.java:47-119](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L47-L119)
 - [kvKeys.ts:1-60](file://src/db/kvKeys.ts#L1-L60)
 - [layerBoundaries.spec.ts:1-45](file://tests/arch/layerBoundaries.spec.ts#L1-L45)
 
@@ -690,6 +700,187 @@ sequenceDiagram
 **节来源**
 - [netdiskConfig.ts:1-92](file://src/services/netdiskConfig.ts#L1-L92)
 
+## 本地目录根桥：IM-01 LocalRootsPlugin
+
+### 设计目标与接入点
+
+IM-01 批次 B 为“用户自选本地目录根”能力新增 `LocalRootsPlugin.java`，并在 `MainActivity.onCreate()` 中注册。这个插件属于 Android 侧本地自定义插件，**不是 npm 插件**，因此 Capacitor CLI 不会把它扫描进 `assets/capacitor.plugins.json`；必须由 Activity 在 `super.onCreate()` 之前手动调用 `registerPlugin(LocalRootsPlugin.class)`，否则前端 `registerPlugin('LocalRoots')` 找不到实现，桥返回 404。
+
+注册顺序位于 ExoPlayer、MediaTool、Netdisk、Reminder、AppUpdate 等本地插件之后，紧接着开屏主题安装与 `super.onCreate(savedInstanceState)`；注释明确指出“同属本地插件，必须在 `super.onCreate()` 之前注册，否则桥 404（REV-21）”。
+
+前端通过 `@capacitor/core` 的 `registerPlugin('LocalRoots')` 拿到 `LocalRootsBridge`，由 `bridgeAvailable()` 再调用 `Capacitor.isPluginAvailable('LocalRoots')` 判断是否已编入 APK。
+
+```mermaid
+flowchart LR
+    MainActivity["MainActivity.onCreate()"] --> Register["registerPlugin(LocalRootsPlugin.class)"]
+    Register --> Bridge["Capacitor bridge 可用"]
+    Frontend["src/native/localFs.ts"] --> RegisterPlugin["registerPlugin('LocalRoots')"]
+    RegisterPlugin --> Available{"Capacitor.isPluginAvailable"}
+    Available -->|true| RealBridge["调用 native capability/pickRoot/..."]
+    Available -->|false| Missing["NATIVE_BRIDGE_MISSING<br/>supported=false, mode=none"]
+```
+
+**图表来源**
+- [MainActivity.java:54-80](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java#L54-L80)
+- [localFs.ts:76-96](file://src/native/localFs.ts#L76-L96)
+- [LocalRootsPlugin.java:47-60](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L47-L60)
+
+**节来源**
+- [MainActivity.java:54-80](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java#L54-L80)
+- [localFs.ts:76-132](file://src/native/localFs.ts#L76-L132)
+- [LocalRootsPlugin.java:47-119](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L47-L119)
+
+### 为什么不能直接复用 @capacitor/filesystem
+
+`src/native/localFs.ts` 顶部注释解释了自建 SAF 桥的原因：
+
+- `Filesystem.readdir()` 在 Android 上走 `IONFILEController.listDirectory`，该方法只有 `Resolved$Local → java.io.File` 一条通路，传 content URI 直接抛 `IONFILEExceptions$NotSupportedForContentScheme`；官方 README 只承诺“reading `content://` files”。
+- 单文件读写和 `stat` 尺寸/时间戳可以用，但“枚举用户选的目录树”不行，只能通过 `DocumentsContract` 做。
+- 目录选择和 `takePersistableUriPermission` 同样不在 `@capacitor/filesystem` 的能力面内。
+
+因此 Java 侧实现了完整的 SAF tree 选型、持久授权与列举能力，而 JS 侧只做桥转发与错误归一。
+
+**节来源**
+- [localFs.ts:1-26](file://src/native/localFs.ts#L1-L26)
+
+### 权限模型与安全边界
+
+Java 侧注释明确了三条边界：
+
+1. SAF 不需要任何 `uses-permission`，本类也不碰 `MANAGE_EXTERNAL_STORAGE`；那条权限继续只服务网盘 cookie 写文件，二者互不相干。
+2. 本类也不碰 `READ_MEDIA_VIDEO`：用户选哪个目录，只拿到那个目录及其子树的读取授权，且只申请 `Intent.FLAG_GRANT_READ_URI_PERMISSION`，不申请写。
+3. 目录显示名从 `DocumentsProvider` 取，取不到时退回文档 id 尾段；绝不构造“真实路径”，因为 SAF uri 没有路径概念。
+
+这意味着 IM-01 和本地目录读取权限完全脱离网盘 cookie 的全域文件访问权限体系，不会增加额外运行时权限，也不会扩大既有 `MANAGE_EXTERNAL_STORAGE` 的影响面。
+
+**节来源**
+- [LocalRootsPlugin.java:32-44](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L32-L44)
+- [LocalRootsPlugin.java:350-379](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L350-L379)
+
+### six-capability 前端契约
+
+`LocalFsProvider` 是前端契约，后端 Java 侧通过 `LOCAL_ROOTS_PLUGIN = 'LocalRoots'` 暴露同名插件：
+
+| 方法 | 前端调用 | Java `@PluginMethod` | 语义 |
+| --- | --- | --- | --- |
+| `capability()` | 判断能力 | `capability` | 原生端始终返回 `supported=true, mode='saf-tree'`；Web 端返回 `native_bridge_missing`。 |
+| `pickRoot(options)` | 拉起系统目录选择器 | `pickRoot` | 用户取消返回 `null`；授权拿不住 reject。 |
+| `listPersisted()` | 对齐系统授权台账 | `listPersisted` | 只保留可读、类型为 tree 的持久授权。 |
+| `probe(target)` | 验证授权还能用 | `probe` | 最多枚举 200 个子项，返回 `sampleCount`。 |
+| `requestAccess(target)` | 点击触发的“重新授权” | `requestAccess` | 授权还在则直接返回 `granted`，否则带用户回到同一个目录重新指认。 |
+| `release(target)` | 删除根时尽量撤销 | `release` | 失败只记日志，不把删除卡住。 |
+
+前端还导出 `LOCAL_FS_CAPABILITY_HINT`，把 `fs_access_api_missing`、`native_bridge_missing`、`native_bridge_error` 三种 `reason` 翻译成人话；由于这些 reason 由桥自己产生，界面和首页就绪卡都从这里取，避免因复制导致解释漂移。
+
+```mermaid
+sequenceDiagram
+    participant UI as "目录面板 / 就绪卡"
+    participant Provider as "localFs.ts LocalFsProvider"
+    participant Bridge as "LocalRootsBridge"
+    participant SAF as "Android DocumentsContract / Permission"
+
+    UI->>Provider: pickRoot({initialUri})
+    Provider->>Bridge: registerPlugin('LocalRoots')
+    alt 桥不可用
+        Bridge-->>UI: return null（not supported）
+    else 可用
+        Bridge->>SAF: ACTION_OPEN_DOCUMENT_TREE
+        SAF-->>Bridge: picked tree or cancelled
+        Bridge->>SAF: takePersistableUriPermission(read)
+        alt 授权保留成功
+            Bridge-->>UI: {uri, displayName}
+        else 授权被拒
+            Bridge-->>UI: reject（提示更换目录重试）
+        end
+    end
+```
+
+**图表来源**
+- [localFs.ts:48-67](file://src/native/localFs.ts#L48-L67)
+- [localFs.ts:98-132](file://src/native/localFs.ts#L98-L132)
+- [localFs.ts:134-177](file://src/native/localFs.ts#L134-L177)
+- [LocalRootsPlugin.java:61-119](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L61-L119)
+
+**节来源**
+- [localFs.ts:48-132](file://src/native/localFs.ts#L48-L132)
+- [LocalRootsPlugin.java:61-119](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L61-L119)
+
+### probe：为什么先查持久授权再列举
+
+Java 侧的核心诊断逻辑是 `probe(call)`：
+
+1. 把 raw string 解析成 `tree Uri`，非法或不是 tree 直接按 `E_ROOT_UNAVAILABLE` 拒绝；
+2. 用 `hasPersistedRead(tree)` 检查系统台账；
+3. 若没有持久授权，按 `E_PERMISSION_REQUIRED` 拒绝，前端据此呈现“重新授权”；
+4. 再用 `DocumentsContract.buildChildDocumentsUriUsingTree(...)` 列举前 200 个条目；
+5. 空目录算成功，只返回 `count=0`——“没有文件”不等于“进不去”；
+6. `SecurityException` 按 `E_PERMISSION_REQUIRED` 处理，其余异常按 `E_ROOT_UNAVAILABLE` 处理。
+
+前端 probe 会把所有未识别的错误归一到 `E_PERMISSION_REQUIRED`，理由是宁可多问用户授权一次，也不能把权限问题谎报成“目录不存在”；同时保留了 `E_ROOT_UNAVAILABLE` 分支，让上层能区分“系统不再保留授权”和“目录本身不成立”两种情况。
+
+**节来源**
+- [LocalRootsPlugin.java:121-187](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L121-L187)
+- [localFs.ts:160-177](file://src/native/localFs.ts#L160-L177)
+
+### requestAccess：同一目录重新授权的语义
+
+“重新授权”按钮不能替用户改目录，只能让用户重新指认**同一个**目录：
+
+- `pickRoot(initialUri)` 只把选择器开到原目录旁边，不代表“必须选这里”；
+- `requestAccess` 在持久授权仍在时立即返回 `granted`，把真假交给后续的 `probe`；
+- 授权缺失时用 `openDocumentTree` 拉起系统目录选择器，回调到 `onReaccessPicked`；
+- 用户选了另一个 tree 不算成功，记录警告并返回 `denied`；
+- 只有 `picked.equals(target) && takePersistable(picked)` 时才返回 `granted`。
+
+同时，Java 侧用 `pendingAuthTarget` 保证同一时刻只有一个授权流程在跑，回调前先清空旧值，避免并发重复拉起。
+
+```mermaid
+flowchart TD
+    Request["requestAccess(uri)"] --> Parse["parseTree(uri)"]
+    Parse --> Valid{"是 tree uri？"}
+    Valid -->|否| Denied["resolveDecision('denied')"]
+    Valid -->|是| HasPerm{"hasPersistedRead ?"}
+    HasPerm -->|是| Granted["resolveDecision('granted')"]
+    HasPerm -->|否| Pick["openDocumentTree(initialUri, onReaccessPicked)"]
+    Pick --> Blocker{"ActivityNotFound？"}
+    Blocker -->|是| Denied
+    Blocker -->|否| Wait["等待用户选择"]
+    Wait --> Compare{"picked.equals(target)？"}
+    Compare -->|否| Warn["记录警告<br/>resolveDecision('denied')"]
+    Compare -->|是| Take["takePersistable(picked)"]
+    Take --> Final{"保留成功？"}
+    Final -->|是| Granted
+    Final -->|否| Denied
+```
+
+**图表来源**
+- [LocalRootsPlugin.java:188-242](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L188-L242)
+
+**节来源**
+- [LocalRootsPlugin.java:188-242](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L188-L242)
+
+### listPersisted、release 与错误口径
+
+- `listPersisted()`：遍历 `getPersistedUriPermissions()`，只保留 `isReadPermission()` 且是 tree 的条目；读取台账异常时 `AppLog.w` 并当成空列表返回，因为这条链路的真相最终由 `probe` 决定，不能在列表环节就把整个面板打死。
+- `release()`：调用 `releasePersistableUriPermission(tree, READ)`，失败也只记日志——记录本来就要删，不能因撤销失败把删除操作卡死。
+
+`displayNameOf(Uri)` 优先从 `DocumentsProvider` 拉取文档显示名，取不到时退回 `getTreeDocumentId` 的最后一段，并对 URI decode；失败场景降级为空字符串，而不是抛给用户。
+
+**节来源**
+- [LocalRootsPlugin.java:121-161](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L121-L161)
+- [LocalRootsPlugin.java:244-260](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L244-L260)
+- [LocalRootsPlugin.java:350-379](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L350-L379)
+
+### Web 环境与降级路径
+
+`src/native/localFs.ts` 中的 `getLocalFsProvider()` 只在 `isNative()` 时使用 `nativeProvider`；Web 环境下按需动态 import `@/native/localFs.web`，所以桌面浏览器与安装包里都不会为这段能力付体积。
+
+桥层必须如实返回“不支持”：若 `registerPlugin('LocalRoots')` 找不到实现，`bridgeAvailable()` 回 `false`，后续所有方法返回 `null`、空数组、`{ok:false, code:'E_PERMISSION_REQUIRED'}`, `'denied'` 或 no-op，界面只看到一句“当前安装包还没有接入本地目录能力，升级到新版本后即可使用”，而不是红吐司崩溃面。
+
+**节来源**
+- [localFs.ts:96-132](file://src/native/localFs.ts#L96-L132)
+- [localFs.ts:200-214](file://src/native/localFs.ts#L200-L214)
+
 ## 日志与崩溃记录
 
 ### 设计目标
@@ -1030,15 +1221,15 @@ Capacitor 配置文件中有两处关键设置：
 
 ### WebView 与 Android 原生能力
 
-本项目采用典型的 Capacitor Hybrid 架构：
+本项目采用典型的 Capacitor Hybrid 架构；`MainActivity` 中注册了自建插件、Spider、Drpy、Sniffer、LocalProxy、ExoPlayer、Download、MediaTool、Netdisk、KeepAwake、PlayerUi、Reminder、AppUpdate、LocalRoots 等能力：
 
 ```mermaid
 graph GB
     WebView["WebView / Vue 界面"] --> CapacitorJS["Capacitor JS 运行时"]
     CapacitorJS --> Core["@capacitor/core registerPlugin"]
-    Core --> CustomPlugins["自定义 Android 插件<br/>CastShare / Netdisk / Reminder / AppUpdate"]
+    Core --> CustomPlugins["自定义 Android 插件<br/>CastShare / Netdisk / Reminder / AppUpdate / LocalRoots"]
     Core --> OfficialPlugins["官方插件<br/>@capacitor/app / @capacitor/network"]
-    CustomPlugins --> AndroidFramework["Android Framework<br/>System Dialog / NotificationManager / PackageManager"]
+    CustomPlugins --> AndroidFramework["Android Framework<br/>System Dialog / NotificationManager / PackageManager / DocumentsContract"]
 ```
 
 **图表来源**
@@ -1046,7 +1237,9 @@ graph GB
 - [netdiskPlugin.ts:101-200](file://src/native/netdiskPlugin.ts#L101-L200)
 - [notificationScheduler.ts:22-67](file://src/native/notificationScheduler.ts#L22-L67)
 - [updatePlugin.ts:1-21](file://src/native/updatePlugin.ts#L1-L21)
+- [localFs.ts:76-96](file://src/native/localFs.ts#L76-L96)
 - [appLifecycle.ts:13-22](file://src/native/appLifecycle.ts#L13-L22)
+- [MainActivity.java:54-80](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java#L54-L80)
 
 ### Web 环境降级路径
 
@@ -1058,6 +1251,7 @@ graph GB
 | 应用退出 | `exitApp` 为 no-op。 |
 | 主题跟随 | 使用 `matchMedia` 模拟系统主题，不在 web server 外读写本机设置。 |
 | ExoPlayer | 插件未启用时不走原生播放链路。 |
+| 本地目录根桥 | `bridgeAvailable()` 返回 false；`capability` 返回 `mode=none`，前端按 `native_bridge_missing` 解释。 |
 | 日志查看 | 非原生环境直接从 `logBus` 读取缓存条目，不进行文件系统轮询。 |
 | 网盘 cookie 文件 | Web 环境的 `NetdiskWeb` 代理不参与 jar 约定路径写入；依赖 Capacitor 自定义插件和 Android 原生实现。 |
 
@@ -1066,6 +1260,7 @@ graph GB
 - [network.ts:26-97](file://src/native/network.ts#L26-L97)
 - [notificationScheduler.ts:90-148](file://src/native/notificationScheduler.ts#L90-L148)
 - [LogsView.vue:230-300](file://src/views/LogsView.vue#L230-L300)
+- [localFs.ts:96-132](file://src/native/localFs.ts#L96-L132)
 - [netdiskPlugin.ts:18-23](file://src/native/netdiskPlugin.ts#L18-L23)
 
 ### 权限与安全事项
@@ -1085,10 +1280,18 @@ graph GB
 | 网盘 cookie | 明确告知用户 cookie 明文位于 `/sdcard/TVBox/`，无法在 App 侧加密；“退出登录”会同时删除共享文件和私有备份，并导致其他同源爬虫失效。 |
 | 删除凭据行为 | 仅对 `deleteCookieFile` 这样的用户显式操作用于抛错策略；“禁用某个源”不能直接调用它，因为凭据是全设备共享的。 |
 | Share 输入形式 | 分享 URL 不能使用 `convertFileSrc` 或 `toPlayableUrl` 的虚拟主机产物；必须先用 `toShareUrl(path)` 或显式 `file://` 拼接。 |
+| LocalRoots 桥 | 没有在 `MainActivity` 中注册时，前端只应提示“尚未接入本地目录”，不允许抛 UNIMPLEMENTED_METHOD。 |
+| SAF 授权 | 不要对用户选择的 tree uri 拼装“真实路径”；只保存 uri 并使用 `DocumentsContract` 访问。 |
+| 重新授权 | `requestAccess` 不能替用户换目录；选了别的 tree 必须返回 `denied`，由用户决定是否新建根。 |
 
 **节来源**
 - [notificationScheduler.ts:1-90](file://src/native/notificationScheduler.ts#L1-L90)
 - [updatePlugin.ts:1-21](file://src/native/updatePlugin.ts#L1-L21)
+- [localFs.ts:13-26](file://src/native/localFs.ts#L13-L26)
+- [localFs.ts:96-132](file://src/native/localFs.ts#L96-L132)
+- [LocalRootsPlugin.java:32-44](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L32-L44)
+- [LocalRootsPlugin.java:188-242](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L188-L242)
+- [MainActivity.java:54-80](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java#L54-L80)
 - [capacitor.config.ts:1-39](file://capacitor.config.ts#L1-L39)
 - [CrashPane.vue:90-110](file://src/components/log/CrashPane.vue#L90-L110)
 - [LogsView.vue:570-620](file://src/views/LogsView.vue#L570-L620)
@@ -1162,6 +1365,28 @@ graph GB
 | 禁用或删除某个爬虫后其他源也被踢下线 | 误用了 `deleteCookieFile`；cookie 是平台级共享资源，不是单个源的私有数据。 | 只让用户显式的“退出登录”按钮删除；不要绑定到“禁用源”流程。 |
 | 爬虫没有读取画质/线程配置 | 爬虫没有实现读取 `/sdcard/TVBox/netdisk_config.json` 或 Ext，或 App 写入失败。 | 检查 `writeNetdiskConfig()` 日志；这是尽力而为，不强求爬虫采纳。 |
 | Web 环境提示网盘操作不可用 | 自定义 Netdisk 插件只在 Android 上实现；Web 侧代理不提供 jar 路径写入。 | Web 测试应只做 UI 状态演示，不做实际凭据写入。 |
+
+### 排查本地目录根桥：IM-01 LocalRootsPlugin
+
+| 现象 | 可能原因 | 排查步骤 |
+| --- | --- | --- |
+| 添加目录按钮不出现，或面板显示“尚未接入本地目录” | `MainActivity` 漏注册 `LocalRootsPlugin`，或客户端未安装包含该类的 APK。 | 确认 `registerPlugin(LocalRootsPlugin.class)` 位于 `super.onCreate()` 之前；再用 `capability()` 观察返回的 `mode`。 |
+| `capability` 返回 `supported=false, mode=none` | 前端 `registerPlugin('LocalRoots')` 没有找到原生实现，走了 `NATIVE_BRIDGE_MISSING`。 | 检查 `bridgeAvailable()` 是否真的拿到插件；不要让它回 UNIMPLEMENTED_METHOD 红吐司。 |
+| 选择目录后崩溃 | 系统选择了普通 file 而不是 tree URI。 | `pickedTree(result)` 会用 `isTree(uri)` 筛掉非 tree 结果，返回 null；确认日志没有 `ActivityNotFoundException`。 |
+| 选择目录后重启丢失根 | `takePersistableUriPermission` 被系统拒绝。 | 日志出现 `takePersistableUriPermission refused`；提示用户换一个目录重新授权。 |
+| “重新授权”一直失败 | 点了“重新授权”但用户在系统选择器里选了别的目录。 | `onReaccessPicked` 会记录警告并返回 `denied`，不会替用户改 uri。 |
+| 已有目录却报“需要重新授权” | 授权台账读取失败或 OEM ROM 上 `query()` 抛 `SecurityException`。 | Java 侧按 `E_PERMISSION_REQUIRED` 处理；前端只会再多问一次用户，不会谎称目录不存在。 |
+| 已有目录却报“根不可用” | `uri` 不是合法 tree，或 `getTreeDocumentId` 枚举失败。 | 检查记录里存的 uri 是否仍是 Documents tree；此时应引导“换目录”。 |
+| 目录已清空却提示还有文件 | `probe` 只枚举前 200 个条目；空目录也会成功返回 `count=0`。 | 这是预期行为；用 `listPersisted` 对齐系统台账，而不是靠 probe 的数量断定目录是否有内容。 |
+| 显示目录名是一串数字或乱码 | `DocumentsProvider` 返回空，退回到 `getTreeDocumentId` 尾段。 | 用 `displayNameOf` 的回退逻辑对照 log；必要时让用户重选以获得更友好的显示名。 |
+| 删除目录后 still appears in persisted list | `listPersisted` 只读系统台账，`release` 失败也不抛错。 | 以 `probe` 的实际枚举结果为准；`release` 失败仅记录警告。 |
+| 打包后桥报 404 | 本地插件没有进 `capacitor.plugins.json`，也没有在 `MainActivity` 注册。 | 参考 ExoPlayer、MediaTool、Netdisk、Reminder、AppUpdate 的写法，显式 `registerPlugin(...)`。 |
+
+**节来源**
+- [MainActivity.java:54-80](file://android/app/src/main/java/com/qoder/cinema/MainActivity.java#L54-L80)
+- [LocalRootsPlugin.java:61-187](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L61-L187)
+- [LocalRootsPlugin.java:188-260](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L188-L260)
+- [localFs.ts:76-177](file://src/native/localFs.ts#L76-L177)
 
 ### 修复备份与下载导出分享问题：A6 变更说明
 
@@ -1252,6 +1477,11 @@ flowchart TD
 - `KV_EXACT_KEYS` / `KV_PREFIX_KEYS` / `BACKUP_KV_*` 是守卫测试的稳定探针；修改它们会改变静态分析断言，不应当成普通常量批量替换。
 - Netdisk 插件所有原生调用都在 JS 层 try-catch；`deleteCookieFile` 在原生返回 `success=false` 时额外抛错，避免“退出登录”被静吞。
 - A6 的 Share 路径统一通过 `toShareUrl`，避免 `convertFileSrc` 与 `toPlayableUrl` 产出不可分享的虚拟 URL。
+- LocalRoots 桥对 `pickRoot`、`listPersisted`、`probe`、`requestAccess`、`release` 都做 bridge-available 短路与 try-catch，任何一层失败都要退化成可解释的 `NullishResult` 或 `'denied'`。
+- `ListPersisted` 异常视为空列表，避免台账读取故障把目录面板判成不可用；最终真伪以 `probe` 为准。
+- `release` 抛错不阻塞删除流程；`takePersistable` 失败后选择器仍 resolve，由前端统一返回 `null` 而不写记录。
+- `openDocumentTree` 刻意不带 `CATEGORY_OPENABLE`，避免在华为 NTH_AN00 / API 31 上因 `PickActivity` 不响应 OPENABLE 而触发 `ActivityNotFoundException`。
+- 故意不使用 `queryIntentActivities()` 判断 DocumentsUI 是否可用，因为 Android 11 起包可见性过滤会制造永久性的“没有活动”假阴性。
 
 **节来源**
 - [settingsStore.ts:39-66](file://src/stores/settingsStore.ts#L39-L66)
@@ -1264,22 +1494,28 @@ flowchart TD
 - [netdiskPlugin.ts:71-173](file://src/native/netdiskPlugin.ts#L71-L173)
 - [backupService.ts:1180-1195](file://src/services/backupService.ts#L1180-L1195)
 - [downloadService.ts:1598-1620](file://src/services/downloadService.ts#L1598-L1620)
+- [localFs.ts:96-177](file://src/native/localFs.ts#L96-L177)
+- [LocalRootsPlugin.java:121-260](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L121-L260)
+- [LocalRootsPlugin.java:281-350](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L281-L350)
 
 ## 总结
 
-PeanutMov 的设置、本地 KV、网盘 Cookie 与原生集成遵循七条边界原则：
+PeanutMov 的设置、本地 KV、网盘 Cookie、本地目录根桥与原生集成遵循以下边界原则：
 
 1. 界面通过 `settingsStore` 和 Composable 表达状态；`settingsService` 负责数据契约与持久化；`src/db/kvKeys.ts` 负责本地键的唯一来源、schema 契约和备份白名单。
 2. 所有 `kvRepo` 调用点都已被守卫测试约束为登记常量或构造函数；视图/组件不允许直接 import 数据层或绕过服务层访问源适配层。
 3. 备份导出不收密码、密钥、应用设置、索引和本地备份正文；只有导入记录和弹幕点赞、旧版 skip mark 前缀可进入用户数据备份；放宽白名单属于安全评审，不能让“恢复数据”变成任意 KV 写入通道。
 4. 网盘 Cookie 不应用私有目录的备份宣称安全性：它以明文存放在 jar 约定路径 `/sdcard/TVBox/`，由第三方爬虫共享读取；`deleteCookieFile` 是唯一应删除共享文件与私有备份的统一入口，且只应放在用户显式的“退出登录”操作中。
 5. 登录成功和手动粘贴 Cookie 后必须调用 `sourceService.noteNetdiskRelogin()`，否则受 `auth_failed` 影响的爬虫源不会重新出现在搜索候选里。
-6. 主题、导航、手势、网络、通知、直播频道收藏、搜索别名的本地状态和行为，在 Web 和原生两端都要有明确降级路径。
-7. 日志导出和文件分享必须使用 Share 的 `file://` URL；崩溃复制必须经 `redactLogText` 脱敏；A6 后备份和下载导出的分享路径统一由 `toShareUrl` 构造，不再使用 `convertFileSrc` 或 `toPlayableUrl`。
+6. IM-01 本地目录根能力使用 SAF tree，不需要 `MANAGE_EXTERNAL_STORAGE` 和 `READ_MEDIA_VIDEO`；`MainActivity` 中 `registerPlugin(LocalRootsPlugin.class)` 必须位于 `super.onCreate()` 之前，否则桥返回 404；前端统一走 `src/native/localFs.ts` 的 `LocalFsProvider` 契约。
+7. 主题、导航、手势、网络、通知、直播频道收藏、搜索别名的本地状态和行为，在 Web 和原生两端都要有明确降级路径。
+8. 日志导出和文件分享必须使用 Share 的 `file://` URL；崩溃复制必须经 `redactLogText` 脱敏；A6 后备份和下载导出的分享路径统一由 `toShareUrl` 构造，不再使用 `convertFileSrc` 或 `toPlayableUrl`。
+9. 自定义桥层不得向外抛出未解释的 `UNIMPLEMENTED_METHOD`；缺少原生实现时应返回 `NATIVE_BRIDGE_MISSING`，由 `LOCAL_FS_CAPABILITY_HINT` 告诉用户“升级到新版本后即可使用”。
 
-开发与排障时，可以把问题归类到四个位置：
+开发与排障时，可以把问题归类到五个位置：
 
 - 界面交互异常：先看 `useBackButton`、`useEdgeBackSwipe`、`useToast`、`useOnlineStatus` 和 `LogsView`。
 - 数据持久化异常：先看 `settingsStore`、`settingsService` 和 `kvKeys.ts` 中对应键的登记与备份白名单。
 - 网盘凭据异常：先看 `netdiskPlugin.ts` 的五类接口返回值、`NetdiskSettingsView` 的退出登录与健康复位逻辑、以及 jar 约定路径是否可写可读。
+- 本地目录根异常：先看 `MainActivity` 的 `registerPlugin(LocalRootsPlugin.class)` 位置、`bridgeAvailable()` 的结果、`capability()` 的 `mode`，再用 `probe` 和 `listPersisted` 区分“需要重新授权”和“目录已消失”。
 - 原生能力异常：先看插件 `isSupported()` / `isCastShareAvailable()` 等可用性与 `capacitor.config.ts` 的 WebView 配置。
