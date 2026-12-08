@@ -353,7 +353,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
   browseMock.mockResolvedValue({ items: [makeItem()], total: 1, page: 1, pageSize: 20, hasMore: false });
-  queryMock.mockResolvedValue({ items: [makeWork('甲'), makeWork('乙')], nextCursor: null, hasMore: false, scanTruncated: false });
+  queryMock.mockResolvedValue({ items: [makeWork('甲'), makeWork('乙')], nextCursor: null, hasMore: false, scanTruncated: false, metadataPartial: false });
   h.statuses.value = {};
   h.requestRebuild.mockReset();
   h.ensureForKnownRoots.mockReset();
@@ -721,6 +721,7 @@ describe('LibraryView HM-02B 索引四屏', () => {
       nextCursor: null,
       hasMore: false,
       scanTruncated: false,
+      metadataPartial: false,
     });
     goLibrary({ mode: 'local' });
     const wrapper = await mountView();
@@ -776,8 +777,8 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     expect(note).toContain('版本数 还拿不到可靠数据');
     expect(note).toContain('没有参与筛选与排序');
     expect(note).not.toContain('年代 还拿不到');
-    // 类型/年代自 MD-01 起真的参与筛选，但口径是「只筛认得出来的」，这句必须念出来
-    expect(note).toContain('只筛已识别出的作品');
+    // 类型与年代自 MD-02 起真的参与筛选，但口径是「只筛认得出来源的」，这句必须念出来
+    expect(note).toContain('只筛认得出来源的作品');
     expect(useLibraryStore().localIgnoredFilters).toEqual(['versionCount']);
 
     const chips = wrapper.findAll('.library-active-filters__chip').map((chip) => chip.text());
@@ -790,6 +791,71 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
       mediaKind: 'movie',
       yearRange: { from: 1990, to: null },
     });
+  });
+
+  it('地址带着两种来源都判不出的类型时，界面明说未生效；年代与电影/剧集类型已生效', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local', kind: 'anime', yearFrom: '1990' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).toContain('类型 还拿不到可靠数据');
+    expect(note).toContain('没有参与筛选与排序');
+    expect(useLibraryStore().localIgnoredFilters).toEqual(['mediaKind']);
+    // 只有类型带「未生效」后缀；年代已经是真话，不该再挂这个标记
+    const chips = wrapper.findAll('.library-active-filters__chip').map((chip) => chip.text());
+    expect(chips.join()).toContain('类型：动漫（未生效）');
+    expect(chips.join()).toContain('年代：1990 年后');
+    expect(chips.find((text) => text.includes('年代'))).not.toContain('未生效');
+  });
+
+  it('弹层里年代与类型可以选，应用后写进查询与地址', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    const callsBefore = queryMock.mock.calls.length;
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    await clickSheetButton(wrapper, '剧集');
+    await clickSheetButton(wrapper, '近 10 年');
+    await clickSheetButton(wrapper, '应用');
+
+    const library = useLibraryStore();
+    const now = new Date().getFullYear();
+    expect(library.localQuery.mediaKind).toBe('series');
+    expect(library.localQuery.yearRange).toEqual({ from: now - 9, to: null });
+    expect(library.localIgnoredFilters).toEqual([]);
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'series', yearFrom: String(now - 9) });
+    // 条件真的交给了服务层，并回首页重查，不只是在界面上画了个 chip
+    expect(queryMock.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0]).toMatchObject({
+      mediaKind: 'series',
+      yearRange: { from: now - 9, to: null },
+      cursor: null,
+    });
+  });
+
+  it('元数据触顶时说明「年代/类型这一轮没参与」，与「列表可能不全」是两句话', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('甲', { year: 1997 })],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: true,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).toContain('没读全它们的年代与类型');
+    expect(note).not.toContain('列表可能不完整');
   });
 
   it('本地筛选按钮打开弹层，应用后条件写进查询并同步地址', async () => {
@@ -839,29 +905,6 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     await settle();
     expect(useLibraryStore().localQuery.versionCount).toBe('multi');
     expect(queryMock.mock.calls.length).toBe(countBefore);
-  });
-
-  it('弹层里类型与年代已可选，选中后写进查询与地址', async () => {
-    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
-    goLibrary({ mode: 'local' });
-    const wrapper = await mountView();
-    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
-    const callsBefore = queryMock.mock.calls.length;
-
-    await wrapper.find('.library-toolbar__btn').trigger('click');
-    await settle();
-    await clickSheetButton(wrapper, '剧集');
-    await clickSheetButton(wrapper, '应用');
-
-    const library = useLibraryStore();
-    expect(library.localQuery.mediaKind).toBe('series');
-    expect(library.localIgnoredFilters).toEqual([]);
-    expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'series' });
-    expect(queryMock.mock.calls.length).toBeGreaterThan(callsBefore);
-    expect(queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0]).toMatchObject({
-      mediaKind: 'series',
-      cursor: null,
-    });
   });
 
   it('年代起止填了就参与筛选，非法或反向当没填（回显「不限」）', async () => {
@@ -918,7 +961,9 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
 
     await wrapper.find('.library-toolbar__btn').trigger('click');
     await settle();
-    await clickSheetButton(wrapper, '清除');
+    // 两个「清除」按钮语义不同，点未生效那一组的那个：年代组的那个只清年代
+    await wrapper.find('.filter-clear--unready').trigger('click');
+    await settle();
     await clickSheetButton(wrapper, '应用');
 
     const library = useLibraryStore();
@@ -926,15 +971,35 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     // 「未生效」那条披露随之消失，但类型的口径说明还在（它仍参与筛选）
     const note = wrapper.find('.library-local-notes').text();
     expect(note).not.toContain('没有参与筛选与排序');
-    expect(note).toContain('只筛已识别出的作品');
+    expect(note).toContain('只筛认得出来源的作品');
     // 只清掉禁用那一项，生效的类型条件留着
     expect(library.localQuery.mediaKind).toBe('series');
     expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'series' });
   });
 
+  it('清除未生效条件只清未生效的：已生效的年代留着', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local', kind: 'anime', yearFrom: '1990' });
+    const wrapper = await mountView();
+    await settle();
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    // 两个「清除」按钮语义不同，点未生效那一组的那个：年代组的那个只清年代
+    await wrapper.find('.filter-clear--unready').trigger('click');
+    await settle();
+    await clickSheetButton(wrapper, '应用');
+
+    const library = useLibraryStore();
+    expect(library.localQuery.mediaKind).toBeNull();
+    expect(library.localQuery.yearRange).toEqual({ from: 1990, to: null });
+    expect(library.localIgnoredFilters).toEqual([]);
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', yearFrom: '1990' });
+  });
+
   it('索引就绪但一条都不命中时，说的是「没有符合条件的本地作品」而不是「没有索引」', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
-    queryMock.mockResolvedValue({ items: [], nextCursor: null, hasMore: false, scanTruncated: false });
+    queryMock.mockResolvedValue({ items: [], nextCursor: null, hasMore: false, scanTruncated: false, metadataPartial: false });
     goLibrary({ mode: 'local', subtitle: '1' });
     const wrapper = await mountView();
     await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());

@@ -15,6 +15,7 @@ import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { appEvents } from '@/services/events';
@@ -61,9 +62,11 @@ import type {
   Episode,
   GetDetailParams,
   LibraryFilters,
+  LocalWorkMetadata,
   LocalWorkRecord,
   MediaDetail,
   MediaItem,
+  MediaType,
   SubtitleTrack,
   PageResult,
   PlaybackSource,
@@ -74,6 +77,7 @@ import type {
   SourceHealth,
 } from '@/types';
 import {
+  isDerivableKind,
   normalizeLibraryQuery,
   type LibraryQuery,
   type LibraryQueryInput,
@@ -866,9 +870,12 @@ function pickSubtitleUrls(
 /* ---------- HM-02B：本地片库查询（只读 `localWorks` 投影，不碰桥、不碰扫描） ---------- */
 
 /**
- * MD-01 起能据实排序的键：`year` 从「等接入」转为可用（批次 D）。
- * `versionCount` 的数据源（PL-01）还没落地，地址里带了它时按 `lastScannedAt` 走，
+ * 能据实排序的键。`versionCount` 的数据源（PL-01）还没落地，地址里带了它时按 `lastScannedAt` 走，
  * 并由 `localIgnoredDimensions()` 报给界面明说。
+ *
+ * `year` 自 MD-01 起可排序、MD-02 起多了一格来源，取值口径见 `effectiveYear`
+ * （用户确认 > 目录级 NFO > 文件名推断）。**三格都没有值不等于年代为 0**，排序时它落到
+ * 哪一端由 `NULL_YEAR_CURSOR` 与 `compareYearValues` 决定，筛选时一律排除。
  */
 const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>(['lastScannedAt', 'title', 'fileCount', 'year']);
 type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount' | 'year';
@@ -878,6 +885,17 @@ type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount' | 'year';
  * 所以 `0` 只可能是「这一行没有年份」，不会和真年份撞车。
  */
 const NULL_YEAR_CURSOR = '0';
+
+/**
+ * 投影行与 MD-02 元数据行的连接结果。
+ *
+ * 刻意做成「两行并一格」而不是把元数据抄进 `LocalWorkRecord`：投影行是整根替换出来的事实，
+ * 元数据是另一张表、另一套节奏（决策 U4 的分表理由），连接只发生在读侧这一次查询里。
+ */
+interface LocalWorkRow {
+  work: LocalWorkRecord;
+  meta: LocalWorkMetadata | null;
+}
 
 /**
  * 游标 = `排序值 + '|' + workId`（决策 U6）。`workId` 由 `stableId` 派生不含竖线，
@@ -896,12 +914,48 @@ function parseCursor(cursor: string): CursorKey | null {
   return { value: cursor.slice(0, at), workId: cursor.slice(at + 1) };
 }
 
-function localSortValue(row: LocalWorkRecord, by: LocalSortKey): string {
-  if (by === 'title') return row.title;
-  if (by === 'year') return row.year === null || row.year === undefined
-    ? NULL_YEAR_CURSOR
-    : String(row.year);
-  return String(by === 'fileCount' ? row.fileCount : row.lastScannedAt);
+/**
+ * 这一格最终给用户看哪个值。三格共用同一条优先级（用户确认 > 目录级 NFO > 文件名推断）：
+ *
+ * - 用户确认在最前，是因为 MD-01 的验收标准就是「已确认结果不被下一次扫描覆盖」。
+ *   NFO 是机器读出来的，再权威也不该静默改掉人说过的那句话。
+ * - NFO 在文件名推断之前：一个是文件里写着的声明，一个是拿正则猜的，没有可比性。
+ *
+ * **粗粒度是已知的取舍**：`parseConfidence === 'user'` 只说明本轮有确认参与，不指认是哪一格
+ * 被确认过。于是「只认过片名」的目录里，NFO 的年代会被文件名推断值挡住。宁可保守挡住，
+ * 也不要反过来推翻用户；要精确到格需要给投影行加来源标记，归批次 D 一起做。
+ */
+function effectiveYear(row: LocalWorkRow): number | null {
+  if (row.work.parseConfidence === 'user') return row.work.year ?? null;
+  return row.meta?.year ?? row.work.year ?? null;
+}
+
+/**
+ * 类型只有两格来源可用：用户确认的补丁里没有「类型」这一格（`LocalParseOverridePatch` 不含
+ * `mediaKind`），所以「用户确认」那一层对类型是空档，NFO 直接优先于文件名推断。
+ */
+function effectiveMediaKind(row: LocalWorkRow): MediaType | null {
+  return row.meta?.mediaKind ?? row.work.mediaKind ?? null;
+}
+
+/** 集数同类型：确认补丁里没有 `episodeCount`（那是文件级的集号，不是整部作品的集数） */
+function effectiveEpisodeCount(row: LocalWorkRow): number | null {
+  return row.meta?.episodeCount ?? row.work.episodeCount ?? null;
+}
+
+/**
+ * 排序取值。`year` 走 `effectiveYear`，未知一律落到哨兵 `0`：年份被 `normalizeYear` 钉在
+ * 1000–9999，所以 `0` 只可能是「三格都没说清」，不会和真年份撞车。
+ * 未知年份在展示序里的位置见 `compareYearValues`（恒排在有年份之后，不随升降翻面）。
+ */
+function localSortValue(row: LocalWorkRow, by: LocalSortKey): string {
+  if (by === 'title') return row.work.title;
+  if (by === 'year') {
+    const year = effectiveYear(row);
+    return year === null ? NULL_YEAR_CURSOR : String(year);
+  }
+  if (by === 'fileCount') return String(row.work.fileCount);
+  return String(row.work.lastScannedAt);
 }
 
 /**
@@ -940,71 +994,76 @@ function compareYearValues(a: number | null, b: number | null, direction: number
 }
 
 /** 全序比较器：排序值相同再比 `workId`，否则同值行的先后每轮随机，翻页就会重漏 */
-function compareWorkRows(a: LocalWorkRecord, b: LocalWorkRecord, by: LocalSortKey, direction: number): number {
+function compareWorkRows(a: LocalWorkRow, b: LocalWorkRow, by: LocalSortKey, direction: number): number {
   const primary =
     by === 'year'
-      ? compareYearValues(a.year ?? null, b.year ?? null, direction)
+      ? compareYearValues(effectiveYear(a), effectiveYear(b), direction)
       : direction * compareValues(localSortValue(a, by), localSortValue(b, by), by);
   if (primary !== 0) return primary;
-  if (a.workId === b.workId) return 0;
-  return a.workId < b.workId ? -1 : 1;
+  if (a.work.workId === b.work.workId) return 0;
+  return a.work.workId < b.work.workId ? -1 : 1;
 }
 
 /** 这一行在展示序里是否严格排在游标之后（游标那行已被重建删掉时也成立） */
-function sortsAfterCursor(row: LocalWorkRecord, by: LocalSortKey, direction: number, cursor: CursorKey): boolean {
+function sortsAfterCursor(row: LocalWorkRow, by: LocalSortKey, direction: number, cursor: CursorKey): boolean {
   // 游标只在同一个 `by` 下有意义，所以 `0` 只可能是未知年份的哨兵；别的键不受它影响
   const primary =
     by === 'year'
-      ? compareYearValues(row.year ?? null, cursor.value === NULL_YEAR_CURSOR ? null : Number(cursor.value), direction)
+      ? compareYearValues(
+          effectiveYear(row),
+          cursor.value === NULL_YEAR_CURSOR ? null : Number(cursor.value),
+          direction,
+        )
       : direction * compareValues(localSortValue(row, by), cursor.value, by);
   if (primary !== 0) return primary > 0;
-  return row.workId > cursor.workId;
+  return row.work.workId > cursor.workId;
 }
 
 /** 可用性筛选只看视频（口径同投影里的 `availableCount`） */
-function matchesLocalWork(row: LocalWorkRecord, query: LibraryQuery, wanted: Set<string> | null): boolean {
-  if (wanted && !wanted.has(row.workId)) return false;
-  if (query.hasSubtitle !== null && query.hasSubtitle !== row.hasSubtitle) return false;
-  // MD-01 起「类型 / 年代」可用，但口径是**只筛有值的行**：未识别的作品不参与筛选。
+function matchesLocalWork(row: LocalWorkRow, query: LibraryQuery, wanted: Set<string> | null): boolean {
+  const work = row.work;
+  if (wanted && !wanted.has(work.workId)) return false;
+  if (query.hasSubtitle !== null && query.hasSubtitle !== work.hasSubtitle) return false;
+  // MD-01 起「类型 / 年代」可用，但口径是**只筛有值的行**：两个来源都没说清的作品不参与筛选。
   // 把 `null` 也算进「电影」，等于用筛选器替用户宣布「这部是电影」——宁缺毋滥。
   // 界面必须把这句话念出来（`LibraryFilterSheet` 的「未识别的作品不会出现在结果里」）。
-  if (query.mediaKind !== null && (row.mediaKind ?? null) !== query.mediaKind) return false;
-  const year = row.year ?? null;
+  const year = effectiveYear(row);
   if (query.yearRange.from !== null && (year === null || year < query.yearRange.from)) return false;
   if (query.yearRange.to !== null && (year === null || year > query.yearRange.to)) return false;
-  if (query.availability === 'available') return row.availableCount > 0;
-  if (query.availability === 'missing') return row.hasMissing;
-  if (query.availability === 'permission_required') return row.hasPermissionIssue;
+  if (query.mediaKind !== null && effectiveMediaKind(row) !== query.mediaKind) return false;
+  if (query.availability === 'available') return work.availableCount > 0;
+  if (query.availability === 'missing') return work.hasMissing;
+  if (query.availability === 'permission_required') return work.hasPermissionIssue;
   return true;
 }
 
 /**
- * 投影行 → 列表项。
+ * 投影行 + 元数据行 → 列表项。三格走 `effective*` 那一组优先级，不是任一来源单独说了算。
  *
- * MD-01 之后 `mediaKind` / `year` / `episodeCount` / `needsReviewCount` 有真值了就照实给；
- * 仍然给不出的一格继续 `null`：`versionCount`（PL-01 未接入）。
+ * MD-02 起这四格按「用户确认 > 目录级 NFO > 文件名推断」取（`effective*` 那一组）；
+ * 仍然给不出来源的一格继续 `null`：`versionCount`（PL-01 未接入）。
  * **空就是「还不知道」**，界面据此显示占位而不是猜一个。
  *
  * 封面（MD-03 批次 A）给的是**身份**不是地址：`blob:` 要等读图回来才有，属于渲染侧的事。
  */
-function toLocalWorkListItem(row: LocalWorkRecord): LocalWorkListItem {
+function toLocalWorkListItem(row: LocalWorkRow): LocalWorkListItem {
   return {
-    workId: row.workId,
-    title: row.title,
-    poster: row.poster ?? null,
-    mediaKind: row.mediaKind ?? null,
-    year: row.year ?? null,
-    rootIds: [row.rootId],
-    dirPath: row.dirPath,
-    episodeCount: row.episodeCount ?? null,
-    fileCount: row.fileCount,
+    workId: row.work.workId,
+    title: row.work.title,
+    poster: row.work.poster ?? null,
+    mediaKind: effectiveMediaKind(row),
+    year: effectiveYear(row),
+    rootIds: [row.work.rootId],
+    dirPath: row.work.dirPath,
+    episodeCount: effectiveEpisodeCount(row),
+    fileCount: row.work.fileCount,
     versionCount: null,
-    parseConfidence: row.parseConfidence ?? null,
-    needsReviewCount: row.needsReviewCount ?? 0,
-    hasSubtitle: row.hasSubtitle,
-    hasMissing: row.hasMissing,
-    hasPermissionIssue: row.hasPermissionIssue,
-    lastScannedAt: row.lastScannedAt,
+    parseConfidence: row.work.parseConfidence ?? null,
+    needsReviewCount: row.work.needsReviewCount ?? 0,
+    hasSubtitle: row.work.hasSubtitle,
+    hasMissing: row.work.hasMissing,
+    hasPermissionIssue: row.work.hasPermissionIssue,
+    lastScannedAt: row.work.lastScannedAt,
   };
 }
 
@@ -1131,8 +1190,9 @@ export const libraryService: LibraryService = {
    * `title` 建索引——v11 只建了 `by-root`，而索引一旦建出就删不掉（migrations 规则 1）。
    *
    * 三条边界：
-   * - `mediaKind` / `yearRange` 自 MD-01 起生效，但只筛**有值**的行（未识别的作品不参与，
-   *   见 `matchesLocalWork`）；`versionCount` 的数据源（PL-01）还没落地，仍不生效，
+   * - `mediaKind` / `yearRange` 自 MD-01 起生效、MD-02 起补上目录级 NFO 这一格来源（优先级见
+   *   `effectiveYear`），但只筛**有值**的行（见 `matchesLocalWork`）；`versionCount` 的数据源
+   *   （PL-01）还没落地，NFO 与文件名都判不出的那三类类型也没有可信来源，仍不生效，
    *   由调用方按 `localIgnoredDimensions()` 向用户明说（脏地址不能悄悄吃掉）；
    * - 扫到 `LOCAL_WORKS_QUERY_SCAN_CAP` 行即收工并回报 `scanTruncated`；
    * - 取消走 `E_ABORTED`（调用方静默处理，不写成错误态）。
@@ -1140,13 +1200,47 @@ export const libraryService: LibraryService = {
   async queryLocalLibrary(input: LibraryQueryInput): Promise<LocalLibraryQueryResult> {
     const query = normalizeLibraryQuery(input);
     const signal = input.signal;
-    const by: LocalSortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
+    let by: LocalSortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
       ? (query.sort.by as LocalSortKey)
       : 'lastScannedAt';
     const direction = query.sort.direction === 'asc' ? 1 : -1;
     const wanted = query.workIds.length > 0 ? new Set(query.workIds) : null;
 
-    const matched: LocalWorkRecord[] = [];
+    /**
+     * 元数据要不要整表读。
+     *
+     * 只有**全局**用到年代/类型时才读：游标排序和区间筛选都必须看到全量，
+     * 拿半截元数据排出的顺序会随翻页变化，比不排更糟。纯浏览（默认按扫描时间）时
+     * 改成按页点查——一页几十行的点查比整表游标便宜两个数量级，冷启动首屏不为它付代价。
+     */
+    // 两种来源都判不出的类型（动漫/综艺/其他）不参与筛选，与 `localIgnoredDimensions()` 同一口径
+    const kindActive = isDerivableKind(query.mediaKind);
+    const yearActive = query.yearRange.from !== null || query.yearRange.to !== null;
+    const needsGlobalMeta = by === 'year' || kindActive || yearActive;
+    let metaMap: Map<string, LocalWorkMetadata> | null = null;
+    let metadataPartial = false;
+    if (needsGlobalMeta) {
+      const loaded = await workMetadataRepo.loadMap();
+      if (loaded.truncated) {
+        // 触上限 = 这个维度只有半截真相。降级回扫描时间排序并明说，
+        // 比默默拿不完整的表排出一个看似全局的年代序更可靠（同 `scanTruncated` 的立场）。
+        logger.warn('本地作品元数据触上限，年代/类型维度本轮未生效', { rows: loaded.byWork.size });
+        metadataPartial = true;
+        by = 'lastScannedAt';
+      } else {
+        metaMap = loaded.byWork;
+      }
+    }
+    const effectiveQuery =
+      metadataPartial || !kindActive
+        ? {
+            ...query,
+            mediaKind: null,
+            yearRange: metadataPartial ? { from: null, to: null } : query.yearRange,
+          }
+        : query;
+
+    const matched: LocalWorkRow[] = [];
     let scanned = 0;
     let cancelled = false;
     let truncated = false;
@@ -1155,9 +1249,10 @@ export const libraryService: LibraryService = {
         cancelled = true;
         return false;
       }
-      for (const row of batch) {
+      for (const work of batch) {
         scanned += 1;
-        if (matchesLocalWork(row, query, wanted)) matched.push(row);
+        const row: LocalWorkRow = { work, meta: metaMap?.get(work.workId) ?? null };
+        if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
       }
       if (scanned >= LOCAL_WORKS_QUERY_SCAN_CAP) {
         truncated = true;
@@ -1172,11 +1267,17 @@ export const libraryService: LibraryService = {
     const pageRows = rest.slice(0, query.pageSize);
     const hasMore = rest.length > pageRows.length;
     const last = pageRows[pageRows.length - 1];
+    // 整表已经读在手里就直接用；否则只点查这一页要显示的那几十行
+    const pageMeta =
+      metaMap ??
+      (await workMetadataRepo.pickFor(pageRows.map((row) => row.work.workId)));
     return {
-      items: pageRows.map(toLocalWorkListItem),
-      nextCursor: hasMore && last ? `${localSortValue(last, by)}${CURSOR_SEP}${last.workId}` : null,
+      items: pageRows.map((row) => toLocalWorkListItem({ work: row.work, meta: pageMeta.get(row.work.workId) ?? null })),
+      nextCursor:
+        hasMore && last ? `${localSortValue(last, by)}${CURSOR_SEP}${last.work.workId}` : null,
       hasMore,
       scanTruncated: truncated,
+      metadataPartial,
     };
   },
 

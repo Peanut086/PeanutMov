@@ -10,7 +10,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, 
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import type { LibraryFilters, LocalRootRecord, MediaItem } from '@/types';
-import { localIdentityFilterActive } from '@/types/libraryQuery';
+import { isDerivableKind, localIdentityFilterActive } from '@/types/libraryQuery';
 import type {
   LibraryAvailabilityFilter,
   LibraryQueryInput,
@@ -251,8 +251,9 @@ const localIndexNote = computed(() => {
   return `${name}：${reason}。`;
 });
 
-/** 给不出真值的维度（MD-01 之后只剩「版本数」）：地址里带了就必须明说，不能让用户以为筛过了 */
+/** 给不出真值的维度（用户确认 / nfo / 文件名三种来源都给不出的）：地址里带了就必须明说 */
 const IGNORED_LABEL: Record<string, string> = {
+  mediaKind: '类型',
   versionCount: '版本数',
   'sort:versionCount': '按版本数排序',
 };
@@ -261,16 +262,25 @@ const localIgnoredNote = computed(() => {
   const keys = library.localIgnoredFilters;
   if (keys.length === 0) return null;
   const names = keys.map((key) => IGNORED_LABEL[key] ?? key).join('、');
-  return `${names} 还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等多版本合并（PL-01）接入后自动生效。`;
+  return `${names} 还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等更多来源（PL-01 多版本合并、动漫 / 综艺这类 nfo 也判不出的类型）接入后自动生效。`;
 });
 
 /**
- * 「类型 / 年代」的口径说明。这两项自 MD-01 起真的参与筛选了，但只筛**认得出来**的作品——
+ * 「类型 / 年代」的口径说明。两项都真的参与筛选了，但只筛**认得出来**的作品——
  * 不说这句，选中「电影」后片库少一半会被读成「那半边不是电影」，而实情是「还不知道」。
  */
 const localIdentityFilterNote = computed(() => {
   if (!localIdentityFilterActive(library.localQuery)) return null;
-  return '类型与年代只筛已识别出的作品；文件名认不出的作品不在结果里，可在作品行的「待确认」里补全。';
+  return '类型与年代只筛认得出来源的作品（用户确认、目录里的 nfo 或文件名）；认不出的不在结果里，可在作品行的「待确认」里补全。';
+});
+
+/**
+ * 元数据行数触到扫描上限：年代/类型这次主动没参与。
+ * 话要和 `scanTruncated` 分开——那句是「可能还有作品没列全」，这句是「列全了，但按年代排/筛没做」。
+ */
+const localMetadataNote = computed(() => {
+  if (!library.localMetadataPartial) return null;
+  return '本地作品太多，这一轮没读全它们的年代与类型：按年代排序和这两个筛选本次未生效，已改回按最近扫描排序。';
 });
 
 const localTruncatedNote = computed(() => {
@@ -282,6 +292,7 @@ const localNotes = computed(() =>
   [
     localIgnoredNote.value,
     localIdentityFilterNote.value,
+    localMetadataNote.value,
     localTruncatedNote.value,
     localPartialNote.value,
     localIndexNote.value,
@@ -327,8 +338,7 @@ const localEmptyReason = computed<'filtered' | 'no-works'>(() => {
     q.hasSubtitle !== null ||
     q.availability !== null ||
     q.workIds.length > 0 ||
-    q.mediaKind !== null ||
-    q.versionCount !== null ||
+    isDerivableKind(q.mediaKind) ||
     q.yearRange.from !== null ||
     q.yearRange.to !== null;
   return filtered ? 'filtered' : 'no-works';
@@ -488,9 +498,11 @@ const localChips = computed(() => {
     });
   }
   if (q.mediaKind) {
-    // MD-01 起类型真的参与筛选了，「（未生效）」那三个字必须摘掉；口径（只筛已识别行）由上方披露说
+    // 三种来源判得出的类型（电影 / 剧集）真的参与筛选了，「（未生效）」那三个字要摘掉；
+    // 判不出的那三类仍带它，与上面的「本轮未生效的条件」说明同一口径
+    const suffix = isDerivableKind(q.mediaKind) ? '' : '（未生效）';
     chips.push({
-      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}`,
+      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}${suffix}`,
       remove: () => removeLocalFilter({ mediaKind: null }),
     });
   }

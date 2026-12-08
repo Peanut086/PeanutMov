@@ -6,11 +6,12 @@
  * 地址回写、chip、Store 都消费同一份字段（决策 V7）。
  *
  * 两件事必须同时成立：
- * - MD-01 之后类型 / 年代 / 排序（含年代）都有真值了，正常可选；
- * - 还给不出真值的维度（版本数）**摆在面上但禁用**，并说清等各哪项接入。
- *   隐藏它更省事，但用户会以为「这页不支持筛选」，也会误以为地址里带的 `?versions=` 生效了。
+ * - 有真值的维度（目录 / 字幕 / 可用性 / 类型 / 年代 / 排序）正常可选；
+ * - 给不出真值的维度（版本数，以及三种来源都判不出的动漫 / 综艺 / 其他）**摆在面上但禁用**，
+ *   并说清等各哪项接入。隐藏它们更省事，但用户会以为「这页不支持筛选」，
+ *   也会误以为地址里带的 `?versions=` 生效了。
  *
- * 「类型 / 年代」另有一句必须念出来的口径：这两项**只筛已识别出的作品**，未识别的直接不在结果里。
+ * 「类型 / 年代」另有一句必须念出来的口径：这两项**只筛认得出来源的作品**，认不出的直接不在结果里。
  * 不说这句，选中「电影」后片库少一半会被读成「那半边不是电影」。
  *
  * 与 `src/components/media/FilterSheet.vue` 一样只编辑本地副本，点「应用」才向外 emit。
@@ -43,6 +44,13 @@ const emit = defineEmits<{
 
 const KIND_OPTIONS: MediaType[] = ['movie', 'series', 'anime', 'variety', 'other'];
 
+/**
+ * 目录级 NFO 只分得出电影与剧集（MD-02 决策 U2）：其余三类继续摆在「未生效」区，
+ * 不进可选组——省得用户以为筛了动漫就真的只剩动漫。数组顺序即弹层里的展示顺序。
+ */
+const READY_KINDS: MediaType[] = ['movie', 'series'];
+const UNREADY_KINDS: MediaType[] = KIND_OPTIONS.filter((k) => !READY_KINDS.includes(k));
+
 /** 值域与 `libraryRouteQuery` 的地址取值一致，避免「弹层里的 code 写不进地址」 */
 const AVAILABILITY_OPTIONS: Array<{ value: LibraryAvailabilityFilter; label: string }> = [
   { value: 'available', label: '可播放' },
@@ -55,7 +63,7 @@ const VERSION_OPTIONS: Array<{ value: LibraryVersionFilter; label: string }> = [
   { value: 'multi', label: '多版本' },
 ];
 
-/** 可排的四档 + 一档「等接入」：`year` 自 MD-01 起有真值，`versionCount` 还等 PL-01 */
+/** 可排的四档 + 一档「等接入」：`year` 有真值（用户确认 / nfo / 文件名），`versionCount` 还等 PL-01 */
 const SORT_OPTIONS: Array<{ value: LibrarySortKey; label: string; ready: boolean }> = [
   { value: 'lastScannedAt', label: '最近扫描', ready: true },
   { value: 'title', label: '名称', ready: true },
@@ -65,9 +73,38 @@ const SORT_OPTIONS: Array<{ value: LibrarySortKey; label: string; ready: boolean
 ];
 
 const UNREADY_NOTE =
-  '版本数这一项要等多版本合并（PL-01）接入；本批即使选中也不会参与筛选与排序。';
+  '版本数要等多版本合并（PL-01）；动漫 / 综艺 / 其他三种来源都判不出，等 MD-03 引入外部元数据后才生效。本批即使选中也不会参与筛选。';
 
-const IDENTITY_NOTE = '类型与年代只筛已识别出的作品：文件名认不出的作品不会出现在结果里。';
+const IDENTITY_NOTE = '类型只筛认得出来源的作品（用户确认 / 目录里的 nfo / 文件名）：认不出的不会出现在结果里。';
+
+const YEAR_NOTE =
+  '年代只认已识别出的作品（用户确认 / 目录里的 nfo / 文件名）：没标的不会进这一筛的结果，按年代排序时统一落在「年代未知」那一端。';
+
+interface YearOption {
+  label: string;
+  from: number | null;
+  to: number | null;
+}
+
+/**
+ * 年代档位全部由「今年」推出来，不写死 `2020 年代` 这类字面区间：跨年不用改代码，
+ * 也不会出现「今年已经 2031 年还让人筛 2020 年代」的过期档位。
+ *
+ * 档位与下面的手输区间写的是同一个 `yearRange`，所以两条路径都走 `applyYearRange`：
+ * 各写各的会出现「点了档位、输入框还留着上一个区间」，下一次输入再把档位冲掉。
+ */
+const YEAR_OPTIONS = computed<YearOption[]>(() => {
+  const now = new Date().getFullYear();
+  const decade = Math.floor(now / 10) * 10;
+  return [
+    { label: '近 5 年', from: now - 4, to: null },
+    { label: '近 10 年', from: now - 9, to: null },
+    { label: `${decade} 年代`, from: decade, to: decade + 9 },
+    { label: `${decade - 10} 年代`, from: decade - 10, to: decade - 1 },
+    { label: `${decade - 20} 年代`, from: decade - 20, to: decade - 11 },
+    { label: '更早', from: null, to: decade - 31 },
+  ];
+});
 
 const draft = ref<LibraryQuery>(createDefaultLibraryQuery());
 /**
@@ -96,22 +133,50 @@ const activeCount = computed(() => {
   if (draft.value.rootId !== null) n += 1;
   if (draft.value.hasSubtitle !== null) n += 1;
   if (draft.value.availability !== null) n += 1;
-  if (draft.value.mediaKind !== null) n += 1;
+  // 只数「真的会参与这次查询」的维度：地址里带的判不出的类型不算，它走未生效区那条说明
+  if (draft.value.mediaKind !== null && READY_KINDS.includes(draft.value.mediaKind)) n += 1;
   if (draft.value.yearRange.from !== null || draft.value.yearRange.to !== null) n += 1;
   return n;
 });
 
-/** 地址里带着还给不出真值的维度时仍要显示出来：由界面明说「未生效」，而不是弹层里假装没这回事 */
-const hasUnreadyFilter = computed(() => draft.value.versionCount !== null);
+/** 地址里带着给不出真值的维度时仍要显示出来：由界面明说「未生效」，而不是弹层里假装没这回事 */
+const hasUnreadyFilter = computed(
+  () =>
+    draft.value.versionCount !== null ||
+    (draft.value.mediaKind !== null && !READY_KINDS.includes(draft.value.mediaKind)),
+);
 
 /** 年代当前的读法：把已生效的起止念出来，空值说「不限」，与输入框里的原始文本分开 */
-const yearSummary = computed(() => {
+const yearText = computed(() => {
   const { from, to } = draft.value.yearRange;
   if (from === null && to === null) return '不限';
   if (from !== null && to !== null) return `${from}–${to}`;
   if (from !== null) return `${from} 年起`;
   return `${to} 年止`;
 });
+
+const yearRangeActive = computed(
+  () => draft.value.yearRange.from !== null || draft.value.yearRange.to !== null,
+);
+
+/**
+ * 手改地址可以带来不属于任何档位的区间（`?year=1995-2005`）。这种「自定义档」单独成
+ * chip：不显示的话，用户点了应用才发现列表没变，只会以为筛选坏了。
+ */
+const customYearActive = computed(
+  () =>
+    yearRangeActive.value &&
+    !YEAR_OPTIONS.value.some((o) => o.from === draft.value.yearRange.from && o.to === draft.value.yearRange.to),
+);
+
+function setYear(option: YearOption): void {
+  const same = option.from === draft.value.yearRange.from && option.to === draft.value.yearRange.to;
+  applyYearRange(same ? null : option.from, same ? null : option.to);
+}
+
+function clearYear(): void {
+  applyYearRange(null, null);
+}
 
 function setRoot(rootId: string | null): void {
   draft.value = { ...draft.value, rootId: draft.value.rootId === rootId ? null : rootId };
@@ -125,8 +190,14 @@ function setAvailability(value: LibraryAvailabilityFilter | null): void {
   draft.value = { ...draft.value, availability: draft.value.availability === value ? null : value };
 }
 
-function setKind(kind: MediaType | null): void {
+function setKind(kind: MediaType): void {
+  // 判不出的三类点不动：它们只在未生效区显示，避免用户以为筛了动漫就真的只剩动漫
+  if (!READY_KINDS.includes(kind)) return;
   draft.value = { ...draft.value, mediaKind: draft.value.mediaKind === kind ? null : kind };
+}
+
+function clearKind(): void {
+  draft.value = { ...draft.value, mediaKind: null };
 }
 
 /**
@@ -151,9 +222,14 @@ function toYear(raw: string): number | null {
 }
 
 function clearYears(): void {
-  yearFromText.value = '';
-  yearToText.value = '';
-  syncYearRange();
+  applyYearRange(null, null);
+}
+
+/** 档位 chip 与手输区间唯一的写入口：两个镜像文本与 `yearRange` 同步，谁点都不会留下半截状态 */
+function applyYearRange(from: number | null, to: number | null): void {
+  yearFromText.value = from === null ? '' : String(from);
+  yearToText.value = to === null ? '' : String(to);
+  draft.value = { ...draft.value, yearRange: { from, to } };
 }
 
 /** 自己收原始字符串（口径同 `LocalParseReviewSheet` 的 `onInput`）：这里要的是「用户敲了什么」，不是数字 */
@@ -172,9 +248,14 @@ function toggleDirection(): void {
   draft.value = { ...draft.value, sort: { ...draft.value.sort, direction: next } };
 }
 
-/** 禁用维度不能变成「关不掉的死条件」：这里给一条明确的清除路径 */
+/** 禁用维度不能变成「关不掉的死条件」：这里给一条明确的清除路径（只动未生效的，不碰年代） */
 function clearUnready(): void {
-  draft.value = { ...draft.value, versionCount: null };
+  const kind = draft.value.mediaKind;
+  draft.value = {
+    ...draft.value,
+    versionCount: null,
+    mediaKind: kind !== null && !READY_KINDS.includes(kind) ? null : kind,
+  };
 }
 
 function reset(): void {
@@ -298,12 +379,12 @@ function apply(): void {
           :class="{ 'filter-chip--active': draft.mediaKind === null }"
           type="button"
           :aria-pressed="draft.mediaKind === null"
-          @click="setKind(null)"
+          @click="clearKind"
         >
           不限
         </button>
         <button
-          v-for="kind in KIND_OPTIONS"
+          v-for="kind in READY_KINDS"
           :key="kind"
           class="filter-chip"
           :class="{ 'filter-chip--active': draft.mediaKind === kind }"
@@ -320,13 +401,37 @@ function apply(): void {
     <div class="filter-group">
       <div class="filter-group__head">
         <h3 class="filter-group__title">年代</h3>
+        <button v-if="yearRangeActive" class="filter-clear" type="button" @click="clearYears">清除</button>
+      </div>
+      <div class="filter-chips">
         <button
-          v-if="draft.yearRange.from !== null || draft.yearRange.to !== null"
-          class="filter-clear"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': !yearRangeActive }"
           type="button"
-          @click="clearYears"
+          :aria-pressed="!yearRangeActive"
+          @click="clearYear"
         >
-          清除
+          不限
+        </button>
+        <button
+          v-for="opt in YEAR_OPTIONS"
+          :key="opt.label"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': !customYearActive && opt.from === draft.yearRange.from && opt.to === draft.yearRange.to }"
+          type="button"
+          :aria-pressed="opt.from === draft.yearRange.from && opt.to === draft.yearRange.to"
+          @click="setYear(opt)"
+        >
+          {{ opt.label }}
+        </button>
+        <button
+          v-if="customYearActive"
+          class="filter-chip filter-chip--active"
+          type="button"
+          aria-pressed="true"
+          @click="clearYear"
+        >
+          {{ yearText }}（自定义）
         </button>
       </div>
       <div class="filter-years">
@@ -353,8 +458,9 @@ function apply(): void {
           :value="yearToText"
           @input="setYearText('to', ($event.target as HTMLInputElement).value)"
         />
-        <span class="filter-years__state">{{ yearSummary }}</span>
+        <span class="filter-years__state">{{ yearText }}</span>
       </div>
+      <p class="filter-hint">{{ YEAR_NOTE }}</p>
     </div>
 
     <div class="filter-group">
@@ -398,11 +504,26 @@ function apply(): void {
         <h3 class="filter-group__title">未生效的条件</h3>
         <button
           v-if="hasUnreadyFilter"
-          class="filter-clear"
+          class="filter-clear filter-clear--unready"
           type="button"
           @click="clearUnready"
         >
           清除
+        </button>
+      </div>
+
+      <div class="filter-chips">
+        <span class="filter-chip__legend">类型</span>
+        <button
+          v-for="kind in UNREADY_KINDS"
+          :key="kind"
+          class="filter-chip filter-chip--unready"
+          :class="{ 'filter-chip--active': draft.mediaKind === kind }"
+          type="button"
+          disabled
+          aria-disabled="true"
+        >
+          {{ MEDIA_TYPE_LABELS[kind] }}
         </button>
       </div>
 

@@ -77,6 +77,8 @@ export const useLibraryStore = defineStore('library', () => {
   const localHasMore = ref(false);
   const localNextCursor = ref<string | null>(null);
   const localScanTruncated = ref(false);
+  /** MD-02：元数据触上限，本轮年代/类型维度主动没参与（界面另说一句，不与上面那句混） */
+  const localMetadataPartial = ref(false);
   const localState = ref<LoadState>('idle');
   const localError = ref<AppErrorShape | null>(null);
   let localRequestSeq = 0;
@@ -104,10 +106,10 @@ export const useLibraryStore = defineStore('library', () => {
   /** 投影就绪才认为「本地片库可查」：未就绪时列表分支一律不渲染，也不发查询 */
   const localAvailable = computed(() => localIndexState.value === 'ready');
   /**
-   * 地址或筛选里带着、但本批给不出真值的维度。
+   * 地址或筛选里带着、但仍给不出真值的维度（版本数，以及 NFO 判不出的那三类类型）。
    *
    * 处理方式与搜索侧 `keyword_ignored` 同一口径：不静默丢掉，也不擅自实现一个假筛选——
-   * 界面按这份清单明说「本轮未生效」并指出归属的后续项（MD-01 / MD-02 / PL-01）。
+   * 界面按这份清单明说「本轮未生效」并指出归属的后续项（MD-01 / PL-01）。
    */
   const localIgnoredFilters = computed(() => localIgnoredDimensions(localQuery.value));
 
@@ -533,6 +535,7 @@ export const useLibraryStore = defineStore('library', () => {
     localHasMore.value = false;
     localNextCursor.value = null;
     localScanTruncated.value = false;
+    localMetadataPartial.value = false;
     localError.value = null;
     // `idle` 而不是 `empty`：投影没就绪时这一屏是「还没查」，不是「查了没有符合条件的作品」。
     // 「未接入 / 待建立 / 重建失败」由 `localIndexState` 说，不让列表状态兼职讲这件事。
@@ -624,6 +627,7 @@ export const useLibraryStore = defineStore('library', () => {
       localHasMore.value = result.hasMore;
       localNextCursor.value = result.nextCursor;
       localScanTruncated.value = result.scanTruncated;
+      localMetadataPartial.value = result.metadataPartial;
       localState.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -664,6 +668,7 @@ export const useLibraryStore = defineStore('library', () => {
       localHasMore.value = result.hasMore && fresh.length > 0;
       localNextCursor.value = result.nextCursor;
       localScanTruncated.value = localScanTruncated.value || result.scanTruncated;
+      localMetadataPartial.value = localMetadataPartial.value || result.metadataPartial;
       localState.value = localItems.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -1491,6 +1496,7 @@ export const useLibraryStore = defineStore('library', () => {
     localHasMore,
     localNextCursor,
     localScanTruncated,
+    localMetadataPartial,
     localState,
     localError,
     setMode,

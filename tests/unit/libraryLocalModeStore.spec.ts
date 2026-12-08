@@ -170,6 +170,7 @@ function page(items: LocalWorkListItem[], nextCursor: string | null = null) {
     nextCursor,
     hasMore: Boolean(nextCursor),
     scanTruncated: false,
+    metadataPartial: false,
   };
 }
 
@@ -454,22 +455,46 @@ describe('libraryStore HM-02B 索引入口与脏维度披露', () => {
     expect(h.cancel).toHaveBeenCalledTimes(1);
   });
 
-  it('地址里带着本批给不出真值的维度时，Store 把它们列出来而不是静默丢掉', async () => {
+  it('地址里带着仍给不出真值的维度时，Store 把它们列出来而不是静默丢掉', async () => {
     markReady();
     const library = newStore();
 
-    await library.applyLocalLibraryState({ versionCount: 'multi' });
+    // 年代与「电影 / 剧集」是真话，动漫/综艺/其他与版本数仍不是
+    await library.applyLocalLibraryState({ mediaKind: 'anime', versionCount: 'multi' });
 
-    expect(library.localIgnoredFilters).toEqual(['versionCount']);
-    // 查询照发（其它维度是真话），但版本数条件由服务层不参与筛选
+    expect(library.localIgnoredFilters).toEqual(['mediaKind', 'versionCount']);
+    // 查询照发（其它维度是真话），条件由服务层不参与：normalize 后仍在 query 里
     expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(queryMock.mock.calls[0]?.[0]).toMatchObject({ mediaKind: 'anime', yearRange: { from: null, to: null } });
 
-    // MD-01 起「年代」有真值了，不再算「未生效」，不该出现在披露里
-    await library.setLocalQuery({ versionCount: null, yearRange: { from: 1990, to: 2000 } });
+    // 年代有真值后不该出现在披露里（同一条断言在 MD-01 与 MD-02 之间必须继续成立）
+    await library.setLocalQuery({ versionCount: null, mediaKind: null, yearRange: { from: 1990, to: 2000 } });
     expect(library.localIgnoredFilters).toEqual([]);
 
     await library.setLocalQuery({ sort: { by: 'versionCount' } });
     expect(library.localIgnoredFilters).toEqual(['sort:versionCount']);
+  });
+
+  it('年代与电影/剧集类型已接入，不再算「未生效」', async () => {
+    markReady();
+    const library = newStore();
+
+    await library.applyLocalLibraryState({ yearRange: { from: 1990, to: 2000 }, mediaKind: 'movie' });
+
+    expect(library.localIgnoredFilters).toEqual([]);
+    expect(library.localQuery.yearRange).toEqual({ from: 1990, to: 2000 });
+  });
+
+  it('元数据触顶的 metadataPartial 透到 store 上，换查询后回落', async () => {
+    markReady();
+    const library = newStore();
+    queryMock.mockResolvedValueOnce({ ...page([makeWork('甲')]), metadataPartial: true });
+
+    await library.setLocalQuery({ sort: { by: 'year' } });
+    expect(library.localMetadataPartial).toBe(true);
+
+    await library.setLocalQuery({ sort: { by: 'title' } });
+    expect(library.localMetadataPartial).toBe(false);
   });
 
   it('干净查询没有需要披露的维度', async () => {
