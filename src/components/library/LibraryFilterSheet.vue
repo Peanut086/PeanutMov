@@ -63,17 +63,19 @@ const VERSION_OPTIONS: Array<{ value: LibraryVersionFilter; label: string }> = [
   { value: 'multi', label: '多版本' },
 ];
 
-/** 可排的四档 + 一档「等接入」：`year` 有真值（用户确认 / nfo / 文件名），`versionCount` 还等 PL-01 */
+/** 可排的五档；`versionCount` 自 PL-01 起有真值，集号判不齐的行按「未知」处理 */
 const SORT_OPTIONS: Array<{ value: LibrarySortKey; label: string; ready: boolean }> = [
   { value: 'lastScannedAt', label: '最近扫描', ready: true },
   { value: 'title', label: '名称', ready: true },
   { value: 'fileCount', label: '文件数', ready: true },
   { value: 'year', label: '年代', ready: true },
-  { value: 'versionCount', label: '版本数', ready: false },
+  { value: 'versionCount', label: '版本数', ready: true },
 ];
 
-const UNREADY_NOTE =
-  '版本数要等多版本合并（PL-01）；动漫 / 综艺 / 其他三种来源都判不出，等 MD-03 引入外部元数据后才生效。本批即使选中也不会参与筛选。';
+const UNREADY_NOTE = '动漫 / 综艺 / 其他三种来源都判不出，即使选中也不会参与筛选。';
+
+const VERSION_NOTE =
+  '版本数按「同一集有几个文件」算，只认能从文件名认出集号的作品；认不出集号的既不参与筛选，排序时统一落在「版本数未知」那一端。';
 
 const IDENTITY_NOTE = '类型只筛认得出来源的作品（用户确认 / 目录里的 nfo / 文件名）：认不出的不会出现在结果里。';
 
@@ -141,9 +143,7 @@ const activeCount = computed(() => {
 
 /** 地址里带着给不出真值的维度时仍要显示出来：由界面明说「未生效」，而不是弹层里假装没这回事 */
 const hasUnreadyFilter = computed(
-  () =>
-    draft.value.versionCount !== null ||
-    (draft.value.mediaKind !== null && !READY_KINDS.includes(draft.value.mediaKind)),
+  () => draft.value.mediaKind !== null && !READY_KINDS.includes(draft.value.mediaKind),
 );
 
 /** 年代当前的读法：把已生效的起止念出来，空值说「不限」，与输入框里的原始文本分开 */
@@ -253,7 +253,7 @@ function clearUnready(): void {
   const kind = draft.value.mediaKind;
   draft.value = {
     ...draft.value,
-    versionCount: null,
+    // versionCount 自 PL-01 起是生效条件，「清除未生效」不许顺手清掉用户真正筛过的东西
     mediaKind: kind !== null && !READY_KINDS.includes(kind) ? null : kind,
   };
 }
@@ -532,15 +532,16 @@ function apply(): void {
         <button
           v-for="opt in VERSION_OPTIONS"
           :key="opt.value"
-          class="filter-chip filter-chip--unready"
+          class="filter-chip"
           :class="{ 'filter-chip--active': draft.versionCount === opt.value }"
           type="button"
-          disabled
-          aria-disabled="true"
+          :aria-pressed="draft.versionCount === opt.value"
         >
           {{ opt.label }}
         </button>
       </div>
+
+      <p class="filter-hint">{{ VERSION_NOTE }}</p>
 
       <p class="filter-hint">
         {{ hasUnreadyFilter ? '上面这些条件当前不参与筛选与排序。' : '' }}{{ UNREADY_NOTE }}

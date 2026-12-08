@@ -20,6 +20,7 @@ import { parseVtt, srtToVtt } from '@/player/SrtConverter';
 import { getLocalFsProvider } from '@/native/localFs';
 import { availabilityOf, localFileCacheKey, revisionOf } from '@/services/localFingerprint';
 import { localRootService } from '@/services/localRootService';
+import { AppError } from '@/shared/errors';
 import { LOCAL_SUBTITLE_MAX_BYTES } from '@/shared/constants';
 import { dirOfPath, stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
 import { logger } from '@/shared/logger';
@@ -163,6 +164,55 @@ function cachePut(key: string, entry: CacheEntry): void {
     total -= cache.get(oldest)?.vtt.length ?? 0;
     cache.delete(oldest);
   }
+}
+
+/**
+ * PL-01：给 `SubtitleManager.fetchText` 用的**未转码**读取。
+ *
+ * 与 `loadSidecarSubtitle` 的区别是刻意的：那一个交出已转好的 VTT（给只需要文本的调用方），
+ * 这一个必须交出原格式——ASS 的结构化渲染层要的是原始脚本，提前 `convertAss` 就把样式丢了。
+ * 编码结论一并交回，`SubtitleManager` 据此决定面板说「自动判定」还是「未能确认」。
+ */
+export async function readSidecarTextForManager(
+  candidate: LocalSubtitleCandidate,
+  charset: SubtitleCharset | null,
+): Promise<{
+  text: string;
+  format: SubtitleFormat;
+  charset: SubtitleCharset;
+  confident: boolean;
+  evidence: ReturnType<typeof decodeSubtitleBytes>['evidence'];
+}> {
+  if (candidate.tooLarge) {
+    throw new AppError('E_LOCAL_CORRUPT', '这条字幕超过可挂载上限，已跳过');
+  }
+  const root = await localRootService.get(candidate.rootId);
+  if (!root) throw new AppError('E_ROOT_UNAVAILABLE', '字幕所在的本地目录已移除');
+  let bytes: Uint8Array;
+  try {
+    const provider = await getLocalFsProvider();
+    bytes = await provider.readFileBytes(
+      { uri: root.uri, handle: root.handle ?? null },
+      { documentId: candidate.documentId, relativePath: candidate.relativePath, size: candidate.size },
+      { maxBytes: LOCAL_SUBTITLE_MAX_BYTES },
+    );
+  } catch (e) {
+    const detail = String((e as { message?: string })?.message ?? e ?? '');
+    const reason = reasonOfError(detail);
+    throw new AppError(
+      reason === 'permission' ? 'E_PERMISSION_REQUIRED' : 'E_ROOT_UNAVAILABLE',
+      reason === 'permission' ? '字幕目录的授权已失效，请重新授权' : '这条字幕读不到',
+      { detail },
+    );
+  }
+  const decoded = decodeSubtitleBytes(bytes, charset);
+  return {
+    text: decoded.text,
+    format: candidate.format,
+    charset: decoded.charset,
+    confident: decoded.confident,
+    evidence: decoded.evidence,
+  };
 }
 
 /** 测试/换账号用：清掉字幕缓存（口径同仓内其它 `__reset*`） */

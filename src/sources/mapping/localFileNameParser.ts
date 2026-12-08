@@ -92,6 +92,22 @@ const CODEC_MARK = new RegExp(CODEC_SOURCE, 'gi');
 /** 「这个名字带工业标记」= 它是发布文件名而不是随手起的中文名，置信度从 low 升到 medium 的依据 */
 const QUALITY_HINT = new RegExp(`${RESOLUTION_SOURCE}|${CODEC_SOURCE}`, 'i');
 
+/**
+ * 版本标签：只把文件名里明写出来的画质/编码标记交出去。
+ *
+ * 与上面的 `QUALITY_HINT` 共用同一份正则源，避免「识别置信度按这套字、版本面板按那套字」。
+ * 读不到就是 `null`——界面写「未知」，不拿体积猜分辨率。
+ */
+const RESOLUTION_READ = new RegExp(RESOLUTION_SOURCE, 'i');
+const CODEC_READ = new RegExp(CODEC_SOURCE, 'i');
+export function readReleaseMarks(fileName: string): { resolution: string | null; codec: string | null } {
+  const leaf = fileName.split(/[\\/]/).pop() ?? fileName;
+  return {
+    resolution: leaf.match(RESOLUTION_READ)?.[0]?.toUpperCase() ?? null,
+    codec: leaf.match(CODEC_READ)?.[0]?.toLowerCase() ?? null,
+  };
+}
+
 /* ---------- ② 明确季集标记（先长后短：`第2季第3集` 必须整段吃掉，否则被两条短规则分抢） ---------- */
 
 interface MarkRule {

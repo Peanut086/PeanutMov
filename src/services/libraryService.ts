@@ -872,16 +872,28 @@ function pickSubtitleUrls(
 /* ---------- HM-02B：本地片库查询（只读 `localWorks` 投影，不碰桥、不碰扫描） ---------- */
 
 /**
- * 能据实排序的键。`versionCount` 的数据源（PL-01）还没落地，地址里带了它时按 `lastScannedAt` 走，
- * 并由 `localIgnoredDimensions()` 报给界面明说。
+ * 能据实排序的键。PL-01 起 `versionCount` 有了真值（投影重建时按单集最多文件数算），
+ * 判不出集号的行仍是 `null`，排序时按「未知恒排在有值之后」处理。
  *
  * `year` 自 MD-01 起可排序、MD-02 起多了一格来源，取值口径见 `effectiveYear`
  * （用户确认 > 目录级 NFO > 文件名推断）。**三格都没有值不等于年代为 0**，排序时它落到
  * 哪一端由 `NULL_YEAR_CURSOR` 与 `compareYearValues` 决定，筛选时一律排除。
  */
-const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>(['lastScannedAt', 'title', 'fileCount', 'year']);
+const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>([
+  'lastScannedAt',
+  'title',
+  'fileCount',
+  'year',
+  'versionCount',
+]);
 /** `relevance` 只在关键词命中索引时内部启用，不接受外部 `sort.by` 指定 */
-type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount' | 'year' | 'relevance';
+type LocalSortKey =
+  | 'lastScannedAt'
+  | 'title'
+  | 'fileCount'
+  | 'year'
+  | 'versionCount'
+  | 'relevance';
 
 /**
  * 未知年份在游标里的哨兵值。年份取值被 `normalizeYear` 钉在 1000–9999，
@@ -961,6 +973,7 @@ function localSortValue(row: LocalWorkRow, by: LocalSortKey): string {
     return year === null ? NULL_YEAR_CURSOR : String(year);
   }
   if (by === 'fileCount') return String(row.work.fileCount);
+  if (by === 'versionCount') return String(row.work.versionCount ?? 0);
   return String(row.work.lastScannedAt);
 }
 
@@ -999,12 +1012,23 @@ function compareYearValues(a: number | null, b: number | null, direction: number
   return sign(a - b) * direction;
 }
 
+/** 与年份同口径：判不出集号的作品不参与升降翻面，恒排在有版本数之后 */
+function compareVersionValues(a: number | null, b: number | null, direction: number): number {
+  if (a === null || b === null) {
+    if ((a === null) === (b === null)) return 0;
+    return a === null ? 1 : -1;
+  }
+  return sign(a - b) * direction;
+}
+
 /** 全序比较器：排序值相同再比 `workId`，否则同值行的先后每轮随机，翻页就会重漏 */
 function compareWorkRows(a: LocalWorkRow, b: LocalWorkRow, by: LocalSortKey, direction: number): number {
   const primary =
     by === 'year'
       ? compareYearValues(effectiveYear(a), effectiveYear(b), direction)
-      : direction * compareValues(localSortValue(a, by), localSortValue(b, by), by);
+      : by === 'versionCount'
+        ? compareVersionValues(a.work.versionCount ?? null, b.work.versionCount ?? null, direction)
+        : direction * compareValues(localSortValue(a, by), localSortValue(b, by), by);
   if (primary !== 0) return primary;
   if (a.work.workId === b.work.workId) return 0;
   return a.work.workId < b.work.workId ? -1 : 1;
@@ -1020,7 +1044,13 @@ function sortsAfterCursor(row: LocalWorkRow, by: LocalSortKey, direction: number
           cursor.value === NULL_YEAR_CURSOR ? null : Number(cursor.value),
           direction,
         )
-      : direction * compareValues(localSortValue(row, by), cursor.value, by);
+      : by === 'versionCount'
+        ? compareVersionValues(
+            row.work.versionCount ?? null,
+            cursor.value === '0' ? null : Number(cursor.value),
+            direction,
+          )
+        : direction * compareValues(localSortValue(row, by), cursor.value, by);
   if (primary !== 0) return primary > 0;
   return row.work.workId > cursor.workId;
 }
@@ -1037,6 +1067,13 @@ function matchesLocalWork(row: LocalWorkRow, query: LibraryQuery, wanted: Set<st
   if (query.yearRange.from !== null && (year === null || year < query.yearRange.from)) return false;
   if (query.yearRange.to !== null && (year === null || year > query.yearRange.to)) return false;
   if (query.mediaKind !== null && effectiveMediaKind(row) !== query.mediaKind) return false;
+  if (query.versionCount !== null) {
+    // 判不出集号的作品不参与筛选：把「不知道有几版」说成「单版本」和说成「没有」一样假
+    const count = work.versionCount ?? null;
+    if (count === null) return false;
+    if (query.versionCount === 'single' && count !== 1) return false;
+    if (query.versionCount === 'multi' && count < 2) return false;
+  }
   if (query.availability === 'available') return work.availableCount > 0;
   if (query.availability === 'missing') return work.hasMissing;
   if (query.availability === 'permission_required') return work.hasPermissionIssue;
@@ -1047,7 +1084,7 @@ function matchesLocalWork(row: LocalWorkRow, query: LibraryQuery, wanted: Set<st
  * 投影行 + 元数据行 → 列表项。三格走 `effective*` 那一组优先级，不是任一来源单独说了算。
  *
  * MD-02 起这四格按「用户确认 > 目录级 NFO > 文件名推断」取（`effective*` 那一组）；
- * 仍然给不出来源的一格继续 `null`：`versionCount`（PL-01 未接入）。
+ * 仍然给不出来源的一格继续 `null`：版本数（集号判不齐）与无证据的类型/年代。
  * **空就是「还不知道」**，界面据此显示占位而不是猜一个。
  *
  * 封面（MD-03 批次 A）给的是**身份**不是地址：`blob:` 要等读图回来才有，属于渲染侧的事。
@@ -1063,7 +1100,7 @@ function toLocalWorkListItem(row: LocalWorkRow): LocalWorkListItem {
     dirPath: row.work.dirPath,
     episodeCount: effectiveEpisodeCount(row),
     fileCount: row.work.fileCount,
-    versionCount: null,
+    versionCount: row.work.versionCount ?? null,
     parseConfidence: row.work.parseConfidence ?? null,
     needsReviewCount: row.work.needsReviewCount ?? 0,
     hasSubtitle: row.work.hasSubtitle,
@@ -1197,9 +1234,9 @@ export const libraryService: LibraryService = {
    *
    * 三条边界：
    * - `mediaKind` / `yearRange` 自 MD-01 起生效、MD-02 起补上目录级 NFO 这一格来源（优先级见
-   *   `effectiveYear`），但只筛**有值**的行（见 `matchesLocalWork`）；`versionCount` 的数据源
-   *   （PL-01）还没落地，NFO 与文件名都判不出的那三类类型也没有可信来源，仍不生效，
-   *   由调用方按 `localIgnoredDimensions()` 向用户明说（脏地址不能悄悄吃掉）；
+   *   `effectiveYear`），但只筛**有值**的行（见 `matchesLocalWork`）；`versionCount` 自 PL-01
+   *   起按同一口径（集号判不齐的行不参与筛选与排序），NFO 与文件名都判不出的那三类类型
+   *   仍不生效，由调用方按 `localIgnoredDimensions()` 向用户明说（脏地址不能悄悄吃掉）；
    * - 扫到 `LOCAL_WORKS_QUERY_SCAN_CAP` 行即收工并回报 `scanTruncated`；
    * - 取消走 `E_ABORTED`（调用方静默处理，不写成错误态）。
    */

@@ -3,10 +3,10 @@
  *
  * 这一层是「投影表 → 界面列表」的唯一通道，用例分三类：
  * 1. **据实**：能筛能排的维度（根/字幕/可用性/workIds + lastScannedAt/title/fileCount/year）逐条钉；
- *    给不出真值的两格（封面 MD-03、版本数 PL-01）一律 `null`，不许拿 `0`/`'other'` 冒充「这片没有封面/没有版本」。
+ *    给不出真值的两格（封面 MD-03、判不出集号时的版本数 PL-01）一律 `null`，不许拿 `0`/`'other'` 冒充「这片没有封面/没有版本」。
  * 2. **分页不变量**：游标续页不重不漏、同值行有确定先后、游标那行被重建删掉后仍能续；
  *    换排序方式时旧游标不会把人带到莫名其妙的深处。
- * 3. **不越界**：`versionCount` 还等 PL-01，三种来源都判不出的那三类类型也没有可信来源，
+ * 3. **不越界**：`versionCount` 自 PL-01 起有真值但集号判不出时仍为 `null`，三种来源都判不出的那三类类型也没有可信来源，
  *    两者不参与筛选与排序但必须被 `localIgnoredDimensions()` 报出来（脏地址悄悄吃掉 = 用户以为筛过了）；
  *    「类型 / 年代」生效的口径是**只筛认得出来源的行**，认不出的不 match 也不进结果。
  *
@@ -532,12 +532,13 @@ describe('queryLocalLibrary 的年代与类型（MD-02）', () => {
   it('NFO 判不出的类型不参与筛选（结果等于没筛），并被点名披露', async () => {
     await seedMixed();
 
-    const dirty = normalizeLibraryQuery({ mediaKind: 'anime', versionCount: 'multi', sort: { by: 'versionCount' } });
+    const dirty = normalizeLibraryQuery({ mediaKind: 'anime' });
     const result = await libraryService.queryLocalLibrary(dirty);
 
     expect(result.items.map((i) => i.title)).toEqual(['甲', '乙', '丙', '丁']);
     expect(result.metadataPartial).toBe(false);
-    expect(localIgnoredDimensions(dirty)).toEqual(['mediaKind', 'versionCount', 'sort:versionCount']);
+    // PL-01 起版本数有真值，不再列进「未生效」；只有判不出来源的类型还在这里点名
+    expect(localIgnoredDimensions(dirty)).toEqual(['mediaKind']);
     expect(localIgnoredDimensions(normalizeLibraryQuery({ mediaKind: 'movie' }))).toEqual([]);
     expect(localIgnoredDimensions(normalizeLibraryQuery({ yearRange: { from: 1990 } }))).toEqual([]);
     expect(localIgnoredDimensions(normalizeLibraryQuery({}))).toEqual([]);
@@ -569,23 +570,18 @@ describe('queryLocalLibrary 的年代与类型（MD-02）', () => {
 });
 
 describe('queryLocalLibrary 的边界与取消', () => {
-  it('versionCount 与判不出来源的类型不参与查询，但被点名披露', async () => {
+  it('版本数参与筛选与排序，判不出集号的行不冒充单版本也不被点名未生效', async () => {
     await seed([
-      work(ROOT_A, '甲', { lastScannedAt: 300 }),
-      work(ROOT_A, '乙', { lastScannedAt: 100 }),
+      work(ROOT_A, '甲', { lastScannedAt: 300, versionCount: 1 }),
+      work(ROOT_A, '乙', { lastScannedAt: 100, versionCount: 3 }),
     ]);
     const dirty = normalizeLibraryQuery({ versionCount: 'multi', sort: { by: 'versionCount' } });
 
     const result = await libraryService.queryLocalLibrary(dirty);
 
-    // 结果等于「什么都没筛」：不能猜、不能当成空集
-    expect(result.items.map((i) => i.title)).toEqual(['甲', '乙']);
-    expect(localIgnoredDimensions(dirty)).toEqual(['versionCount', 'sort:versionCount']);
-    expect(localIgnoredDimensions(normalizeLibraryQuery({ sort: { by: 'year' } }))).toEqual([]);
-    expect(localIgnoredDimensions(normalizeLibraryQuery({ mediaKind: 'movie' }))).toEqual([]);
-    expect(localIgnoredDimensions(normalizeLibraryQuery({ yearRange: { from: 1990 } }))).toEqual([]);
-    expect(localIgnoredDimensions(normalizeLibraryQuery({}))).toEqual([]);
-    // 两种来源（nfo / 文件名）都只分得出电影与剧集：动漫落在「本轮未生效」而不是「筛完为空」
+    // 筛「多版本」只留下版本数 > 1 的行；判不出集号（versionCount=null）的行也不冒充实版本
+    expect(result.items.map((i) => i.title)).toEqual(['乙']);
+    expect(localIgnoredDimensions(dirty)).toEqual([]);
     expect(localIgnoredDimensions(normalizeLibraryQuery({ mediaKind: 'anime' }))).toEqual(['mediaKind']);
   });
 

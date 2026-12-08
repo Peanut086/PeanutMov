@@ -601,6 +601,47 @@ public class LocalRootsPlugin extends Plugin {
         }
     }
 
+    /**
+     * PL-01：把一个索引里的文件变成 ExoPlayer 可直接吃的 document URI。
+     *
+     * <p>只做 URI 转换与授权校验，**不读一个字节**：`DefaultDataSource` 内建 content scheme，
+     * 真正的随机读取由系统的 `ContentDataSource` 负责。mime 必须显式交出去——document URI
+     * 没有扩展名，ExoPlayer 从 URI 猜不出容器类型。
+     */
+    @PluginMethod
+    public void resolvePlayableUri(PluginCall call) {
+        Uri tree = parseTree(call.getString("uri"));
+        if (tree == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：记录里的目录标识在当前系统里不成立");
+            return;
+        }
+        if (!hasPersistedRead(tree)) {
+            call.reject(ERR_PERMISSION + "：系统已不再保留该目录的持久授权");
+            return;
+        }
+        String relativePath = call.getString("relativePath");
+        String documentId = sampleDocumentId(tree, call.getString("documentId"), relativePath);
+        if (documentId == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：既没有目录文档标识也无法由相对路径推出");
+            return;
+        }
+        Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, documentId);
+        try {
+            JSObject out = new JSObject();
+            out.put("uri", file.toString());
+            out.put("mimeType", getContext().getContentResolver().getType(file));
+            Long size = call.getLong("size");
+            out.put("size", size != null ? size : queryDocumentSize(file));
+            call.resolve(out);
+        } catch (SecurityException error) {
+            AppLog.w(TAG, "resolvePlayableUri denied: " + file, error);
+            call.reject(ERR_PERMISSION + "：" + error.getMessage());
+        } catch (Throwable error) {
+            AppLog.w(TAG, "resolvePlayableUri failed: " + file, error);
+            call.reject(ERR_ROOT_UNAVAILABLE + "：" + error.getMessage());
+        }
+    }
+
     /* ---------- 内部工具 ---------- */
 
     /** 整文件读取请求量归一：不传或传得不合法时按上限走，前端永远别想越过 {@link #MAX_READ_BYTES} */

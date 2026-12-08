@@ -5,7 +5,7 @@
  * 本批把这些换成真界面：
  * - 四屏按 `localIndexState` 分（未接入 / 建立中 / 失败 / 正常列表），
  *   「索引没建」绝不能长得像「本地没有内容」；
- * - 列表用 `LocalWorkList`（不是海报墙），条目本身不可点（PL-01 未接入）；MD-01 批次 C 之后
+ * - 列表用 `LocalWorkList`（不是海报墙），作品名可点开版本面板（PL-01）；MD-01 批次 C 之后
  *   行里唯一的可点元素是「N 个待确认」徽标，它开的是识别确认面板，与播放入口无关；
  * - 本批给不出真值的维度只在弹层里禁用并写明归属，地址带了就明说「未生效」；
  * - 筛选弹层只消费 `LibraryQuery`，与地址回写共用同一份字段。
@@ -504,23 +504,22 @@ describe('LibraryView HM-02B 索引四屏', () => {
     expect(wrapper.text(), '工具行念的是投影里真实的部数').toContain('2 部作品');
   });
 
-  it('条目本身不可点：行里没有链接，点正文不跳详情', async () => {
+  it('作品名打开版本面板，行本身不跳详情：只有按钮算入口', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
     goLibrary({ mode: 'local' });
     const wrapper = await mountView();
     await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(2));
 
     expect(wrapper.findAll('.work-row a')).toHaveLength(0);
-    // 行里可点的只有「换封面」（这批 fixture 没有待确认条目）：它是面板入口，不是播放入口
+    // PL-01 起每行两个按钮：作品名开版本面板，「换封面」开指定封面面板
     const buttons = wrapper.findAll('.work-row button');
-    expect(buttons).toHaveLength(2);
-    expect(buttons.every((b) => b.classes().includes('work-tag--poster'))).toBe(true);
+    expect(buttons).toHaveLength(4);
+    expect(buttons.filter((b) => b.classes().includes('work-row__title--action'))).toHaveLength(2);
     await wrapper.find('.work-row').trigger('click');
     await settle();
     expect(routerMocks.push).not.toHaveBeenCalled();
-    // 点正文连面板都不该带出来——只有按钮那一下才算数
     expect(wrapper.findComponent(LocalPosterSheet).props('modelValue')).toBe(false);
-    expect(wrapper.text()).toContain('作品条目还不能点开');
+    expect(wrapper.text()).toContain('选择集数与文件版本');
   });
 
   it('待确认徽标按条目出现，确认过的那行另有标记；每行只有徽标可点', async () => {
@@ -546,9 +545,10 @@ describe('LibraryView HM-02B 索引四屏', () => {
     // `'user'` 那档要说「按你的确认」，但不能反过来冒出待确认按钮——徽标只念待确认数
     expect(rows[1].text()).toContain('已按你的确认显示');
     expect(rows[1].find('.work-tag--review').exists()).toBe(false);
-    // 整行仍然不可点（PL-01 未接入）：既没确认也没待确认的行，只剩「换封面」这一个可点元素
-    expect(rows[2].findAll('button')).toHaveLength(1);
-    expect(rows[2].findAll('button')[0]?.classes()).toContain('work-tag--poster');
+    // 每行两个入口：作品名开版本面板、换封面开指定封面面板；徽标只念待确认数
+    expect(rows[2].findAll('button')).toHaveLength(2);
+    expect(rows[2].findAll('button')[0]?.classes()).toContain('work-row__title--action');
+    expect(rows[2].findAll('button')[1]?.classes()).toContain('work-tag--poster');
     // 用户指定过封面的行要说「封面由你指定」，按钮文案也跟着改成「改封面」
     expect(rows[3].text()).toContain('封面由你指定');
     expect(rows[3].find('.work-tag--poster').text()).toBe('改封面');
@@ -765,7 +765,7 @@ describe('LibraryView HM-02B 索引四屏', () => {
 });
 
 describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
-  it('地址带着版本数时界面明说未生效，类型与年代则改成念口径而不是「未生效」', async () => {
+  it('地址带着版本数时它真的参与筛选，类型与年代念口径；未生效只留给判不出的类型', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
     goLibrary({ mode: 'local', kind: 'movie', yearFrom: '1990', versions: 'multi' });
     const wrapper = await mountView();
@@ -773,23 +773,20 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     await settle();
 
     const note = wrapper.find('.library-local-notes').text();
-    // 只有版本数还拿不到真值（等 PL-01）
-    expect(note).toContain('版本数 还拿不到可靠数据');
-    expect(note).toContain('没有参与筛选与排序');
-    expect(note).not.toContain('年代 还拿不到');
-    // 类型与年代自 MD-02 起真的参与筛选，但口径是「只筛认得出来源的」，这句必须念出来
+    // PL-01 起版本数有真值：不再出现在「未生效」说明里，也不再加（未生效）后缀
+    expect(note).not.toContain('版本数 还拿不到');
     expect(note).toContain('只筛认得出来源的作品');
-    expect(useLibraryStore().localIgnoredFilters).toEqual(['versionCount']);
+    expect(useLibraryStore().localIgnoredFilters).toEqual([]);
 
     const chips = wrapper.findAll('.library-active-filters__chip').map((chip) => chip.text());
     expect(chips.join()).toContain('类型：电影');
     expect(chips.join()).toContain('年代：');
-    expect(chips.filter((t) => t.includes('（未生效）'))).toHaveLength(1);
-    expect(chips.find((t) => t.includes('（未生效）'))).toContain('版本：多版本');
-    // 查询条件原样交给服务层：类型与年代是真话，版本数由服务层不参与
+    expect(chips.filter((t) => t.includes('（未生效）'))).toHaveLength(0);
+    // 查询条件原样交给服务层：版本数自 PL-01 起也是真话
     expect(queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0]).toMatchObject({
       mediaKind: 'movie',
       yearRange: { from: 1990, to: null },
+      versionCount: 'multi',
     });
   });
 
@@ -882,7 +879,7 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     });
   });
 
-  it('弹层里未接入的维度禁用不可选，但地址里带过的值仍看得见', async () => {
+  it('弹层里版本数已生效可选，只有判不出来源的类型仍禁用', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
     goLibrary({ mode: 'local', versions: 'multi' });
     const wrapper = await mountView();
@@ -894,17 +891,14 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     const multi = wrapper
       .findAll('.sheet button')
       .find((button) => button.text() === '多版本');
-    expect(multi?.attributes('disabled')).toBeDefined();
+    expect(multi?.attributes('disabled')).toBeUndefined();
     expect(multi?.classes()).toContain('filter-chip--active');
-    // 禁用区只剩版本数一项，且说清等各哪项接入
-    expect(wrapper.find('.sheet').text()).toContain('PL-01');
-    expect(wrapper.find('.sheet').text()).not.toContain('年代这一项要等');
+    // 禁用说明里只剩「动漫 / 综艺 / 其他」这一类，版本数不再等 PL-01
+    expect(wrapper.find('.sheet').text()).not.toContain('PL-01');
+    expect(wrapper.find('.sheet').text()).toContain('版本数按');
 
-    const countBefore = queryMock.mock.calls.length;
-    await multi?.trigger('click');
-    await settle();
+    await clickSheetButton(wrapper, '应用');
     expect(useLibraryStore().localQuery.versionCount).toBe('multi');
-    expect(queryMock.mock.calls.length).toBe(countBefore);
   });
 
   it('年代起止填了就参与筛选，非法或反向当没填（回显「不限」）', async () => {
@@ -953,28 +947,23 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     expect(lastReplaceQuery()).toEqual({ mode: 'local' });
   });
 
-  it('清除未生效条件后地址回到干净形状', async () => {
+  it('清除未生效条件只清判不出的类型，已生效的版本数留着', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
-    goLibrary({ mode: 'local', versions: 'multi', kind: 'series' });
+    goLibrary({ mode: 'local', versions: 'multi', kind: 'anime' });
     const wrapper = await mountView();
     await settle();
 
     await wrapper.find('.library-toolbar__btn').trigger('click');
     await settle();
-    // 两个「清除」按钮语义不同，点未生效那一组的那个：年代组的那个只清年代
     await wrapper.find('.filter-clear--unready').trigger('click');
     await settle();
     await clickSheetButton(wrapper, '应用');
 
     const library = useLibraryStore();
-    expect(library.localQuery.versionCount).toBeNull();
-    // 「未生效」那条披露随之消失，但类型的口径说明还在（它仍参与筛选）
-    const note = wrapper.find('.library-local-notes').text();
-    expect(note).not.toContain('没有参与筛选与排序');
-    expect(note).toContain('只筛认得出来源的作品');
-    // 只清掉禁用那一项，生效的类型条件留着
-    expect(library.localQuery.mediaKind).toBe('series');
-    expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'series' });
+    // 版本数自 PL-01 起是生效条件，不该被「清除未生效」顺手带走
+    expect(library.localQuery.versionCount).toBe('multi');
+    expect(library.localQuery.mediaKind).toBeNull();
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', versions: 'multi' });
   });
 
   it('清除未生效条件只清未生效的：已生效的年代留着', async () => {

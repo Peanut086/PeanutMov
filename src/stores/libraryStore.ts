@@ -109,10 +109,10 @@ export const useLibraryStore = defineStore('library', () => {
   /** 投影就绪才认为「本地片库可查」：未就绪时列表分支一律不渲染，也不发查询 */
   const localAvailable = computed(() => localIndexState.value === 'ready');
   /**
-   * 地址或筛选里带着、但仍给不出真值的维度（版本数，以及 NFO 判不出的那三类类型）。
+   * 地址或筛选里带着、但仍给不出真值的维度（NFO 判不出的那三类类型）。
    *
    * 处理方式与搜索侧 `keyword_ignored` 同一口径：不静默丢掉，也不擅自实现一个假筛选——
-   * 界面按这份清单明说「本轮未生效」并指出归属的后续项（MD-01 / PL-01）。
+   * 界面按这份清单明说「本轮未生效」；版本数自 PL-01 起已退出这份清单。
    */
   const localIgnoredFilters = computed(() => localIgnoredDimensions(localQuery.value));
 

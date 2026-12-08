@@ -53,6 +53,7 @@ import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycl
 import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
 import type { AppSettings, BackupRecord, CleanupUndoEntry, MediaOverlay, SkipCalibration } from '@/types';
 import type { MediaMergeRelation } from '@/services/mediaMerge';
+import type { LocalProgressRecord } from '@/types/playbackLocator';
 
 /* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
 export {
@@ -147,6 +148,13 @@ export const KV_PREFIX_SUBTITLE_CHARSET = 'subtitle-charset:';
 export const KV_PREFIX_SUBTITLE_OFFSET = 'subtitle-offset:';
 /** SE-01：每根搜索索引所基于的作品投影代次（`localWorks.builtAt`），按 rootId 分桶 */
 export const KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP = 'local-search-index-stamp:';
+/**
+ * PL-01：用户为某个本地作品的某一集指定的版本（`fileId`）。
+ * 按 `workId + episodeKey` 定位；fileId 跨机不稳定，故不进备份白名单。
+ */
+export const KV_PREFIX_LOCAL_VERSION_PREFERENCE = 'local-preferred-version:';
+/** PL-01：本地作品轻量续播（绑 fileId，换机对不上；不进 history、不进备份） */
+export const KV_PREFIX_LOCAL_PROGRESS = 'local-progress:';
 
 /** `danmakuLikes:${mediaId}#${episodeNumber}` */
 export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
@@ -176,6 +184,16 @@ export function subtitleOffsetKeyOf(bindingKey: string): string {
 /** `local-search-index-stamp:<rootId>` */
 export function localSearchIndexStampKeyOf(rootId: string): string {
   return `${KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP}${rootId}`;
+}
+
+/** `local-preferred-version:<workId>|<episodeKey>` */
+export function localVersionPreferenceKeyOf(workId: string, episodeKey: string): string {
+  return `${KV_PREFIX_LOCAL_VERSION_PREFERENCE}${workId}|${episodeKey}`;
+}
+
+/** `local-progress:<workId>|<episodeKey>` */
+export function localProgressKeyOf(workId: string, episodeKey: string): string {
+  return `${KV_PREFIX_LOCAL_PROGRESS}${workId}|${episodeKey}`;
 }
 
 /* ---------- key → 落库形状 ---------- */
@@ -216,6 +234,8 @@ export interface KvSchema {
   [key: `subtitle-charset:${string}`]: string;
   [key: `subtitle-offset:${string}`]: number;
   [key: `local-search-index-stamp:${string}`]: number;
+  [key: `local-preferred-version:${string}`]: string;
+  [key: `local-progress:${string}`]: LocalProgressRecord;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
@@ -261,6 +281,8 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_PREFIX_MEDIA_OVERLAY,
   KV_PREFIX_SUBTITLE_CHARSET,
   KV_PREFIX_SUBTITLE_OFFSET,
+  KV_PREFIX_LOCAL_VERSION_PREFERENCE,
+  KV_PREFIX_LOCAL_PROGRESS,
   KV_KEY_SKIPMARK_PREFIX,
   KV_KEY_SKIPBIAS_PREFIX,
   KV_KEY_SKIPCAL_PREFIX,

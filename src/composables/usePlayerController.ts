@@ -21,7 +21,8 @@ import { logger } from '@/shared/logger';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useUiStore } from '@/stores/uiStore';
 import { useSleepTimer } from '@/composables/useSleepTimer';
-import type { SubtitleCharset } from '@/player/subtitleCodec';
+import type { SubtitleCharset, SubtitleDecodeEvidence } from '@/player/subtitleCodec';
+import type { SubtitleFormat, SubtitleTrack } from '@/types';
 import {
   ensureSubtitlePrefsLoaded,
   isPersistable,
@@ -50,6 +51,14 @@ export interface PlayerLevelsPort {
 export interface UsePlayerControllerOptions {
   /** 进度写回（由 View 注入历史 Store） */
   saveProgress: (input: SaveProgressInput) => Promise<unknown>;
+  /** PL-01：侧车字幕内容来源；不传则字幕仍按 url fetch */
+  fetchSubtitleText?: (track: SubtitleTrack, charset: SubtitleCharset | null) => Promise<{
+    text: string;
+    format: SubtitleFormat;
+    charset?: SubtitleCharset;
+    confident?: boolean;
+    evidence?: SubtitleDecodeEvidence;
+  }>;
   /**
    * 全屏时状态栏显隐（AC-52）：由 View 注入 `deviceService.setStatusBarVisible`。
    * 不传时播放器不做任何状态栏操作（Web/测试环境天然 no-op）。
@@ -414,6 +423,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
           ui.toast(toErrorShape(e, 'E_DB').message, 'error');
         }
       },
+      fetchSubtitleText: options.fetchSubtitleText,
       // AC-52：全屏隐藏状态栏 / 退出恢复（Web 下 Service 自身 no-op）
       setStatusBarVisible: (visible) => options.setStatusBarVisible?.(visible),
       setImmersive: (on) => options.setImmersive?.(on),

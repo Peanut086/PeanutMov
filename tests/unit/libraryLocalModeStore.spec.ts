@@ -459,10 +459,10 @@ describe('libraryStore HM-02B 索引入口与脏维度披露', () => {
     markReady();
     const library = newStore();
 
-    // 年代与「电影 / 剧集」是真话，动漫/综艺/其他与版本数仍不是
+    // 年代、「电影 / 剧集」与版本数都给得出真值，只有动漫/综艺/其他仍没有可信来源
     await library.applyLocalLibraryState({ mediaKind: 'anime', versionCount: 'multi' });
 
-    expect(library.localIgnoredFilters).toEqual(['mediaKind', 'versionCount']);
+    expect(library.localIgnoredFilters).toEqual(['mediaKind']);
     // 查询照发（其它维度是真话），条件由服务层不参与：normalize 后仍在 query 里
     expect(queryMock).toHaveBeenCalledTimes(1);
     expect(queryMock.mock.calls[0]?.[0]).toMatchObject({ mediaKind: 'anime', yearRange: { from: null, to: null } });
@@ -471,8 +471,9 @@ describe('libraryStore HM-02B 索引入口与脏维度披露', () => {
     await library.setLocalQuery({ versionCount: null, mediaKind: null, yearRange: { from: 1990, to: 2000 } });
     expect(library.localIgnoredFilters).toEqual([]);
 
-    await library.setLocalQuery({ sort: { by: 'versionCount' } });
-    expect(library.localIgnoredFilters).toEqual(['sort:versionCount']);
+    // PL-01 批次 C 起版本数由投影算出，按版本数筛与按版本数排都不再是「未生效」维度
+    await library.setLocalQuery({ sort: { by: 'versionCount' }, mediaKind: 'anime' });
+    expect(library.localIgnoredFilters).toEqual(['mediaKind']);
   });
 
   it('年代与电影/剧集类型已接入，不再算「未生效」', async () => {

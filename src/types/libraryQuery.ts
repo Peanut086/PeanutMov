@@ -69,8 +69,8 @@ export interface LibraryQuery {
  * **都没有就是 `null`**——空表示「还不知道」，不是「这部片没有年份」，界面必须显示成「未知」
  * 而不是补 `0` 或 `'other'`。
  *
- * 仍然给不出来源的一格是 `versionCount`（PL-01）。拿目录里的文件数冒充集数、拿目录名猜类型，
- * 正是这一串改造要消掉的老毛病。
+ * `versionCount` 自 PL-01 起由投影按「单集最多文件数」算出；集号判不齐时仍为 `null`，
+ * 既不参与筛选，也不拿目录里的文件数冒充集数。
  */
 export interface LocalWorkListItem {
   workId: string;
@@ -155,15 +155,15 @@ export interface LocalLibraryQueryResult {
 /**
  * 给不出真值、因此**不参与筛选与排序**的维度。
  *
- * 年代与「电影 / 剧集」两类类型现在有可信来源（用户确认 > 目录级 NFO > 文件名推断，见
- * `libraryService` 的 `effectiveYear`），已退出这份清单；剩下的是多版本（PL-01），以及两种来源
- * 都判不出的那三类媒体形态（动漫/综艺/其他）。地址里带了它们时不能悄悄丢掉（用户会以为筛过了）：
+ * 年代、「电影 / 剧集」两类类型与版本数现在都有可信来源（版本数自 PL-01 起由投影按单集
+ * 最多文件数算出，集号判不齐仍为 `null`），已退出这份清单；剩下的是两种来源都判不出的
+ * 那三类媒体形态（动漫/综艺/其他）。地址里带了它们时不能悄悄丢掉（用户会以为筛过了）：
  * 界面按这份清单明说「本轮未生效」。
  *
  * 类型判不出时按「未生效」处理而不是「筛完为空」：后者会让用户以为自己片库里没有动漫，
  * 而真实情况是「还不知道哪部是动漫」——与 `year === null` 显示「未知」同一立场。
  */
-export type LibraryIgnoredDimension = 'mediaKind' | 'versionCount' | 'sort:versionCount';
+export type LibraryIgnoredDimension = 'mediaKind';
 
 /** 两种来源都判得出的类型（MD-02 决策 U2）；其余三类没有可信来源，不参与筛选 */
 export const NFO_DERIVABLE_KINDS: readonly MediaType[] = ['movie', 'series'];
@@ -175,8 +175,6 @@ export function isDerivableKind(kind: MediaType | null): boolean {
 export function localIgnoredDimensions(query: LibraryQuery): LibraryIgnoredDimension[] {
   const out: LibraryIgnoredDimension[] = [];
   if (query.mediaKind !== null && !isDerivableKind(query.mediaKind)) out.push('mediaKind');
-  if (query.versionCount !== null) out.push('versionCount');
-  if (query.sort.by === 'versionCount') out.push('sort:versionCount');
   return out;
 }
 

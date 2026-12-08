@@ -33,6 +33,7 @@ import CategoryTabs from '@/components/media/CategoryTabs.vue';
 import FilterSheet from '@/components/media/FilterSheet.vue';
 import HueSpectrumBar from '@/components/media/HueSpectrumBar.vue';
 import LocalWorkList from '@/components/library/LocalWorkList.vue';
+import VersionSheet from '@/components/library/VersionSheet.vue';
 import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
 import LocalPosterSheet from '@/components/library/LocalPosterSheet.vue';
 import LibraryFilterSheet from '@/components/library/LibraryFilterSheet.vue';
@@ -186,6 +187,9 @@ const localReviewTarget = ref<LocalParseReviewTarget | null>(null);
 /** MD-03 批次 C：换封面面板的目标目录。每行都有入口，所以它与待确认面板互不相干 */
 const localPosterOpen = ref(false);
 const localPosterTarget = ref<LocalPosterTarget | null>(null);
+/** PL-01：选集 + 选版本面板。目录还不是播放通道，面板先把它降维成一个具体文件 */
+const versionOpen = ref(false);
+const versionTarget = ref<{ workId: string; title: string } | null>(null);
 /** 目录名只在本地模式用得着，进页/回页时补拉一次；拉不到就留空，chip 会退回「未命名目录」 */
 const localRoots = ref<LocalRootRecord[]>([]);
 
@@ -201,6 +205,14 @@ function openLocalPoster(target: LocalPosterTarget): void {
   if (!target.rootId) return;
   localPosterTarget.value = target;
   localPosterOpen.value = true;
+}
+
+function onVersionSelected(target: { workId: string; episodeKey: string; versionId: string }): void {
+  void router.push({
+    name: 'player',
+    params: { mediaId: target.workId },
+    query: { local: '1', work: target.workId, ep: target.episodeKey, file: target.versionId },
+  });
 }
 
 const localRootNames = computed<Record<string, string>>(() => {
@@ -254,15 +266,13 @@ const localIndexNote = computed(() => {
 /** 给不出真值的维度（用户确认 / nfo / 文件名三种来源都给不出的）：地址里带了就必须明说 */
 const IGNORED_LABEL: Record<string, string> = {
   mediaKind: '类型',
-  versionCount: '版本数',
-  'sort:versionCount': '按版本数排序',
 };
 
 const localIgnoredNote = computed(() => {
   const keys = library.localIgnoredFilters;
   if (keys.length === 0) return null;
   const names = keys.map((key) => IGNORED_LABEL[key] ?? key).join('、');
-  return `${names} 还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等更多来源（PL-01 多版本合并、动漫 / 综艺这类 nfo 也判不出的类型）接入后自动生效。`;
+  return `${names} 还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等外部元数据能判出动漫 / 综艺这类类型后自动生效。`;
 });
 
 /**
@@ -577,7 +587,7 @@ const localChips = computed(() => {
   }
   if (q.versionCount) {
     chips.push({
-      label: `版本：${VERSION_LABELS[q.versionCount]}（未生效）`,
+      label: `版本：${VERSION_LABELS[q.versionCount]}`,
       remove: () => removeLocalFilter({ versionCount: null }),
     });
   }
@@ -1150,10 +1160,11 @@ function openSettings(): void {
               :root-names="localRootNames"
               @review="openLocalReview"
               @poster="openLocalPoster"
+              @versions="(target) => { versionTarget = target; versionOpen = true; }"
             />
 
             <p class="library-local-tip">
-              作品条目还不能点开：从目录到可播通道需要多版本合并（PL-01），接入后才能给出稳定可播的那一路。
+              点作品名选择集数与文件版本；只有能从文件名认出集号的作品才能给出可靠的集列表。
             </p>
 
             <div ref="sentinelRef" class="library-sentinel" aria-hidden="true" />
@@ -1404,6 +1415,15 @@ function openSettings(): void {
       v-model="localPosterOpen"
       :target="localPosterTarget"
       :root-name="localRootNames[localPosterTarget?.rootId ?? ''] ?? null"
+    />
+
+    <!-- PL-01：选集 + 选版本，选中后带 work/ep/file 进播放页 -->
+    <VersionSheet
+      v-if="library.localMode"
+      v-model="versionOpen"
+      :work-id="versionTarget?.workId ?? null"
+      :title="versionTarget?.title ?? ''"
+      @select="onVersionSelected"
     />
 
     <!-- 长按快捷 -->

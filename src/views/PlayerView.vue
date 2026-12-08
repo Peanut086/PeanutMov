@@ -106,6 +106,15 @@ import {
   type EpisodeNavSource,
 } from "@/player/localEpisodeCatalog";
 import { buildLocalPlaybackOptions } from "@/player/localPlayback";
+import { playbackLocatorService } from "@/services/playbackLocatorService";
+import {
+  readSidecarTextForManager,
+  sidecarBindingKey,
+  sidecarTrackId,
+  type LocalSubtitleCandidate,
+} from "@/services/localSubtitleService";
+import { decodeSubtitleBytes } from "@/player/subtitleCodec";
+import { AppError } from "@/shared/errors";
 import { resolveDanmakuIdentity } from "@/player/danmakuIdentity";
 import type { GestureIntent } from "@/player/GestureRecognizer";
 import DanmakuSettingsSheet from "@/components/player/DanmakuSettingsSheet.vue";
@@ -206,6 +215,36 @@ const localIdentity = ref<{
   episodeNumber: number | null;
   episodeTitle?: string | null;
 } | null>(null);
+
+/**
+ * PL-01：本地作品播放身份（不是下载任务、也不是在线条目）。
+ * 有它时进度走 kv 轻量续播，不写 history，也不进「继续观看」。
+ */
+const localWorkIdentity = ref<{
+  workId: string;
+  episodeKey: string;
+  episodeNumber: number | null;
+  fileId: string | null;
+  title: string;
+} | null>(null);
+/** Web handle 的 blob URL 撤销句柄；下一次真正起播时才收回上一个 */
+let localBlobRevoke: (() => void) | null = null;
+/**
+ * 被预载顶替掉的旧句柄。`PlayerController.preloadNext` 也用 `resolveEpisode`，那次装配
+ * 不能撤销**正在播**的那集——blob 一旦收回，播放中的元素再取流就断了，所以先挂在这里，
+ * 等下一次 `load()` 真的接手画面时再释放。
+ */
+let localBlobPendingRevoke: (() => void) | null = null;
+/** PL-01：当前本地文件的同目录字幕候选，交给 SubtitleManager 按轨 id 取字节 */
+const localSidecars = ref<LocalSubtitleCandidate[]>([]);
+
+/** 收回本地 blob 句柄：正在播的那个，加上被预载顶替后挂起的那个 */
+function releaseLocalBlobs(): void {
+  localBlobRevoke?.();
+  localBlobRevoke = null;
+  localBlobPendingRevoke?.();
+  localBlobPendingRevoke = null;
+}
 
 const completedLocalTasks = computed(() =>
   downloads.tasks.filter(
@@ -661,7 +700,35 @@ onMounted(() => {
 
 const playerCtl = usePlayerController({
   saveProgress: async (input) => {
+    const local = localWorkIdentity.value;
+    if (local) {
+      await playbackLocatorService.saveProgress(
+        local.workId,
+        local.episodeKey,
+        local.fileId ?? "",
+        input.positionSec,
+        input.durationSec,
+      );
+      return;
+    }
     await history.save(input);
+  },
+  fetchSubtitleText: async (track, charset) => {
+    const candidate = localSidecars.value.find(
+      (item) => sidecarTrackId(item.fileId, item.revision) === track.id,
+    );
+    if (candidate) return await readSidecarTextForManager(candidate, charset);
+    // 非侧车轨保持原行为：这里只是注入口，不能借 PL-01 顺手改远程字幕的解码口径
+    const res = await fetch(track.url);
+    if (!res.ok) throw new AppError('E_NETWORK', `字幕加载失败(${res.status})`);
+    const decoded = decodeSubtitleBytes(await res.arrayBuffer(), charset);
+    return {
+      text: decoded.text,
+      format: track.format,
+      charset: decoded.charset,
+      confident: decoded.confident,
+      evidence: decoded.evidence,
+    };
   },
   // AC-52：全屏隐藏状态栏、退出恢复；Web 下 deviceService 自身为 no-op，异常不阻断全屏。
   // 用动态 import 延迟到首次进入全屏：避免把 Capacitor status-bar 插件拉进首屏模块图
@@ -719,6 +786,20 @@ const playerCtl = usePlayerController({
     if (!pageAlive) return null;
     // 切集加载中：画面可能还是旧集，此时的身份已是新集——写回会把旧集进度记到新集上
     if (player.loading) return null;
+    const localWork = localWorkIdentity.value;
+    if (localWork) {
+      return {
+        sourceId: "local",
+        mediaId: localWork.workId,
+        episodeId: localWork.episodeKey,
+        episodeNumber: localWork.episodeNumber,
+        episodeTitle: null,
+        lineId: "local",
+        title: localWork.title,
+        posterUrl: null,
+        totalEpisodes: navigationEpisodes.value.length > 0 ? navigationEpisodes.value.length : null,
+      };
+    }
     const it = item.value;
     // 用「正在播的这一集」而不是详情列表解析出的当前集：写错集号会让历史记录自增殖
     const identity = playingIdentity.value;
@@ -1382,6 +1463,10 @@ const pageAbort = new AbortController();
  */
 async function loadLocalPlay(task: DownloadTask): Promise<void> {
   const epoch = ++loadEpoch;
+  localWorkIdentity.value = null;
+  localSidecars.value = [];
+  // 上一轮若是 Web 侧本地作品（blob 播的），转下载任务起播就把它收回
+  releaseLocalBlobs();
   const identity = {
     episodeId: task.episodeId,
     episodeNumber: task.episodeNumber,
@@ -1399,7 +1484,7 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
       ctl.pause();
       await ctl.flushProgress().catch(() => undefined);
     }
-    const playback = await downloadService.taskToPlayback(task);
+    const playback = (await playbackLocatorService.resolve({ kind: "download_task", task })).playback;
     if (!pageAlive || epoch !== loadEpoch) return;
     const prepared = await preparePlayback(playback);
     if (!pageAlive || epoch !== loadEpoch) return;
@@ -1444,6 +1529,132 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
   } catch (e) {
     if (isCanceled(e) || !pageAlive || epoch !== loadEpoch) return;
     loadError.value = toErrorShape(e, "E_NO_PLAY_URL").message;
+  } finally {
+    if (pageAlive && epoch === loadEpoch) {
+      pageLoading.value = false;
+      cancelLoadingProgress();
+    }
+  }
+}
+
+function sidecarTracksOf(sidecars: LocalSubtitleCandidate[]) {
+  return sidecars.map((candidate) => ({
+    id: sidecarTrackId(candidate.fileId, candidate.revision),
+    label: candidate.name,
+    lang: candidate.langHint ?? "",
+    url: `sidecar:${candidate.fileId}:r${candidate.revision}`,
+    format: candidate.format,
+    source: "sidecar" as const,
+    fileId: candidate.fileId,
+    revision: candidate.revision,
+    bindingKey: sidecarBindingKey(candidate.fileId),
+  }));
+}
+
+/**
+ * 把一次 Locator 解析结果装成播放参数，并同步本页的侧车/身份/blob 句柄。
+ * `resolveEpisode` 与首播共用这一处，避免「首播能挂字幕、切集挂不上」的分岔。
+ */
+function locatorOptionsOf(
+  workId: string,
+  resolved: Awaited<ReturnType<typeof playbackLocatorService.resolve>>,
+  startPositionSec: number,
+): PlayerLoadOptions {
+  localSidecars.value = resolved.sidecars;
+  if (resolved.locator.kind === "web_handle") {
+    // 预载（`preloadNext`）也会走到这里，那一集当时还在播：旧句柄先挂起，等下一次真正起播再收回
+    localBlobPendingRevoke = localBlobRevoke;
+    localBlobRevoke = resolved.locator.revoke ?? null;
+  }
+  localWorkIdentity.value = {
+    workId,
+    episodeKey: resolved.episodeKey,
+    episodeNumber: resolved.episodeNumber,
+    fileId: resolved.fileId,
+    title: resolved.title,
+  };
+  return {
+    mediaId: workId,
+    episodeId: resolved.episodeKey,
+    lineId: "local",
+    title: resolved.title,
+    posterUrl: resolved.posterUrl,
+    playback: { ...resolved.playback, subtitles: sidecarTracksOf(resolved.sidecars) },
+    startPositionSec,
+    totalEpisodes: resolved.episodes.length > 0 ? resolved.episodes.length : null,
+    episodes: resolved.episodes,
+    preferLocal: true,
+    preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
+  };
+}
+
+/**
+ * PL-01：本地作品起播（片库「选集 + 选版本」入口）。
+ *
+ * 与下载任务那条链并列：Locator 服务把「作品 + 集号 + 文件」降维成 PlaybackSource，
+ * 本函数只负责页面身份、续播位置与资源撤销；进度写 kv 不写 history（决策 D4）。
+ */
+async function loadLocatorPlay(
+  workId: string,
+  episodeKey: string,
+  versionId: string | null,
+): Promise<void> {
+  const epoch = ++loadEpoch;
+  localIdentity.value = null;
+  pageLoading.value = true;
+  loadError.value = null;
+  loadErrorShape.value = null;
+  startLoadingProgress();
+  try {
+    const ctl = controller.value;
+    if (ctl) {
+      ctl.pause();
+      await ctl.flushProgress().catch(() => undefined);
+    }
+    releaseLocalBlobs();
+
+    const resolved = await playbackLocatorService.resolve(
+      { kind: "local_work", workId, episodeKey },
+      { preferredVersionId: versionId },
+    );
+    if (!pageAlive || epoch !== loadEpoch) {
+      if (resolved.locator.kind === "web_handle") resolved.locator.revoke?.();
+      return;
+    }
+    if (versionId) {
+      void playbackLocatorService.rememberVersion(workId, episodeKey, versionId).catch(() => undefined);
+    }
+
+    const progress = await playbackLocatorService.readProgress(workId, episodeKey);
+    let start = 0;
+    if (
+      progress && progress.fileId === resolved.fileId && !restart.value
+      && progress.durationSec > 0
+    ) {
+      const ratio = progress.positionSec / progress.durationSec;
+      if (ratio > 0.05 && ratio < 0.95) start = progress.positionSec;
+    }
+
+    if (stageRef.value && !controller.value) createController(stageRef.value);
+
+    const opts: PlayerLoadOptions = {
+      ...locatorOptionsOf(workId, resolved, start),
+      // 控制器切下一集时回调这里：与首播共用同一份装配，侧车/身份/blob 句柄跟着换
+      resolveEpisode: async (nextEpisodeKey) => {
+        const next = await playbackLocatorService.resolve({
+          kind: "local_work",
+          workId,
+          episodeKey: nextEpisodeKey,
+        });
+        return locatorOptionsOf(workId, next, 0);
+      },
+    };
+    currentPlayback.value = opts.playback;
+    await load(opts);
+  } catch (e) {
+    if (isCanceled(e) || !pageAlive || epoch !== loadEpoch) return;
+    loadError.value = toErrorShape(e).message;
+    loadErrorShape.value = null;
   } finally {
     if (pageAlive && epoch === loadEpoch) {
       pageLoading.value = false;
@@ -1509,6 +1720,10 @@ async function resolveAndLoad(): Promise<boolean> {
   nextLoadIsUserIntent = false;
   // 一旦走在线解析，画面就不再是本地下载任务那一集——身份必须交还给 currentEpisode
   localIdentity.value = null;
+  localWorkIdentity.value = null;
+  localSidecars.value = [];
+  // 同上：在线解析接手画面后，本地 web_handle 的 blob 没有消费者了，立刻撤销
+  releaseLocalBlobs();
   const it = item.value;
   const ep = currentEpisode.value;
   /*
@@ -1568,11 +1783,12 @@ async function resolveAndLoad(): Promise<boolean> {
   });
   const resolveStartTime = Date.now();
   try {
-    const playback = await library.resolvePlay(
-      it.id,
-      ep.id,
-      currentLineId.value,
-    );
+    const playback = (
+      await playbackLocatorService.resolve({
+        kind: "http",
+        playback: await library.resolvePlay(it.id, ep.id, currentLineId.value),
+      })
+    ).playback;
     if (!pageAlive || epoch !== loadEpoch) return false;
     setStage("preparing");
     const prepared = await preparePlayback(playback);
@@ -1784,6 +2000,16 @@ onMounted(async () => {
   }
   // P1-4 + API-12：亮度/音量起点（必须在 createController 之前，决定引擎倍率的初值）
   await initPlaybackLevels();
+
+  // PL-01：片库「选集 + 选版本」入口。没有在线条目，也不查下载任务，因此绝不能落到详情解析
+  const workParam = typeof route.query.work === "string" ? route.query.work : "";
+  if (workParam) {
+    const episodeParam = typeof route.query.ep === "string" ? route.query.ep : "movie";
+    const fileParam = typeof route.query.file === "string" ? route.query.file : null;
+    detailReady.value = true;
+    await loadLocatorPlay(workParam, episodeParam, fileParam);
+    return;
+  }
 
   // BB-01：详情加载前读黑匣子——首帧选集/线路的集号锚要用它
   if (!restart.value) {
@@ -2595,6 +2821,10 @@ watch(episodeIdParam, async (next, prev) => {
     return;
   // OPT-26（P2-⑫）：停滞恢复额度按集发放，换集重新开始
   stallRecoverRounds.value = 0;
+  if (localWorkIdentity.value) {
+    if (next) await loadLocatorPlay(localWorkIdentity.value.workId, next, null);
+    return;
+  }
   if (route.query.local === "1" || localIdentity.value) {
     if (next && (await tryPlayLocalFirst(next))) {
       announceOfflineEpisode();
@@ -2619,6 +2849,8 @@ watch(episodeIdParam, async (next, prev) => {
 /* ---------- 监听 route 媒体变化（换源/外部导航时复位状态） ---------- */
 watch(mediaId, async (next, prev) => {
   if (next === prev || !detailReady.value) return;
+  // PL-01：本地作品入口没有在线条目，换作品由 `loadLocatorPlay` 自己接，不能落到详情解析
+  if (typeof route.query.work === "string") return;
   // applyAlternateSource 自己发起的导航，跳过以避免重复加载
   if (pendingMediaSwitch.value !== null && next === pendingMediaSwitch.value) return;
   // 复位每媒体状态（旧线路 id 对新片无效、旧下线提示不跨片）
@@ -2665,6 +2897,7 @@ const { keyNav } = usePlayerKeyWheel({
 // 离开页面时那次撤销回调可能还没跑；留着 html.native-underlay 会让整站背景透明。
 onBeforeUnmount(() => {
   document.documentElement.classList.remove("native-underlay");
+  releaseLocalBlobs();
 });
 
 /* ---------- OPT-06 / EXT-07：画中画（B3 第三批③ 拆到 composable） ---------- */

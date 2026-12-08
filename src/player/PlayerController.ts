@@ -16,6 +16,7 @@ import type {
   PlaybackRate,
   PlaybackSource,
   ResizeMode,
+  SubtitleFormat,
   SubtitleTrack,
 } from '@/types';
 import { AppError, isStaleAddressStatus, toErrorShape } from '@/shared/errors';
@@ -71,7 +72,7 @@ import {
 } from '@/player/NativeEngine';
 import { getExoPlayerStatus, type ExoPlayerStatus } from '@/native/exoPlayerPlugin';
 import { SubtitleManager } from '@/player/SubtitleManager';
-import type { SubtitleCharset } from '@/player/subtitleCodec';
+import type { SubtitleCharset, SubtitleDecodeEvidence } from '@/player/subtitleCodec';
 import { GestureRecognizer, type GestureIntent } from '@/player/GestureRecognizer';
 import { ProgressReporter, type ProgressSnapshot } from '@/player/ProgressReporter';
 import { FullscreenController } from '@/player/FullscreenController';
@@ -195,6 +196,17 @@ async function waitForEngineHandoff(): Promise<void> {
 export interface PlayerControllerDeps {
   /** 进度写回调（由 View 注入 historyStore.save） */
   onProgress: (snapshot: ProgressSnapshot, opts: PlayerLoadOptions) => void | Promise<void>;
+  /**
+   * PL-01：侧车字幕的内容来源。控制器只把轨 id 交给注入方，不认识本地文件；
+   * 不传时 `SubtitleManager` 仍按 `track.url` 走 fetch，既有链路零变化。
+   */
+  fetchSubtitleText?: (track: SubtitleTrack, charset: SubtitleCharset | null) => Promise<{
+    text: string;
+    format: SubtitleFormat;
+    charset?: SubtitleCharset;
+    confident?: boolean;
+    evidence?: SubtitleDecodeEvidence;
+  }>;
   /**
    * 全屏时状态栏显隐（AC-52）。
    *
@@ -350,7 +362,9 @@ export class PlayerController {
   private destroyed = false;
 
   constructor(private readonly deps: PlayerControllerDeps) {
-    this.subtitles = new SubtitleManager();
+    this.subtitles = new SubtitleManager(
+      this.deps.fetchSubtitleText ? { fetchText: this.deps.fetchSubtitleText } : {},
+    );
     this.progress = new ProgressReporter({
       save: (snapshot) => {
         const opts = this.options;
@@ -730,15 +744,18 @@ export class PlayerController {
                 cause: nativeError,
               });
         }
+        // PL-01：content:// document URI 只有 ExoPlayer 能读（WebView 没有 content access 配置），
+        // 与裸 TS 同档处理——直接给结论，不能静默回退让用户白等元数据超时。
+        const localOnly = playback.isLocal && (format === 'ts' || playback.localScheme === 'content');
         logger.warn('引擎回退：原生引擎加载失败', {
           ...this.engineErrorFields(playback, nativeError),
           from: 'native',
-          to: playback.isLocal && format === 'ts' ? 'none' : 'webview',
+          to: localOnly ? 'none' : 'webview',
         });
         // P1-5：离线裸 .ts 只有原生引擎能解（WebView 的 <video> 不认 MPEG-TS）。
         // 静默回退等于让 <video> 对着必然失败的文件白等 20s 元数据超时，
         // 用户看到的就是"点了播放一直卡住"——这里直接给明确结论。
-        if (playback.isLocal && format === 'ts') {
+        if (localOnly) {
           if (isSafeModeError(nativeShape)) {
             throw nativeError instanceof AppError
               ? nativeError

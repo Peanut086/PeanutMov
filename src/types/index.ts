@@ -381,6 +381,12 @@ export interface PlaybackSource {
   localPath?: string;
   /** v1.7/CHG-21：直播流（启用 hls.js 低延迟模式与追帧） */
   isLive?: boolean;
+  /**
+   * PL-01：本地地址的协议族。ExoPlayer 原生侧已支持 `content://`，但 WebView `<video>` 不可靠，
+   * 因此 `content` 与本地 TS 一样**禁止静默回退内置引擎**（回退只会白等元数据超时）。
+   * 缺省的下载产物（`file://` 形态）保持原行为。
+   */
+  localScheme?: 'file' | 'content' | 'blob';
   /** P0-7: 续播起始位置（毫秒），0 或 undefined 表示从头播放 */
   startPositionMs?: number;
 }
@@ -1281,6 +1287,15 @@ export interface LocalListResult {
   nextOffset: number | null;
 }
 
+/** 播放定位：由 provider 交出，不含任何可播字节（Web 的 blob URL 除外） */
+export interface LocalPlayableUri {
+  scheme: 'content' | 'file' | 'blob';
+  uri: string;
+  mimeType: string | null;
+  /** Web blob URL 的撤销句柄；原生侧为 undefined */
+  revoke?: () => void;
+}
+
 /**
  * 采样取字节的入参（IM-03 / 批次 B）。
  *
@@ -1505,7 +1520,8 @@ export interface LocalPosterRef {
  * parseConfidence / needsReviewCount`）：它们全部**可选**，因为 v11 的存量行没有这几格，
  * 读出来按「未知」处理即可，不必为此升版本。**空 = 还不知道**这条口径不变——
  * 认不出年份就留 `null`，不许回落 `0`；认不出类型也不许填 `'other'`。
- * 仍然没有来源的一格是 `versionCount`（PL-01）：本批没有任何可信来源，填进去就是把猜的当真的显示。
+ * PL-01 起补上版本数三格（`multiVersionEpisodes / maxVersionsPerEpisode / versionCount`，同样可选）：
+ * 判不出集号时仍留 `null`，不拿「单文件」冒充「单版本」。
  *
  * 本行那三格 `year / mediaKind / episodeCount` 是**文件名推断**的结果；同名的三格另有两处来源——
  * 用户的显式确认（`localParseOverrides`，DB v12，按 `fileId` 钉）和目录级 NFO 的声明
@@ -1548,6 +1564,12 @@ export interface LocalWorkRecord {
   mediaKind?: MediaType | null;
   /** 已识别集数：只在目录内**每个**视频都拿到集号时给数，否则 `null` */
   episodeCount?: number | null;
+  /** PL-01：有 ≥2 个文件的集数；集号判不齐时为 `null`（不写 0） */
+  multiVersionEpisodes?: number | null;
+  /** PL-01：单集最多版本数；集号判不齐时为 `null` */
+  maxVersionsPerEpisode?: number | null;
+  /** PL-01：作品级版本数（单版本 = 1），供片库筛选；判不出为 `null` */
+  versionCount?: number | null;
   /** 文件名里一致的那段片名（≥2 个文件同写法才成立）；`title` 仍是目录名，界面上谁用哪一格见 MD-01 批次 D */
   parsedTitle?: string | null;
   /** 上面几格合起来的把握度；`'user'` 留给用户确认覆盖（批次 C） */

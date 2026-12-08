@@ -25,6 +25,7 @@ import {
   LOCAL_POSTER_MAX_SOURCE_BYTES,
 } from '@/shared/constants';
 import { normalizeList, type LocalFsProvider } from '@/native/localFs';
+import { mimeOfName } from '@/shared/mediaMime';
 import type {
   LocalDirectoryHandle,
   LocalEntry,
@@ -32,6 +33,7 @@ import type {
   LocalFsCapability,
   LocalImageFile,
   LocalListResult,
+  LocalPlayableUri,
   LocalPermissionDecision,
   LocalRootPersistedEntry,
   LocalRootPickResult,
@@ -523,6 +525,30 @@ export const webLocalFsProvider: LocalFsProvider = {
       }
       const name = String((e as { name?: string })?.name ?? '');
       throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+    }
+  },
+
+  async resolvePlayableUri(target, file): Promise<LocalPlayableUri> {
+    const handle = target.handle ?? null;
+    if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    try {
+      const dirHandle = await resolveDir(handle, parentPath(file.relativePath));
+      if (typeof dirHandle.getFileHandle !== 'function') throw new Error('handle_not_readable');
+      const fileHandle = await dirHandle.getFileHandle(baseName(file.relativePath), { mode: 'read' });
+      if (typeof fileHandle?.getFile !== 'function') throw new Error('handle_not_readable');
+      const fileBlob = await fileHandle.getFile();
+      // blob URL 只引用文件，不复制字节；但浏览器不会替我们回收，撤销句柄必须一路交回调用方。
+      // 运行时的 getFile() 就是 File（extends Blob），这里的窄化接口为了跨 TS lib 版本不带 name。
+      const url = URL.createObjectURL(fileBlob as unknown as Blob);
+      return {
+        scheme: 'blob',
+        uri: url,
+        mimeType: fileBlob.type || mimeOfName(file.relativePath) || null,
+        revoke: () => URL.revokeObjectURL(url),
+      };
+    } catch (e) {
+      const name = String((e as { name?: string })?.name ?? '');
+      throw new Error(`${sampleErrorCode(e)}:${name || String(e)}`);
     }
   },
 

@@ -11,9 +11,8 @@
  * 「等着」与「没有」在列表上给同一个视觉，差别只在**不重复发请求**：负账由
  * `localPosterCache` 记，翻页回来不会重新读一遍。
  *
- * 整行刻意不可点（PL-01 未接入）：投影里的目录不是可播通道，点开一个必然报错的播放器
- * 比不给入口更糟。两个按钮开的是识别确认面板与换封面面板，与播放无关，
- * 所以这行仍然不冒泡点击、不带 `a`。
+ * 整行不冒泡点击（识别确认 / 换封面两个按钮的落点要清楚）：PL-01 起标题是可点按钮，
+ * 打开「选集 + 选版本」面板，由面板决定是给出一个具体文件还是直接起播。
  *
  * 缺字段就说缺：`mediaKind` / `year` / `episodeCount` / `versionCount` 为 `null` 时
  * 不猜默认值——`0` 或 `'其它'` 会把「没接入」渲染成「这片子没有集数/不是任何类型」。
@@ -37,6 +36,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'review', target: LocalParseReviewTarget): void;
   (e: 'poster', target: LocalPosterTarget): void;
+  (e: 'versions', target: { workId: string; title: string }): void;
 }>();
 
 /** 没有可用封面时的字形：与「这一格没有图」这件事对齐，不放假海报 */
@@ -74,7 +74,14 @@ const rows = computed(() =>
 
       <div class="work-row__body">
         <div class="work-row__head">
-          <p class="work-row__title">{{ item.title }}</p>
+          <button
+            class="work-row__title work-row__title--action"
+            type="button"
+            :aria-label="`为 ${item.title} 选择集数与文件版本`"
+            @click="emit('versions', { workId: item.workId, title: item.title })"
+          >
+            {{ item.title }}
+          </button>
           <span v-if="rootName" class="work-row__root">{{ rootName }}</span>
         </div>
 
@@ -174,11 +181,22 @@ const rows = computed(() =>
 .work-row__title {
   flex: 1;
   min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
   font: var(--text-body-strong);
   color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.work-row__title--action:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* 同名目录跨根是常态（workId 含 rootId），归属名只在旁边轻描一句 */

@@ -9,7 +9,7 @@
  * 1. **「作品」= 一个目录**（决策 U1）。`title` 就是目录名：MD-01 认出来的片名另存
  *    `parsedTitle`，不覆盖 `title`（决策 X1）；封面自 MD-03 批次 A 起带出目录里那张图
  *    （`poster`，身份不是地址），批次 C 起用户指定过的那张优先（`source: 'user'`）；
- *    多版本仍属待实施的 PL-01。
+ *    多版本自 PL-01 起按「同一集几个文件」算成 `versionCount`（判不出集号仍为 null）。
  *    识别字段（`year / mediaKind / episodeCount`）只写文件名里读得出的证据，
  *    认不出就是 `null`——把目录说成作品是真话，把没证据的「2016 年 12 集」写上去是假话。
  *    用户确认过的那几格按 `fileId` 从 `localParseOverrides` 合并进来（批次 C），
@@ -242,6 +242,9 @@ function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
     year: identity.year,
     mediaKind: identity.mediaKind,
     episodeCount: identity.episodeCount,
+    multiVersionEpisodes: identity.multiVersionEpisodes,
+    maxVersionsPerEpisode: identity.maxVersionsPerEpisode,
+    versionCount: identity.versionCount,
     parsedTitle: identity.parsedTitle,
     parseConfidence: identity.parseConfidence,
     needsReviewCount: identity.needsReviewCount,

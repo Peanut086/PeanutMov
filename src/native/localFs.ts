@@ -29,6 +29,7 @@ import type {
   LocalFsCapability,
   LocalImageFile,
   LocalListResult,
+  LocalPlayableUri,
   LocalPermissionDecision,
   LocalRootPersistedEntry,
   LocalRootPickResult,
@@ -120,6 +121,11 @@ export interface LocalFsProvider {
     opts?: { maxBytes?: number },
   ): Promise<Uint8Array>;
   /**
+   * PL-01：把一个索引文件变成可播地址。只做定位与授权校验，不读文件内容。
+   * Web 侧返回 blob URL 与撤销句柄，调用方必须在切集/销毁时调用 `revoke`。
+   */
+  resolvePlayableUri(target: LocalRootTarget, file: LocalSampleFile): Promise<LocalPlayableUri>;
+  /**
    * 用户手势下重新要到授权（IM-01「重新授权」按钮的落点）。
    *
    * 只能由点击触发：Web 端 `requestPermission` 在非手势里必定返回 denied，原生端会拉起系统目录
@@ -181,6 +187,12 @@ interface LocalRootsBridge {
     size: number | null;
     maxBytes: number;
   }): Promise<{ data: string | null; size: number | null }>;
+  resolvePlayableUri(options: {
+    uri: string;
+    documentId: string | null;
+    relativePath: string;
+    size: number | null;
+  }): Promise<{ uri: string; mimeType: string | null; size: number | null }>;
   requestAccess(options: { uri: string }): Promise<{ decision: LocalPermissionDecision }>;
   release(options: { uri: string }): Promise<void>;
 }
@@ -397,6 +409,18 @@ const nativeProvider: LocalFsProvider = {
     }
     if (bytes.length > maxBytes) throw new Error(`E_TOO_LARGE:${bytes.length}`);
     return bytes;
+  },
+
+  async resolvePlayableUri(target, file): Promise<LocalPlayableUri> {
+    if (!bridgeAvailable()) throw new Error('E_PERMISSION_REQUIRED:native_bridge_missing');
+    const result = await LocalRootsBridge.resolvePlayableUri({
+      uri: target.uri,
+      documentId: file.documentId ?? null,
+      relativePath: file.relativePath,
+      size: file.size ?? null,
+    });
+    if (!result?.uri) throw new Error('E_ROOT_UNAVAILABLE:empty_playable_uri');
+    return { scheme: 'content', uri: result.uri, mimeType: result.mimeType ?? null };
   },
 
   /**

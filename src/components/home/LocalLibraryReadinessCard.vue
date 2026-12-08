@@ -13,7 +13,7 @@
  * 刷新时机不靠定时器：订 `localRoots:changed` / `localScan:changed`，再加回到首页
  * （KeepAlive `onActivated`）补一轮——不然「添加完目录回到首页还写着未添加」。
  *
- * 「最近入库」条目刻意不可点：索引里的路径不是可播通道（原生播本地文件要等 PL-01），
+ * 「最近入库」条目刻意不可点：索引里的路径不是可播通道（PL-01 已把播放入口落在片库的版本面板）。
  * 点开一个必然报错的播放器比不给入口更糟。
  *
  * 显示"有索引"不等于首页进入本地模式：`libraryStore.localAvailable` 由 HM-02B 翻牌（决策 V8），
@@ -199,7 +199,7 @@ const desc = computed(() => {
   if (!everScanned.value) {
     return '目录授权已可用；点「本地扫描」建立文件索引。扫描按批提交，可暂停、可续、可取消。';
   }
-  return '文件索引已建立；本地内容进入媒体库浏览与播放入口还在后续批次（HM-02B / PL-01）。';
+  return '文件索引已建立；本地内容可在媒体库的「本地片库」里浏览并播放。';
 });
 
 const ctaNote = computed(() => {

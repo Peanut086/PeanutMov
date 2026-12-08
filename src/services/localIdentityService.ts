@@ -49,6 +49,15 @@ export interface DirIdentity {
   mediaKind: MediaType | null;
   /** 每个视频都拿到集号时给「已识别的集数」，否则 `null`（见文件头纪律 2） */
   episodeCount: number | null;
+  /**
+   * PL-01：有 ≥2 个文件指向同一 (季, 集) 的集数——`episodeBearing` 与 `episodeKeys.size` 的差额
+   * 就是多出来的版本。只有集号判得齐才给数，否则 `null`：拿不出的证据不写成 0。
+   */
+  multiVersionEpisodes: number | null;
+  /** PL-01：单集最多版本数；判不出集号时 `null` */
+  maxVersionsPerEpisode: number | null;
+  /** PL-01：作品级版本数（= 单集最多版本数），供片库「单版本 / 多版本」筛选；判不出为 null */
+  versionCount: number | null;
   /** 文件名里一致的那段片名；不成立时 `null`，由调用方回落目录名 */
   parsedTitle: string | null;
   parseConfidence: LocalParseConfidence;
@@ -61,6 +70,8 @@ export interface IdentityAccumulator {
   videos: number;
   /** 已识别的 (季, 集) 组合。按对去重而不是只按集号：两季各 12 集是 24 集，不是 12 集 */
   episodeKeys: Set<string>;
+  /** PL-01：每个集号下的视频文件条数（同一集两个版本 = 2 条、1 个集号） */
+  episodeFileCounts: Map<string, number>;
   /** 拿到集号的视频条数（与 `episodeKeys.size` 不同：同一集的两个版本是 2 条、1 个集号） */
   episodeBearing: number;
   /** 带明确季集标记（② 层）的文件条数，`high` 的门槛。只数文件名，用户确认走 `'user'` 那一档 */
@@ -93,6 +104,7 @@ export function createIdentityAccumulator(): IdentityAccumulator {
   return {
     videos: 0,
     episodeKeys: new Set(),
+    episodeFileCounts: new Map(),
     episodeBearing: 0,
     explicitMarks: 0,
     yearCounts: new Map(),
@@ -148,6 +160,10 @@ export function feedVideo(
     const season = asserted(patch, 'season') ? (patch?.season ?? null) : parsed.season;
     // 季号未知时按「无季」归并：`第3集` 与 `S01第3集` 指同一集，但两季各第 3 集不是
     acc.episodeKeys.add(`${season ?? '-'}|${episode}`);
+    acc.episodeFileCounts.set(
+      `${season ?? '-'}|${episode}`,
+      (acc.episodeFileCounts.get(`${season ?? '-'}|${episode}`) ?? 0) + 1,
+    );
     acc.episodeBearing += 1;
   }
 
@@ -213,6 +229,12 @@ export function resolveIdentity(acc: IdentityAccumulator): DirIdentity {
     (only !== undefined && only[1] >= 2 ? (acc.titleSample.get(only[0]) ?? null) : null);
 
   const episodeCount = allEpisodes ? acc.episodeKeys.size : null;
+  const versionCounts = [...acc.episodeFileCounts.values()];
+  const maxVersionsPerEpisode = versionCounts.length > 0 ? Math.max(...versionCounts) : null;
+  const multiVersionEpisodes = allEpisodes
+    ? versionCounts.filter((count) => count >= 2).length
+    : null;
+  const versionCount = allEpisodes ? maxVersionsPerEpisode : null;
   const hasConclusion =
     mediaKind !== null || episodeCount !== null || year !== null || parsedTitle !== null;
   // `'user'` 排在 `'high'` 之上：确认是事实，不是推断。
@@ -231,7 +253,17 @@ export function resolveIdentity(acc: IdentityAccumulator): DirIdentity {
   const needsReviewCount =
     acc.flaggedFiles + (yearConflict ? acc.yearBearing - acc.flaggedAndYearFiles : 0);
 
-  return { year, mediaKind, episodeCount, parsedTitle, parseConfidence, needsReviewCount };
+  return {
+    year,
+    mediaKind,
+    episodeCount,
+    multiVersionEpisodes,
+    maxVersionsPerEpisode,
+    versionCount,
+    parsedTitle,
+    parseConfidence,
+    needsReviewCount,
+  };
 }
 
 /**

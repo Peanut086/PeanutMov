@@ -58,6 +58,22 @@ describe('剧集判定', () => {
     expect(r).toMatchObject({ mediaKind: 'series', episodeCount: 1 });
   });
 
+  it('PL-01：版本数按单集最多文件数算，判不出集号时留 null 而不是 1', () => {
+    const r = identityOf('狂飙/S01E01.1080p.mkv', '狂飙/S01E01.720p.mkv', '狂飙/S01E02.mkv');
+    expect(r).toMatchObject({
+      episodeCount: 2,
+      multiVersionEpisodes: 1,
+      maxVersionsPerEpisode: 2,
+      versionCount: 2,
+    });
+    const unknown = identityOf('随手拍/a.mkv', '随手拍/b.mkv');
+    expect(unknown).toMatchObject({
+      episodeCount: null,
+      multiVersionEpisodes: null,
+      versionCount: null,
+    });
+  });
+
   it('只有一个文件且它写了集号时算剧集：`S01E02` 是文件名自证的', () => {
     const r = identityOf('某剧/S01E02.mkv');
     expect(r).toMatchObject({ mediaKind: 'series', episodeCount: 1, parseConfidence: 'high' });
@@ -166,6 +182,7 @@ describe('把握度与待确认数', () => {
     expect(resolveIdentity(createIdentityAccumulator())).toEqual({
       year: null, mediaKind: null, episodeCount: null, parsedTitle: null,
       parseConfidence: 'low', needsReviewCount: 0,
+      multiVersionEpisodes: null, maxVersionsPerEpisode: null, versionCount: null,
     });
   });
 
