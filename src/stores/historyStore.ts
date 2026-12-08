@@ -6,8 +6,8 @@ import { ref } from 'vue';
 
 import { historyService } from '@/services/historyService';
 import { appEvents } from '@/services/events';
-import { resolveLatestPlaybackProgress, resolvePlaybackProgress } from '@/services/playbackProgressService';
-import type { PlaybackProgressMatch, PlaybackProgressTarget } from '@/services/playbackProgressService';
+import { resolveLatestPlaybackProgress, resolvePlaybackProgress } from '@/services/crossSourceProgressMatch';
+import type { PlaybackProgressMatch, PlaybackProgressTarget } from '@/services/crossSourceProgressMatch';
 import { toErrorShape } from '@/shared/errors';
 import { historyIdOf } from '@/shared/id';
 import type { AppErrorShape, HistoryRecord, LoadState, SaveProgressInput } from '@/types';

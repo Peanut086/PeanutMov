@@ -181,12 +181,13 @@ describe('DB v11：localWorks（本地作品投影）', () => {
     expect(await localWorksRepo.hasAnyFor(rootB.id)).toBe(false);
   });
 
-  it('v11 升版本了，备份口径一点没动：schema 仍是 5，投影不进备份文件', async () => {
+  it('v11 升版本了，备份没为投影开域：投影不进备份文件', async () => {
     // 精确的当前版本由最新那一版的迁移用例钉；这里只钉「至少到 11」，
     // 免得将来每升一次版本都要回来改这句与本批结论无关的断言（同 dbMigrationV5 的写法）
     expect(DB_VERSION).toBeGreaterThanOrEqual(11);
-    // 备份文件格式版本与 DB 版本是两件事：只加派生表不该让老设备读不了新备份
-    expect(BACKUP_SCHEMA_VERSION).toBe(5);
+    // 备份文件格式版本与 DB 版本是两件事，本代只钉「不低于 5」：v15 为在线进度开过一次备份域，
+    // 但那时加的是 `playbackProgress`，投影/索引这些派生表至今仍然不进备份
+    expect(BACKUP_SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
 
     const root = seedRoot();
     await getDb();

@@ -10,7 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
 import type { PlaybackRate, ResizeMode, SaveProgressInput, SubtitleSettings } from '@/types';
-import type { PlayerEventMap, EpisodeRef, PlayerLoadOptions } from '@/player/types';
+import type { PlayerEventMap, EpisodeRef, PlayerLoadOptions, PlayerProgressIdentity } from '@/player/types';
 import { PlayerController } from '@/player/PlayerController';
 import type { GestureIntent } from '@/player/GestureRecognizer';
 import { ProgressReporter } from '@/player/ProgressReporter';
@@ -30,6 +30,7 @@ import {
   setSubtitleCharsetPref,
   setSubtitleOffsetPref,
 } from '@/services/subtitlePrefsService';
+import { recordProgress } from '@/services/playbackProgressService';
 
 /**
  * 亮度/音量的系统落点（由 View 注入 `deviceService` 能力——播放器层不直接 import Service，
@@ -396,32 +397,53 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
   function createController(container: HTMLElement): PlayerController {
     if (controller.value) return controller.value;
     const c = new PlayerController({
-      onProgress: async (snapshot) => {
-        const desc = options.describe();
-        if (!desc) return;
-        try {
-          await options.saveProgress({
-            sourceId: desc.sourceId,
-            mediaId: desc.mediaId,
-            episodeId: desc.episodeId,
-            episodeNumber: desc.episodeNumber,
-            episodeTitle: desc.episodeTitle ?? null,
-            lineId: desc.lineId ?? null,
-            title: desc.title,
-            posterUrl: desc.posterUrl,
-            positionSec: snapshot.positionSec,
-            durationSec: snapshot.durationSec,
-            // AC-51 的完播结论必须显式带下去：`ProgressReporter` 判完播时已把 positionSec 归零，
-            // 历史层再按进度反推只会得到 0%，逐集台账（B6）于是永远记不上。
-            finished: snapshot.finished,
-            totalEpisodes: desc.totalEpisodes,
-            // REV-24：媒体快照，用于缓存清理后自愈
-            mediaSnapshot: desc.mediaSnapshot,
-          });
-        } catch (e) {
-          // 写库失败只记录，不打断播放（下次采样会重试）
-          ui.toast(toErrorShape(e, 'E_DB').message, 'error');
+      onProgress: async (snapshot, _opts, meta) => {
+        // PL-02 批次 B/C：两笔写各自独立（决策 U7）。版本表用**采样那一刻绑定的身份令牌**，
+        // 历史表沿用 `describe()` 的现值口径不动——`describe()` 在切集途中与页面已卸载时会返回
+        // null 挡住「死实例污染」，那两条既有闸门（含大量既有用例）都依赖它，本批不碰。
+        const writes: Promise<unknown>[] = [];
+        const identity = meta.identity as PlayerProgressIdentity | null;
+        if (identity) {
+          writes.push(
+            recordProgress({
+              ...identity,
+              positionSec: snapshot.positionSec,
+              durationSec: snapshot.durationSec,
+              finished: snapshot.finished,
+              // 陈旧判定拿采样时刻比现存行，不能用落库时刻：并发写谁先落盘不确定
+              takenAt: meta.takenAt,
+            }).catch((e) => logger.warn('版本进度写回失败', toErrorShape(e, 'E_DB').message)),
+          );
         }
+        const desc = options.describe();
+        if (desc) {
+          writes.push(
+            options
+              .saveProgress({
+                sourceId: desc.sourceId,
+                mediaId: desc.mediaId,
+                episodeId: desc.episodeId,
+                episodeNumber: desc.episodeNumber,
+                episodeTitle: desc.episodeTitle ?? null,
+                lineId: desc.lineId ?? null,
+                title: desc.title,
+                posterUrl: desc.posterUrl,
+                positionSec: snapshot.positionSec,
+                durationSec: snapshot.durationSec,
+                // AC-51 的完播结论必须显式带下去：`ProgressReporter` 判完播时已把 positionSec 归零，
+                // 历史层再按进度反推只会得到 0%，逐集台账（B6）于是永远记不上。
+                finished: snapshot.finished,
+                totalEpisodes: desc.totalEpisodes,
+                // REV-24：媒体快照，用于缓存清理后自愈
+                mediaSnapshot: desc.mediaSnapshot,
+              })
+              .catch((e) => {
+                // 写库失败只提示，不打断播放（下次采样会重试）
+                ui.toast(toErrorShape(e, 'E_DB').message, 'error');
+              }),
+          );
+        }
+        await Promise.all(writes);
       },
       fetchSubtitleText: options.fetchSubtitleText,
       // AC-52：全屏隐藏状态栏 / 退出恢复（Web 下 Service 自身 no-op）
@@ -540,7 +562,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
   async function togglePlayByTap(): Promise<void> {
     const c = controller.value;
     if (!c || player.error || player.loading) return;
-    
+
     // P1-5：waiting 中双击直接暂停
     if (player.waiting) {
       c.pause();
@@ -548,7 +570,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       showHud({ kind: 'pause', value: 0, deltaSec: 0 }, 450);
       return;
     }
-    
+
     if (player.playing) {
       c.pause();
       setControlsVisible(true);

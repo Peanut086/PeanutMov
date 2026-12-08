@@ -1,268 +1,278 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { learnPair, lookupAliases } from '@/services/aliasService';
-import { findCrossSourceProgress, findLatestCrossSourceProgress, resolveLatestPlaybackProgress, resolvePlaybackProgress } from '@/services/playbackProgressService';
-import { settingsService } from '@/services/settingsService';
-import { historyIdOf } from '@/shared/id';
-import type { HistoryRecord } from '@/types';
+import { historyRepo } from '@/db/repositories/historyRepo';
+import { kvRepo } from '@/db/repositories/kvRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
+import { KV_KEY_PL_PROGRESS_PROJECTED } from '@/db/kvKeys';
+import {
+  downloadProgressKeyOf,
+  listEpisodeProgressMarks,
+  localFileVersionKeyOf,
+  projectFromHistory,
+  recordProgress,
+  resolveVersionProgress,
+  resolveVersionResume,
+  showKeyOf,
+  versionKeyOf,
+  webProgressKeyOf,
+  type PlaybackIdentity,
+} from '@/services/playbackProgressService';
+import { EPISODE_ANY } from '@/services/skipProjection';
 
 import { resetAll } from '../unit/helpers';
 
-function target(overrides: Partial<Parameters<typeof findCrossSourceProgress>[0]> = {}) {
-  return {
-    sourceId: 'src-a',
-    mediaId: 'A:m1',
-    title: '绝命毒师 第三季',
-    year: 2008,
-    episodeNumber: 5,
-    ...overrides,
-  };
-}
+/**
+ * 逐版本进度服务（PL-02 批次 B/D/E/F）
+ *
+ * 这里锁的是「键算得对不对」和「读该不该命中」——界面只吃这两件的结论。
+ * 键算错会把两个版本并成一行（丢进度），命中判错会把 A 集的位置安到 B 集，
+ * 两者都不会报错，所以只能靠断言钉。
+ */
 
-function record(overrides: Partial<HistoryRecord> = {}): HistoryRecord {
-  const sourceId = overrides.sourceId ?? 'src-b';
-  const mediaId = overrides.mediaId ?? 'B:m1';
-  return {
-    id: historyIdOf(sourceId, mediaId),
-    sourceId,
-    mediaId,
-    episodeId: `${mediaId}:e5`,
-    episodeNumber: 5,
-    title: '绝命毒师 S03',
-    posterUrl: null,
-    positionSec: 120,
-    durationSec: 600,
-    progress: 0.2,
-    finished: false,
-    totalEpisodes: 7,
-    createdAt: 1_000,
-    updatedAt: 2_000,
-    mediaSnapshot: {
-      sourceItemId: mediaId,
-      type: 'series',
-      year: 2008,
-      episodeCount: 7,
-      originalTitle: null,
-    },
-    ...overrides,
-  };
-}
+const NOW = 1_700_000_000_000;
 
-describe('跨源续播解析', () => {
-  it('详情页跨源取最近观看集号，供目标源映射续播入口', () => {
-    const older = record({ sourceId: 'src-b', mediaId: 'B:old', episodeNumber: 2, episodeId: 'B:old:e2', updatedAt: 2_000 });
-    const newer = record({ sourceId: 'src-c', mediaId: 'C:new', episodeNumber: 5, episodeId: 'C:new:e5', updatedAt: 3_000 });
+const WEB: PlaybackIdentity = {
+  origin: 'web',
+  sourceId: 'src-a',
+  mediaId: 'src-a:m1',
+  episodeId: 'src-a:m1:0:3',
+  episodeNumber: 3,
+  lineId: 'src-a:m1:0',
+  title: '士兵突击',
+};
 
-    expect(findLatestCrossSourceProgress(target({ episodeNumber: null }), [older, newer])).toEqual({
-      record: newer,
-      episodeNumber: 5,
-    });
+const DOWNLOAD: PlaybackIdentity = {
+  origin: 'download',
+  sourceId: 'src-a',
+  mediaId: 'src-a:m1',
+  episodeId: 'src-a:m1:0:3',
+  episodeNumber: 3,
+  taskId: 'task-1',
+  title: '士兵突击',
+};
+
+describe('版本键与作品键（决策 U1/U2/U5）', () => {
+  it('三族各一个键，互不相同且稳定', () => {
+    expect(localFileVersionKeyOf('file-1')).toBe(versionKeyOf({ origin: 'local', fileId: 'file-1' }));
+    expect(downloadProgressKeyOf('task-1')).toBe(versionKeyOf(DOWNLOAD));
+    expect(webProgressKeyOf('src-a', 'src-a:m1', 'src-a:m1:0:3')).toBe(versionKeyOf(WEB));
+    expect(new Set([localFileVersionKeyOf('x'), downloadProgressKeyOf('x'), webProgressKeyOf('s', 'm', 'x')].values()).size).toBe(3);
   });
 
-  it('详情页解析同样保持当前源精确记录优先', async () => {
-    const exact = record({ sourceId: 'src-a', mediaId: 'A:m1', episodeNumber: 2, updatedAt: 1_000 });
-    const cross = record({ episodeNumber: 5, updatedAt: 9_000 });
-
-    await expect(resolveLatestPlaybackProgress(target({ episodeNumber: null }), [cross, exact])).resolves.toEqual({
-      record: exact,
-      episodeNumber: 2,
-    });
+  it('缺必需格 → 算不出键（不硬造一个假身份）', () => {
+    expect(versionKeyOf({ origin: 'local' })).toBeNull();
+    expect(versionKeyOf({ origin: 'download' })).toBeNull();
+    expect(versionKeyOf({ origin: 'web', sourceId: 's', mediaId: 'm' })).toBeNull();
   });
 
-  it('当前源无精确记录时，返回其他源同作品同季同集的来源记录与集号', () => {
-    const candidate = record();
-
-    expect(findCrossSourceProgress(target(), [candidate])).toEqual({
-      record: candidate,
-      episodeNumber: 5,
-    });
+  it('决策 U5：本地键不含 revision，同一文件换了修订仍是同一行', async () => {
+    await resetAll();
+    const base = { origin: 'local' as const, fileId: 'file-1', rootId: 'root-1', title: '同一片' };
+    expect(await recordProgress({ ...base, positionSec: 100, durationSec: 600, finished: false, fileRevision: 1 })).toBe('created');
+    expect(await recordProgress({ ...base, positionSec: 300, durationSec: 600, finished: false, fileRevision: 2 })).toBe('updated');
+    expect(await playbackProgressRepo.count()).toBe(1);
+    const row = await playbackProgressRepo.get(localFileVersionKeyOf('file-1'));
+    expect(row?.fileRevision).toBe(2);
+    expect(row?.positionSec).toBe(300);
   });
 
-  it('当前源精确记录优先于更新的跨源候选', async () => {
-    const exact = record({ sourceId: 'src-a', mediaId: 'A:m1', updatedAt: 1_000 });
-    const cross = record({ updatedAt: 9_000 });
-
-    await expect(resolvePlaybackProgress(target(), [cross, exact])).resolves.toEqual({
-      record: exact,
-      episodeNumber: 5,
-    });
-  });
-
-  it('当前源精确记录即使缺少集号也优先返回', async () => {
-    const exact = record({ sourceId: 'src-a', mediaId: 'A:m1', episodeNumber: null });
-    const cross = record({ updatedAt: 9_000 });
-
-    await expect(resolvePlaybackProgress(target(), [cross, exact])).resolves.toEqual({
-      record: exact,
-      episodeNumber: null,
-    });
-  });
-
-  it('当前源的其他媒体记录不作为跨源候选', () => {
-    const sameSource = record({ sourceId: 'src-a', mediaId: 'A:other' });
-
-    expect(findCrossSourceProgress(target(), [sameSource])).toBeNull();
-  });
-
-  it('多个同强候选只在最近更新者唯一时返回', () => {
-    const older = record({ sourceId: 'src-b', mediaId: 'B:old', updatedAt: 2_000 });
-    const newer = record({ sourceId: 'src-c', mediaId: 'C:new', updatedAt: 3_000 });
-
-    expect(findCrossSourceProgress(target(), [older, newer])?.record).toBe(newer);
-  });
-
-  it('最近更新者并列时不猜候选', () => {
-    const left = record({ sourceId: 'src-b', mediaId: 'B:left', updatedAt: 3_000 });
-    const right = record({ sourceId: 'src-c', mediaId: 'C:right', updatedAt: 3_000 });
-
-    expect(findCrossSourceProgress(target(), [left, right])).toBeNull();
-  });
-
-  it('双方年份明确冲突时不匹配', () => {
-    const candidate = record({
-      mediaSnapshot: { sourceItemId: 'B:m1', type: 'series', year: 2010, episodeCount: 7, originalTitle: null },
-    });
-
-    expect(findCrossSourceProgress(target(), [candidate])).toBeNull();
-  });
-
-  it('一侧年份缺失时不按年份冲突拒绝', () => {
-    const candidate = record({
-      mediaSnapshot: { sourceItemId: 'B:m1', type: 'series', year: null, episodeCount: 7, originalTitle: null },
-    });
-
-    expect(findCrossSourceProgress(target(), [candidate])?.record).toBe(candidate);
-    expect(findCrossSourceProgress(target({ year: null }), [record()])?.record).toBeDefined();
-  });
-
-  it('季号不同或一侧缺少季号时不匹配', () => {
-    const otherSeason = record({ title: '绝命毒师 第四季' });
-    const noSeason = record({ sourceId: 'src-c', mediaId: 'C:m1', title: '绝命毒师' });
-
-    expect(findCrossSourceProgress(target(), [otherSeason, noSeason])).toBeNull();
-  });
-
-  it('跨季打包条目不参与匹配', () => {
-    const candidate = record({ title: '绝命毒师 1-5季' });
-
-    expect(findCrossSourceProgress(target(), [candidate])).toBeNull();
-    expect(findCrossSourceProgress(target({ title: '绝命毒师 1-5季' }), [record()])).toBeNull();
-  });
-
-  it('只做归一化精确匹配，不用开放式模糊匹配', () => {
-    const candidate = record({ title: '绝命毒师外传 第三季' });
-
-    expect(findCrossSourceProgress(target(), [candidate])).toBeNull();
-  });
-
-  it('来源历史没有有效集号时不串', () => {
-    expect(findCrossSourceProgress(target(), [record({ episodeNumber: null })])).toBeNull();
-    expect(findCrossSourceProgress(target(), [record({ episodeNumber: 0 })])).toBeNull();
-  });
-
-  it('目标集号缺失且无法从分集标题解析时不串', () => {
-    const candidate = record();
-
-    expect(
-      findCrossSourceProgress(target({ episodeNumber: null, episodeTitle: null }), [candidate]),
-    ).toBeNull();
-    expect(
-      findCrossSourceProgress(target({ episodeNumber: null, episodeTitle: '出发' }), [candidate]),
-    ).toBeNull();
-  });
-
-  it('目标集号明确时只匹配相同集号', () => {
-    const candidate = record();
-
-    expect(findCrossSourceProgress(target({ episodeNumber: 6 }), [candidate])).toBeNull();
-    expect(findCrossSourceProgress(target({ episodeNumber: 5 }), [candidate])?.record).toBe(candidate);
-  });
-
-  it('同集号但双方分集标题明确冲突时不匹配', () => {
-    const candidate = { ...record(), episodeTitle: 'EP05 重逢' };
-
-    expect(
-      findCrossSourceProgress(target({ episodeNumber: 5, episodeTitle: '第5集 出发' }), [candidate]),
-    ).toBeNull();
-  });
-
-  it('同集号的等价分集标题写法不误判冲突', () => {
-    const candidate = { ...record(), episodeTitle: 'EP05：重逢' };
-
-    expect(
-      findCrossSourceProgress(target({ episodeNumber: 5, episodeTitle: '第5集 重逢' }), [candidate])?.record,
-    ).toBe(candidate);
-  });
-
-  it('目标集号缺失但分集标题含集号时仍按集号约束', () => {
-    const candidate = record();
-
-    expect(
-      findCrossSourceProgress(target({ episodeNumber: null, episodeTitle: '第6集 出发' }), [candidate]),
-    ).toBeNull();
-  });
-
-  it('已学习别名可桥接不同根标题，但不替代季号校验', () => {
-    const candidate = record();
-    const aliasedTarget = target({ title: 'Breaking Bad S03' });
-
-    expect(findCrossSourceProgress(aliasedTarget, [candidate])).toBeNull();
-    expect(findCrossSourceProgress(aliasedTarget, [candidate], ['绝命毒师'])?.record).toBe(candidate);
-    expect(findCrossSourceProgress(aliasedTarget, [record({ title: '绝命毒师 第四季' })], ['绝命毒师'])).toBeNull();
-  });
-
-  it('归一化直接命中强于别名命中，最近更新不跨强度翻盘', () => {
-    const direct = record({ sourceId: 'src-b', mediaId: 'B:direct', updatedAt: 2_000 });
-    const aliased = record({
-      sourceId: 'src-c',
-      mediaId: 'C:alias',
-      title: 'Breaking Bad S03',
-      updatedAt: 9_000,
-    });
-
-    expect(findCrossSourceProgress(target(), [aliased, direct], ['Breaking Bad'])?.record).toBe(direct);
+  it('作品键只认标题：同源与异源的同名剧集落在同一个 showKey', () => {
+    expect(showKeyOf({ ...WEB, sourceId: 'src-b', mediaId: 'src-b:m9' })).toBe(showKeyOf(WEB));
+    // 标题解析不出作品时退成 m:<mediaId>，跨源认不了亲（本批接受的范围）
+    expect(showKeyOf({ origin: 'web', mediaId: 'src-a:raw', title: '  ' })).toBe('m:src-a:raw');
+    expect(showKeyOf({ ...WEB, title: '士兵突击 第二季' })).not.toBe(showKeyOf(WEB));
   });
 });
 
-describe('跨源续播别名读取', () => {
+describe('recordProgress 写入语义（决策 U4/U7，验收 1/9）', () => {
   beforeEach(async () => {
     await resetAll();
   });
 
-  it('直接候选并列时不退回较弱的别名候选', async () => {
+  it('位置或时长不可信 → 不写，返回 skipped_no_key', async () => {
+    const bad = [
+      { positionSec: Number.NaN, durationSec: 600 },
+      { positionSec: -5, durationSec: 600 },
+      { positionSec: 100, durationSec: 0 },
+      { positionSec: 100, durationSec: Number.NaN },
+    ];
+    for (const snap of bad) {
+      expect(await recordProgress({ ...WEB, ...snap, finished: false })).toBe('skipped_no_key');
+    }
+    expect(await playbackProgressRepo.count()).toBe(0);
+  });
+
+  it('同一集两个版本各记各的，互不覆盖（验收 1）', async () => {
+    await recordProgress({ ...DOWNLOAD, taskId: 'task-1', positionSec: 120, durationSec: 600, finished: false });
+    await recordProgress({ ...DOWNLOAD, taskId: 'task-2', positionSec: 480, durationSec: 600, finished: false });
+    expect(await playbackProgressRepo.count()).toBe(2);
+    expect((await playbackProgressRepo.get(downloadProgressKeyOf('task-1')))?.positionSec).toBe(120);
+    expect((await playbackProgressRepo.get(downloadProgressKeyOf('task-2')))?.positionSec).toBe(480);
+  });
+
+  it('哨兵补齐：电影/未知集号写 -1，非本地链路的 rootId 写空串（验收 9）', async () => {
+    await recordProgress({ origin: 'web', sourceId: 's', mediaId: 's:m', episodeId: 's:m:e', title: '某电影', positionSec: 10, durationSec: 600, finished: false });
+    await recordProgress({ ...DOWNLOAD, positionSec: 10, durationSec: 600, finished: false });
+    const movie = await playbackProgressRepo.get(versionKeyOf({ origin: 'web', sourceId: 's', mediaId: 's:m', episodeId: 's:m:e' })!);
+    const dl = await playbackProgressRepo.get(downloadProgressKeyOf('task-1'));
+    expect(movie?.episodeNumber).toBe(EPISODE_ANY);
+    expect(dl?.rootId).toBe('');
+    expect(dl?.episodeNumber).toBe(3);
+    // 两行的索引格都不是 null，否则整行会静默漏出 by-show-episode / by-root
+    expect([movie?.rootId, dl?.rootId, movie?.episodeNumber, dl?.episodeNumber].every((v) => v !== null)).toBe(true);
+  });
+
+  it('完播结论原样入库，不从位置反推（AC-51 口径）', async () => {
+    await recordProgress({ ...WEB, positionSec: 0, durationSec: 600, finished: true });
+    const row = await playbackProgressRepo.get(webProgressKeyOf(WEB.sourceId!, WEB.mediaId!, WEB.episodeId!));
+    expect(row).toMatchObject({ finished: true, positionSec: 0 });
+  });
+});
+
+describe('读优先级与闸门（决策 U8，批次 D）', () => {
+  beforeEach(async () => {
     await resetAll();
-    expect(await learnPair('绝命毒师 剧集 S03', '绝命毒师 第三季')).toBe(true);
-    const left = record({ sourceId: 'src-b', mediaId: 'B:left', updatedAt: 3_000 });
-    const right = record({ sourceId: 'src-c', mediaId: 'C:right', updatedAt: 3_000 });
-    const aliased = record({
-      sourceId: 'src-d',
-      mediaId: 'D:alias',
-      title: '绝命毒师 剧集 S03',
-      updatedAt: 9_000,
-    });
-
-    await expect(resolvePlaybackProgress(target(), [left, right, aliased])).resolves.toBeNull();
-    await expect(resolveLatestPlaybackProgress(target({ episodeNumber: null }), [left, right, aliased])).resolves.toBeNull();
   });
 
-  it('隐私未开启时自动读取已学习别名', async () => {
-    expect(await learnPair('绝命毒师 剧集 S03', '绝命毒师 第三季')).toBe(true);
-    expect(await lookupAliases('绝命毒师 剧集 S03')).toContain('绝命毒师 第三季');
-    const candidate = record();
-
-    await expect(resolvePlaybackProgress(target({ title: '绝命毒师 剧集 S03' }), [candidate])).resolves.toEqual({
-      record: candidate,
-      episodeNumber: 5,
-    });
+  it('① 同版本命中优先于同集兄弟版本', async () => {
+    await recordProgress({ ...DOWNLOAD, taskId: 'task-1', positionSec: 300, durationSec: 600, finished: false });
+    await recordProgress({ ...DOWNLOAD, taskId: 'task-2', positionSec: 100, durationSec: 600, finished: false });
+    const hit = await resolveVersionProgress({ ...DOWNLOAD, taskId: 'task-2' }, 600);
+    expect(hit).toMatchObject({ matchedBy: 'version', positionSec: 100, origin: 'download' });
   });
 
-  it('隐私开启时不使用已学习别名', async () => {
-    expect(await learnPair('绝命毒师 剧集 S03', '绝命毒师 第三季')).toBe(true);
-    await settingsService.update({ pauseHistoryRecording: true });
+  it('② 换任务时借同集其他版本，时长可比才借', async () => {
+    await recordProgress({ ...DOWNLOAD, taskId: 'task-1', positionSec: 300, durationSec: 600, finished: false });
+    const borrowed = await resolveVersionProgress({ ...DOWNLOAD, taskId: 'task-new' }, 600);
+    expect(borrowed).toMatchObject({ matchedBy: 'sibling', positionSec: 300 });
 
-    expect(await lookupAliases('绝命毒师 剧集 S03')).toEqual([]);
-    await expect(
-      resolvePlaybackProgress(target({ title: '绝命毒师 剧集 S03' }), [record()]),
-    ).resolves.toBeNull();
+    // 时长差 >5%：秒位直传就是猜，本批不换算（决策 U8）→ 不借
+    expect(await resolveVersionProgress({ ...DOWNLOAD, taskId: 'task-new' }, 900)).toBeNull();
+    // 当前时长未知 → 分母都没有，同样不借
+    expect(await resolveVersionProgress({ ...DOWNLOAD, taskId: 'task-new' }, null)).toBeNull();
+  });
+
+  it('集号未知（电影/未知集）不做兄弟借用：同一作品里互相冒充就是错', async () => {
+    await recordProgress({ origin: 'web', sourceId: 'a', mediaId: 'a:m1', episodeId: 'a:m1:e1', title: '第一部', positionSec: 400, durationSec: 600, finished: false });
+    const hit = await resolveVersionProgress({ origin: 'web', sourceId: 'b', mediaId: 'b:m2', episodeId: 'b:m2:e9', title: '第一部' }, 600);
+    expect(hit).toBeNull();
+  });
+
+  it('resolveVersionResume 沿用 5%~95% 闸门，但命中过判定就不再回退历史', async () => {
+    await recordProgress({ ...WEB, positionSec: 300, durationSec: 600, finished: false });
+    expect(await resolveVersionResume(WEB, 600)).toEqual({ startSec: 300, matchedBy: 'version' });
+
+    // 刚开头：位置不该续播，但 matchedBy 照实给出——调用方据此别再拿更旧的 history 覆盖
+    await recordProgress({ ...WEB, positionSec: 20, durationSec: 600, finished: false });
+    expect(await resolveVersionResume(WEB, 600)).toEqual({ startSec: 0, matchedBy: 'version' });
+
+    await recordProgress({ ...WEB, positionSec: 0, durationSec: 600, finished: true });
+    expect(await resolveVersionResume(WEB, 600)).toEqual({ startSec: 0, matchedBy: 'version' });
+  });
+
+  it('版本表全空时两级都未命中，调用方按老口径续跑', async () => {
+    expect(await resolveVersionProgress(WEB, 600)).toBeNull();
+    expect(await resolveVersionResume(WEB, 600)).toEqual({ startSec: 0, matchedBy: null });
+  });
+});
+
+describe('历史补建 projectFromHistory（决策 V3，批次 E）', () => {
+  const history = (overrides: Partial<import('@/types').HistoryRecord> = {}): import('@/types').HistoryRecord => ({
+    id: 'src-a:m1',
+    sourceId: 'src-a',
+    mediaId: 'src-a:m1',
+    episodeId: 'src-a:m1:0:3',
+    episodeNumber: 3,
+    title: '士兵突击',
+    posterUrl: null,
+    positionSec: 240,
+    durationSec: 600,
+    progress: 0.4,
+    finished: false,
+    totalEpisodes: 30,
+    createdAt: NOW - 86_400_000,
+    updatedAt: NOW - 86_400_000,
+    ...overrides,
+  });
+
+  beforeEach(async () => {
+    await resetAll();
+  });
+
+  it('一条带集号的历史补出一行 web 进度，时刻沿用历史行（不然昨天的看会被当成刚看过）', async () => {
+    await historyRepo.save(history());
+    const report = await projectFromHistory({ force: true });
+    expect(report).toMatchObject({ scanned: 1, written: 1, rejected: 0, skipped: 0 });
+
+    const key = webProgressKeyOf('src-a', 'src-a:m1', 'src-a:m1:0:3');
+    const row = await playbackProgressRepo.get(key);
+    expect(row).toMatchObject({ origin: 'web', positionSec: 240, durationSec: 600, updatedAt: NOW - 86_400_000 });
+    expect(row?.episodeNumber).toBe(3);
+  });
+
+  it('没有 episodeId 的行跳过（补不出可信版本键，硬造只会互相冒充）', async () => {
+    await historyRepo.save(history({ episodeId: null, episodeNumber: null }));
+    await historyRepo.save(history({ id: 'src-a:m2', mediaId: 'src-a:m2', episodeId: 'src-a:m2:e1' }));
+    const report = await projectFromHistory({ force: true });
+    expect(report).toMatchObject({ scanned: 2, written: 1, skipped: 1 });
+    expect(await playbackProgressRepo.count()).toBe(1);
+  });
+
+  it('只补不覆盖：实际播放写过的值不被历史推翻（验收 4）', async () => {
+    await historyRepo.save(history({ positionSec: 240 }));
+    await recordProgress({ ...WEB, positionSec: 500, durationSec: 600, finished: false, takenAt: NOW });
+    const report = await projectFromHistory({ force: true });
+    expect(report.written).toBe(0);
+    expect(report.rejected + report.skipped).toBe(1);
+    expect((await playbackProgressRepo.get(webProgressKeyOf('src-a', 'src-a:m1', 'src-a:m1:0:3')))?.positionSec).toBe(500);
+  });
+
+  it('重跑不新增行；kv 戳让第二轮整批跳过（幂等）', async () => {
+    await historyRepo.save(history());
+    await historyRepo.save(history({ id: 'src-a:m2', mediaId: 'src-a:m2', episodeId: 'src-a:m2:e1' }));
+    const first = await projectFromHistory({ force: true });
+    expect(first.written).toBe(2);
+    expect(await playbackProgressRepo.count()).toBe(2);
+
+    const second = await projectFromHistory();
+    expect(second).toMatchObject({ scanned: 2, written: 0, rejected: 0, skipped: 2 });
+    expect(await playbackProgressRepo.count()).toBe(2);
+  });
+
+  it('标记键不属于备份白名单，但补建完成后确实落 kv（决策 V3）', async () => {
+    await historyRepo.save(history());
+    expect(await kvRepo.get<number>(KV_KEY_PL_PROGRESS_PROJECTED)).toBeNull();
+    await projectFromHistory({ force: true });
+    expect(await kvRepo.get<number>(KV_KEY_PL_PROGRESS_PROJECTED)).toBe(NOW - 86_400_000);
+  });
+});
+
+describe('逐集标记 listEpisodeProgressMarks（批次 F）', () => {
+  beforeEach(async () => {
+    await resetAll();
+  });
+
+  it('任一版本看完即算看过，比例取各版本最大', async () => {
+    await recordProgress({ ...DOWNLOAD, taskId: 't1', episodeNumber: 1, positionSec: 300, durationSec: 600, finished: false });
+    await recordProgress({ ...DOWNLOAD, taskId: 't2', episodeNumber: 1, positionSec: 600, durationSec: 600, finished: true });
+    await recordProgress({ ...DOWNLOAD, taskId: 't3', episodeNumber: 2, positionSec: 120, durationSec: 600, finished: false });
+
+    expect(await listEpisodeProgressMarks({ origin: 'web', mediaId: 'x', title: '士兵突击' })).toEqual([
+      { episodeNumber: 1, finished: true, ratio: 1 },
+      { episodeNumber: 2, finished: false, ratio: 0.2 },
+    ]);
+  });
+
+  it('没有集号的行（哨兵 -1）不产出标记：那一行本来就不属于任何一集', async () => {
+    await recordProgress({ origin: 'web', sourceId: 's', mediaId: 's:m', episodeId: 's:e', title: '士兵突击', positionSec: 100, durationSec: 600, finished: false });
+    await recordProgress({ ...DOWNLOAD, taskId: 't9', positionSec: 100, durationSec: 600, finished: false });
+    const marks = await listEpisodeProgressMarks({ origin: 'web', mediaId: 'x', title: '士兵突击' });
+    expect(marks.every((mark) => mark.episodeNumber > 0)).toBe(true);
+    expect(marks.map((mark) => mark.episodeNumber)).toEqual([3]);
+  });
+
+  it('别的作品的行不会串进来（showKey 是唯一的聚合口径）', async () => {
+    await recordProgress({ ...DOWNLOAD, taskId: 't1', title: '别的剧', positionSec: 300, durationSec: 600, finished: false });
+    expect(await listEpisodeProgressMarks({ origin: 'web', mediaId: 'x', title: '士兵突击' })).toEqual([]);
   });
 });

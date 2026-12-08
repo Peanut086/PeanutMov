@@ -14,11 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 
 type Snapshot = { positionSec: number; durationSec: number; progress: number; finished: boolean };
+/** 与 `ProgressSampleMeta` 同形：采样时刻 + 绑定的身份令牌（本用例只核历史那一跳，令牌留空） */
+type SampleMeta = { takenAt: number; identity: unknown };
 
 const stub = vi.hoisted(() => {
-  const created: Array<{ deps: { onProgress?: (snapshot: unknown, opts: unknown) => unknown } }> = [];
+  const created: Array<{ deps: { onProgress?: (snapshot: unknown, opts: unknown, meta: unknown) => unknown } }> = [];
   class FakePlayerController {
-    constructor(deps: { onProgress?: (snapshot: unknown, opts: unknown) => unknown }) {
+    constructor(deps: { onProgress?: (snapshot: unknown, opts: unknown, meta: unknown) => unknown }) {
       created.push({ deps });
     }
 
@@ -87,8 +89,8 @@ function setup(saveProgress = vi.fn().mockResolvedValue(undefined)) {
 }
 
 /** 播放器 → 历史层的真实一跳：把快照喂给控制器注入的 `save` 回调 */
-async function report(snapshot: Snapshot): Promise<void> {
-  await LAST_DEPS().onProgress?.(snapshot, {});
+async function report(snapshot: Snapshot, meta: SampleMeta = { takenAt: 0, identity: null }): Promise<void> {
+  await LAST_DEPS().onProgress?.(snapshot, {}, meta);
 }
 
 beforeEach(() => {

@@ -36,9 +36,11 @@ export const DB_NAME = 'cinema-db';
  * v11（HM-02B）：localWorks store（本地作品投影，可整根重建的派生数据，不进备份）；
  * v12（MD-01）：localParseOverrides store（用户对单文件识别结果的确认，按 fileId 存，不进备份）；
  * v13（MD-03）：localPosterOverrides store（用户为某部作品指定的封面图，按 fileId 存，不进备份）；
- * v14（MD-02）：workMetadata store（目录级 NFO 采出来的作品元数据 + 字段级来源，不进备份）。
+ * v14（MD-02）：workMetadata store（目录级 NFO 采出来的作品元数据 + 字段级来源，不进备份）；
+ * v15（PL-02）：playbackProgress store（逐集逐文件版本进度，一行 = 一个版本；备份只收在线域，
+ *    见下面 BACKUP_SCHEMA_VERSION 的 v6 那条）。
  */
-export const DB_VERSION = 14;
+export const DB_VERSION = 15;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -201,6 +203,15 @@ export const PROGRESS_MIN_WRITE_GAP_MS = 4000;
 export const PROGRESS_START_THRESHOLD = 0.05;
 /** 视为"已看完"的进度上限 */
 export const PROGRESS_FINISHED_THRESHOLD = 0.95;
+/**
+ * 版本级进度（PL-02）的条数上限，超出按 `updatedAt` 淘汰最久没看的。
+ *
+ * 比 `HISTORY_MAX` 宽一个数量级是有意的：这里一行是「一个集 × 一个版本」，一部多季剧
+ * 光自己就能占几十上百行，套 500 的闸门会把用户真实看过的位置清掉——那是丢进度不是清缓存。
+ */
+export const PLAYBACK_PROGRESS_MAX = 5000;
+/** 同集版本候选一次取回的上限（同集版本数是个位数，取到这么多说明键算错了，宁少不多） */
+export const PROGRESS_SIBLING_LIMIT = 50;
 /** 播放器控制条自动隐藏延时（FR-18） */
 export const CONTROLS_AUTO_HIDE_MS = 3000;
 
@@ -276,8 +287,13 @@ export const DOWNLOAD_RATE_TICK_MS = 50;
 export const MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024;
 /** 单份订阅最多源数量（7.7） */
 export const MAX_SUBSCRIPTION_SOURCES = 500;
-/** 备份文件 schemaVersion（v2 起纳入直播源/EPG 源/频道偏好/节目提醒；v3 起纳入散装用户数据 kv；v4 起纳入片头片尾标记；v5 起纳入订阅实体并自带内容摘要） */
-export const BACKUP_SCHEMA_VERSION = 5;
+/**
+ * 备份文件 schemaVersion（v2 起纳入直播源/EPG 源/频道偏好/节目提醒；v3 起纳入散装用户数据 kv；
+ * v4 起纳入片头片尾标记；v5 起纳入订阅实体并自带内容摘要；
+ * v6 起纳入逐版本播放进度 `playbackProgress`，且只带 `origin === 'web'` 那些行——决策 V4：
+ * 本地/下载的版本键是本机随机 id，搬到另一台设备指不到任何东西，带过去只会互相冒充）
+ */
+export const BACKUP_SCHEMA_VERSION = 6;
 
 /* ---------- 本地目录根（IM-01） ---------- */
 /**

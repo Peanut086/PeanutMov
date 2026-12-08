@@ -31,7 +31,10 @@ import type {
   ResizeMode,
   SubtitleSettings,
 } from "@/types";
-import type { PlayerLoadOptions } from "@/player/types";
+import type {
+  PlayerLoadOptions,
+  PlayerProgressIdentity,
+} from "@/player/types";
 import { formatPlayerClock } from "@/shared/time";
 import { toErrorShape, isCanceled } from "@/shared/errors";
 import { logger } from "@/shared/logger";
@@ -105,8 +108,12 @@ import {
   dedupeEpisodesByNumber,
   type EpisodeNavSource,
 } from "@/player/localEpisodeCatalog";
-import { buildLocalPlaybackOptions } from "@/player/localPlayback";
+import {
+  buildLocalPlaybackOptions,
+  downloadProgressIdentity,
+} from "@/player/localPlayback";
 import { playbackLocatorService } from "@/services/playbackLocatorService";
+import { resolveVersionResume } from "@/services/playbackProgressService";
 import {
   readSidecarTextForManager,
   sidecarBindingKey,
@@ -1501,10 +1508,22 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
     const record = progressMatch?.record;
     const sameEpisode = record?.episodeId === task.episodeId
       || (progressMatch?.episodeNumber != null && progressMatch?.episodeNumber === task.episodeNumber);
+    // PL-02 批次 D：版本表优先。同一份文件自己看到哪最准；重下换了 taskId 时按同集别的版本借，
+    // 参照时长用历史行那份（此刻唯一可得的「本集多长」）。命中过闸门判定就不再回退历史，
+    // 因为版本表就是同一事实更新的那一份。`?t=` 一类的显式意图仍在调用方更高优先级处理。
+    const versionResume = await resolveVersionResume(
+      downloadProgressIdentity(task, mediaId.value ?? "local"),
+      record?.durationSec ?? null,
+    );
+    if (!pageAlive || epoch !== loadEpoch) return;
     let start = 0;
-    if (record && sameEpisode && !restart.value) {
-      const ratio = record.durationSec > 0 ? record.positionSec / record.durationSec : 0;
-      if (ratio > 0.05 && ratio < 0.95) start = record.positionSec;
+    if (!restart.value) {
+      if (versionResume.matchedBy) {
+        start = versionResume.startSec;
+      } else if (record && sameEpisode) {
+        const ratio = record.durationSec > 0 ? record.positionSec / record.durationSec : 0;
+        if (ratio > 0.05 && ratio < 0.95) start = record.positionSec;
+      }
     }
     if (stageRef.value && !controller.value) {
       createController(stageRef.value);
@@ -1805,6 +1824,22 @@ async function resolveAndLoad(): Promise<boolean> {
       expiresAt: prepared.expiresAt === null ? "源侧未报" : null,
       learnedTtlSec: secondsOf(playUrlLifetimeService.ttlOf(prepared.url)),
     });
+    // PL-02 批次 C/D：版本进度的身份令牌随「这一次加载的内容」绑定，读位置与写位置共用同一个
+    // 算子。切集途中 `describe()` 会翻到新集（那挡住的是历史那一跳），令牌仍指向被看的那一集。
+    const webIdentityOf = (
+      episodeId: string,
+      episodeNumber: number | null,
+      lineId: string | null,
+    ): PlayerProgressIdentity => ({
+      origin: "web",
+      sourceId: it.sourceId,
+      mediaId: it.id,
+      episodeId,
+      episodeNumber,
+      lineId,
+      title: it.title,
+    });
+    const progressIdentity = webIdentityOf(ep.id, ep.number, prepared.lineId);
     const progressMatch = await history.resolveProgress({
       sourceId: it.sourceId,
       mediaId: it.id,
@@ -1816,11 +1851,21 @@ async function resolveAndLoad(): Promise<boolean> {
     const rec = progressMatch?.record;
     const sameEpisode = rec?.episodeId === ep.id
       || (progressMatch?.episodeNumber != null && progressMatch.episodeNumber === ep.number);
+    // PL-02 批次 D：版本表优先——同版本（同一 `sourceId:mediaId:episodeId`）直接用自己的位置，
+    // 换线路导致 episodeId 漂移时按同集别的版本借（参照时长用历史行，其次用分集时长）。
+    // 命中过闸门判定就不再回退历史：版本表是同一事实更新的那一份。
+    const versionResume = await resolveVersionResume(
+      progressIdentity,
+      rec?.durationSec ?? ep.durationSec ?? null,
+    );
+    if (!pageAlive || epoch !== loadEpoch) return false;
     let start = 0;
     if (!restart.value) {
       // 口令深链 `?t=` 是显式意图，优先于一切记忆（切线路/换集后 query 会被重建，天然只生效一次）
       if (tParamSec.value !== null) {
         start = tParamSec.value;
+      } else if (versionResume.matchedBy) {
+        start = versionResume.startSec;
       } else if (rec && sameEpisode) {
         const duration =
           rec.durationSec > 0 ? rec.durationSec : (ep.durationSec ?? 0);
@@ -1864,6 +1909,7 @@ async function resolveAndLoad(): Promise<boolean> {
       episodes: episodeRefs,
       preferLocal: prepared.isLocal,
       preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
+      progressIdentity,
       resolveEpisode: async (targetEpisodeId) => {
         const target = episodes.value.find((e) => e.id === targetEpisodeId);
         if (!target) throw new Error("剧集不存在");
@@ -1886,6 +1932,11 @@ async function resolveAndLoad(): Promise<boolean> {
           preferLocal: nextPrepared.isLocal,
           preferNativeEngine:
             nativeEngineEnabled.value || forceNativeEngine.value,
+          progressIdentity: webIdentityOf(
+            target.id,
+            target.number,
+            nextPrepared.lineId,
+          ),
         };
       },
     };

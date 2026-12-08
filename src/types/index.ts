@@ -611,6 +611,69 @@ export interface SaveProgressInput {
   mediaSnapshot?: MediaSnapshot;
 }
 
+/** 进度落在哪条链路上（PL-02 决策 U1）：决定版本键怎么算，也决定能不能跨机重放 */
+export type PlaybackProgressOrigin = 'local' | 'download' | 'web';
+
+/**
+ * 逐集、逐文件版本的播放进度（PL-02，`playbackProgress` store，DB v15）。
+ *
+ * 与 `HistoryRecord` 的分工：本表是「这一份文件看到哪」的事实源，一行 = 一个版本；
+ * `history` 仍是「这个作品同源最后看到哪」的那一行，语义一律不动（历史页、继续观看、
+ * 观看报告照旧读它）。两张表并行写，读取时本表优先、`history` 兜底。
+ *
+ * 主键是**版本键**而不是文档里的 `workId + seasonNumber + episodeKey + fileId` 四元组
+ * （决策 U1）：`workId` 是本地片库的目录投影键，schema 明令它「只能派生、不许被引用」
+ * （见 `LocalWorkRecord` 的警告），而下载与在线链路根本没有 fileId。三源各自的稳定身份：
+ *
+ * - `local:<fileId>`——本地片库文件（PL-01 落地前没有写入源）
+ * - `dl:<taskId>`——一个下载任务就是一份固定内容的文件（与 MD-04 下载轨绑定同口径）
+ * - `web:<sourceId>:<mediaId>:<episodeId>`——`episodeId` 已含线路（`episodeIdOf`），
+ *   所以「同一集换一条线路」天然是两个版本，各记各的
+ *
+ * **两格不许写 null**（决策 U4）：IndexedDB 里 null 不是合法索引键，缺键的行会整批静默
+ * 漏出索引——那比不建索引更难发现。于是 `episodeNumber` 未知或电影写 `-1`
+ * （沿用 `skipProjection` 的 `EPISODE_ANY`），`rootId` 在非本地行写 `''`。
+ */
+export interface PlaybackProgressRecord {
+  /** 版本键，见 `PlaybackProgressOrigin` */
+  id: string;
+  origin: PlaybackProgressOrigin;
+  /** 作品身份（`showRefOf` 产出的 showKey），跨版本与跨源回退查询用它（决策 U2） */
+  showKey: string;
+  /** 随 `showKey` 一起算出的季号；无季/解析不出时为 null（不参与索引） */
+  season: number | null;
+  /** 集号；未知与电影写 `-1`，绝不写 null */
+  episodeNumber: number;
+  episodeId: string | null;
+  sourceId: string | null;
+  mediaId: string | null;
+  lineId: string | null;
+  /** `origin = 'download'` 时的那条下载任务 */
+  taskId: string | null;
+  /** `origin = 'local'` 时的那个本地文件 */
+  fileId: string | null;
+  /**
+   * 写入时该本地文件的内容代次（`revision`）。
+   *
+   * 只作线索、不进主键也不作闸门（决策 U5，与 MD-04 的 `sidecarBindingKey` 同一口径）：
+   * 「看到哪」是对这个文件的判断，内容变了不该把人看到的 position 清空重来。
+   */
+  fileRevision: number | null;
+  /** 本地行所属的根，供 `purgeRoot` 清账；非本地行写 `''` */
+  rootId: string;
+  positionSec: number;
+  durationSec: number;
+  /** 完播：与 `history` 同口径，为真时 `positionSec` 归零（下次从头播） */
+  finished: boolean;
+  /** 写入代次，每次 +1；`putIfNewer` 靠它拒绝「旧值覆盖新值」 */
+  rev: number;
+  /** 播放会话 id：区分「同一版本被两个播放器实例交替写」与「同一会话的正常续写」 */
+  sessionId: string;
+  title: string | null;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 export interface FavoriteRecord {
   /** `${sourceId}:${mediaId}` */
   id: string;
@@ -1607,7 +1670,7 @@ export interface LocalSearchIndexRow {
  * 1. **主键是 `fileId` 不是 `workId`**。作品行是目录投影、随时整根重建，把确认绑在它上面，
  *    将来改「作品」的定义就等于凭空丢掉用户的确认（`LocalWorkRecord` 文件头那条纪律）。
  *    `fileId` 反过来不稳定——它由 `newId()` 随机生成，所以这张表**不进备份**：换机重扫必然
- *    换值，搬过去的确认指不到任何文件（`BACKUP_SCHEMA_VERSION` 保持 5）。
+ *    换值，搬过去的确认指不到任何文件（本域不升 `BACKUP_SCHEMA_VERSION`）。
  * 2. **只存 `patch`，不存整份解析结果**。没写的格子由解析器说话——一次确认不必把六格全钉死，
  *    也让「改了集号」与「连片名一起改了」在数据上区别得开。
  * 3. **`revision` 是这条确认还成不成立的唯一依据**。改名 / 移动不换 `fileId`、也不加代次，
@@ -2220,6 +2283,13 @@ export interface BackupFile {
    */
   subscriptions: Subscription[];
   /**
+   * v6：逐集逐文件版本的播放进度（`playbackProgress` store，PL-02 决策 V4）。
+   * **只带 `origin === 'web'` 的行**：本地与下载那两族的版本键是本机随机 id（fileId / taskId），
+   * 搬到另一台设备指不到任何文件，带过去只会让别的机器把陌生位置续到陌生片子上。
+   * v5 及更早的备份没有这个字段，归一化后为空数组。
+   */
+  playbackProgress: PlaybackProgressRecord[];
+  /**
    * v5：正文内容摘要（SHA-256，算在剔除本字段后的规范化 JSON 上）。
    * 导入时不符即拒绝——截断/手改/传输损坏在落库前就被挡下。缺字段（旧备份或摘要生成时
    * Web Crypto 不可用）只告警不拒。
@@ -2248,6 +2318,8 @@ export interface BackupImportReport {
   skipMarks: number;
   /** v5：随备份恢复的订阅实体条数 */
   subscriptions: number;
+  /** v6：随备份恢复的逐版本播放进度条数（只含在线那族，PL-02 决策 V4） */
+  playbackProgress: number;
   /**
    * v5：本次导入前是否已自动留快照（`backup-pre-import` kv）。
    * 快照不含明文凭据，只是"误覆盖能回退到导入前的数据"，不是完整备份。

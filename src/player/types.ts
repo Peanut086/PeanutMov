@@ -6,6 +6,7 @@
  */
 import type {
   AppErrorShape,
+  PlaybackProgressOrigin,
   PlaybackRate,
   PlaybackSource,
   ResizeMode,
@@ -119,6 +120,35 @@ export interface EpisodeRef {
 }
 
 /* ---------- 加载参数 ---------- */
+/**
+ * 随本次加载绑定的「版本进度写回身份」（PL-02 批次 C）。
+ *
+ * 为什么要绑：进度落盘发生在采样时刻，而 View 的当前身份在切集那一刻就已经翻到新集——
+ * 写回时现取 `describe()`，就会出现「第 8 集看到 20 分钟，切到第 9 集后那一笔被记成第 9 集」
+ * （真机实测过的老问题，`PlayerView` 里 `if (player.loading) return null` 只是把它堵住一半）。
+ * 绑在加载参数上，采样到的位置就只会写回它自己那一集。
+ *
+ * 字段与 `playbackProgressService.PlaybackIdentity` 同形但**不 import 它**：播放器层不依赖
+ * 服务层（分层守卫），跨层只靠结构一致。播放器也不解释这些字段，只在采样时原样交出。
+ */
+export interface PlayerProgressIdentity {
+  /** 版本键所属链路（PL-02 决策 U1）。缺该链路所需字段时版本表这一路不写 */
+  origin: PlaybackProgressOrigin;
+  sourceId?: string | null;
+  mediaId?: string | null;
+  episodeId?: string | null;
+  episodeNumber?: number | null;
+  lineId?: string | null;
+  title?: string | null;
+  /** `origin === 'download'` 时的任务 id（一个任务 = 一份固定内容的文件） */
+  taskId?: string | null;
+  /** `origin === 'local'` 时的本地文件 id 与代次（PL-01 落地后由片库入口给） */
+  fileId?: string | null;
+  fileRevision?: number | null;
+  /** 本地文件所属的扫描根，供 `purgeRoot` 清账；非本地留空 */
+  rootId?: string | null;
+}
+
 export interface PlayerLoadOptions {
   mediaId: string;
   episodeId: string;
@@ -132,6 +162,13 @@ export interface PlayerLoadOptions {
   totalEpisodes: number | null;
   episodes: EpisodeRef[];
   preferLocal: boolean;
+  /**
+   * PL-02 批次 C：随本次加载绑定的进度写回身份。
+   *
+   * 播放器在 `load()` 里把它交给 `ProgressReporter.bind()`，此后每次采样的落盘都带这一份，
+   * 不再回看页面当前的「正在播第几集」。缺省（未绑）时版本表不写，`history` 仍按原口径写。
+   */
+  progressIdentity?: PlayerProgressIdentity | null;
   /** 切集时由 View 提供，返回新一集的完整加载参数 */
   resolveEpisode?: (episodeId: string) => Promise<PlayerLoadOptions>;
   /**

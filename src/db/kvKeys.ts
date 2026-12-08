@@ -120,6 +120,14 @@ export const KV_KEY_PLAYBACK_CRASH_STREAK = 'playback-crash-streak';
  * 不做迁移。派生状态，不进备份白名单。
  */
 export const KV_KEY_LOCAL_SEARCH_INDEX_VERSION = 'local-search-index-version';
+/**
+ * PL-02 批次 E：`history` → `playbackProgress` 的一次性补建标记（决策 V3）。
+ *
+ * 值记的是「补建时看到的那批 history 行的最大 updatedAt」，不是布尔：下次开机若有更新的
+ * 老行（备份导入、别的入口写进去的）还能再补一轮，而补建本身只填不覆盖，重跑无副作用。
+ * 派生状态，不进备份白名单——换机的版本表由导入的 web 行自己带。
+ */
+export const KV_KEY_PL_PROGRESS_PROJECTED = 'pl02-progress-projected-at';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 

@@ -28,6 +28,7 @@ import { mediaMergeService } from '@/services/mediaMerge';
 import { mediaOverlayService } from '@/services/mediaOverlay';
 import { libraryService } from '@/services/libraryService';
 import { skipMarkService } from '@/services/skipMarkService';
+import { projectFromHistory } from '@/services/playbackProgressService';
 import { configureDoubanRuntime } from '@/sources/douban/doubanRuntime';
 import { useUiStore } from '@/stores/uiStore';
 import { toAppError } from '@/shared/errors';
@@ -167,6 +168,27 @@ export async function initSkipMarkMigration(): Promise<void> {
     if (migrated > 0) logger.debug('片头/片尾标记已迁入 v8 表', { migrated });
   } catch (e) {
     logger.warn('片头/片尾标记迁移失败（不阻塞启动）', toAppError(e, 'E_DB').message);
+  }
+}
+
+/**
+ * PL-02 批次 E：`history` → `playbackProgress` 的一次性补建（决策 V3）。
+ *
+ * 与 `initSkipMarkMigration` 的差别是**不 await**：补建要读 `history` 全表并逐行写版本表，
+ * 老用户是几百到几千行——挡在挂载前就是白屏。而它晚一点没有正确性代价：读路径本来就是
+ * 「版本表命中就用，没命中回退 `history`」，补建期间起播只是少借一次同集位置。
+ *
+ * 幂等靠两道（见 `projectFromHistory`）：kv 标记决定这轮值不值得跑，`putGuarded` 决定这行
+ * 该不该写——只补不覆盖，重跑无副作用。失败只记日志，不阻塞启动。
+ */
+export async function initPlaybackProgressProjection(): Promise<void> {
+  try {
+    const report = await projectFromHistory();
+    if (report.written > 0 || report.rejected > 0) {
+      logger.debug('版本进度补建完成', { ...report });
+    }
+  } catch (e) {
+    logger.warn('版本进度补建失败（不阻塞启动）', toAppError(e, 'E_DB').message);
   }
 }
 

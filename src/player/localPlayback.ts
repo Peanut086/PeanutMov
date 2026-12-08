@@ -2,7 +2,7 @@ import {
   buildEpisodeNavigation,
   type EpisodeNavSource,
 } from '@/player/localEpisodeCatalog';
-import type { PlayerLoadOptions } from '@/player/types';
+import type { PlayerLoadOptions, PlayerProgressIdentity } from '@/player/types';
 import { AppError } from '@/shared/errors';
 import type { DownloadTask, PlaybackSource } from '@/types';
 
@@ -20,6 +20,29 @@ interface LocalPlaybackOptionsInput {
   allEpisodes?: readonly EpisodeNavSource[];
   loadTask: (task: DownloadTask) => Promise<PlaybackSource>;
   preparePlayback?: (playback: PlaybackSource) => Promise<PlaybackSource>;
+}
+
+/**
+ * 下载链路的版本进度令牌（PL-02 决策 U1 的 `dl:<taskId>` 族）。
+ *
+ * 一个下载任务 = 一份固定内容的文件，于是任务 id 就是版本身份。读路径（起播位置）与写路径
+ * （`progressIdentity`）必须用同一个算子，否则「记在 A 键、查 B 键」会静默续播失败——
+ * 因此这里只定义一次，两侧共用。
+ */
+export function downloadProgressIdentity(
+  task: DownloadTask,
+  mediaId: string,
+): PlayerProgressIdentity {
+  return {
+    origin: 'download',
+    sourceId: task.sourceId,
+    mediaId,
+    episodeId: task.episodeId,
+    episodeNumber: task.episodeNumber,
+    lineId: task.lineId ?? null,
+    title: task.title,
+    taskId: task.id,
+  };
 }
 
 export function buildLocalPlaybackOptions(
@@ -54,6 +77,8 @@ export function buildLocalPlaybackOptions(
       episodes,
       preferLocal: true,
       preferNativeEngine: input.preferNativeEngine === true,
+      // PL-02 批次 C：位置写回按这次加载绑定的任务算版本键，`resolveEpisode` 换集时令牌随之换新
+      progressIdentity: downloadProgressIdentity(task, input.mediaId),
       resolveEpisode: async (targetEpisodeId) => {
         const target = input.tasks.find(
           (candidate) => candidate.status === 'completed'

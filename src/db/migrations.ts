@@ -63,7 +63,7 @@
  *   主键 `fileId`）。纯新增 store，不碰既有数据，迁移内**不回填**：确认只能由用户在界面上点出来，
  *   versionchange 窗口里既读不到业务数据也没有可确认的对象（同 v7/v8/v9 的口径）。
  *   不进备份（决策 X4）：`fileId` 由 `newId()` 随机生成（`localScanService` 首见时赋），换机重扫
- *   必然换值，搬过去的确认指不到任何文件；`BACKUP_SCHEMA_VERSION` 保持 5。要跨机迁移得另立一项
+ *   必然换值，搬过去的确认指不到任何文件；本域不升 `BACKUP_SCHEMA_VERSION`。要跨机迁移得另立一项
  *   （按「根 + 相对路径」重放，并处理同名多版本的歧义）。
  *   回滚方式：`git revert` 后 v11 及以下客户端忽略多出的 store，用户的确认随之不再被读到
  *   （识别结果退回纯推断口径，不会读到脏数据）；装过 v12 的设备装回 v11 包走
@@ -72,7 +72,7 @@
  *   主键 = 挑中那张图的 `fileId`）。纯新增 store，迁移内不回填（同 v12：这类记录只能由用户在界面上
  *   点出来，versionchange 窗口里没有可点的对象）。「一个目录只留一条」是服务层的写事务保证的
  *   （写新同时清同目录旧条），库里不加约束：`dirPath` 不是可索引的唯一键。
- *   不进备份（决策 X4 同一口径）：`fileId` 随机生成，换机重扫必然换值；`BACKUP_SCHEMA_VERSION` 保持 5。
+ *   不进备份（决策 X4 同一口径）：`fileId` 随机生成，换机重扫必然换值；本域不升 `BACKUP_SCHEMA_VERSION`。
  *   回滚方式：`git revert` 后 v12 及以下客户端忽略多出的 store，封面退回纯推断口径；装过 v13 的设备
  *   装回 v12 包走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
  * - v14（2026-12-08，MD-02）：新增 `workMetadata` store（目录级 NFO 采出来的年份/类型/集数
@@ -84,6 +84,15 @@
  *   不进备份（沿用 v9/v10/v11/v12/v13 口径）：全部可由设备上的 `.nfo` 重算，搬过去只会搬出一份过期声明。
  *   回滚方式：`git revert` 后 v13 及以下客户端忽略多出的 store；装过 v14 的设备装回 v13 包
  *   同样走 `E_VERSION_UNSUPPORTED`，需清应用数据才能降级。
+ * - v15（2026-12-08，PL-02）：新增 `playbackProgress` store（逐集逐文件版本进度，主键 = 版本键，
+ *   索引 `by-show-episode` / `by-updated` / `by-root`）。纯新增 store，迁移内不回填——`history` 里
+ *   那些「一片一条」的老记录由 `playbackProgressService.projectFromHistory()` 在启动后幂等补进
+ *   新表（只补不覆盖，理由同 v8 的 `migrateLegacyKvMarks`：versionchange 窗口里不该做业务读）。
+ *   备份只收 `origin = 'web'` 的行（决策 V4）：`fileId` 与 `taskId` 换机后指不到任何东西，
+ *   搬过去就是一批永远 join 不上的死行；在线三元组（sourceId/mediaId/episodeId）才可重放。
+ *   回滚方式：`git revert` 后 v14 及以下客户端忽略多出的 store，续播退回 `history` 那一条
+ *   （不会读到脏数据）；装过 v15 的设备装回 v14 包同样走 `E_VERSION_UNSUPPORTED`
+ *   （db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -260,7 +269,7 @@ export function upgrade(
   // 按 `fileId` 而不是 `workId` 存（决策 X4）：`localWorks` 是整根可重建的派生投影，把用户的话
   // 绑在一个随时会被删表重写的键上，下一轮扫描就会把它冲掉——那正是「已确认结果不被下一次扫描覆盖」
   // 这条验收标准要防的事。`by-root` 供重建前预载与移除根时清账。
-  // 不进备份：`fileId` 随机生成，换机重扫必然换值，搬过去指不到任何文件（`BACKUP_SCHEMA_VERSION` 保持 5）。
+  // 不进备份：`fileId` 随机生成，换机重扫必然换值，搬过去指不到任何文件（本域不升 `BACKUP_SCHEMA_VERSION`）。
   if (oldVersion < 12) {
     const overrides = db.createObjectStore('localParseOverrides', { keyPath: 'fileId' });
     overrides.createIndex('by-root', 'rootId');
@@ -272,7 +281,7 @@ export function upgrade(
   // 「一个目录只留一条」由服务层负责（`localPosterService.set` 写新清旧，同一事务），
   // 不在库里加唯一索引：`dirPath` 不是合法键路径，而 IndexedDB 也没有「按属性唯一」这种约束。
   // 不进备份（同 v12）：`fileId` 由 `newId()` 随机生成，换机重扫必然换值，搬过去指不到任何文件；
-  // `BACKUP_SCHEMA_VERSION` 保持 5。
+  // 本域不升 `BACKUP_SCHEMA_VERSION`。
   // 回滚方式：`git revert` 后 v12 及以下客户端忽略多出的 store，封面退回纯推断口径（不会读到脏数据）；
   // 装过 v13 的设备装回 v12 包走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
   if (oldVersion < 13) {
@@ -289,5 +298,22 @@ export function upgrade(
   if (oldVersion < 14) {
     const workMetadata = db.createObjectStore('workMetadata', { keyPath: 'workId' });
     workMetadata.createIndex('by-root', 'rootId');
+  }
+  // v15（PL-02）：playbackProgress（逐集逐文件版本进度）。纯新增 store，不碰既有数据，迁移内
+  // 也不回填——旧 `history` 的投影是业务读，versionchange 窗口里做不了（同 v8/v11/v14 那句），
+  // 由 `playbackProgressService.projectFromHistory()` 在启动后幂等补建（只补不覆盖）。
+  // 主键是版本键而不是文档里的 workId 四元组（决策 U1/U2）：`localWorks.workId` 是整根可重建的
+  // 派生投影，schema 明令不许被用户数据引用；下载与在线链路也没有 fileId。
+  // `by-root` 供 `purgeRoot` 清账（决策 V1），非本地行的 `rootId` 写 `''` 而不是 null：
+  // null 不是合法索引键，那样整批非本地行会静默漏出索引（决策 U4）。
+  // 备份只收 `origin = 'web'` 的行（决策 V4）：fileId / taskId 换机不可重放；
+  // `BACKUP_SCHEMA_VERSION` 因本域 5→6（v12/v13 那两处「未因本域升版」说的就是这种区别）。
+  // 回滚方式：git revert 后 v14 及以下客户端忽略多出的 store，续播退回 history 那一条；
+  // 装过 v15 的设备装回 v14 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 15) {
+    const progress = db.createObjectStore('playbackProgress', { keyPath: 'id' });
+    progress.createIndex('by-show-episode', ['showKey', 'episodeNumber']);
+    progress.createIndex('by-updated', 'updatedAt');
+    progress.createIndex('by-root', 'rootId');
   }
 }

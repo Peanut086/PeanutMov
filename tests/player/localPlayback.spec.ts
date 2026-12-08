@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildLocalPlaybackOptions } from '@/player/localPlayback';
+import { buildLocalPlaybackOptions, downloadProgressIdentity } from '@/player/localPlayback';
+import { downloadProgressKeyOf, versionKeyOf } from '@/services/playbackProgressService';
 import type { DownloadTask, PlaybackSource } from '@/types';
 
 function task(overrides: Partial<DownloadTask> = {}): DownloadTask {
@@ -175,5 +176,46 @@ describe('buildLocalPlaybackOptions', () => {
     expect(next?.episodes?.map((episode) => episode.number)).toEqual([1, 2, 3, 4]);
 
     await expect(options.resolveEpisode?.('L1:ep4')).rejects.toThrow('本地文件不可用，请重新下载这一集');
+  });
+});
+
+/**
+ * 下载链路的版本令牌（PL-02 批次 C/D）
+ *
+ * 起播查位置与落库记位置必须用同一个算子：键不一致时不会报错，只会「记在 A 键、查 B 键」
+ * ——用户看到的就是「明明看到一半，重进却从头播」。
+ */
+describe('downloadProgressIdentity（读写同一把尺）', () => {
+  const ep2 = task();
+  const ep10 = task({ id: 'task-10', episodeId: 'L1:ep10', episodeNumber: 10 });
+
+  function build(current: DownloadTask, tasks: DownloadTask[]) {
+    return buildLocalPlaybackOptions({
+      mediaId: 'media-1',
+      task: current,
+      tasks,
+      playback: playback(current.episodeId),
+      startPositionSec: 0,
+      loadTask: async (selected) => playback(selected.episodeId),
+    });
+  }
+
+  it('加载这一份任务写入的令牌，键就是 dl:<taskId>', () => {
+    const options = build(ep2, [ep2, ep10]);
+    expect(options.progressIdentity).toEqual(downloadProgressIdentity(ep2, 'media-1'));
+    expect(versionKeyOf(options.progressIdentity!)).toBe(downloadProgressKeyOf('task-2'));
+  });
+
+  it('切到另一集的下载任务：令牌随之换新，两集各占一行', async () => {
+    const options = build(ep2, [ep2, ep10]);
+    const next = await options.resolveEpisode?.('L1:ep10');
+    expect(versionKeyOf(next!.progressIdentity!)).toBe(downloadProgressKeyOf('task-10'));
+    expect(versionKeyOf(next!.progressIdentity!)).not.toBe(versionKeyOf(options.progressIdentity!));
+  });
+
+  it('任务没有 lineId 时令牌落 null，不硬造一个假线路', () => {
+    const identity = downloadProgressIdentity({ ...ep2, lineId: undefined as never }, 'media-1');
+    expect(identity.lineId).toBeNull();
+    expect(identity.origin).toBe('download');
   });
 });

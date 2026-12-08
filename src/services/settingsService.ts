@@ -15,6 +15,7 @@ import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { withTx } from '@/db/index';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
@@ -522,7 +523,7 @@ export const settingsService = {
     await withTx(
       [
         'sources', 'media', 'lines', 'episodes', 'categories', 'history', 'favorites',
-        'downloads', 'blobs', 'danmakuCache', 'epgCache', 'reminders',
+        'downloads', 'blobs', 'danmakuCache', 'epgCache', 'reminders', 'playbackProgress',
       ],
       'readwrite',
       async (tx) => {
@@ -534,6 +535,8 @@ export const settingsService = {
         await historyRepo.clear(tx);
         await favoriteRepo.clear(tx);
         await downloadRepo.clear(tx);
+        // PL-02 决策 V2：版本进度与历史同属「看到哪」，只清历史会留下「清空了但还记着位置」
+        await playbackProgressRepo.clear(tx);
         // blobs / 缓存 / 提醒也在此事务内（tx 已包含这些 store）
         await tx.objectStore('blobs').clear();
         await tx.objectStore('danmakuCache').clear();

@@ -237,11 +237,11 @@ describe('DB v13：localPosterOverrides（用户指定的封面图）', () => {
     ]);
   });
 
-  it('v13 升版本了，备份口径一点没动：schema 仍是 5，指定不进备份文件', async () => {
+  it('v13 升版本了，备份没为指定开域：指定不进备份文件', async () => {
     // 本代只钉「至少升到 13」：整库当前版本归最新那一代的迁移用例钉死，否则每加一代表
     // 就得回来改一句与本批结论无关的旧断言（同 dbMigrationV11/V12 的写法）
     expect(DB_VERSION).toBeGreaterThanOrEqual(13);
-    expect(BACKUP_SCHEMA_VERSION).toBe(5);
+    expect(BACKUP_SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
 
     const root = seedRoot();
     await getDb();

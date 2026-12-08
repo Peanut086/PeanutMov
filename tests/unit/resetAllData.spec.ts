@@ -11,10 +11,12 @@ import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { STORE_NAMES, type ChannelPrefsRecord, type DanmakuCacheRecord, type EpgSourceRecord, type ReminderRecord, type StoreName } from '@/db/schema';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
 import { DEMO_ITEM_COUNT } from '@/data/demo/demoCatalog';
 import { downloadService } from '@/services/downloadService';
+import { recordProgress } from '@/services/playbackProgressService';
 import { settingsService } from '@/services/settingsService';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { AppError } from '@/shared/errors';
@@ -32,11 +34,14 @@ import { resetAll } from './helpers';
  *
  * 修复后断言：两个分支都真的清空 9 张表；keepDemo 时演示源与媒体恢复；
  * 失败时不留半清空状态。
+ *
+ * PL-02 决策 V2 追加 `playbackProgress`：它与 `history` 同属「看到哪」，只清历史会留下
+ * 「清空了但还记着位置」——于是清单变成 10 张，前置与断言一起跟着走。
  */
 
 const NOW = 1_700_000_000_000;
 
-/** 9 张业务表（不含 kv：设置与合规状态需要保留） */
+/** 10 张业务表（不含 kv：设置与合规状态需要保留） */
 const BUSINESS_STORES: StoreName[] = [
   STORE_NAMES.sources,
   STORE_NAMES.media,
@@ -47,6 +52,7 @@ const BUSINESS_STORES: StoreName[] = [
   STORE_NAMES.favorites,
   STORE_NAMES.downloads,
   STORE_NAMES.blobs,
+  STORE_NAMES.playbackProgress,
 ];
 
 function makeSource(id: string): Source {
@@ -210,6 +216,20 @@ async function seedBusinessData(): Promise<void> {
     mime: 'video/mp4',
     createdAt: NOW,
   });
+  // PL-02 决策 V2：走服务层的正门写一行版本进度，顺带证明「有数据可清」不是硬塞进 store 的假行
+  await recordProgress({
+    origin: 'download',
+    taskId: 'task-1',
+    sourceId: 'custom-src',
+    mediaId: 'custom-src:m1',
+    episodeId: 'custom-src:m1:e1',
+    episodeNumber: 1,
+    title: '自定义影片',
+    positionSec: 40,
+    durationSec: 600,
+    finished: false,
+    takenAt: NOW,
+  });
 }
 
 describe('REV-02 settingsService.resetAllData', () => {
@@ -218,14 +238,14 @@ describe('REV-02 settingsService.resetAllData', () => {
     await seedBusinessData();
   });
 
-  it('前置：9 张业务表都有数据（否则清空断言无意义）', async () => {
+  it('前置：10 张业务表都有数据（否则清空断言无意义）', async () => {
     const counts = await storeCounts();
     for (const name of BUSINESS_STORES) {
       expect(counts[name], `${name} 应有数据`).toBeGreaterThan(0);
     }
   });
 
-  it('keepDemo=false：9 张表全部清空，且不抛 E_DB', async () => {
+  it('keepDemo=false：10 张表全部清空，且不抛 E_DB', async () => {
     await expect(settingsService.resetAllData({ keepDemo: false })).resolves.toBeUndefined();
 
     const counts = await storeCounts();
@@ -239,6 +259,7 @@ describe('REV-02 settingsService.resetAllData', () => {
       favorites: 0,
       downloads: 0,
       blobs: 0,
+      playbackProgress: 0,
     });
     expect(await sourceRepo.list()).toHaveLength(0);
   });
@@ -271,6 +292,8 @@ describe('REV-02 settingsService.resetAllData', () => {
     expect(await downloadRepo.listAll()).toHaveLength(0);
     expect(await blobRepo.count()).toBe(0);
     expect(await categoryRepo.listBySource('custom-src')).toHaveLength(0);
+    // PL-02 决策 V2：补种在事务外，版本表在清空那一步就该归零
+    expect(await playbackProgressRepo.count()).toBe(0);
     // 演示线路/剧集被重新种入
     const demoMedia = media[0];
     expect(demoMedia).toBeDefined();
@@ -278,7 +301,7 @@ describe('REV-02 settingsService.resetAllData', () => {
     expect(await episodeRepo.listByMedia(demoMedia?.id ?? '')).not.toHaveLength(0);
   });
 
-  it('失败时无半清空状态：事务内任一清除抛错 → 9 张表保持原样', async () => {
+  it('失败时无半清空状态：事务内任一清除抛错 → 10 张表保持原样', async () => {
     const before = await storeCounts();
     const sourcesBefore = (await sourceRepo.list()).map((row) => row.id).sort();
 

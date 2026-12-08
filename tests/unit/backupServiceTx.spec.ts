@@ -97,6 +97,7 @@ function makeBackup(): BackupFile {
     kvEntries: [],
     skipMarks: [],
     subscriptions: [],
+    playbackProgress: [],
   };
 }
 

@@ -48,6 +48,8 @@ import {
   type EpisodeFilmTarget,
 } from '@/services/episodeFilmService';
 import { libraryService } from '@/services/libraryService';
+// PL-02 批次 F：逐集已看/进度标记改由版本表给（原来只有历史那一条）
+import { listEpisodeProgressMarks, type EpisodeProgressMark } from '@/services/playbackProgressService';
 import { playabilityService } from '@/services/playabilityService';
 import { lineHealthService, lineKey } from '@/services/lineHealthService';
 import { pickBestLine } from '@/services/lineRanking';
@@ -278,6 +280,8 @@ const currentSourceName = computed(() => {
 const knownSourceCount = computed(() => sourceCandidates.value.length);
 
 const progressRecord = ref<HistoryRecord | null>(null);
+/** 版本表给的逐集标记（PL-02 批次 F）：每集一条，跨版本已合并 */
+const progressMarks = ref<EpisodeProgressMark[]>([]);
 let progressResolveSeq = 0;
 watch(
   [() => item.value, () => history.items],
@@ -285,8 +289,24 @@ watch(
     const seq = ++progressResolveSeq;
     if (!it) {
       progressRecord.value = null;
+      progressMarks.value = [];
       return;
     }
+    // 两笔读各自独立，谁先回谁先生效：版本表读失败只是退回「只标历史那一条」，
+    // 历史那笔慢也不该把逐集标记一起拖住。
+    const marksTask = listEpisodeProgressMarks({
+      origin: 'web',
+      sourceId: it.sourceId,
+      mediaId: it.id,
+      title: it.title,
+    })
+      .then((marks) => {
+        if (seq === progressResolveSeq && item.value === it) progressMarks.value = marks;
+      })
+      .catch((error) => {
+        logger.warn('逐集进度标记读取失败', toErrorShape(error, 'E_DB').message);
+        if (seq === progressResolveSeq && item.value === it) progressMarks.value = [];
+      });
     const match = await history.resolveLatestProgress({
       sourceId: it.sourceId,
       mediaId: it.id,
@@ -296,6 +316,7 @@ watch(
     if (seq === progressResolveSeq && item.value === it) {
       progressRecord.value = match?.record ?? null;
     }
+    await marksTask;
   },
   { immediate: true },
 );
@@ -387,9 +408,23 @@ const targetEpisode = computed<Episode | null>(() => {
 });
 
 const watchedNumbers = computed(() => {
+  // 版本表里看完的集 + 历史那一条（AC-31 的「看到这里」原口径，不因批次 F 收窄）
+  const numbers = new Set<number>(
+    progressMarks.value.filter((mark) => mark.finished).map((mark) => mark.episodeNumber),
+  );
   const rec = progressRecord.value;
-  if (!rec || rec.episodeNumber === null) return [];
-  return [rec.episodeNumber];
+  if (rec && rec.episodeNumber !== null) numbers.add(rec.episodeNumber);
+  return [...numbers].sort((a, b) => a - b);
+});
+
+/** 只给没看完的集报比例：看完的由对勾说明，同一集不叠两种标记 */
+const progressNumbers = computed(() => {
+  const out: Record<number, number> = {};
+  for (const mark of progressMarks.value) {
+    if (mark.finished) continue;
+    if (mark.ratio > 0 && mark.ratio < 1) out[mark.episodeNumber] = mark.ratio;
+  }
+  return out;
 });
 
 const downloadedIds = computed(() => {
@@ -1601,6 +1636,7 @@ async function splitMergeClass(): Promise<void> {
               :episodes="episodes"
               :current-id="progressRecord?.episodeId ?? null"
               :watched-numbers="watchedNumbers"
+              :progress-numbers="progressNumbers"
               :downloaded-ids="downloadedIds"
               :unavailable-ids="unavailableIds"
               :playing-navigate="prechecking || playingNavigate"

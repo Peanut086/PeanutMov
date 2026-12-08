@@ -195,3 +195,138 @@ describe('ProgressReporter', () => {
     expect(saved).toHaveLength(0);
   });
 });
+
+/**
+ * 身份令牌绑定（PL-02 批次 C）
+ *
+ * 「这一笔属于哪一集哪一版」必须在**采样那一刻**定下来：写库发生在 await 之后，
+ * 届时 View 侧的身份可能已经翻到下一集。本组用例锁的就是令牌的原样带下，
+ * 以及换内容时采样状态必须清零（否则旧集的位置会被写成新集的进度）。
+ */
+describe('ProgressReporter 身份令牌', () => {
+  let clock = 0;
+
+  function makeWithMeta() {
+    const writes: Array<{ snapshot: ProgressSnapshot; meta: { takenAt: number; identity: unknown } }> = [];
+    const reporter = new ProgressReporter({
+      save: (snapshot, meta) => {
+        writes.push({ snapshot, meta });
+      },
+      now: () => clock,
+    });
+    return { reporter, writes };
+  }
+
+  beforeEach(() => {
+    clock = 1_000_000;
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('bind 的令牌原样随快照带下，换绑后拿新的', async () => {
+    const { reporter, writes } = makeWithMeta();
+    reporter.bind({ origin: 'download', taskId: 'task-8' });
+    reporter.update(300, 1000);
+    await reporter.flush();
+    expect(writes[0]?.meta.identity).toEqual({ origin: 'download', taskId: 'task-8' });
+
+    reporter.bind({ origin: 'download', taskId: 'task-9' });
+    clock += 5000;
+    reporter.update(320, 1000);
+    await reporter.flush();
+    expect(writes[1]?.meta.identity).toEqual({ origin: 'download', taskId: 'task-9' });
+    reporter.dispose();
+  });
+
+  it('takenAt 是这一次采样的时刻（陈旧判定要用它，不能用写库时刻）', async () => {
+    const { reporter, writes } = makeWithMeta();
+    reporter.update(300, 1000);
+    await reporter.flush();
+    expect(writes[0]?.meta.takenAt).toBe(clock);
+    clock += 4000;
+    reporter.update(340, 1000);
+    await reporter.flush();
+    expect(writes[1]?.meta.takenAt).toBe(clock);
+    reporter.dispose();
+  });
+
+  it('resetForLoad 后任何一次 flush 都不会把旧集位置写出去', async () => {
+    const { reporter, writes } = makeWithMeta();
+    reporter.bind({ taskId: 'task-8' });
+    reporter.update(300, 1000);
+    await reporter.flush();
+    expect(writes).toHaveLength(1);
+
+    reporter.resetForLoad();
+    reporter.bind({ taskId: 'task-9' });
+    await reporter.flush();
+    expect(writes).toHaveLength(1);
+    reporter.dispose();
+  });
+
+  it('resetForLoad 清掉「与上次相同就跳过」的判据：新一集同一个起点仍会落第一笔', async () => {
+    const { reporter, writes } = makeWithMeta();
+    reporter.update(100, 1000);
+    await reporter.flush();
+    expect(writes).toHaveLength(1);
+
+    reporter.resetForLoad();
+    reporter.update(100, 1000);
+    await reporter.flush();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]?.snapshot.positionSec).toBe(100);
+    expect(writes[1]?.meta.identity).toBeNull();
+    reporter.dispose();
+  });
+
+  it('resetForLoad 停掉周期采样（换内容后由 finishLoad 重新 start）', async () => {
+    const { reporter, writes } = makeWithMeta();
+    reporter.update(100, 1000);
+    reporter.start();
+    reporter.resetForLoad();
+    clock += 5000;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(writes).toHaveLength(0);
+    reporter.dispose();
+  });
+
+  it('在飞的写没落完就换了内容：迟到的那一笔不许拿空快照写成新集进度', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocking = true;
+    const writes: Array<{ snapshot: ProgressSnapshot; meta: { takenAt: number; identity: unknown } }> = [];
+    const reporter = new ProgressReporter({
+      save: async (snapshot, meta) => {
+        writes.push({ snapshot, meta });
+        if (blocking) await gate;
+      },
+      now: () => clock,
+    });
+
+    reporter.bind({ taskId: 'task-8' });
+    reporter.update(100, 1000);
+    const first = reporter.flush();
+    await vi.advanceTimersByTimeAsync(0); // 让第一笔进到 await save
+    blocking = false;
+
+    clock += 6000;
+    reporter.update(140, 1000);
+    const second = reporter.flush();
+    await vi.advanceTimersByTimeAsync(0); // 第二笔此刻卡在 await this.writing
+
+    // 换内容：清采样状态 + 换新令牌，而第二笔还挂在上面
+    reporter.resetForLoad();
+    reporter.bind({ taskId: 'task-9' });
+    release();
+    await Promise.all([first, second]);
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ snapshot: { positionSec: 100, durationSec: 1000 }, meta: { identity: { taskId: 'task-8' } } });
+    reporter.dispose();
+  });
+});

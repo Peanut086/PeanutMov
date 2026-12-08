@@ -28,6 +28,7 @@ import type {
   LocalWorkRecord,
   MediaItem,
   PlayLine,
+  PlaybackProgressRecord,
   ReminderDeliveryTier,
   ReminderState,
   SkipMarkRecord,
@@ -75,6 +76,8 @@ export const STORE_NAMES = {
   localPosterOverrides: 'localPosterOverrides',
   /** v14（MD-02）：目录级 NFO 采出来的作品元数据（可重采的派生数据，不被用户数据引用） */
   workMetadata: 'workMetadata',
+  /** v15（PL-02）：逐集逐文件版本的播放进度（一行 = 一个版本） */
+  playbackProgress: 'playbackProgress',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -320,6 +323,27 @@ export interface CinemaDB extends DBSchema {
     key: string;
     value: LocalWorkMetadata;
     indexes: {
+      'by-root': string;
+    };
+  };
+  /**
+   * v15（PL-02）：逐集逐文件版本进度。主键 = 版本键（`local:<fileId>` / `dl:<taskId>` /
+   * `web:<sourceId>:<mediaId>:<episodeId>`），理由与两格哨兵值都写在 `PlaybackProgressRecord` 上。
+   *
+   * 三个索引各有唯一消费面，多一个都不建（升级规则 1：索引建了删不掉）：
+   *
+   * - `by-show-episode`：「同集其他版本 → 跨源同季集」这两级回退都靠它，按 updatedAt 倒序取最新。
+   *   决策 U3 是**不建 episode 级汇总行**，汇总从这里现算——双写一份汇总迟早对不上。
+   * - `by-updated`：条数上限淘汰（同 `history` 的 `saveVia` 口径）。
+   * - `by-root`：`purgeRoot` 清账（决策 V1）。「本地文件没了，它的进度还留着」不是保守而是留死行，
+   *   重扫后 fileId 换值，旧行永远 join 不上，只会在备份与统计里冒出来。
+   */
+  playbackProgress: {
+    key: string;
+    value: PlaybackProgressRecord;
+    indexes: {
+      'by-show-episode': [string, number];
+      'by-updated': number;
       'by-root': string;
     };
   };

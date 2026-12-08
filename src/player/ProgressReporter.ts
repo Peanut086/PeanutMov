@@ -24,9 +24,17 @@ export interface ProgressSnapshot {
   finished: boolean;
 }
 
+/** 采样元信息：随快照一起交给写回调，写库侧据此判陈旧与定身份 */
+export interface ProgressSampleMeta {
+  /** 本次采样的时刻（`now()` 的读数，不是写库时刻） */
+  takenAt: number;
+  /** 采样当时绑定的身份令牌 */
+  identity: unknown;
+}
+
 export interface ProgressReporterOptions {
   /** 落库回调（由 View 注入 historyStore.save） */
-  save: (snapshot: ProgressSnapshot) => void | Promise<void>;
+  save: (snapshot: ProgressSnapshot, meta: ProgressSampleMeta) => void | Promise<void>;
   /** 采样间隔，默认 5000ms */
   intervalMs?: number;
   /** 最小写库间隔，默认 4000ms */
@@ -49,6 +57,11 @@ export class ProgressReporter {
   private readonly now: () => number;
   private writing: Promise<void> | null = null;
   private disposed = false;
+  /**
+   * 当前绑定的写回身份令牌（PL-02 批次 C）。播放器不解释它，只在采样时原样交给写回调——
+   * 于是「这一笔属于哪一集哪一版」由绑定的那一刻决定，而不是由落库的那一刻决定。
+   */
+  private identity: unknown = null;
 
   constructor(private readonly options: ProgressReporterOptions) {
     this.intervalMs = options.intervalMs ?? PROGRESS_WRITE_INTERVAL_MS;
@@ -77,6 +90,31 @@ export class ProgressReporter {
     if (!Number.isFinite(currentTime) || currentTime < 0) return;
     this.positionSec = currentTime;
     if (Number.isFinite(duration) && duration > 0) this.durationSec = duration;
+  }
+
+  /**
+   * 绑定写回身份令牌（PL-02 批次 C）。
+   *
+   * 由播放器在每次 `load()` 换上新内容时调用；调用方负责在换之前把旧内容 flush 掉
+   * （`PlayerController.load()` 入口做这件事），否则旧集会拿新集的身份落盘。
+   */
+  bind(identity: unknown): void {
+    this.identity = identity ?? null;
+  }
+
+  /**
+   * 换内容时清空本轮采样状态（不动已绑定的身份，由调用方紧接着 `bind` 新的）。
+   *
+   * 为什么必须清：`lastSnapshot` 的「与上次相同就跳过」判据是跨集复用的话，
+   * 新一集恰好从同一秒起播时那一笔会被当成重复写吞掉；`positionSec` 留着旧集的值更直接——
+   * 起播前的任何一次 flush 都会把旧集的位置写成新集的进度。
+   */
+  resetForLoad(): void {
+    this.stop();
+    this.positionSec = 0;
+    this.durationSec = 0;
+    this.lastSnapshot = null;
+    this.lastWriteAt = 0;
   }
 
   /** 周期采样：达到最小间隔才写 */
@@ -141,6 +179,9 @@ export class ProgressReporter {
     // 已有写入进行中：等待其结束后再判定，避免并发写库
     if (this.writing) {
       await this.writing;
+      // 等待期间可能被 `resetForLoad()` 清过（换内容）：这时快照是 {0,0}，落库就是把
+      // 「没看过」写成新集的进度。令牌已经换成新集，位置却来自旧集——正是要防的那件事。
+      if (!this.canWrite()) return;
       if (!force && !allowGapBypass && this.now() - this.lastWriteAt < this.minWriteGapMs) return;
     }
 
@@ -149,8 +190,10 @@ export class ProgressReporter {
 
     this.lastSnapshot = snapshot;
     this.lastWriteAt = this.now();
+    // 身份与采样时刻一并带下去：写库发生在 await 之后，届时 View 侧的身份可能已经翻到下一集
+    const meta: ProgressSampleMeta = { takenAt: this.lastWriteAt, identity: this.identity };
     const task = Promise.resolve()
-      .then(() => this.options.save(snapshot))
+      .then(() => this.options.save(snapshot, meta))
       .catch(() => {
         /* 写库失败不阻断播放；下次采样会重试 */
       })

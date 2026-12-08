@@ -156,3 +156,49 @@ describe('EpisodeList 胶片墙模式（G-B07）', () => {
     expect(wrapper.findAll('.ep-film')).toHaveLength(52);
   });
 });
+
+/**
+ * 逐集「看到一半」（PL-02 批次 F）
+ *
+ * 版本表把「哪几集看过、各看到哪」交下来之后，组件只管三件事：底沿那条按集内比例给宽度、
+ * 完播的集不叠条（对勾已经说完了）、可访问名报得出百分比。
+ * 「0 比例」在这里的含义是**没看过**，不是「看到 0%」——画一根零宽的条不如什么都不画。
+ */
+describe('EpisodeList 逐集进度标记（PL-02 批次 F）', () => {
+  const EPISODES = [makeEpisode(1), makeEpisode(2), makeEpisode(3), makeEpisode(4)];
+
+  it('只有开区间 (0,1) 的比例出底沿条，宽度按百分数', () => {
+    const wrapper = mount(EpisodeList, {
+      props: {
+        episodes: EPISODES,
+        watchedNumbers: [1],
+        progressNumbers: { 1: 0.8, 2: 0.42, 3: 0, 4: 1 },
+      },
+    });
+    const chips = wrapper.findAll('.episode-chip');
+    expect(chips[0]?.find('.episode-chip__progress').attributes('style')).toContain('width: 80%');
+    expect(chips[1]?.find('.episode-chip__progress').attributes('style')).toContain('width: 42%');
+    expect(chips[2]?.find('.episode-chip__progress').exists()).toBe(false);
+    expect(chips[3]?.find('.episode-chip__progress').exists()).toBe(false);
+  });
+
+  it('可访问名报得出「看到 N%」，不到 1% 也说 1%', () => {
+    const wrapper = mount(EpisodeList, {
+      props: { episodes: EPISODES, progressNumbers: { 2: 0.42, 3: 0.001 } },
+    });
+    const chips = wrapper.findAll('.episode-chip');
+    expect(chips[0]?.attributes('aria-label')).toBe('第 1 集');
+    expect(chips[1]?.attributes('aria-label')).toContain('看到 42%');
+    expect(chips[2]?.attributes('aria-label')).toContain('看到 1%');
+  });
+
+  it('胶片墙共用同一根条与同一种读法，换排布不换语义', () => {
+    const props = { episodes: EPISODES, progressNumbers: { 2: 0.42 } };
+    const numberMode = mount(EpisodeList, { props });
+    const filmMode = mount(EpisodeList, { props: { ...props, film: true } });
+    expect(filmMode.findAll('.ep-film .episode-chip__progress')).toHaveLength(1);
+    expect(filmMode.findAll('.episode-chip').map((c) => c.attributes('aria-label'))).toEqual(
+      numberMode.findAll('.episode-chip').map((c) => c.attributes('aria-label')),
+    );
+  });
+});

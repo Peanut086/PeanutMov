@@ -1,9 +1,9 @@
 /**
  * 备份服务（API-13）
  *
- * - 导出：`schemaVersion = 5`，默认脱敏 `auth.password` / `auth.token`；
+ * - 导出：`schemaVersion = 6`，默认脱敏 `auth.password` / `auth.token`；
  * - 导入：校验 `schemaVersion`（缺失/过高 → `E_VERSION_UNSUPPORTED`），
- *   单事务写 sources/favorites/history + 直播域四表 + skipMarks + subscriptions + 设置 + 用户数据 kv，失败全回滚。
+ *   单事务写 sources/favorites/history + 直播域四表 + skipMarks + subscriptions + playbackProgress + 设置 + 用户数据 kv，失败全回滚。
  *
  * 直播域（v2）：`lives` / `epgSources` / `channelPrefs` / `reminders` 一并备份——
  * 这四张表是换机后最难手工重建的数据（订阅地址、分组排序、节目提醒）。
@@ -31,6 +31,11 @@
  * 订阅实体（v5）：`subscriptions` 表整表随备份走。此前只搬源，源上的 `subscriptionId` 有了
  * 但订阅名称与拉取地址没了——恢复后订阅页整片回退成主机名，CHG-19 存的名称白丢。
  *
+ * 逐版本播放进度（v6，PL-02 决策 V4）：`playbackProgress` 里**只有 `origin === 'web'` 那族**
+ * 随备份走。版本键是 `local:<fileId>` / `dl:<taskId>` / `web:<source>:<media>:<episode>` 三族，
+ * 前两族的主键是本机随机 id（fileId 由扫描生成、taskId 由下载生成），换台设备指不到任何文件，
+ * 带过去只会让陌生位置冒充本机进度。覆盖模式因此**也不整表清空**：本机那两族没参与导入。
+ *
  * 正文摘要（v5）：`digest` 是剔除本字段后规范化 JSON 的 SHA-256，读原文的两条入口
  * （`parseBackup` 文件导入、`restoreBackup` 恢复记录）都在解析后、落库前校验，不符即拒——
  * 截断、改动、传输损坏不该静默变成"恢复成功但数据少了"。缺字段只告警（v4 及更早的备份、
@@ -57,12 +62,18 @@ import {
 } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { reminderRepo } from '@/db/repositories/reminderRepo';
 import { skipMarkRepo } from '@/db/repositories/skipMarkRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { subscriptionRepo } from '@/db/repositories/subscriptionRepo';
 import { skipMarkService } from '@/services/skipMarkService';
 import { EPISODE_ANY, skipMarkIdOf } from '@/services/skipProjection';
+import {
+  listExportableProgress,
+  showRefOfIdentity,
+  webProgressKeyOf,
+} from '@/services/playbackProgressService';
 import { reminderService } from '@/services/reminderService';
 import { settingsService, settingsForBackup } from '@/services/settingsService';
 import { resetDanmakuLikeCache } from '@/services/danmakuLikeService';
@@ -109,6 +120,7 @@ import type {
   HistoryRecord,
   KvBackupEntry,
   LiveRecord,
+  PlaybackProgressRecord,
   Reminder,
   SkipMarkRecord,
   Source,
@@ -982,6 +994,66 @@ function validateSkipMark(value: unknown): SkipMarkRecord | null {
 }
 
 /**
+ * 逐集逐版本播放进度（schemaVersion 6 起，PL-02 决策 V4）。
+ *
+ * 两道闸门都为了「导入不会把进度变成噪声」：
+ * 1. **只收在线那族**：`local:<fileId>` 与 `dl:<taskId>` 的键是本机随机 id，换到别的设备
+ *    指不到任何文件，收下就是让陌生位置冒充本机进度；
+ * 2. **主键按字段重算**（同 `validateSkipMark` 的口径）：照抄外部 id 会让同一集出现两行——
+ *    一行按派生键被后续写入覆盖，另一行永远阴在表里，而且 `showKey` 也必须跟着重算，
+ *    否则手改的备份能把一行进度塞进别的作品的同集候选池。
+ *
+ * 位置/时长任一不可用即整行丢弃：脏行盖掉本机真实看过的位置，比这一行没进来糟糕得多。
+ */
+function validatePlaybackProgress(value: unknown): PlaybackProgressRecord | null {
+  if (!isRecord(value)) return null;
+  if (value['origin'] !== 'web') return null;
+  const sourceId = value['sourceId'];
+  const mediaId = value['mediaId'];
+  const episodeId = value['episodeId'];
+  if (typeof sourceId !== 'string' || !sourceId) return null;
+  if (typeof mediaId !== 'string' || !mediaId) return null;
+  if (typeof episodeId !== 'string' || !episodeId) return null;
+  const positionSec = value['positionSec'];
+  const durationSec = value['durationSec'];
+  if (typeof positionSec !== 'number' || !Number.isFinite(positionSec) || positionSec < 0) return null;
+  if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) return null;
+  const title = typeof value['title'] === 'string' && value['title'] ? value['title'] : null;
+  // 集号缺失落哨兵而不是丢掉：这一版看到哪仍然有用，只是不再参与同集互借
+  const episodeNumber = typeof value['episodeNumber'] === 'number' && Number.isFinite(value['episodeNumber'])
+    ? Math.max(EPISODE_ANY, Math.round(value['episodeNumber']))
+    : EPISODE_ANY;
+  const showRef = showRefOfIdentity({ origin: 'web', sourceId, mediaId, episodeId, episodeNumber, title });
+  const createdAt = typeof value['createdAt'] === 'number' && Number.isFinite(value['createdAt']) ? value['createdAt'] : 0;
+  const updatedAt = typeof value['updatedAt'] === 'number' && Number.isFinite(value['updatedAt']) ? value['updatedAt'] : createdAt;
+  return {
+    id: webProgressKeyOf(sourceId, mediaId, episodeId),
+    origin: 'web',
+    showKey: showRef.showKey,
+    season: showRef.season,
+    episodeNumber,
+    episodeId,
+    sourceId,
+    mediaId,
+    lineId: typeof value['lineId'] === 'string' && value['lineId'] ? value['lineId'] : null,
+    // 另两族的键位在 web 行上恒为空：留着读也是空转，且手改进来会让 `purgeRoot` 误删别人的行
+    taskId: null,
+    fileId: null,
+    fileRevision: null,
+    rootId: '',
+    positionSec,
+    durationSec,
+    finished: value['finished'] === true,
+    rev: typeof value['rev'] === 'number' && Number.isFinite(value['rev']) ? Math.max(0, Math.round(value['rev'])) : 0,
+    // 沿用来源会话 id：本机自己的会话 id 是随机值，撞不上，于是导入行对本机而言就是「别处写的」
+    sessionId: typeof value['sessionId'] === 'string' ? value['sessionId'] : '',
+    title,
+    createdAt,
+    updatedAt,
+  };
+}
+
+/**
  * 规范化 JSON（键按字典序、无缩进、丢掉 undefined）——摘要的输入必须是
  * 「同一份内容无论怎么排版都得到同一个串」，否则用户用别的编辑器格式化一下备份就校验不过。
  */
@@ -1115,6 +1187,9 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
     subscriptions: asArray<unknown>(raw['subscriptions'])
       .map(validateSubscription)
       .filter((value): value is Subscription => value !== null),
+    playbackProgress: asArray<unknown>(raw['playbackProgress'])
+      .map(validatePlaybackProgress)
+      .filter((value): value is PlaybackProgressRecord => value !== null),
     // 摘要原样带过去（`verifyBackupDigest` 已在读原文的入口算过，这里不重复校验）
     ...(typeof raw['digest'] === 'string' ? { digest: raw['digest'] } : {}),
   };
@@ -1170,6 +1245,7 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     kvEntries,
     skipMarks,
     subscriptions,
+    playbackProgress,
   ] = await Promise.all([
     sourceRepo.list(),
     favoriteRepo.listByCreated(),
@@ -1183,6 +1259,8 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     collectKvEntries(),
     skipMarkRepo.list(),
     subscriptionRepo.list(),
+    // PL-02 决策 V4：过滤（只留 `origin === 'web'`）在服务层做，本层不再判族
+    listExportableProgress(),
   ]);
 
   return {
@@ -1205,6 +1283,7 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     kvEntries,
     skipMarks,
     subscriptions,
+    playbackProgress,
   };
 }
 
@@ -1333,6 +1412,7 @@ export const backupService: BackupService = {
       reminders,
       skipMarks,
       subscriptions,
+      localProgress,
     ] = await Promise.all([
       sourceRepo.list(),
       favoriteRepo.listAll(),
@@ -1343,6 +1423,8 @@ export const backupService: BackupService = {
       reminderRepo.list(),
       skipMarkRepo.list(),
       subscriptionRepo.list(),
+      // 只比在线那族：本机另两族的行根本不会进备份，算进「删除」就是虚报
+      playbackProgressRepo.listExportable().then((rows) => rows.filter((r) => r.origin === 'web')),
     ]);
     const rows: BackupDiffRow[] = [
       diffRow('媒体源', normalized.sources.map((s) => s.id), sources.map((s) => s.id)),
@@ -1364,6 +1446,7 @@ export const backupService: BackupService = {
       ),
       diffRow('节目提醒', normalized.reminders.map((r) => r.id), reminders.map((r) => r.id)),
       diffRow('片头/片尾标记', normalized.skipMarks.map((m) => m.id), skipMarks.map((m) => m.id)),
+      diffRow('逐版本续播', normalized.playbackProgress.map((p) => p.id), localProgress.map((p) => p.id)),
     ];
     // 合并模式一条都不删——这是两种模式在预览里唯一的区别，必须说清楚
     if (mode === 'merge') {
@@ -1420,6 +1503,7 @@ export const backupService: BackupService = {
           'reminders',
           'skipMarks',
           'subscriptions',
+          'playbackProgress',
           'kv',
         ],
         'readwrite',
@@ -1435,6 +1519,9 @@ export const backupService: BackupService = {
             await skipMarkRepo.clear(tx);
             // 订阅同理：备份里的订阅就是全部订阅，留着旧的会让订阅页多出没了源的空条目
             await tx.objectStore(STORE_NAMES.subscriptions).clear();
+            // 播放进度**不能整表清空**（决策 V4）：本机本地/下载那两族的版本键根本不在备份里，
+            // 清掉等于让「覆盖导入」顺手删掉没参与导入的数据。只清在线那族。
+            await playbackProgressRepo.deleteByOrigin('web', tx);
             // 内置 EPG 源由 DB 迁移一次性种入，清空后不会重建 → 只清用户源
             const epgStore = tx.objectStore(STORE_NAMES.epgSources);
             const existingEpg = await epgStore.getAll();
@@ -1469,6 +1556,9 @@ export const backupService: BackupService = {
           // 订阅实体（v5）：主键就是 `stableId('sub', key)`，备份原样带上即可
           const subStore = tx.objectStore(STORE_NAMES.subscriptions);
           for (const record of normalized.subscriptions) await subStore.put(record);
+          // 逐版本进度（v6）：键已在归一化时按 `sourceId + mediaId + episodeId` 重算，
+          // 不会与库内既有键打架；走 `saveMany` 同 skipMarks 的口径（含超限淘汰）
+          await playbackProgressRepo.saveMany(normalized.playbackProgress, tx);
           // 散装用户数据（订阅导入记录、弹幕点赞分桶）——键已在归一化时过白名单
           const kvStore = tx.objectStore(STORE_NAMES.kv);
           for (const entry of normalized.kvEntries) {
@@ -1539,6 +1629,7 @@ export const backupService: BackupService = {
       kvEntries: normalized.kvEntries.length,
       skipMarks: normalized.skipMarks.length,
       subscriptions: normalized.subscriptions.length,
+      playbackProgress: normalized.playbackProgress.length,
       snapshotTaken,
       settingsRestored,
     };
@@ -1667,6 +1758,8 @@ export function summarizeBackup(backup: BackupFile): {
   reminders: number;
   skipMarks: number;
   subscriptions: number;
+  /** v6：随备份走的逐版本播放进度（只含在线那族，见 `BackupFile.playbackProgress`） */
+  playbackProgress: number;
   /** 备份是否自带内容摘要（v5 起才有；没有就提示"这份文件无法自检完整性"） */
   digested: boolean;
   exportedAt: number;
@@ -1682,6 +1775,7 @@ export function summarizeBackup(backup: BackupFile): {
     reminders: backup.reminders.length,
     skipMarks: backup.skipMarks.length,
     subscriptions: backup.subscriptions.length,
+    playbackProgress: backup.playbackProgress.length,
     digested: typeof backup.digest === 'string' && backup.digest.length > 0,
     exportedAt: backup.exportedAt,
   };

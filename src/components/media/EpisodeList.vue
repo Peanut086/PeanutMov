@@ -3,7 +3,7 @@
  * 剧集列表（设计规范 8.5 EpisodeChip）
  *
  * 网格：`repeat(auto-fill, minmax(56px, 1fr))`，gap 8，最小高 40。
- * 状态：当前播放（品牌描边）、已看（对勾）、已下载（绿点）、不可播（禁用色 + Toast）。
+ * 状态：当前播放（品牌描边）、已看（对勾）、看到一半（底沿进度条，PL-02 批次 F）、已下载（绿点）、不可播（禁用色 + Toast）。
  * 集数 > 50 时分批渲染（先 50，底部"显示更多"），避免长剧首屏卡顿（AC-32）。
  *
  * 三种排布，默认口径不变：
@@ -24,6 +24,13 @@ const props = withDefaults(
     currentId?: string | null;
     /** 已看过的剧集号 */
     watchedNumbers?: number[];
+    /**
+     * 逐集观看比例（集号 → 0–1，PL-02 批次 F）。
+     *
+     * 只放**没看完**的集：看完的走 `watchedNumbers` 的对勾，同一集不叠两种标记。
+     * 缺键 / 越界值 = 这一集没进度，不画。
+     */
+    progressNumbers?: Record<number, number>;
     /** 已下载的剧集 id */
     downloadedIds?: string[];
     /** 已确认解析不到播放地址的剧集 id（REV-20：渲染禁用态） */
@@ -46,6 +53,7 @@ const props = withDefaults(
   {
     currentId: null,
     watchedNumbers: () => [],
+    progressNumbers: () => ({}),
     downloadedIds: () => [],
     unavailableIds: () => [],
     batchSize: 50,
@@ -119,6 +127,28 @@ function filmFrameOf(ep: Episode): string | undefined {
 function isFilmWaiting(ep: Episode): boolean {
   return props.film && props.filmWaiting.includes(ep.id);
 }
+
+/** 半截进度只认 (0, 1) 开区间：0 是没看过，1 该由对勾说而不是进度条 */
+function progressRatioOf(ep: Episode): number {
+  const raw = props.progressNumbers[ep.number];
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return raw > 0 && raw < 1 ? raw : 0;
+}
+
+/** 「看到 42%」：不足 1% 也说 1%，说了「看到」却报 0% 是自我矛盾 */
+function progressLabelOf(ep: Episode): string {
+  const ratio = progressRatioOf(ep);
+  if (!ratio) return '';
+  return `（看到 ${Math.max(1, Math.round(ratio * 100))}%）`;
+}
+
+/** 可访问名两种排布共用一个函数——胶片墙换的是画法，不换读法 */
+function chipLabelOf(ep: Episode): string {
+  if (ep.id === props.resolvingId) return `第 ${ep.number} 集（正在解析播放地址）`;
+  if (isUnavailable(ep)) return `第 ${ep.number} 集（暂无可播放地址）`;
+  const named = ep.title && ep.title !== `第 ${ep.number} 集` ? ` ${ep.title}` : '';
+  return `第 ${ep.number} 集${named}${progressLabelOf(ep)}`;
+}
 </script>
 
 <template>
@@ -145,13 +175,7 @@ function isFilmWaiting(ep: Episode): boolean {
         :aria-current="ep.id === currentId ? 'true' : undefined"
         :aria-disabled="isUnavailable(ep) ? 'true' : undefined"
         :aria-busy="ep.id === resolvingId ? 'true' : undefined"
-        :aria-label="
-          ep.id === resolvingId
-            ? `第 ${ep.number} 集（正在解析播放地址）`
-            : isUnavailable(ep)
-              ? `第 ${ep.number} 集（暂无可播放地址）`
-              : `第 ${ep.number} 集${ep.title && ep.title !== `第 ${ep.number} 集` ? ` ${ep.title}` : ''}`
-        "
+        :aria-label="chipLabelOf(ep)"
         :title="isUnavailable(ep) ? '该集暂无可播放地址' : undefined"
         @click="onClick(ep)"
       >
@@ -176,6 +200,13 @@ function isFilmWaiting(ep: Episode): boolean {
           <IconCheck v-if="isWatched(ep)" class="episode-chip__check" :size="12" />
           <span v-if="isDownloaded(ep)" class="episode-chip__dot" aria-label="已下载" />
         </template>
+        <!-- 半截进度：两种排布共用一根底沿条，放在 template 外避免各写一遍 -->
+        <span
+          v-if="progressRatioOf(ep) > 0"
+          class="episode-chip__progress"
+          :style="{ width: `${Math.round(progressRatioOf(ep) * 100)}%` }"
+          aria-hidden="true"
+        />
       </button>
     </div>
 
@@ -282,6 +313,27 @@ function isFilmWaiting(ep: Episode): boolean {
   height: 6px;
   border-radius: var(--radius-full);
   background-color: var(--color-success);
+}
+
+/* 看到一半（PL-02 批次 F）：底沿一条进度，宽度按集内比例，不遮挡集数与对勾 */
+.episode-chip__progress {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  max-width: calc(100% - 8px);
+  height: 3px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-brand);
+  pointer-events: none;
+}
+
+/* 胶片墙里贴底板底沿：集数胶囊在 9px 以上，进度条压在它下面不打架 */
+.ep-film .episode-chip__progress {
+  left: 0;
+  bottom: 0;
+  max-width: 100%;
+  height: 4px;
+  border-radius: 0;
 }
 
 .episode-list__more {

@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import type { PlaybackProgressTarget } from '@/services/playbackProgressService';
+import type { PlaybackProgressTarget } from '@/services/crossSourceProgressMatch';
 import { useHistoryStore } from '@/stores/historyStore';
 import { historyIdOf } from '@/shared/id';
 import type { HistoryRecord } from '@/types';

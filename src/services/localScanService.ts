@@ -39,6 +39,7 @@ import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
@@ -1222,7 +1223,7 @@ export const localScanService = {
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
     await withTx(
-      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata'],
+      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'playbackProgress'],
       'readwrite',
       async (tx) => {
         await localFileRepo.clearByRoot(rootId, tx);
@@ -1236,6 +1237,9 @@ export const localScanService = {
         await localPosterOverrideRepo.deleteByRoot(rootId, tx);
         // MD-02：元数据行按同一个 `workId` 口径挂在这个根上，漏删就是 join 不上的死行
         await workMetadataRepo.deleteByRoot(rootId, tx);
+        // PL-02 决策 V1：本地那族进度按 `rootId` 挂在这个根上。目录都删了还留着「看到第 40 分钟」，
+        // 将来重挂同名目录撞上随机 fileId 的概率极低，但真撞上就是把旧位置续到一部新片上
+        await playbackProgressRepo.deleteByRoot(rootId, tx);
       },
     );
     // 批次 D：封面缓存也跟着清账——落盘文件不删就是「根已移除但仍占着空间」的孤儿，

@@ -202,11 +202,11 @@ describe('DB v12：localParseOverrides（识别结果的用户确认）', () => 
     expect(await localParseOverrideRepo.listByDir(rootA.id, '别的目录')).toEqual([]);
   });
 
-  it('v12 升版本了，备份口径一点没动：schema 仍是 5，确认不进备份文件', async () => {
+  it('v12 升版本了，备份没为确认开域：确认不进备份文件', async () => {
     // 本代只钉「至少升到 12」：整库当前版本归最新那一代的迁移用例钉死，否则每加一代表
     // 就得回来改一句与本批结论无关的旧断言（同 dbMigrationV11 的写法）
     expect(DB_VERSION).toBeGreaterThanOrEqual(12);
-    expect(BACKUP_SCHEMA_VERSION).toBe(5);
+    expect(BACKUP_SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
 
     const root = seedRoot();
     await getDb();

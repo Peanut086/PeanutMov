@@ -202,7 +202,7 @@ describe('DB v14：workMetadata（目录级 NFO 元数据）', () => {
     })();
     await tick();
 
-    expect(DB_VERSION).toBe(14);
+    expect(DB_VERSION).toBeGreaterThanOrEqual(14);
     expect(shape.hasMetadata).toBe(true);
     expect(shape.keyPath).toBe('workId');
     expect(shape.indexes).toEqual(['by-root']);
@@ -225,7 +225,7 @@ describe('DB v14：workMetadata（目录级 NFO 元数据）', () => {
     resetDbConnection();
 
     const db = await getDb();
-    expect(db.version).toBe(14);
+    expect(db.version).toBe(DB_VERSION);
     expect(await workMetadataRepo.loadMap()).toEqual({ byWork: new Map(), truncated: false });
     expect(await workMetadataRepo.countByRoot(root.id)).toBe(0);
     expect(await workMetadataRepo.listByRoot(root.id)).toEqual([]);
@@ -293,9 +293,10 @@ describe('DB v14：workMetadata（目录级 NFO 元数据）', () => {
     expect(await localPosterOverrideRepo.get(poster.id)).not.toBeNull();
   });
 
-  it('v14 升版本了，备份口径一点没动：schema 仍是 5，元数据不进备份文件', async () => {
-    // 备份文件格式版本与 DB 版本是两件事：只加派生表不该让老设备读不了新备份
-    expect(BACKUP_SCHEMA_VERSION).toBe(5);
+  it('v14 升版本了，备份没为元数据开域：元数据不进备份文件', async () => {
+    // 备份文件格式版本与 DB 版本是两件事，本代只钉「不低于 5」：v15 为在线进度开过一次备份域，
+    // 但 NFO 元数据至今仍然不进备份（全部可由设备上的 .nfo 重算）
+    expect(BACKUP_SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
 
     const root = seedRoot();
     await getDb();

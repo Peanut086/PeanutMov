@@ -24,6 +24,7 @@ import {
   initLocalSearchIndex,
   initLocalWorkProjection,
   initMediaCustomization,
+  initPlaybackProgressProjection,
   initSessionRestore,
   initSettings,
   initSkipMarkMigration,
@@ -121,6 +122,10 @@ async function bootstrap(): Promise<void> {
   // OPT-10：弹幕/EPG 纯缓存的 TTL 过期 + 超上限淘汰（内部只开两个小事务，
   // 不 await——读时过期已覆盖功能正确性，这里只解决「再也不会被读到」的占用滞留）
   void initCacheSweep();
+
+  // PL-02 批次 E：把老历史反推成「逐集逐版本」进度（只补不覆盖，重跑无副作用）。同样不 await——
+  // 补建要整表读 history，老用户是几百到几千行；期间起播自然回落到 history 那条老路，没有正确性代价。
+  void initPlaybackProgressProjection();
 
   // G3：冷启动回到上次那集（进程被 ROM 清掉时用户看到的就是"闪退"）。
   // 必须 await 且在 app.use(router) 之前——它要抢在首帧导航前挂好改写守卫。

@@ -74,7 +74,7 @@ import { getExoPlayerStatus, type ExoPlayerStatus } from '@/native/exoPlayerPlug
 import { SubtitleManager } from '@/player/SubtitleManager';
 import type { SubtitleCharset, SubtitleDecodeEvidence } from '@/player/subtitleCodec';
 import { GestureRecognizer, type GestureIntent } from '@/player/GestureRecognizer';
-import { ProgressReporter, type ProgressSnapshot } from '@/player/ProgressReporter';
+import { ProgressReporter, type ProgressSampleMeta, type ProgressSnapshot } from '@/player/ProgressReporter';
 import { FullscreenController } from '@/player/FullscreenController';
 import { OrientationController } from '@/player/OrientationController';
 import { assertSourceSupported, isWebPlayPageUrl, scanManifestForDrm } from '@/player/sourceGuard';
@@ -194,8 +194,17 @@ async function waitForEngineHandoff(): Promise<void> {
 }
 
 export interface PlayerControllerDeps {
-  /** 进度写回调（由 View 注入 historyStore.save） */
-  onProgress: (snapshot: ProgressSnapshot, opts: PlayerLoadOptions) => void | Promise<void>;
+  /**
+   * 进度写回调（由 View 注入 historyStore.save）。
+   *
+   * `identity` 是本次加载绑定的写回令牌（PL-02 批次 C），`null` 表示这条链路没绑
+   * （直播、测试页等历史入口）——调用方据此决定写不写版本表。
+   */
+  onProgress: (
+    snapshot: ProgressSnapshot,
+    opts: PlayerLoadOptions,
+    meta: ProgressSampleMeta,
+  ) => void | Promise<void>;
   /**
    * PL-01：侧车字幕的内容来源。控制器只把轨 id 交给注入方，不认识本地文件；
    * 不传时 `SubtitleManager` 仍按 `track.url` 走 fetch，既有链路零变化。
@@ -366,10 +375,10 @@ export class PlayerController {
       this.deps.fetchSubtitleText ? { fetchText: this.deps.fetchSubtitleText } : {},
     );
     this.progress = new ProgressReporter({
-      save: (snapshot) => {
+      save: (snapshot, meta) => {
         const opts = this.options;
         if (!opts) return;
-        return this.deps.onProgress(snapshot, opts);
+        return this.deps.onProgress(snapshot, opts, meta);
       },
     });
     this.fullscreen = new FullscreenController({
@@ -433,6 +442,16 @@ export class PlayerController {
     if (this.destroyed) throw new AppError('E_INVALID_STATE', '播放器已销毁');
     // 递增加载代次：await 后校验，过期则中止（防止卸载后僵尸播放）
     const seq = ++this.loadSeq;
+    // PL-02 批次 C：换内容 = 先按旧令牌落盘，再清采样状态、绑新令牌。顺序反了就等于
+    // 把旧集最后那个位置写进新一集。`restartLocalPlayback` 不调本方法（同集重备），不受影响。
+    if (this.options && this.options !== opts) {
+      await this.progress.flush().catch(() => undefined);
+      if (this.destroyed || seq !== this.loadSeq) {
+        throw new AppError('E_ABORTED', '播放已切换，本次加载作废');
+      }
+    }
+    this.progress.resetForLoad();
+    this.progress.bind(opts.progressIdentity ?? null);
     // 切集/切线路：取消上一轮尚未触发的网络重试，避免旧重试把新加载顶掉（REV-06）
     this.clearRetryTimer();
     // 上一集的预载参数对新集已过期（CHG-21）

@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：25 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata）与全部索引均存在', async () => {
+  it('建表：26 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -65,6 +65,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localParseOverrides',
         'localPosterOverrides',
         'media',
+        'playbackProgress',
         'reminders',
         'scanRuns',
         'skipMarks',
@@ -94,6 +95,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localParseOverrides',
         'localPosterOverrides',
         'workMetadata',
+        'playbackProgress',
       ],
       'readonly',
     );
@@ -148,6 +150,12 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 分表而不是往投影行里塞字段：投影只有「整根重建」一个口子，混进去会让一次无关的重建顺手清掉元数据
     expect([...tx.objectStore('workMetadata').indexNames].sort()).toEqual(['by-root']);
     expect(tx.objectStore('workMetadata').keyPath).toBe('workId');
+    // v15（PL-02）新增 playbackProgress：主键是版本键（local:/dl:/web: 三源分键，决策 U1），
+    // 三个索引各有消费面（同集回退 / 超限淘汰 / purgeRoot 清账），没有预留位
+    expect([...tx.objectStore('playbackProgress').indexNames].sort()).toEqual(
+      ['by-root', 'by-show-episode', 'by-updated'].sort(),
+    );
+    expect(tx.objectStore('playbackProgress').keyPath).toBe('id');
     await tx.done;
   });
 
