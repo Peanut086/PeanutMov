@@ -6,9 +6,10 @@
  * 契约见技术方案 API-14 的 `playerStore`。
  */
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 
 import type { AppErrorShape, PlaybackRate, SubtitleTrack } from '@/types';
+import type { AssDocument } from '@/player/assTypes';
 import { DEFAULT_PLAYBACK_RATE } from '@/shared/constants';
 
 export const usePlayerStore = defineStore('player', () => {
@@ -48,6 +49,13 @@ export const usePlayerStore = defineStore('player', () => {
   const subtitleText = ref<string>('');
   /** 加载失败的字幕轨 id（AC-46：面板标记「不可用」） */
   const failedSubtitleIds = ref<string[]>([]);
+  /**
+   * 当前激活轨道的 ASS 文档（MD-04 / 决策 Y4）；纯文本轨为 `null`。
+   *
+   * `shallowRef` 是刻意的：一份 5000 事件的 ASS 深层响应式化会白烧掉一次遍历，
+   * 而渲染层每帧只读不换引用。
+   */
+  const subtitleAss = shallowRef<AssDocument | null>(null);
 
   const quality = ref('auto');
   const qualities = ref<string[]>([]);
@@ -87,6 +95,7 @@ export const usePlayerStore = defineStore('player', () => {
     activeSubtitleId.value = null;
     subtitleText.value = '';
     failedSubtitleIds.value = [];
+    subtitleAss.value = null;
     quality.value = 'auto';
     qualities.value = [];
     error.value = null;
@@ -118,6 +127,7 @@ export const usePlayerStore = defineStore('player', () => {
     activeSubtitleId: string | null;
     subtitleText: string;
     failedSubtitleIds: string[];
+    subtitleAss: AssDocument | null;
     quality: string;
     qualities: string[];
     error: AppErrorShape | null;
@@ -146,6 +156,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (p.activeSubtitleId !== undefined) activeSubtitleId.value = p.activeSubtitleId;
     if (p.subtitleText !== undefined) subtitleText.value = p.subtitleText;
     if (p.failedSubtitleIds !== undefined) failedSubtitleIds.value = p.failedSubtitleIds;
+    if (p.subtitleAss !== undefined) subtitleAss.value = p.subtitleAss;
     if (p.quality !== undefined) quality.value = p.quality;
     if (p.qualities !== undefined) qualities.value = p.qualities;
     if (p.error !== undefined) error.value = p.error;
@@ -176,6 +187,7 @@ export const usePlayerStore = defineStore('player', () => {
     activeSubtitleId,
     subtitleText,
     failedSubtitleIds,
+    subtitleAss,
     quality,
     qualities,
     error,

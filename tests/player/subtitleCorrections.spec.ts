@@ -299,19 +299,59 @@ describe('SubtitleManager 本地文件挂载（MD-04 批次 D）', () => {
     '',
   ].join('\n');
 
-  it('接受 .ass/.ssa 并如实标注样式未还原', async () => {
+  it('接受 .ass/.ssa：结构化渲染接管后不再自称「样式未还原」（决策 Y4）', async () => {
     const manager = new SubtitleManager();
 
     const added = await manager.addLocal(new File([ASS], '士兵突击.S01E01.ssa'));
 
     expect(added.format).toBe('ass');
-    expect(added.styleLost).toBe(true);
+    // `\pos` 从前属于「还原不了的样式」，现在它真会落到画面上。此时再念「样式未还原」
+    // 就是界面在说自己没做过的事——这一格必须跟着实际走的通道走。
+    expect(added.styleLost).toBe(false);
     expect(added.source).toBe('local');
     expect(added.label).toBe('士兵突击.S01E01');
     expect(added.lang).toBe('und');
     // 交回的是投影后的那条：面板拿到的与列表里看到的是同一份
     expect(manager.getTracks()[0]).toEqual(added);
+    // 纯文本通道照旧工作：aria 播报与字幕偏移面板读的是它，不是结构化层
     expect(manager.getCues(added.id).map((c) => c.text)).toEqual(['第二句']);
+    // 结构化通道：整份文档交出去，定位信息在 cue 上（渲染层按帧自己求值）
+    expect(manager.getActiveAssDoc()?.cues[0]?.pos).toEqual({ x: 100, y: 200 });
+  });
+
+  it('纯文本轨没有结构化文档；关闭字幕后也不会留着上一轨的', async () => {
+    const manager = new SubtitleManager({ fetchText: async () => ({ text: VTT, format: 'vtt' }) });
+    manager.setTracks([track('zh')]);
+    await manager.setActive('zh');
+    expect(manager.getActiveAssDoc()).toBeNull();
+
+    await manager.addLocal(new File([ASS], 'a.ass'));
+    expect(manager.getActiveAssDoc()).not.toBeNull();
+
+    await manager.setActive('zh');
+    expect(manager.getActiveAssDoc()).toBeNull();
+
+    await manager.setActive(null);
+    expect(manager.getActiveAssDoc()).toBeNull();
+  });
+
+  it('结构化层读不出事件时退回降级挂载：样式丢失照实说，不挂一条空白层', async () => {
+    // 未闭合的覆盖块：`parseAss` 按 libass 口径吞到行尾 → 0 个事件。此时必须有退路，
+    // 否则整条字幕会因为多了一条"更严格"的读法而消失。
+    const broken = [
+      '[Script Info]',
+      'PlayResX: 1920',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\c&H0000FF& 忘了闭合',
+    ].join('\n');
+    const manager = new SubtitleManager();
+
+    const added = await manager.addLocal(new File([broken], 'b.ass'));
+
+    expect(manager.getActiveAssDoc()).toBeNull();
+    expect(added.styleLost).toBe(true);
+    expect(manager.getCues(added.id).map((c) => c.text)).toEqual(['{&H0000FF& 忘了闭合']);
   });
 
   it('.sub 位图字幕如实拒绝并说明原因（不是「文件坏了」）', async () => {

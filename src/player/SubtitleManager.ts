@@ -17,6 +17,8 @@ import type { SubtitleCharsetState, SubtitleFormat, SubtitleTrack } from '@/type
 import { AppError, httpStatusToErrorCode } from '@/shared/errors';
 
 import { parseVtt, srtToVtt, type ParsedCue } from '@/player/SrtConverter';
+import { parseAss } from '@/player/AssConverter';
+import type { AssDocument } from '@/player/assTypes';
 import {
   convertAss,
   decodeSubtitleBytes,
@@ -54,8 +56,25 @@ interface LoadedTrack {
   confident: boolean;
   /** 结论依据，用于回答「凭什么说是这个编码」（`SubtitleDecodeResult.evidence`） */
   evidence: 'user' | 'bom' | 'nul' | 'strict' | 'fallback';
-  /** ASS 降级挂载且该条含还原不了的样式 */
+  /** ASS 降级挂载且该条含还原不了的样式；结构化渲染接管后恒为 `false` */
   styleLost: boolean;
+  /**
+   * ASS 结构化文档（决策 Y4）：非 `null` 时渲染层按样式表与覆盖标签画图。
+   * 与 `cues` 并存而非替代——纯文本通道仍要工作（aria 播报、字幕偏移面板、非 ASS 轨同源）。
+   */
+  ass: AssDocument | null;
+}
+
+/**
+ * ASS 文本能否走结构化渲染（决策 Y4）：一个事件都解不出来就退回降级挂载。
+ *
+ * 同一份内容解两次是有意的：`parseAss` 保留样式表、覆盖标签与定位，供渲染层逐帧求值；
+ * `convertAss` 摊平成 VTT，喂 `textAt` 的纯文本通道。前者只在解出事件时才采纳，坏文件
+ * 仍由后者的既有判空逻辑报错，不会因为多了条路径而把「解不出来」变成静默空白。
+ */
+function attachableAssDoc(content: string): AssDocument | null {
+  const doc = parseAss(content);
+  return doc.cues.length > 0 ? doc : null;
 }
 
 export class SubtitleManager {
@@ -282,6 +301,7 @@ export class SubtitleManager {
       throw new AppError('E_PARSE', '.sub 是位图字幕（VobSub），本播放器暂不能挂载');
     }
     const decoded = decodeSubtitleBytes(await file.arrayBuffer(), charset ?? null);
+    const ass = format === 'ass' ? attachableAssDoc(decoded.text) : null;
     const converted = format === 'ass' ? convertAss(decoded.text) : null;
     const text = converted
       ? converted.vtt
@@ -289,7 +309,7 @@ export class SubtitleManager {
         ? srtToVtt(decoded.text)
         : decoded.text;
     const cues = parseVtt(text);
-    if (cues.length === 0) {
+    if (cues.length === 0 && !ass) {
       throw new AppError('E_PARSE', emptyParseHint(format, decoded.confident, decoded.evidence === 'user'));
     }
 
@@ -309,7 +329,8 @@ export class SubtitleManager {
       charset: decoded.charset,
       confident: decoded.confident,
       evidence: decoded.evidence,
-      styleLost: converted?.styleLost ?? false,
+      styleLost: ass ? false : (converted?.styleLost ?? false),
+      ass,
     });
     this.activeId = id;
     this.lastText = '';
@@ -332,6 +353,16 @@ export class SubtitleManager {
   /** 当前激活轨道的 cue 列表（测试/调试用） */
   getCues(id: string = this.activeId ?? ''): ParsedCue[] {
     return [...(this.loaded.get(id)?.cues ?? [])];
+  }
+
+  /**
+   * 当前激活轨道的 ASS 文档；`null` 表示该轨走纯文本通道（决策 Y4）。
+   *
+   * 交给渲染层的是整份文档而不是"当前这一帧的样式"：`\t` 补间和 `\kf` 卡拉 OK 要按帧求值，
+   * 而 `subtitlechange` 只在文本变化时发——用事件驱动动画，字不变的那段就冻住了。
+   */
+  getActiveAssDoc(): AssDocument | null {
+    return this.activeId ? (this.loaded.get(this.activeId)?.ass ?? null) : null;
   }
 
   clear(): void {
@@ -382,6 +413,7 @@ export class SubtitleManager {
       throw new AppError('E_NETWORK', '字幕加载失败，可稍后重试', { detail: String(e) });
     }
 
+    const ass = format === 'ass' ? attachableAssDoc(content) : null;
     const converted = format === 'ass' ? convertAss(content) : null;
     const vtt = converted
       ? converted.vtt
@@ -389,10 +421,18 @@ export class SubtitleManager {
         ? srtToVtt(content)
         : content;
     const cues = parseVtt(vtt);
-    if (cues.length === 0) {
+    if (cues.length === 0 && !ass) {
       throw new AppError('E_PARSE', emptyParseHint(format, confident, evidence === 'user'));
     }
-    return { track, cues, charset, confident, evidence, styleLost: converted?.styleLost ?? false };
+    return {
+      track,
+      cues,
+      charset,
+      confident,
+      evidence,
+      styleLost: ass ? false : (converted?.styleLost ?? false),
+      ass,
+    };
   }
 }
 

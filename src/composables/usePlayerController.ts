@@ -297,12 +297,13 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       setControlsVisible(true);
     });
 
-    c.on('subtitlechange', ({ activeId, tracks, text, failedIds }) => {
+    c.on('subtitlechange', ({ activeId, tracks, text, failedIds, ass }) => {
       player.patch({
         activeSubtitleId: activeId,
         subtitles: tracks,
         subtitleText: text,
         failedSubtitleIds: failedIds,
+        subtitleAss: ass,
       });
     });
 

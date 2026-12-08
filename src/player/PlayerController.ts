@@ -448,12 +448,7 @@ export class PlayerController {
     // EXT-07：切集清空内嵌轨道，避免上一集的字幕/音轨留在菜单里
     this.setEmbeddedTracks(emptyEmbeddedTracks());
     this.subtitles.setTracks(opts.playback.subtitles);
-    this.emit('subtitlechange', {
-      activeId: this.subtitles.getActiveId(),
-      tracks: this.subtitles.getTracks(),
-      text: '',
-      failedIds: this.subtitles.getFailedIds(),
-    });
+    this.emitSubtitleState('');
 
     try {
       await this.attachEngine(opts.playback);
@@ -1222,12 +1217,7 @@ export class PlayerController {
       const text = this.subtitles.textAt(currentTime);
       if (text !== this.lastSubtitleText) {
         this.lastSubtitleText = text;
-        this.emit('subtitlechange', {
-          activeId: this.subtitles.getActiveId(),
-          tracks: this.subtitles.getTracks(),
-          text,
-          failedIds: this.subtitles.getFailedIds(),
-        });
+        this.emitSubtitleState(text);
       }
     }
     // v1.7/CHG-21：临近片尾（剩 90s）预载下一集，连播切换零等待
@@ -1770,13 +1760,19 @@ export class PlayerController {
 
   /* ================= 字幕 ================= */
 
-  /** 把字幕侧的状态一次性推给面板（激活轨、轨道含编码结论、失败集、当前文本） */
+  /**
+   * 把字幕侧的状态一次性推给面板（激活轨、轨道含编码结论、失败集、当前文本）。
+   *
+   * `ass` 带的是**整份文档**而不是当前时刻的 cue 快照（决策 Y4）：ASS 的淡入、`\move`、
+   * 卡拉 OK 要按帧求值，而本事件只在文本变化时发——推快照等于让动画停在文字不变的那一段。
+   */
   private emitSubtitleState(text = this.subtitles.textAt(this.engine?.getCurrentTime() ?? 0)): void {
     this.emit('subtitlechange', {
       activeId: this.subtitles.getActiveId(),
       tracks: this.subtitles.getTracks(),
       text,
       failedIds: this.subtitles.getFailedIds(),
+      ass: this.subtitles.getActiveAssDoc(),
     });
   }
 

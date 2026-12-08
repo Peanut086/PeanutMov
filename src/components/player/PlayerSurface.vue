@@ -3,7 +3,8 @@
  * 播放画面层（技术方案 9.2 / 设计规范 6.6）
  *
  * 结构：黑底画布 + 视频容器（由 PlayerController 注入）+ 亮度遮罩 + 字幕叠加层。
- * 字幕由 SubtitleManager 计算文本后传入，**不使用浏览器原生字幕渲染**。
+ * 字幕由 SubtitleManager 计算文本后传入，**不使用浏览器原生字幕渲染**；
+ * ASS / SSA 轨改由 `AssSubtitleLayer` 按帧渲染（MD-04 / 决策 Y4），此时纯文本层收起。
  *
  * 遮罩只是亮度的其中一种落点：原生直接调窗口背光时，遮罩必须保持全透明，
  * 否则两层一起压，HUD 上的百分比就和眼睛看到的对不上了。
@@ -14,16 +15,24 @@
 import { computed, useTemplateRef, watch } from 'vue';
 
 import type { SubtitleSettings } from '@/types';
+import type { AssDocument } from '@/player/assTypes';
 
 import { brightnessToDimOpacity } from '@/player/brightness';
 import { SUBTITLE_SIZE_CLASS } from '@/player/constants';
 import { useAmbilight, type AmbilightBlockReason } from '@/composables/useAmbilight';
+import AssSubtitleLayer from '@/components/player/AssSubtitleLayer.vue';
 
 const props = withDefaults(
   defineProps<{
-    /** 字幕文本（含换行） */
+    /** 字幕文本（含换行）；ASS 轨下仅作无障碍/取词用途，不再渲染纯文本层 */
     subtitleText: string;
     subtitle: SubtitleSettings;
+    /** 当前激活轨道的 ASS 文档（MD-04 / 决策 Y4）；纯文本轨为 `null` */
+    assDoc?: AssDocument | null;
+    /** 字幕整体偏移（秒） */
+    subtitleOffsetSec?: number;
+    /** 每帧读当前播放时刻（秒），供 ASS 层做按帧动画 */
+    readSubtitleTime?: () => number;
     /** 画面亮度 0~100 */
     brightness: number;
     /** 是否用遮罩表达亮度（Web / 原生能力缺失）；false 时遮罩恒透明 */
@@ -37,7 +46,15 @@ const props = withDefaults(
     /** 当前是否原生引擎：原生 surface 在 WebView 之下，DOM 里不会有 video */
     nativeEngine?: boolean;
   }>(),
-  { immersive: false, ambilightEnabled: false, ambilightIntensity: 85, nativeEngine: false },
+  {
+    assDoc: null,
+    subtitleOffsetSec: 0,
+    readSubtitleTime: undefined,
+    immersive: false,
+    ambilightEnabled: false,
+    ambilightIntensity: 85,
+    nativeEngine: false,
+  },
 );
 
 const emit = defineEmits<{ (e: 'ambilight-blocked', reason: AmbilightBlockReason): void }>();
@@ -98,8 +115,16 @@ watch(blocked, (reason) => {
       aria-hidden="true"
     />
 
-    <!-- 字幕叠加层 -->
-    <div v-if="subtitleText" :class="subtitleClasses" aria-live="off">
+    <!-- 字幕叠加层：ASS 轨走独立渲染通道（决策 Y4），纯文本层同时收起，
+         否则同一条字幕会被拼平文本和结构化层各画一遍 -->
+    <AssSubtitleLayer
+      v-if="assDoc && readSubtitleTime"
+      :doc="assDoc"
+      :subtitle="subtitle"
+      :offset-sec="subtitleOffsetSec"
+      :read-time="readSubtitleTime"
+    />
+    <div v-else-if="subtitleText" :class="subtitleClasses" aria-live="off">
       <span>{{ subtitleText }}</span>
     </div>
 

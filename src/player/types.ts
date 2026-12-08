@@ -12,6 +12,7 @@ import type {
   SubtitleTrack,
 } from '@/types';
 import type { LumaField } from '@/player/danmakuContrast';
+import type { AssDocument } from '@/player/assTypes';
 
 /* ---------- 事件 ---------- */
 export type NoVideoReason = 'zero-frame' | 'black-frame';
@@ -31,6 +32,13 @@ export type PlayerEventMap = {
     text: string;
     /** 加载失败的轨道 id（AC-46：面板标记「不可用」） */
     failedIds: string[];
+    /**
+     * 激活轨道是 ASS / SSA 时的解析结果，其余为 `null`（MD-04 / 决策 Y4）。
+     *
+     * 给的是**整份文档**而不是"当前 cue"：淡变/移动/卡拉 OK 要按帧求值，而本事件只在
+     * 文本变化时发——推快照会让动画停在文字不变的那一段。
+     */
+    ass: AssDocument | null;
   };
   qualitychange: { quality: string; levels: string[] };
   /** 一次加载成功完成（含切集/自动连播），携带当前集 id 供 UI 同步上下集按钮态 */

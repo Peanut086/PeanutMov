@@ -13,6 +13,7 @@ import { computed, ref } from 'vue';
 
 import type { SubtitleSettings, SubtitleTrack } from '@/types';
 import type { SubtitleCharset } from '@/player/subtitleCodec';
+import type { AssDocument } from '@/player/assTypes';
 
 import {
   SUBTITLE_CHARSET_LABELS,
@@ -31,8 +32,13 @@ const props = withDefaults(
     settings: SubtitleSettings;
     /** 加载失败的轨道 id（AC-46，由 SubtitleManager.failedTrackIds 经 Store 传入） */
     failedIds?: string[];
+    /**
+     * 激活轨的 ASS 结构化文档（MD-04 / 决策 Y4）；纯文本轨为 `null`。
+     * 只用来把「样式未还原」那句话收窄到真正降级挂载的那条——结构化渲染接管后它已不成立。
+     */
+    assDoc?: AssDocument | null;
   }>(),
-  { failedIds: () => [] },
+  { failedIds: () => [], assDoc: null },
 );
 
 const emit = defineEmits<{
@@ -66,6 +72,14 @@ const charsetOptions = computed(() =>
  * 落库失败或解码失败时勾跟着退回，不会界面说记住了而播放器没有。
  */
 const hasOwnOffset = computed(() => activeTrack.value?.trackOffsetSec !== undefined);
+/**
+ * 结构化渲染仍然画不出来的部分：`\p` 矢量绘制（ASS 特效字幕里的遮罩、水印、图形）。
+ * 样式表与标签都还原了不等于整份文件上了屏，这一句只在真含矢量内容时说——
+ * 否则每条 ASS 都被扣上「有内容丢失」的帽子，反而是噪音。
+ */
+const assDrawingsDropped = computed(
+  () => !!props.assDoc && props.assDoc.cues.some((cue) => cue.hasDrawing),
+);
 /** 手选过编码（含撤销后回到自动）才算"有修正"，据此决定「撤销这条的修正」是否可点 */
 const hasCorrection = computed(
   () => activeTrack.value?.charsetState?.manual === true || hasOwnOffset.value,
@@ -308,6 +322,7 @@ function setBackground(background: SubtitleSettings['background']): void {
       <p class="subtitle-block__empty">
         {{ activeTrack.label }} · {{ charsetLine }}
         <template v-if="activeTrack.styleLost"> · ASS 样式未还原（只保留对白与粗斜下划线）</template>
+        <template v-else-if="assDrawingsDropped"> · 已按原样式渲染，但其中的矢量绘制内容（\p）不显示</template>
       </p>
       <p v-if="!persistable" class="subtitle-block__empty">
         这条字幕没有稳定身份（远程轨或临时外挂），修正只对本次播放有效。

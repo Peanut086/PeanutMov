@@ -2301,6 +2301,25 @@ function onSubtitleSettings(patch: Partial<SubtitleSettings>): void {
   persistSubtitles();
 }
 
+/**
+ * ASS 渲染层每帧现读播放时刻（MD-04 / 决策 Y4）。
+ *
+ * 不用 `player.currentTime`：那是 timeupdate 的 4~10Hz 快照，淡入和卡拉 OK
+ * 按它走会变成逐格跳字。
+ */
+function readSubtitleTime(): number {
+  return playerCtl.controller.value?.getState().currentTime ?? 0;
+}
+
+/**
+ * 激活轨的生效偏移（独立档优先、回落全局）——与 `SubtitleManager.textAt` 用的是同一个值。
+ * 纯文本层按 `effectiveOffset` 对齐，ASS 层若改用全局档，两条通道就会各显示各的时刻。
+ */
+const subtitleActiveOffsetSec = computed(() => {
+  const active = player.subtitles.find((t) => t.id === player.activeSubtitleId);
+  return active?.offsetSec ?? localSubtitles.value.offsetSec ?? 0;
+});
+
 function onDisplayModeSelect(mode: ResizeMode): void {
   setResizeMode(mode);
   settings.updateNonBlocking({
@@ -2691,6 +2710,9 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
           <PlayerSurface
             :subtitle-text="player.subtitleText"
             :subtitle="localSubtitles"
+            :ass-doc="player.subtitleAss"
+            :subtitle-offset-sec="subtitleActiveOffsetSec"
+            :read-subtitle-time="readSubtitleTime"
             :brightness="player.brightness"
             :mask="player.levelSource === 'app'"
             :immersive="immersive"
@@ -3709,6 +3731,7 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
       :tracks="player.subtitles"
       :active-id="player.activeSubtitleId"
       :failed-ids="player.failedSubtitleIds"
+      :ass-doc="player.subtitleAss"
       :settings="localSubtitles"
       @select="selectSubtitle"
       @retry="retrySubtitle"
