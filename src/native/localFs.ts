@@ -19,7 +19,7 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
-import { LOCAL_ROOT_PROBE_LIMIT, LOCAL_SCAN_CHILD_LIMIT, LOCAL_SCAN_SAMPLE_HEAD_BYTES, LOCAL_SCAN_SAMPLE_TAIL_BYTES } from '@/shared/constants';
+import { LOCAL_ROOT_PROBE_LIMIT, LOCAL_SCAN_CHILD_LIMIT, LOCAL_SCAN_SAMPLE_HEAD_BYTES, LOCAL_SCAN_SAMPLE_TAIL_BYTES, LOCAL_POSTER_MAX_EDGE, LOCAL_POSTER_MAX_SOURCE_BYTES } from '@/shared/constants';
 import { logger } from '@/shared/logger';
 import { isNative } from '@/shared/platform';
 import type {
@@ -27,6 +27,7 @@ import type {
   LocalEntry,
   LocalFileSample,
   LocalFsCapability,
+  LocalImageFile,
   LocalListResult,
   LocalPermissionDecision,
   LocalRootPersistedEntry,
@@ -73,7 +74,7 @@ export interface LocalFsProvider {
   /**
    * 读一个文件的首尾采样（IM-03 批次 B，决策 W2 的取数面）。
    *
-   * 这是本接口里唯一**读内容**的方法，代价比 `listChildren` 高一到两个数量级：一次
+   * 这是扫描链路里唯一**按原字节读内容**的方法，代价比 `listChildren` 高一到两个数量级：一次
    * `openInputStream` 加最多 head+tail 字节。所以预算（200 次/轮）归服务层管，桥只管
    * 「给定的这一段取不取得到」，并且必须留在事务外调用（同 `listChildren` 的规矩）。
    * 失败一律 throw，消息以 `E_PERMISSION_REQUIRED:` / `E_ROOT_UNAVAILABLE:` 开头，
@@ -84,6 +85,23 @@ export interface LocalFsProvider {
     file: LocalSampleFile,
     opts?: { headBytes?: number; tailBytes?: number },
   ): Promise<LocalFileSample>;
+  /**
+   * 读目录里的一张图片并缩到 `maxEdge` 长边，用于本地封面（MD-03 批次 B 的取数面）。
+   *
+   * 与 `readSample` 的分工要说清：那一个要的是**内容的前后两段字节**（同一份内容读几次都
+   * 一样，所以能拿来配对改名），这一个要的是**能显示的图**（重编码成 JPEG，两端产物不逐字节
+   * 相同，也不需要相同）。两者都是「一次 IO、量有上限」，都不许整文件进内存。
+   *
+   * 返回 `null` = 这张图当封面用不了：解不开、原图超过 `maxBytes`、该端压根没有读图能力。
+   * 三种在界面上是同一个动作（退占位），差别只留在日志里，所以不再多开一格原因字段。
+   * 授权失效 / 根不可达仍然 throw 并带 `E_PERMISSION_REQUIRED:` / `E_ROOT_UNAVAILABLE:`
+   * 前缀——那是「重新授权就有」的事，不能和「这张图本来就不行」混成一格（口径同 `readSample`）。
+   */
+  readImage(
+    target: LocalRootTarget,
+    file: LocalImageFile,
+    opts?: { maxEdge?: number; maxBytes?: number },
+  ): Promise<Uint8Array | null>;
   /**
    * 用户手势下重新要到授权（IM-01「重新授权」按钮的落点）。
    *
@@ -120,6 +138,20 @@ interface LocalRootsBridge {
     headBytes: number;
     tailBytes: number;
   }): Promise<{ head: string | null; tail: string | null; size: number | null }>;
+  /**
+   * 原生侧的缩略读图（MD-03 批次 B）：解码时降采样 → 重编码 JPEG → base64 过桥。
+   *
+   * `image` 为 null = 这张图解不开（原生按 `E_IMAGE_UNDECODABLE` 记一条告警后如实回 null），
+   * 与「授权没了」是两回事，后者走 reject。
+   */
+  readImage(options: {
+    uri: string;
+    documentId: string | null;
+    relativePath: string;
+    size: number | null;
+    maxEdge: number;
+    maxBytes: number;
+  }): Promise<{ image: string | null }>;
   requestAccess(options: { uri: string }): Promise<{ decision: LocalPermissionDecision }>;
   release(options: { uri: string }): Promise<void>;
 }
@@ -297,6 +329,21 @@ const nativeProvider: LocalFsProvider = {
       tail: decodeBase64(result?.tail),
       size: typeof result?.size === 'number' && Number.isFinite(result.size) ? result.size : null,
     };
+  },
+
+  async readImage(target, file, opts): Promise<Uint8Array | null> {
+    // 桥没编进安装包（老版本 APK）时回「用不了」而不是抛：封面退占位，用户看到的还是列表，
+    // 撞一个红 toast 才是不该有的表现。本地片库本身也依赖同一个桥，走不到这条路的概率极低。
+    if (!bridgeAvailable()) return null;
+    const result = await LocalRootsBridge.readImage({
+      uri: target.uri,
+      documentId: file.documentId ?? null,
+      relativePath: file.relativePath,
+      size: file.size ?? null,
+      maxEdge: opts?.maxEdge ?? LOCAL_POSTER_MAX_EDGE,
+      maxBytes: opts?.maxBytes ?? LOCAL_POSTER_MAX_SOURCE_BYTES,
+    });
+    return decodeBase64(result?.image);
   },
 
   async requestAccess(target): Promise<LocalPermissionDecision> {

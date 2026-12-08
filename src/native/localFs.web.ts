@@ -19,6 +19,9 @@ import {
   LOCAL_SCAN_CHILD_LIMIT,
   LOCAL_SCAN_SAMPLE_HEAD_BYTES,
   LOCAL_SCAN_SAMPLE_TAIL_BYTES,
+  LOCAL_POSTER_JPEG_QUALITY,
+  LOCAL_POSTER_MAX_EDGE,
+  LOCAL_POSTER_MAX_SOURCE_BYTES,
 } from '@/shared/constants';
 import { normalizeList, type LocalFsProvider } from '@/native/localFs';
 import type {
@@ -26,6 +29,7 @@ import type {
   LocalEntry,
   LocalFileSample,
   LocalFsCapability,
+  LocalImageFile,
   LocalListResult,
   LocalPermissionDecision,
   LocalRootPersistedEntry,
@@ -236,6 +240,120 @@ async function readSample(
   return { head, tail, size };
 }
 
+/** 低于这条边长就不算「要一张能看的图」，按默认值走（防外部把上限调成 1px） */
+const MIN_POSTER_EDGE = 32;
+
+/**
+ * 缩放目标（MD-03 批次 B）：长边封顶 `maxEdge`，**绝不放大**。
+ *
+ * 这条口径必须与原生 `LocalRootsPlugin.readImage` 一致——原生用 `inSampleSize` 先做 2 的幂
+ * 降采样、再用矩阵精确收到同一边长，两端最后给出的宽高相同。差一点不要紧，差得多就会让
+ * 「同一张海报在手机和桌面上看起来清晰度不一样」变成一条说不清来源的反馈。
+ */
+function posterTargetSize(width: number, height: number, maxEdge: number): { width: number; height: number } | null {
+  const long = Math.max(width, height);
+  if (!Number.isFinite(long) || long <= 0) return null;
+  const edge =
+    Number.isFinite(maxEdge) && maxEdge >= MIN_POSTER_EDGE ? Math.trunc(maxEdge) : LOCAL_POSTER_MAX_EDGE;
+  if (long <= edge) return { width: Math.trunc(width), height: Math.trunc(height) };
+  const ratio = edge / long;
+  return {
+    width: Math.max(1, Math.round(width * ratio)),
+    height: Math.max(1, Math.round(height * ratio)),
+  };
+}
+
+/** 画布：优先 `OffscreenCanvas`（不必挂进文档），没有就退 DOM canvas；都没有就是这一端画不出图 */
+function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement | null {
+  if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(width, height);
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const element = document.createElement('canvas');
+  if (typeof element.getContext !== 'function') return null;
+  element.width = width;
+  element.height = height;
+  return element;
+}
+
+async function toJpegBlob(canvas: OffscreenCanvas | HTMLCanvasElement): Promise<Blob | null> {
+  if ('convertToBlob' in canvas && typeof canvas.convertToBlob === 'function') {
+    return canvas.convertToBlob({ type: 'image/jpeg', quality: LOCAL_POSTER_JPEG_QUALITY });
+  }
+  // 只剩 DOM canvas 这一种可能：`in` 判据是给鸭子类型的桩留的，所以这里只能靠断言收窄
+  const element = canvas as HTMLCanvasElement;
+  if (typeof element.toBlob !== 'function') return null;
+  return new Promise<Blob | null>((resolve) => {
+    element.toBlob((blob) => resolve(blob), 'image/jpeg', LOCAL_POSTER_JPEG_QUALITY);
+  });
+}
+
+/** 位图 → 目标尺寸 JPEG 字节。画不出/编不出都回 null（「这张图用不了」），不抛 */
+async function encodeJpeg(
+  bitmap: ImageBitmap,
+  width: number,
+  height: number,
+): Promise<Uint8Array | null> {
+  const canvas = createCanvas(width, height);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+  if (!ctx || typeof ctx.drawImage !== 'function') return null;
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  const blob = await toJpegBlob(canvas);
+  if (!blob || typeof blob.arrayBuffer !== 'function') return null;
+  const buffer = await blob.arrayBuffer();
+  return buffer.byteLength > 0 ? new Uint8Array(buffer) : null;
+}
+
+/**
+ * 读一张目录里的图片并缩到 `maxEdge` 长边（MD-03 批次 B 的 Web 侧）。
+ *
+ * 与原生同一套分工：**解不开 / 超过体积上限 → `null`**（界面上退占位，不是故障），
+ * **句柄到不了 → throw**（`E_PERMISSION_REQUIRED` / `E_ROOT_UNAVAILABLE`，由导出层翻译）。
+ * 整文件不进 JS 内存：把 `File` 直接交给 `createImageBitmap` 让浏览器自己流式解码，
+ * 只有编完的 JPEG（几十 KB）才变成字节回到调用方——这正是 `readSample` 那条纪律的同一件事。
+ */
+async function readImage(
+  handle: LocalDirectoryHandle,
+  file: LocalImageFile,
+  opts?: { maxEdge?: number; maxBytes?: number },
+): Promise<Uint8Array | null> {
+  if (typeof createImageBitmap !== 'function') {
+    logger.info('当前浏览器不能解码图片，封面退回占位');
+    return null;
+  }
+  // 根句柄本身不会下钻 = 这是一枚被 JSON 往返削空的记录，解法是重新授权（与 `probe` 里
+  // `handle_not_iterable` 同一判定）。子目录句柄不会下钻才是「这个目录现在到不了」，走下面。
+  if (typeof handle.getFileHandle !== 'function') throw new Error('E_PERMISSION_REQUIRED:handle_not_readable');
+  const dirHandle = await resolveDir(handle, parentPath(file.relativePath));
+  if (typeof dirHandle.getFileHandle !== 'function') throw new Error('handle_not_readable');
+  const fileHandle = await dirHandle.getFileHandle(baseName(file.relativePath), { mode: 'read' });
+  if (typeof fileHandle?.getFile !== 'function') throw new Error('handle_not_readable');
+  const meta = await fileHandle.getFile();
+  const maxBytes = opts?.maxBytes ?? LOCAL_POSTER_MAX_SOURCE_BYTES;
+  if (typeof meta?.size === 'number' && meta.size > maxBytes) {
+    // 超限与解不开都是 null，但原因值得分开写：前者是「这目录里塞了张原始 TIFF」
+    logger.info('封面原图超过体积上限，跳过解码', { relativePath: file.relativePath, size: meta.size });
+    return null;
+  }
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(meta as unknown as Blob);
+  } catch (e) {
+    logger.info('图片解码失败，封面退回占位', {
+      relativePath: file.relativePath,
+      error: String((e as { name?: string })?.name ?? e ?? ''),
+    });
+    return null;
+  }
+  try {
+    const target = posterTargetSize(bitmap.width, bitmap.height, opts?.maxEdge ?? LOCAL_POSTER_MAX_EDGE);
+    if (!target) return null;
+    return await encodeJpeg(bitmap, target.width, target.height);
+  } finally {
+    // 位图不 close 就一直占着解码内存，而这份内存是浏览器按原始尺寸算的（512 边长只是显示尺寸）
+    if (typeof bitmap.close === 'function') bitmap.close();
+  }
+}
+
 /**
  * 浏览器抛的 DOMException 名字 → 桥的错误码前缀。
  *
@@ -332,6 +450,22 @@ export const webLocalFsProvider: LocalFsProvider = {
       }
       // DOMException 的 `name` 才是有用信息（NotFoundError / NotAllowedError），自造的哨兵错误
       // 只有 message（handle_not_readable），而普通 Error 的 name 恒为 'Error'、毫无信息量。
+      const name = String((e as { name?: string })?.name ?? '');
+      throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+    }
+  },
+
+  async readImage(target, file, opts): Promise<Uint8Array | null> {
+    const handle = target.handle ?? null;
+    if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    try {
+      return await readImage(handle, file, opts);
+    } catch (e) {
+      // 与 readSample 同一套透传规则：已经带码的原样走，浏览器抛的才翻译。
+      const message = String((e as { message?: string })?.message ?? e ?? '');
+      if (message.startsWith('E_PERMISSION_REQUIRED:') || message.startsWith('E_ROOT_UNAVAILABLE:')) {
+        throw e;
+      }
       const name = String((e as { name?: string })?.name ?? '');
       throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
     }

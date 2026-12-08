@@ -16,6 +16,10 @@
  *   组件卸载不撤销（别的实例可能还在用），只在 LRU 淘汰时撤销，否则位图会一直占着内存。
  * - **任何失败返回 `null` 而不是抛**：封面取不到不该让页面报错，退回原地址后由 `<img>`
  *   的 error 分支退成片名兜底海报。
+ *
+ * 本地片库的封面（MD-03）**不走这条路**，走 `@/services/localPosterCache`：这里每一步都要
+ * 先问「这个源出头吗」，而本地图片出头与否由授权状态决定、键也不是 URL（本地封面在取到
+ * 字节之前根本没有 URL）。挤进同一个缓存会把两套失效规则搅成一套谁也说不清的。
  */
 import { isValidHttpUrl } from '@/shared/url';
 import { httpClient } from '@/sources/base/httpClient';

@@ -5,6 +5,11 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.util.Base64;
@@ -19,6 +24,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
@@ -77,6 +83,17 @@ public class LocalRootsPlugin extends Plugin {
     private static final int DEFAULT_SAMPLE_BYTES = 256 * 1024;
     /** 单段上限：前端要更多也只给这么多，避免一次调用把几 MB 塞进 JSBridge 的 JSON */
     private static final int MAX_SAMPLE_BYTES = 1024 * 1024;
+
+    /** 封面长边默认上限，与前端 {@code LOCAL_POSTER_MAX_EDGE} 同值 */
+    private static final int DEFAULT_POSTER_EDGE = 512;
+    /** 低于这条边长不算「要一张能看的图」，按默认值走（防外部把上限调成 1px 而白读一次） */
+    private static final int MIN_POSTER_EDGE = 32;
+    /** 封面长边硬上限：再大就不是列表封面了，也不该让一次调用占着几 MB base64 */
+    private static final int MAX_POSTER_EDGE = 1024;
+    /** 允许尝试解码的原图体积上限，与前端 {@code LOCAL_POSTER_MAX_SOURCE_BYTES} 同值 */
+    private static final int DEFAULT_POSTER_BYTES = 8 * 1024 * 1024;
+    /** JPEG 质量，与前端 {@code LOCAL_POSTER_JPEG_QUALITY}（0.82）同值；改一侧要改另一侧 */
+    private static final int POSTER_JPEG_QUALITY = 82;
 
     /** 正在等用户重新指认的那个目录（同一时刻只可能有一个授权流程在跑） */
     private Uri pendingAuthTarget;
@@ -399,6 +416,123 @@ public class LocalRootsPlugin extends Plugin {
         }
     }
 
+    /**
+     * 读一张目录里的图片当封面（MD-03 批次 B）。
+     *
+     * <p>与 {@code readSample} 的区别是这一头要的是「能显示的图」而不是「原字节」，所以不能
+     * 照抄那段：本地片库的一张海报可能是手机相册导出的 4000×6000 原图，整段过桥（base64 还要
+     * ×1.33）既慢又占 WebView 内存。这里在<b>解码时</b>就降采样，只让最终几十 KB 的 JPEG 过桥。
+     *
+     * <p>三步各有分工，缺一步都会出具体问题：
+     * <ol>
+     *   <li>{@code inJustDecodeBounds} 先只读尺寸——不解像素就能拿到宽高与 mime，据此决定
+     *       要不要开始解（原图体积超上限就干脆不读）；</li>
+     *   <li>{@code inSampleSize} 取「仍不小于目标边长」的最大 2 的幂：解码器只对 2 的幂做优化，
+     *       取非 2 次幂会退化成整幅解码；这样解出来的图最多是目标的 2 倍大；</li>
+     *   <li>矩阵再把那 2 倍缩到精确边长。两端最终宽高一致（Web 侧同一条规则见
+     *       {@code localFs.web.ts} 的 {@code posterTargetSize}），且<b>绝不放大</b>。</li>
+     * </ol>
+     *
+     * <p>透明通道：PNG / WebP / GIF 解码后直接压 JPEG 会把透明处变成黑的（JPEG 没有 alpha，
+     * 而解码位图带着 alpha 通道），所以这三种先铺一层黑底再合。片库海报多为不透明图，这一步
+     * 只是不让「透明 PNG logo 当封面」变成一块黑斑加一条说不清的反馈。
+     *
+     * <p>{@code image} 回 {@code null} = 这张图当封面用不了（解不开 / 超体积上限），与
+     * 「授权没了」是两件事，后者仍然 reject 带 {@code E_PERMISSION_REQUIRED} 前缀：
+     * 前端的负缓存按 key 记账，两种原因的日志要分得开。
+     */
+    @PluginMethod
+    public void readImage(PluginCall call) {
+        Uri tree = parseTree(call.getString("uri"));
+        if (tree == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：记录里的目录标识在当前系统里不成立");
+            return;
+        }
+        if (!hasPersistedRead(tree)) {
+            call.reject(ERR_PERMISSION + "：系统已不再保留该目录的持久授权");
+            return;
+        }
+        String relativePath = call.getString("relativePath");
+        String documentId = sampleDocumentId(tree, call.getString("documentId"), relativePath);
+        if (documentId == null) {
+            call.reject(ERR_ROOT_UNAVAILABLE + "：既没有目录文档标识也无法由相对路径推出");
+            return;
+        }
+        int maxEdge = clampEdge(call.getInt("maxEdge"));
+        int maxBytes = clampBytes(call.getInt("maxBytes"));
+        Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, documentId);
+        JSObject out = new JSObject();
+        Long size = call.getLong("size");
+        if (size == null) {
+            size = queryDocumentSize(file);
+        }
+        if (size != null && size > maxBytes) {
+            AppLog.w(TAG, "readImage skipped (size " + size + " > " + maxBytes + "): " + file);
+            out.put("image", null);
+            call.resolve(out);
+            return;
+        }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream in = getContext().getContentResolver().openInputStream(file)) {
+            if (in == null) {
+                call.reject(ERR_ROOT_UNAVAILABLE + "：系统没有打开这个文件");
+                return;
+            }
+            BitmapFactory.decodeStream(in, null, bounds);
+        } catch (SecurityException error) {
+            call.reject(ERR_PERMISSION + "：" + error.getMessage());
+            return;
+        } catch (Throwable error) {
+            AppLog.w(TAG, "readImage bounds failed: " + file, error);
+            call.reject(ERR_ROOT_UNAVAILABLE + "：" + error.getMessage());
+            return;
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            // 解不出尺寸 = 这不是本机能解的图（HEIC 在部分 ROM 上没有解码器），不是授权问题
+            AppLog.w(TAG, "readImage undecodable: " + file + " mime=" + bounds.outMimeType);
+            out.put("image", null);
+            call.resolve(out);
+            return;
+        }
+        int[] target = posterTargetSize(bounds.outWidth, bounds.outHeight, maxEdge);
+        Bitmap bitmap;
+        try {
+            bitmap = decodeSampled(file, sampleSizeFor(bounds.outWidth, bounds.outHeight, maxEdge));
+        } catch (SecurityException error) {
+            call.reject(ERR_PERMISSION + "：" + error.getMessage());
+            return;
+        } catch (Throwable error) {
+            AppLog.w(TAG, "readImage decode failed: " + file, error);
+            out.put("image", null);
+            call.resolve(out);
+            return;
+        }
+        if (bitmap == null) {
+            AppLog.w(TAG, "readImage decode returned null: " + file);
+            out.put("image", null);
+            call.resolve(out);
+            return;
+        }
+        try {
+            Bitmap flattened = hasAlpha(bounds.outMimeType) ? flattenOntoBlack(bitmap) : bitmap;
+            Bitmap scaled = scaleTo(flattened, target[0], target[1]);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, POSTER_JPEG_QUALITY, bytes);
+            if (scaled != flattened) scaled.recycle();
+            if (flattened != bitmap) flattened.recycle();
+            out.put("image", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+            call.resolve(out);
+        } catch (Throwable error) {
+            // 编码失败同样只让这一张退回占位，不能让一个封面崩掉应用
+            AppLog.w(TAG, "readImage encode failed: " + file, error);
+            out.put("image", null);
+            call.resolve(out);
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
     /* ---------- 内部工具 ---------- */
 
     /** 采样请求量归一：前端没给或给得不合法（≤0 / 超上限）时收到安全范围内 */
@@ -407,6 +541,114 @@ public class LocalRootsPlugin extends Plugin {
             return fallback;
         }
         return Math.min(requested, MAX_SAMPLE_BYTES);
+    }
+
+    /** 封面长边归一：没给或不合法时用默认值，并封顶在 {@code MAX_POSTER_EDGE}（列表位用不着更大） */
+    private int clampEdge(Integer requested) {
+        if (requested == null || requested < MIN_POSTER_EDGE) {
+            return DEFAULT_POSTER_EDGE;
+        }
+        return Math.min(requested, MAX_POSTER_EDGE);
+    }
+
+    /** 原图体积上限归一：只允许比默认更严，不允许放宽——那道闸是保护解码内存的，不是给调用方调的 */
+    private int clampBytes(Integer requested) {
+        if (requested == null || requested <= 0) {
+            return DEFAULT_POSTER_BYTES;
+        }
+        return Math.min(requested, DEFAULT_POSTER_BYTES);
+    }
+
+    /**
+     * 解码期降采样倍率：取「缩完仍不小于目标长边」的最大 2 的幂。
+     *
+     * <p>非 2 次幂会让 {@code BitmapFactory} 退化成整幅解码，内存一分都不省，所以宁可多解到
+     * 目标的 2 倍以内，剩下的零头由 {@link #scaleTo} 缩掉。
+     */
+    private int sampleSizeFor(int width, int height, int maxEdge) {
+        int longEdge = Math.max(width, height);
+        int sample = 1;
+        while (longEdge / (sample * 2) >= maxEdge) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    /** 缩放目标：长边封顶、绝不放大。算式与前端 {@code posterTargetSize} 逐字对应 */
+    private int[] posterTargetSize(int width, int height, int maxEdge) {
+        int longEdge = Math.max(width, height);
+        if (longEdge <= maxEdge) {
+            return new int[] { width, height };
+        }
+        float ratio = (float) maxEdge / (float) longEdge;
+        return new int[] { Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio)) };
+    }
+
+    /** 带透明通道的容器格式（JPEG 没有 alpha，不铺底就会把透明处压成一块黑斑） */
+    private boolean hasAlpha(String mime) {
+        if (mime == null) {
+            return false;
+        }
+        String lower = mime.toLowerCase();
+        return lower.contains("png") || lower.contains("webp") || lower.contains("gif");
+    }
+
+    /** 把带 alpha 的位图铺到黑底上（尺寸不变）。失败回原图：糊一点有封面，抛异常没有封面 */
+    private Bitmap flattenOntoBlack(Bitmap source) {
+        try {
+            Bitmap result = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(result);
+            canvas.drawColor(Color.BLACK);
+            canvas.drawBitmap(source, 0f, 0f, null);
+            return result;
+        } catch (Throwable error) {
+            AppLog.w(TAG, "flatten poster onto black failed", error);
+            return source;
+        }
+    }
+
+    /** 精确收到目标边长；已经是目标尺寸就原样返回（调用方靠引用相等判断要不要回收） */
+    private Bitmap scaleTo(Bitmap source, int width, int height) {
+        if (source.getWidth() == width && source.getHeight() == height) {
+            return source;
+        }
+        try {
+            float sx = (float) width / (float) source.getWidth();
+            float sy = (float) height / (float) source.getHeight();
+            Matrix matrix = new Matrix();
+            matrix.postScale(sx, sy);
+            Bitmap scaled = Bitmap.createBitmap(
+                    source, 0, 0, source.getWidth(), source.getHeight(), matrix, true);
+            return scaled == null ? source : scaled;
+        } catch (Throwable error) {
+            AppLog.w(TAG, "scale poster failed", error);
+            return source;
+        }
+    }
+
+    /**
+     * 按 2 的幂降采样解码一个 SAF 文件。
+     *
+     * <p>只有 {@code OutOfMemoryError} 才重试（倍率翻倍）：返回 null 是「这台机器解不开这种图」，
+     * 再试一次也只是多花一遍时间。低内存 ROM 上解码大图 OOM 是真实存在的，而这一轮后面还有
+     * 几十张要读——崩应用和「这块就是占位图」之间没有第二种选择。
+     */
+    private Bitmap decodeSampled(Uri file, int sampleSize) throws IOException {
+        int sample = Math.max(1, sampleSize);
+        for (int attempt = 0; attempt < 2; attempt += 1) {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            try (InputStream in = getContext().getContentResolver().openInputStream(file)) {
+                if (in == null) {
+                    return null;
+                }
+                return BitmapFactory.decodeStream(in, null, options);
+            } catch (OutOfMemoryError error) {
+                AppLog.w(TAG, "readImage OOM at sample " + sample + "，翻倍重试: " + file);
+                sample *= 2;
+            }
+        }
+        return null;
     }
 
     /**
