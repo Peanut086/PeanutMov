@@ -200,6 +200,52 @@ export async function writeBase64(path: string, base64: string): Promise<void> {
   }
 }
 
+/**
+ * 读取二进制（返回原始字节）。
+ *
+ * 与 {@link readTextFile} 的差别只有一格：不传 `encoding`，插件就回 base64 字符串。
+ * **文件不存在回 `null`** 而不是抛：落盘封面缓存要先问「盘上有没有这一张」，把「没有」
+ * 当成故障会让缓存层给一次正常的未命中记一条 warn（真机日志因此会刷出一片假故障）。
+ * 其余故障（配额 / 权限）原样抛出，由调用方分得清「没 cached」和「读不动」。
+ */
+export async function readBinary(path: string): Promise<Uint8Array | null> {
+  if (!path) return null;
+  try {
+    const result = await Filesystem.readFile({
+      path: normalizeFsPath(path),
+      directory: Directory.Data,
+    });
+    const data = result.data;
+    if (typeof data === 'string') return base64ToBytes(data);
+    // Web 端（以及部分实现）回 Blob：归一成字节，调用方不必两端各写一遍
+    return new Uint8Array(await (data as Blob).arrayBuffer());
+  } catch (e) {
+    if (isDoesNotExist(describeRejection(e))) return null;
+    throw mapFsError(e);
+  }
+}
+
+/**
+ * 列私有目录下某一层的**文件名**（递归不深，只取直接子项）。
+ *
+ * 只要名字，不要 `stat`：落盘缓存把体积与写入时间编进了文件名（见 `localPosterDisk`），
+ * 所以一次 `readdir` 就能同时算出条数与字节，不必为 300 张图发 300 次 `stat`。
+ * 目录不存在、或这一端没有文件系统，回空表——「没有缓存目录」是正常状态，不是故障。
+ */
+export async function listDataFileNames(path: string): Promise<string[]> {
+  if (!isNative() || !path) return [];
+  try {
+    const result = await Filesystem.readdir({ path: normalizeFsPath(path), directory: Directory.Data });
+    return (result.files ?? [])
+      .map((f) => (typeof f === 'string' ? f : typeof f?.name === 'string' ? f.name : ''))
+      .filter((name) => name !== '' && !name.endsWith('/'));
+  } catch (e) {
+    const info = describeRejection(e);
+    if (isDoesNotExist(info)) return [];
+    throw mapFsError(e);
+  }
+}
+
 /** 删除文件；文件不存在视为成功（幂等） */
 export async function deleteFile(path: string): Promise<void> {
   if (!path) return;
@@ -299,16 +345,44 @@ export function mimeOfPath(path: string): string {
   return 'video/mp4';
 }
 
-/** ArrayBuffer → base64（分块写入 Filesystem 用） */
-export function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
+/**
+ * 字节 → base64（写 `Filesystem` 用）。
+ *
+ * 分块过 `String.fromCharCode`：一张 512 长边的 JPEG 也有几十 KB，一次性展开成参数会撞调用栈上限。
+ */
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa !== 'function') return '';
   const chunkSize = 0x8000;
   let binary = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const chunk = bytes.subarray(i, i + chunkSize);
     binary += String.fromCharCode(...chunk);
   }
-  return typeof btoa === 'function' ? btoa(binary) : '';
+  return btoa(binary);
+}
+
+/** ArrayBuffer → base64（分块写入 Filesystem 用） */
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  return bytesToBase64(new Uint8Array(buffer));
+}
+
+/**
+ * base64 → 字节，脏数据回 `null`（当作「这一段没拿到」）。
+ *
+ * 与 `localFs.ts:242` 那份同规矩的十几行纯函数，重复而不是共用：那一格服务的是 SAF 采样读，
+ * 报错口径是「该段按缺失处理」，这一格是私有目录缓存，两者日志不该串味。
+ */
+function base64ToBytes(value: string): Uint8Array | null {
+  if (!value || typeof atob !== 'function') return null;
+  try {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch (e) {
+    logger.debug('私有目录缓存 base64 解码失败，该文件按不可用处理', e);
+    return null;
+  }
 }
 
 /** Blob → ArrayBuffer（Web sink 读取） */

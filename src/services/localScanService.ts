@@ -36,6 +36,7 @@ import { shallowRef } from 'vue';
 import { withTx } from '@/db/index';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
+import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
@@ -1219,15 +1220,31 @@ export const localScanService = {
     const control = controls.get(rootId);
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
-    await withTx(['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides'], 'readwrite', async (tx) => {
-      await localFileRepo.clearByRoot(rootId, tx);
-      await scanRunRepo.clearByRoot(rootId, tx);
-      // HM-02B：作品投影同属这个根的派生数据，留着它等于让已删的目录继续出现在片库里
-      await localWorksRepo.deleteByRoot(rootId, tx);
-      // MD-01：确认按 `fileId` 存，根本身没了这些 id 就再也不会被复用到（`fileId` 随机生成），
-      // 但留着既读不到也占地方，而且换机/重挂同名目录时理论上可能撞车——同根一并清掉
-      await localParseOverrideRepo.deleteByRoot(rootId, tx);
-    });
+    await withTx(
+      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides'],
+      'readwrite',
+      async (tx) => {
+        await localFileRepo.clearByRoot(rootId, tx);
+        await scanRunRepo.clearByRoot(rootId, tx);
+        // HM-02B：作品投影同属这个根的派生数据，留着它等于让已删的目录继续出现在片库里
+        await localWorksRepo.deleteByRoot(rootId, tx);
+        // MD-01：确认按 `fileId` 存，根本身没了这些 id 就再也不会被复用到（`fileId` 随机生成），
+        // 但留着既读不到也占地方，而且换机/重挂同名目录时理论上可能撞车——同根一并清掉
+        await localParseOverrideRepo.deleteByRoot(rootId, tx);
+        // MD-03：用户指定的封面同一条理由（也按 `fileId` 钉），根没了就是死账
+        await localPosterOverrideRepo.deleteByRoot(rootId, tx);
+      },
+    );
+    // 批次 D：封面缓存也跟着清账——落盘文件不删就是「根已移除但仍占着空间」的孤儿，
+    // 只有内存里的 `blob:` 可以交给上限淘汰自己收掉。动态 import 是为了避开静态环：
+    // `localPosterCache` 要问根状态（→ `localRootService`），而根的移除正好调本方法。
+    // 与上面几条同一口径：清账失败只记日志，根记录已经删了，不该因此让用户删不掉目录。
+    try {
+      const { localPosterCache } = await import('@/services/localPosterCache');
+      await localPosterCache.forgetRoot(rootId);
+    } catch (e) {
+      logger.warn('清理本地封面缓存失败（根已移除）', rootId, e);
+    }
     setRun(null, rootId);
     emitChanged(null, null, null);
   },

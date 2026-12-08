@@ -533,7 +533,7 @@ async function togglePersistence(): Promise<void> {
 async function clearCache(): Promise<void> {
   const ok = await ui.confirm({
     title: '清理缓存？',
-    message: '将清理媒体元数据与分类缓存，不影响收藏、历史与已下载内容。',
+    message: '将清理媒体元数据、分类缓存与本地封面图片，不影响收藏、历史与已下载内容。',
     confirmText: '清理',
   });
   if (!ok) return;
@@ -546,8 +546,11 @@ async function clearCache(): Promise<void> {
       toast.info('没有可清理的缓存');
       return;
     }
+    // 封面是私有目录里的文件，不在 `navigator.storage.estimate()` 的口径内：单列一句，
+    // 免得「释放约 X」被理解成连这些图一起算过（MD-03 批次 D）。
+    const posters = result.posterFiles > 0 ? `（含 ${result.posterFiles} 张本地封面）` : '';
     const freed = result.freedBytes !== null ? `，释放约 ${formatBytes(result.freedBytes)}` : '';
-    toast.success(`已清理 ${result.total} 条缓存${freed}`);
+    toast.success(`已清理 ${result.total} 条缓存${posters}${freed}`);
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }

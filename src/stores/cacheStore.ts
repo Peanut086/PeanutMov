@@ -26,6 +26,7 @@ import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { authedPosterService } from '@/services/authedPosterService';
+import { localPosterCache } from '@/services/localPosterCache';
 import { toAppError, toErrorShape } from '@/shared/errors';
 import type { AppErrorShape } from '@/types';
 
@@ -34,8 +35,10 @@ export interface CacheClearResult {
   lines: number;
   episodes: number;
   categories: number;
-  /** 删除条数合计 */
+  /** 删除条数合计（含本地封面落盘文件，见 `posterFiles`） */
   total: number;
+  /** 本地封面落盘缓存删掉的张数（MD-03 批次 D；Web 端没有这一级，恒 0） */
+  posterFiles: number;
   /** 清理前后 `navigator.storage.estimate()` 差值；不可度量时为 null */
   freedBytes: number | null;
   /** 因被历史/收藏/下载引用而保留的 media 条数 */
@@ -153,13 +156,21 @@ export const useCacheStore = defineStore('cache', () => {
       // 带鉴权源的封面是元数据缓存的显示层（D2）：`posterUrl` 清掉的同时撤销流转出的 `blob:`，
       // 否则最多 100 张位图一直挂在进程里，"清理缓存"就只清了磁盘那一半。
       authedPosterService.clear();
+      // 本地封面的 `blob:` 同样只活在进程里（MD-03 批次 B）：它不在 IndexedDB 账上，
+      // 但「清理缓存」的语义是"把显示层占着的内存放开"，漏掉它等于最多 80 张位图继续挂着。
+      localPosterCache.clearMemory();
+      // 批次 D 的落盘那一级：事务外删（走的是应用私有目录，不是 IndexedDB）。
+      // `freedBytes` 看不见这些文件——`navigator.storage.estimate()` 只量 WebView 自己的配额，
+      // 私有目录不在其中，所以"删了几张"只能由 `posterFiles` 报出来，不能等字节差值。
+      const posterFiles = await localPosterCache.clearDisk();
       const freedBytes = freedBetween(before, await estimateUsage());
       return {
         media: counts.media,
         lines: counts.lines,
         episodes: counts.episodes,
         categories: counts.categories,
-        total: counts.media + counts.lines + counts.episodes + counts.categories,
+        posterFiles,
+        total: counts.media + counts.lines + counts.episodes + counts.categories + posterFiles,
         freedBytes,
         retained: counts.retained,
       };
