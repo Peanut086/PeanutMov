@@ -977,14 +977,16 @@ function matchesLocalWork(row: LocalWorkRecord, query: LibraryQuery, wanted: Set
  * 投影行 → 列表项。
  *
  * MD-01 之后 `mediaKind` / `year` / `episodeCount` / `needsReviewCount` 有真值了就照实给；
- * 仍然给不出的两格继续 `null`：`posterUrl`（MD-03 未接入）、`versionCount`（PL-01 未接入）。
+ * 仍然给不出的一格继续 `null`：`versionCount`（PL-01 未接入）。
  * **空就是「还不知道」**，界面据此显示占位而不是猜一个。
+ *
+ * 封面（MD-03 批次 A）给的是**身份**不是地址：`blob:` 要等读图回来才有，属于渲染侧的事。
  */
 function toLocalWorkListItem(row: LocalWorkRecord): LocalWorkListItem {
   return {
     workId: row.workId,
     title: row.title,
-    posterUrl: null,
+    poster: row.poster ?? null,
     mediaKind: row.mediaKind ?? null,
     year: row.year ?? null,
     rootIds: [row.rootId],

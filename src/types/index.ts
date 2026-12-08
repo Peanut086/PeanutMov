@@ -1243,6 +1243,15 @@ export interface LocalSampleFile {
 }
 
 /**
+ * 读封面图的目标（MD-03 批次 B）。
+ *
+ * 与 {@link LocalSampleFile} 同构，所以直接是别名而不是第二个接口：两端定位一个文件的
+ * 方式本来就该只有一套（`documentId` 主路径 + `relativePath` 兜底），复制一份字段表
+ * 迟早会漂移成「采样能读的路径封面读不到」。
+ */
+export type LocalImageFile = LocalSampleFile;
+
+/**
  * 一个文件的首尾采样（IM-03 / 决策 W2 的取数形态）。
  *
  * 为什么是「头 + 尾」而不是只读前 256KB：换内容最常见的是整段重编码，只按头算会把
@@ -1408,6 +1417,30 @@ export interface LocalScanRun {
 export type LocalParseConfidence = 'high' | 'medium' | 'low' | 'user';
 
 /**
+ * 一行的封面是怎么来的（MD-03 批次 A）。
+ *
+ * 只有两档是有证据的：`'dir-image'` = 这个目录里确实有一张图，按 `fileId` 指得到它；
+ * `'user'` = 用户在这个目录的候选里挑过一张（批次 C）。**没有**「在线元数据海报」这一档：
+ * 本地作品没有 `mediaId`、也没有跨源匹配链路（属 MD-02），把它写进枚举就是给一个
+ * 今天填不出来的值留位置。NFO `<thumb>` 同样属 MD-02（本地链路今天不解析 NFO 文本）。
+ */
+export type LocalPosterSource = 'dir-image' | 'user';
+
+/**
+ * 封面的身份（不是地址）。
+ *
+ * 刻意不带 URL：`blob:` 地址是会话级的、且要等原生读图回来才有，落库等于把一次
+ * 异步产物当成事实存下来（下次启动它必然是废的）。渲染侧按 `fileId + revision`
+ * 现算缓存键（`localFileCacheKey`），文件换内容 → 代次 +1 → 键变 → 旧封面自动失效。
+ */
+export interface LocalPosterRef {
+  fileId: string;
+  /** 取封面那一刻的 `LocalFileEntry.revision`（缺省按 1 读，口径同 `revisionOf`） */
+  revision: number;
+  source: LocalPosterSource;
+}
+
+/**
  * 本地作品投影的一行（DB v11 / `localWorks` store，HM-02B / 决策 U1）。
  *
  * **本批的「作品」= 一个目录**：`workId = rootId + 目录相对路径`，`title` 取目录名。
@@ -1419,8 +1452,7 @@ export type LocalParseConfidence = 'high' | 'medium' | 'low' | 'user';
  * parseConfidence / needsReviewCount`）：它们全部**可选**，因为 v11 的存量行没有这几格，
  * 读出来按「未知」处理即可，不必为此升版本。**空 = 还不知道**这条口径不变——
  * 认不出年份就留 `null`，不许回落 `0`；认不出类型也不许填 `'other'`。
- * 仍然没有的两格是 `posterUrl`（MD-03）与 `versionCount`（PL-01）：本批没有任何可信来源，
- * 填进去就是把猜的当真的显示。
+ * 仍然没有来源的一格是 `versionCount`（PL-01）：本批没有任何可信来源，填进去就是把猜的当真的显示。
  */
 export interface LocalWorkRecord {
   /** `rootId` + 目录相对路径（根目录本身为空串），见文件头注释的语义边界 */
@@ -1463,6 +1495,12 @@ export interface LocalWorkRecord {
   parseConfidence?: LocalParseConfidence | null;
   /** 该目录内需要用户过目的文件条数（把握度 low 的 + 年份矛盾里各执一词的 + 确认过但内容已换的），片库卡片念成「N 个待确认」 */
   needsReviewCount?: number;
+  /**
+   * MD-03 批次 A 起有封面就是「目录里那张图」，`null` / 缺格 = 这个目录没有可用图片。
+   * 缺格与 `null` 在这里同义（v11/v12 存量行没这一格，重建即补），不另设「还没算过」态：
+   * 投影整根本就来者不拒，界面上「没图」与「没算」都只能显示占位，分开说反而是假精确。
+   */
+  poster?: LocalPosterRef | null;
 }
 
 /**
@@ -1501,6 +1539,30 @@ export interface LocalParseOverridePatch {
   season?: number | null;
   episode?: number | null;
   episodeTitle?: string | null;
+}
+
+/** 用户为某部作品指定的封面（DB v13 `localPosterOverrides`，MD-03 批次 C） */
+export interface LocalPosterOverride {
+  /**
+   * 用户挑中的那张图的 `LocalFileEntry.id`。**主键是它，不是 `workId`**：
+   * `localWorks` 是整根可删表重写的派生投影（决策 X4 的同一条理由），而「用这张图」这句话
+   * 说的是一个真实文件，钉在文件身份上才不会随下一轮扫描蒸发。
+   */
+  fileId: string;
+  rootId: string;
+  /**
+   * 认领那一刻的目录相对路径（`''` = 根目录下的散图）。
+   *
+   * 它只用来做两件事：面板念「你在哪个目录里挑的」，以及「换一张就把上一张的账撤掉」
+   * （一个目录只留一条）。**不参与生效判定**——图被移走目录时，这条跟着文件走，
+   * 老目录自动退回推断口径，比留一条指不到东西的挂账诚实。
+   */
+  dirPath: string;
+  /** 那一刻的图片文件名，只给面板念 */
+  name: string;
+  /** 那一刻的 `revision`（缺省按 1 读）；只作线索，不做闸门——用户认的是「这张图」，内容换了还是这张图 */
+  revision: number;
+  pickedAt: number;
 }
 
 /** 本地作品投影在单根上的重建结果（服务层与界面之间的一句话契约） */

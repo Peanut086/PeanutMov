@@ -82,7 +82,7 @@ describe('queryLocalLibrary 的形状与据实', () => {
     expect(result.items[0]).toEqual({
       workId: stableId('lw', ROOT_A, '士兵突击'),
       title: '士兵突击',
-      posterUrl: null,
+      poster: null,
       mediaKind: 'series',
       year: 2006,
       rootIds: [ROOT_A],
@@ -106,8 +106,8 @@ describe('queryLocalLibrary 的形状与据实', () => {
       needsReviewCount: 0,
       dirPath: '没认出来的目录',
     });
-    // 这两格本批没有任何可信来源：MD-03 封面、PL-01 版本数
-    expect(result.items[0]).toMatchObject({ posterUrl: null, versionCount: null });
+    // 这一格本批没有任何可信来源：PL-01 版本数（封面自 MD-03 批次 A 起有身份就给）
+    expect(result.items[0]).toMatchObject({ poster: null, versionCount: null });
     expect(result.hasMore).toBe(false);
     expect(result.nextCursor).toBeNull();
     expect(result.scanTruncated).toBe(false);

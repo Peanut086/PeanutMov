@@ -4,7 +4,7 @@
  * 源浏览继续使用 `MediaItem` 与 `LibraryFilters`；本地片库使用作品投影模型。
  * HM-02A 只交付类型、地址恢复与状态隔离，查询实现依赖 v9 本地数据域（HM-02B）。
  */
-import type { LocalParseConfidence, MediaType } from '@/types';
+import type { LocalParseConfidence, LocalPosterRef, MediaType } from '@/types';
 
 export type LibraryMode = 'source' | 'local';
 
@@ -60,15 +60,22 @@ export interface LibraryQuery {
 /**
  * 片库列表项（界面消费的形状）。
  *
- * `mediaKind` / `year` / `episodeCount` 自 MD-01 起有真值就给；仍然给不出来源的两格一律 `null`：
- * `posterUrl`（MD-03）、`versionCount`（PL-01）。**空就是「还不知道」**，界面据此显示占位
- * 而不是猜一个，更不能拿 `0` 或 `'other'` 冒充真值——那会把「没接入」显示成「这片没有封面/没有版本」。
+ * `mediaKind` / `year` / `episodeCount` 自 MD-01 起有真值就给；仍然给不出来源的一律 `null`：
+ * `versionCount`（PL-01）。**空就是「还不知道」**，界面据此显示占位而不是猜一个，更不能拿
+ * `0` 或 `'other'` 冒充真值——那会把「没接入」显示成「这片没有集数」。
  */
 export interface LocalWorkListItem {
   workId: string;
   /** 目录名（决策 U1 的展示主名） */
   title: string;
-  posterUrl: string | null;
+  /**
+   * 封面身份（MD-03 批次 A）。这里**只有身份、没有地址**：`blob:` 是会话级产物，
+   * 要等读图回来才存在，不能当成查询结果的一部分。渲染侧拿 `fileId + revision`
+   * 去 `localPosterCache` 现取现算（批次 B），取不到就退占位图。
+   *
+   * `null` = 这个目录没有可用图片（也没有用户换过的封面），界面显示占位。
+   */
+  poster: LocalPosterRef | null;
   mediaKind: MediaType | null;
   year: number | null;
   rootIds: string[];
@@ -95,6 +102,19 @@ export interface LocalWorkListItem {
  * `title` 只为面板念标题，不参与任何判定。
  */
 export interface LocalParseReviewTarget {
+  rootId: string;
+  dirPath: string;
+  title: string;
+}
+
+/**
+ * 换封面面板的入口参数（MD-03 批次 C）。
+ *
+ * 形状与上面那个一样，理由也是同一条：`workId` 是不透明串，面板要按 `rootId` + `dirPath`
+ * 去 `localFiles` 取那一批图片。分开命名是因为两者的语义不同——待确认的目标由投影算出来
+ * （`needsReviewCount > 0` 才给入口），换封面则每一行都该给入口。
+ */
+export interface LocalPosterTarget {
   rootId: string;
   dirPath: string;
   title: string;

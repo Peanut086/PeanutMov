@@ -125,7 +125,7 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
   return {
     workId: `lw:${title}`,
     title,
-    posterUrl: null,
+    poster: null,
     mediaKind: null,
     year: null,
     rootIds: ['lr:a'],

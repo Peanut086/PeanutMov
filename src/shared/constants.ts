@@ -34,9 +34,10 @@ export const DB_NAME = 'cinema-db';
  * v9（IM-01）：localRoots store（本地目录根 + 权限状态）；
  * v10（IM-02）：scanRuns / localFiles 两张 store（扫描任务台账 + 本地文件索引）；
  * v11（HM-02B）：localWorks store（本地作品投影，可整根重建的派生数据，不进备份）；
- * v12（MD-01）：localParseOverrides store（用户对单文件识别结果的确认，按 fileId 存，不进备份）。
+ * v12（MD-01）：localParseOverrides store（用户对单文件识别结果的确认，按 fileId 存，不进备份）；
+ * v13（MD-03）：localPosterOverrides store（用户为某部作品指定的封面图，按 fileId 存，不进备份）。
  */
-export const DB_VERSION = 12;
+export const DB_VERSION = 13;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -363,6 +364,103 @@ export const LOCAL_SCAN_INDEXED_EXTENSIONS: readonly string[] = [
   ...LOCAL_SCAN_NFO_EXTENSIONS,
   ...LOCAL_SCAN_IMAGE_EXTENSIONS,
 ];
+
+/**
+ * 一个目录结算时最多留几张候选图（MD-03 批次 A）。
+ *
+ * 选图口径要复用远端目录那一份 `pickPosterEntry`，它需要把候选一次给全；但片库目录里
+ * 混进一个相册（几千张）并不罕见，全留着就让「一张封面」吃掉了整目录名字的内存预算
+ * （同 `localIdentityService` 不存文件名的理由）。扫描按 `[rootId, relativePath]` 字典序
+ * 产出，所以留下的是字典序最小的那几张——同一目录两次重建必然选到同一张，不会漂。
+ */
+export const LOCAL_POSTER_MAX_CANDIDATES = 64;
+
+/**
+ * 本地封面读图的长边上限（MD-03 批次 B）。
+ *
+ * 列表位只有 72 CSS px，海报墙按 3 列算也就 300 出头；取 512 是给 2× / 3× 屏和将来
+ * 详情页留余量，不是给「原图」。原生侧靠 `BitmapFactory.Options.inSampleSize` 在**解码时**
+ * 就降采样（2/4/8 倍），所以一张 4000×6000 的手机相册图不会先按 96MB 铺进内存再缩小；
+ * Web 侧用 `createImageBitmap` + 等比缩放，两端规则一致（长边封顶、绝不放大）。
+ */
+export const LOCAL_POSTER_MAX_EDGE = 512;
+
+/**
+ * 允许尝试解码的原图体积上限（MD-03 批次 B）。
+ *
+ * 与上一格是两道不同的闸：`maxEdge` 管解出来多大，这一格管**要不要开始解**。片库里混进
+ * 一张几十 MB 的 TIFF / 带巨量元数据的 PNG 时，即便降采样也得先把流读完才知尺寸，
+ * 那笔代价不该由「列表里一个小方块」来付。超限直接不读，界面退占位图。
+ */
+export const LOCAL_POSTER_MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 内存里同时保留多少个本地封面的 `blob:` 地址（MD-03 批次 B）。
+ *
+ * 一页最多 100 条，但一屏只看得到十几条；降到 80 是为了让「翻过的那屏」先出去——
+ * 淘汰即 `revokeObjectURL`，留着就是整屏位图挂在内存里（同 `authedPosterService` 的口径）。
+ * 跨会话不复用是批次 D 的磁盘缓存要解决的事。
+ */
+export const LOCAL_POSTER_BLOB_MAX_ENTRIES = 80;
+
+/**
+ * 本地封面在内存里的字节上限（MD-03 批次 B，与条数上限取先到者）。
+ *
+ * 条数封顶挡不住「一张 512×512 但不肯被压小的图」：80 张 × 数百 KB 就是几十 MB，而这份
+ * 内存 Android 上是从播放器的解码预算里扣的。两条一起才算得住。
+ */
+export const LOCAL_POSTER_BLOB_MAX_BYTES = 12 * 1024 * 1024;
+
+/**
+ * 同时最多读几张本地封面（MD-03 批次 B）。
+ *
+ * 一页 100 行会一次派 100 个读图请求，而每一次都是一趟「跨进程开流 + 解码 + base64 过桥」。
+ * 本地磁盘上几十毫秒无所谓，但 SAF 背后可能是 MTP 或挂载的网盘——那时候 100 并发不是快，
+ * 是把整机的 IO 队列占满，代价最后落在正在播放的视频上。取 4：一屏看得见十几张，够快。
+ */
+export const LOCAL_POSTER_MAX_CONCURRENCY = 4;
+
+/**
+ * 本地封面重编码成 JPEG 时的质量（MD-03 批次 B，两端同值）。
+ *
+ * 0.82 是「列表小方块看不出压缩痕迹」与「一张图的字节数」之间的折中：低于 0.7 在深色海报上
+ * 会出现明显的块状，高于 0.9 字节直接翻倍而屏幕尺寸下没有可见收益。原生侧
+ * `Bitmap.compress(JPEG, 82)` 用同一个数，改这里要一起改，否则两端同一张图给出两种画质。
+ */
+export const LOCAL_POSTER_JPEG_QUALITY = 0.82;
+
+/**
+ * 一次封面读取的兜底超时（MD-03 批次 B）。
+ *
+ * 本地 IO 没有 HTTP 那种现成的超时：SAF 背后是 MTP 或挂载网盘时，`openInputStream` 可以
+ * 一直挂着不返回也不报错。并发闸门只有 4 个位子，一个永不归还的挂读会把整页封面锁死，
+ * 所以这里必须有一道死线——超时按「这一张读不到」处理，界面退占位，位子还回队列。
+ */
+export const LOCAL_POSTER_READ_TIMEOUT_MS = 15_000;
+
+/**
+ * 落盘封面缓存的目录名（相对应用私有目录 `Directory.Data`，MD-03 批次 D）。
+ *
+ * 与 `downloads/` 分开放：下载产物是**用户资产**（删了就没了），这一格是可再生的缓存
+ * （删了下次重读一遍 SAF）。混在一个目录里，「清理缓存」就没法只动后者。
+ */
+export const LOCAL_POSTER_DISK_DIR = 'posters';
+
+/**
+ * 落盘最多留几张封面（MD-03 批次 D，决策 U4）。
+ *
+ * 一屏十几张、一页 100 张；300 张够装下「最近翻过的那几页」再多几屏，而 512 长边的 JPEG
+ * 单张百 KB 级，300 张也就几十 MB（字节上限见下）。
+ */
+export const LOCAL_POSTER_DISK_MAX_ENTRIES = 300;
+
+/**
+ * 落盘最多占多少字节（MD-03 批次 D，决策 U4，与条数上限取先到者）。
+ *
+ * 条数挡不住「一张就是 400KB 的暗色大海报」：64MB 是这台设备上本地片库能占的视觉层预算，
+ * 再高就要从下载与弹幕缓存那边抢地方了。
+ */
+export const LOCAL_POSTER_DISK_MAX_BYTES = 64 * 1024 * 1024;
 
 /* ---------- 本地片库概览（HM-01 批次 B） ---------- */
 /**
