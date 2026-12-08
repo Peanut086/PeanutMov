@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：22 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks）与全部索引均存在', async () => {
+  it('建表：23 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -62,6 +62,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localRoots',
         'localFiles',
         'localWorks',
+        'localParseOverrides',
         'media',
         'reminders',
         'scanRuns',
@@ -88,6 +89,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'scanRuns',
         'localFiles',
         'localWorks',
+        'localParseOverrides',
       ],
       'readonly',
     );
@@ -130,6 +132,10 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 且索引一旦建出就再也删不掉（migrations 规则 1），所以不预留 by-title / by-built
     expect([...tx.objectStore('localWorks').indexNames].sort()).toEqual(['by-root']);
     expect(tx.objectStore('localWorks').keyPath).toBe('workId');
+    // v12（MD-01）新增 localParseOverrides：主键 `fileId`（用户确认按文件身份钉，决策 X4），
+    // 只有 by-root——重建前按根预载成 Map，条数是「用户点过几次」的量级，不值得再建复合键
+    expect([...tx.objectStore('localParseOverrides').indexNames].sort()).toEqual(['by-root']);
+    expect(tx.objectStore('localParseOverrides').keyPath).toBe('fileId');
     await tx.done;
   });
 

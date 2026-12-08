@@ -10,7 +10,8 @@
  */
 import { withTx } from '@/db/index';
 import { STORE_NAMES, type CinemaReadTx, type CinemaTx } from '@/db/schema';
-import { LOCAL_SCAN_RECONCILE_BATCH } from '@/shared/constants';
+import { LOCAL_PARSE_REVIEW_MAX_FILES, LOCAL_SCAN_RECONCILE_BATCH } from '@/shared/constants';
+import { dirOfPath } from '@/shared/localPaths';
 import type { LocalFileAvailability, LocalFileEntry } from '@/types';
 
 /** 路径键的闭合上界：U+FFFF 是 BMP 末位码元，合法相对路径都排在它前面 */
@@ -116,6 +117,39 @@ export const localFileRepo = {
         cursor = await cursor.continue();
       }
       return out;
+    });
+  },
+
+  /**
+   * 某目录**直属**条目（MD-01 的待确认面板用）。
+   *
+   * 走 `by-root-path` 的区间，只取该目录那一层：深一层的条目属于别的作品行（决策 U1），
+   * 混进来会让面板念出「这个作品有 40 个文件」而卡片上是 12。
+   * `limit` 是硬上限（解析按条计费，无界读不值当），触顶时 `truncated` 为真，
+   * 由界面照实说「可能还有未列出的文件」——口径同投影查询的 `scanTruncated`。
+   */
+  async listDirEntries(
+    rootId: string,
+    dirPath: string,
+    limit = LOCAL_PARSE_REVIEW_MAX_FILES,
+  ): Promise<{ entries: LocalFileEntry[]; truncated: boolean }> {
+    return withTx(['localFiles'], 'readonly', async (tx) => {
+      const index = tx.objectStore(STORE_NAMES.localFiles).index('by-root-path');
+      const prefix = dirPath ? `${dirPath}/` : '';
+      // 空前缀退化为整根；非空时上界取「前缀末位码点 +1」并排它（同 listPathsUnder 的键区间写法）
+      const upper = prefix
+        ? [rootId, prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)]
+        : [rootId, MAX_PATH_BOUND];
+      const range = IDBKeyRange.bound([rootId, prefix], upper, false, !!prefix);
+      const out: LocalFileEntry[] = [];
+      let cursor = await index.openCursor(range);
+      while (cursor) {
+        // 根目录那一层要排除子目录条目，靠父段判定，与投影用同一份 `dirOfPath`
+        if (dirOfPath(cursor.value.relativePath) === dirPath) out.push(cursor.value);
+        if (out.length >= limit) return { entries: out.slice(0, limit), truncated: true };
+        cursor = await cursor.continue();
+      }
+      return { entries: out, truncated: false };
     });
   },
 

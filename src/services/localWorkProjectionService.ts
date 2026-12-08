@@ -6,9 +6,12 @@
  *
  * 四条口径是这块能上线的前提：
  *
- * 1. **「作品」= 一个目录**（决策 U1）。`title` 就是目录名，不算片名、不读 NFO、不判季集数——
- *    那些分别属于待实施的 MD-01 / MD-02 / PL-01。本批把目录说成作品是**真话**，
- *    把目录说成《某片》2016 年 12 集是假话。
+ * 1. **「作品」= 一个目录**（决策 U1）。`title` 就是目录名：MD-01 认出来的片名另存
+ *    `parsedTitle`，不覆盖 `title`（决策 X1）；封面与多版本仍属待实施的 MD-03 / PL-01。
+ *    识别字段（`year / mediaKind / episodeCount`）只写文件名里读得出的证据，
+ *    认不出就是 `null`——把目录说成作品是真话，把没证据的「2016 年 12 集」写上去是假话。
+ *    用户确认过的那几格按 `fileId` 从 `localParseOverrides` 合并进来（批次 C），
+ *    所以**重建会冲掉投影、冲不掉确认**：这一行是证据的函数，不是证据本身。
  * 2. **按路径序单遍流过去**（`localFileRepo.scanPathsInOrder`）。`by-root` 走的是主键序，
  *    同目录条目散落全表；`by-root-path` 是 `[rootId, relativePath]` 字典序，
  *    **同一目录前缀必然连续**，于是「读完一个目录 → 立刻结算 → 释放」，
@@ -27,11 +30,18 @@ import { shallowRef } from 'vue';
 
 import { withTx } from '@/db/index';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { appEvents } from '@/services/events';
 import { availabilityOf } from '@/services/localFingerprint';
+import {
+  createIdentityAccumulator,
+  feedVideo,
+  resolveIdentity,
+  type IdentityAccumulator,
+} from '@/services/localIdentityService';
 import { dirOfPath, stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
 import { LOCAL_SCAN_MAX_ENTRIES } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
@@ -39,6 +49,7 @@ import { stableId } from '@/shared/id';
 import { logger } from '@/shared/logger';
 import type {
   LocalFileEntry,
+  LocalParseOverride,
   LocalScanState,
   LocalWorkProjectionOutcome,
   LocalWorkProjectionReport,
@@ -77,7 +88,7 @@ function blankStatus(rootId: string, state: LocalWorkRootState): LocalWorkRootSt
   return { rootId, state, works: 0, builtAt: 0, lastSkipped: null, lastError: null, durationMs: 0 };
 }
 
-/* ---------- 单目录结算（全部是事实，不含推断） ---------- */
+/* ---------- 单目录结算（可用性是事实，识别结果是带把握度的候选） ---------- */
 
 interface DirBucket {
   dirPath: string;
@@ -91,6 +102,8 @@ interface DirBucket {
   hasPermissionIssue: boolean;
   availableCount: number;
   lastSeenAt: number;
+  /** MD-01：同一批视频文件的解析候选在这里滚动聚合，结算时换成目录级身份 */
+  identity: IdentityAccumulator;
 }
 
 function newBucket(dirPath: string): DirBucket {
@@ -105,6 +118,7 @@ function newBucket(dirPath: string): DirBucket {
     hasPermissionIssue: false,
     availableCount: 0,
     lastSeenAt: 0,
+    identity: createIdentityAccumulator(),
   };
 }
 
@@ -117,8 +131,11 @@ function newBucket(dirPath: string): DirBucket {
  * 可用性三项**只数视频**：`hasMissing` 在界面上的话是「这个作品有内容缺失」，
  * 一张取不到的海报、一个删掉的 nfo 不该替作品说这句话；`availableCount` 喂给
  * 「仅看可用」筛选，口径也必须是「还能播的有几集」。字幕缺不缺由 `hasSubtitle` 单独说。
+ *
+ * `ctx.overrides` 是按根预载好的用户确认（批次 C）：命中同一 `fileId` 且代次没变才生效，
+ * 于是「已确认结果不被下一次扫描覆盖」这条验收成立——扫描重写的是投影，不是确认。
  */
-function accept(bucket: DirBucket, row: LocalFileEntry): void {
+function accept(bucket: DirBucket, row: LocalFileEntry, ctx: BuildContext): void {
   if (row.lastSeenAt > bucket.lastSeenAt) bucket.lastSeenAt = row.lastSeenAt;
   if (row.kind === 'subtitle') {
     bucket.subtitleCount += 1;
@@ -141,6 +158,8 @@ function accept(bucket: DirBucket, row: LocalFileEntry): void {
   const stem = stemOfPath(row.relativePath);
   bucket.videoStems.push(stem);
   if (!bucket.hasSubtitle && videoHasSubtitle(bucket, stem)) bucket.hasSubtitle = true;
+  // MD-01：解析候选只喂视频。字幕/侧车的命名规律属于视频那一侧，算两次会把集数搞脏
+  feedVideo(bucket.identity, row, ctx.overrides.get(row.id) ?? null);
 }
 
 /** 这个视频主干在该目录里有没有对应字幕 */
@@ -154,6 +173,9 @@ function videoHasAnySubtitle(bucket: DirBucket): boolean {
 }
 
 function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
+  // MD-01：目录级身份。`title` 依旧用目录名（决策 U1），认出来的片名另存 `parsedTitle`，
+  // 界面上显示哪个、什么时候拿去让用户确认，归批次 C/D 决定，不在这里替用户选。
+  const identity = resolveIdentity(bucket.identity);
   return {
     workId: localWorkIdOf(ctx.rootId, bucket.dirPath),
     rootId: ctx.rootId,
@@ -169,6 +191,12 @@ function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
     sourceRunId: ctx.runId,
     scanGeneration: ctx.generation,
     builtAt: ctx.builtAt,
+    year: identity.year,
+    mediaKind: identity.mediaKind,
+    episodeCount: identity.episodeCount,
+    parsedTitle: identity.parsedTitle,
+    parseConfidence: identity.parseConfidence,
+    needsReviewCount: identity.needsReviewCount,
   };
 }
 
@@ -184,6 +212,12 @@ interface BuildContext {
   runId: string;
   generation: number;
   builtAt: number;
+  /**
+   * 该根的用户确认（`fileId` → 行），折叠前在**事务外**预载。
+   * 条数量级 = 用户点过几次（几十~几百），所以整份握在手里不构成内存负担，
+   * 而折叠时每批查一次库会把同步游标纪律破坏掉（事务在 await 期自动提交）。
+   */
+  overrides: Map<string, LocalParseOverride>;
 }
 
 /**
@@ -221,7 +255,7 @@ async function foldRoot(
       const dir = dirOfPath(row.relativePath);
       if (bucket && bucket.dirPath !== dir) settle();
       if (!bucket) bucket = newBucket(dir);
-      accept(bucket, row);
+      accept(bucket, row, ctx);
     }
   });
   if (aborted || out.stoppedEarly) return { rows: [], files, aborted: true };
@@ -290,6 +324,10 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
   if (!root) return report('skipped_not_clean_terminal', { reason: 'root_missing' });
 
   const builtAt = Date.now();
+  // 预载确认（只读、事务外）：放在折叠前而不是事务里，是为了不破坏游标的同步纪律，
+  // 也让「读到确认之前的快照」成为可能——用户刚点完、重建已在跑，那一轮按旧确认算，
+  // 下一次重建（面板收起时会再请一次）就补上。代价说清楚，比在事务里混读要诚实。
+  const overrides = await localParseOverrideRepo.mapByRoot(rootId);
   const { rows, files, aborted } = await foldRoot(
     {
       rootId,
@@ -297,6 +335,7 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
       runId: verdict.runId,
       generation: verdict.generation,
       builtAt,
+      overrides,
     },
     signal,
   );
@@ -320,11 +359,22 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
     logger.warn('本地作品投影重建被代次闸门丢弃', { rootId, runId: verdict.runId });
     return report('fenced', { files });
   }
-  // 这条 info 是真机验收读数的来源（整根折叠到底花多久），别删
+  // 这条 info 是真机验收读数的来源（整根折叠到底花多久、识别覆盖了多大一片），别删。
+  // `identified` = 把握度不只靠目录名的行数；`needsReview` = 待确认**文件**条数之和
+  // （不是行数，一行可能欠好几个文件），与卡片上的「N 个待确认」同一口径；
+  // `confirmed` = 有用户确认参与的行数、`overrides` = 该根预载到的确认条数
+  // （两者不等 = 有确认落在了已经不存在的条目上，或代次变了没生效——真机排查串号/失效全靠这两个数）。
+  const identified = rows.filter((r) => r.parseConfidence !== 'low').length;
+  const confirmed = rows.filter((r) => r.parseConfidence === 'user').length;
+  const needsReview = rows.reduce((sum, r) => sum + (r.needsReviewCount ?? 0), 0);
   logger.info('本地作品投影重建完成', {
     rootId,
     works: rows.length,
     files,
+    identified,
+    confirmed,
+    needsReview,
+    overrides: overrides.size,
     durationMs: Date.now() - startedAt,
   });
   return report('rebuilt', { works: rows.length, files });

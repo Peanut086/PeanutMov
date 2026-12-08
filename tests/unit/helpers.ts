@@ -94,6 +94,8 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.localFiles]: 10,
   // v11（HM-02B）：本地作品投影，纯新增
   [STORE_NAMES.localWorks]: 11,
+  // v12（MD-01）：用户对识别结果的确认，纯新增
+  [STORE_NAMES.localParseOverrides]: 12,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

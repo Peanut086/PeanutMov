@@ -861,11 +861,18 @@ function pickSubtitleUrls(
 /* ---------- HM-02B：本地片库查询（只读 `localWorks` 投影，不碰桥、不碰扫描） ---------- */
 
 /**
- * 本批能据实排序的键。`year` / `versionCount` 的数据源（MD-01 / PL-01）还没落地，
- * 地址里带了它们时按 `lastScannedAt` 走，并由 `localIgnoredDimensions()` 报给界面明说。
+ * MD-01 起能据实排序的键：`year` 从「等接入」转为可用（批次 D）。
+ * `versionCount` 的数据源（PL-01）还没落地，地址里带了它时按 `lastScannedAt` 走，
+ * 并由 `localIgnoredDimensions()` 报给界面明说。
  */
-const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>(['lastScannedAt', 'title', 'fileCount']);
-type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount';
+const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>(['lastScannedAt', 'title', 'fileCount', 'year']);
+type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount' | 'year';
+
+/**
+ * 未知年份在游标里的哨兵值。年份取值被 `normalizeYear` 钉在 1000–9999，
+ * 所以 `0` 只可能是「这一行没有年份」，不会和真年份撞车。
+ */
+const NULL_YEAR_CURSOR = '0';
 
 /**
  * 游标 = `排序值 + '|' + workId`（决策 U6）。`workId` 由 `stableId` 派生不含竖线，
@@ -886,6 +893,9 @@ function parseCursor(cursor: string): CursorKey | null {
 
 function localSortValue(row: LocalWorkRecord, by: LocalSortKey): string {
   if (by === 'title') return row.title;
+  if (by === 'year') return row.year === null || row.year === undefined
+    ? NULL_YEAR_CURSOR
+    : String(row.year);
   return String(by === 'fileCount' ? row.fileCount : row.lastScannedAt);
 }
 
@@ -912,18 +922,37 @@ function compareValues(a: string, b: string, by: LocalSortKey): number {
   return a < b ? -1 : 1;
 }
 
+/**
+ * 年份比大小，返回值已带展示方向。未知（`null`，游标里是哨兵 `0`）**一律排在有年份之后且不随
+ * 升降翻面**：把「还不知道」掺进 1990 与 2024 中间，比把它单独留在末尾更容易被当成真年份读。
+ */
+function compareYearValues(a: number | null, b: number | null, direction: number): number {
+  if (a === null || b === null) {
+    if ((a === null) === (b === null)) return 0;
+    return a === null ? 1 : -1;
+  }
+  return sign(a - b) * direction;
+}
+
 /** 全序比较器：排序值相同再比 `workId`，否则同值行的先后每轮随机，翻页就会重漏 */
 function compareWorkRows(a: LocalWorkRecord, b: LocalWorkRecord, by: LocalSortKey, direction: number): number {
-  const primary = compareValues(localSortValue(a, by), localSortValue(b, by), by);
-  if (primary !== 0) return direction * primary;
+  const primary =
+    by === 'year'
+      ? compareYearValues(a.year ?? null, b.year ?? null, direction)
+      : direction * compareValues(localSortValue(a, by), localSortValue(b, by), by);
+  if (primary !== 0) return primary;
   if (a.workId === b.workId) return 0;
   return a.workId < b.workId ? -1 : 1;
 }
 
 /** 这一行在展示序里是否严格排在游标之后（游标那行已被重建删掉时也成立） */
 function sortsAfterCursor(row: LocalWorkRecord, by: LocalSortKey, direction: number, cursor: CursorKey): boolean {
-  const primary = compareValues(localSortValue(row, by), cursor.value, by);
-  if (primary !== 0) return direction * primary > 0;
+  // 游标只在同一个 `by` 下有意义，所以 `0` 只可能是未知年份的哨兵；别的键不受它影响
+  const primary =
+    by === 'year'
+      ? compareYearValues(row.year ?? null, cursor.value === NULL_YEAR_CURSOR ? null : Number(cursor.value), direction)
+      : direction * compareValues(localSortValue(row, by), cursor.value, by);
+  if (primary !== 0) return primary > 0;
   return row.workId > cursor.workId;
 }
 
@@ -931,24 +960,40 @@ function sortsAfterCursor(row: LocalWorkRecord, by: LocalSortKey, direction: num
 function matchesLocalWork(row: LocalWorkRecord, query: LibraryQuery, wanted: Set<string> | null): boolean {
   if (wanted && !wanted.has(row.workId)) return false;
   if (query.hasSubtitle !== null && query.hasSubtitle !== row.hasSubtitle) return false;
+  // MD-01 起「类型 / 年代」可用，但口径是**只筛有值的行**：未识别的作品不参与筛选。
+  // 把 `null` 也算进「电影」，等于用筛选器替用户宣布「这部是电影」——宁缺毋滥。
+  // 界面必须把这句话念出来（`LibraryFilterSheet` 的「未识别的作品不会出现在结果里」）。
+  if (query.mediaKind !== null && (row.mediaKind ?? null) !== query.mediaKind) return false;
+  const year = row.year ?? null;
+  if (query.yearRange.from !== null && (year === null || year < query.yearRange.from)) return false;
+  if (query.yearRange.to !== null && (year === null || year > query.yearRange.to)) return false;
   if (query.availability === 'available') return row.availableCount > 0;
   if (query.availability === 'missing') return row.hasMissing;
   if (query.availability === 'permission_required') return row.hasPermissionIssue;
   return true;
 }
 
-/** 投影行 → 列表项。没有可信来源的四格一律 `null`（见 `LocalWorkListItem` 的注释） */
+/**
+ * 投影行 → 列表项。
+ *
+ * MD-01 之后 `mediaKind` / `year` / `episodeCount` / `needsReviewCount` 有真值了就照实给；
+ * 仍然给不出的两格继续 `null`：`posterUrl`（MD-03 未接入）、`versionCount`（PL-01 未接入）。
+ * **空就是「还不知道」**，界面据此显示占位而不是猜一个。
+ */
 function toLocalWorkListItem(row: LocalWorkRecord): LocalWorkListItem {
   return {
     workId: row.workId,
     title: row.title,
     posterUrl: null,
-    mediaKind: null,
-    year: null,
+    mediaKind: row.mediaKind ?? null,
+    year: row.year ?? null,
     rootIds: [row.rootId],
-    episodeCount: null,
+    dirPath: row.dirPath,
+    episodeCount: row.episodeCount ?? null,
     fileCount: row.fileCount,
     versionCount: null,
+    parseConfidence: row.parseConfidence ?? null,
+    needsReviewCount: row.needsReviewCount ?? 0,
     hasSubtitle: row.hasSubtitle,
     hasMissing: row.hasMissing,
     hasPermissionIssue: row.hasPermissionIssue,
@@ -1079,8 +1124,9 @@ export const libraryService: LibraryService = {
    * `title` 建索引——v11 只建了 `by-root`，而索引一旦建出就删不掉（migrations 规则 1）。
    *
    * 三条边界：
-   * - `year` / `mediaKind` / `versionCount` 本批给不出真值，一律不生效，由调用方按
-   *   `localIgnoredDimensions()` 向用户明说（脏地址不能悄悄吃掉）；
+   * - `mediaKind` / `yearRange` 自 MD-01 起生效，但只筛**有值**的行（未识别的作品不参与，
+   *   见 `matchesLocalWork`）；`versionCount` 的数据源（PL-01）还没落地，仍不生效，
+   *   由调用方按 `localIgnoredDimensions()` 向用户明说（脏地址不能悄悄吃掉）；
    * - 扫到 `LOCAL_WORKS_QUERY_SCAN_CAP` 行即收工并回报 `scanTruncated`；
    * - 取消走 `E_ABORTED`（调用方静默处理，不写成错误态）。
    */

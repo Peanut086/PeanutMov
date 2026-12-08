@@ -1,13 +1,14 @@
 /**
- * 本地片库查询（HM-02B 批次 C）：`libraryService.queryLocalLibrary`。
+ * 本地片库查询（HM-02C + MD-01 批次 D）：`libraryService.queryLocalLibrary`。
  *
  * 这一层是「投影表 → 界面列表」的唯一通道，用例分三类：
- * 1. **据实**：能筛能排的维度（根/字幕/可用性/workIds + lastScannedAt/title/fileCount）逐条钉；
- *    给不出真值的四格一律 `null`，不许拿 `0`/`'other'` 冒充「这片没有封面/没有版本」。
+ * 1. **据实**：能筛能排的维度（根/字幕/可用性/workIds + lastScannedAt/title/fileCount/year）逐条钉；
+ *    给不出真值的两格（封面 MD-03、版本数 PL-01）一律 `null`，不许拿 `0`/`'other'` 冒充「这片没有封面/没有版本」。
  * 2. **分页不变量**：游标续页不重不漏、同值行有确定先后、游标那行被重建删掉后仍能续；
  *    换排序方式时旧游标不会把人带到莫名其妙的深处。
- * 3. **不越界**：`year`/`mediaKind`/`versionCount` 不参与筛选与排序，但必须被
- *    `localIgnoredDimensions()` 报出来（脏地址悄悄吃掉 = 用户以为筛过了）。
+ * 3. **不越界**：`versionCount` 还等 PL-01，不参与筛选与排序，但必须被
+ *    `localIgnoredDimensions()` 报出来（脏地址悄悄吃掉 = 用户以为筛过了）；
+ *    「类型 / 年代」自 MD-01 起生效，口径是**只筛有识别结果的行**，未识别的不 match 也不进结果。
  *
  * 触顶（`LOCAL_WORKS_QUERY_SCAN_CAP` 真值 20000）在 `queryLocalLibraryCap.spec.ts` 用替身常量单独跑。
  */
@@ -61,20 +62,34 @@ beforeEach(async () => {
 });
 
 describe('queryLocalLibrary 的形状与据实', () => {
-  it('投影行映射成列表项：没有可信来源的四格是 null，不是 0 或 other', async () => {
-    await seed([work(ROOT_A, '士兵突击', { fileCount: 30, lastScannedAt: 500 })]);
+  it('投影行映射成列表项：识别结果原样带出，没有可信来源的两格仍是 null', async () => {
+    await seed([
+      work(ROOT_A, '士兵突击', {
+        fileCount: 30,
+        lastScannedAt: 500,
+        year: 2006,
+        mediaKind: 'series',
+        episodeCount: 30,
+        parseConfidence: 'high',
+        needsReviewCount: 2,
+      }),
+      work(ROOT_A, '没认出来的目录', { fileCount: 1, lastScannedAt: 400 }),
+    ]);
 
     const result = await libraryService.queryLocalLibrary({});
 
-    expect(result.items).toHaveLength(1);
+    expect(result.items).toHaveLength(2);
     expect(result.items[0]).toEqual({
       workId: stableId('lw', ROOT_A, '士兵突击'),
       title: '士兵突击',
       posterUrl: null,
-      mediaKind: null,
-      year: null,
+      mediaKind: 'series',
+      year: 2006,
       rootIds: [ROOT_A],
-      episodeCount: null,
+      dirPath: '士兵突击',
+      parseConfidence: 'high',
+      needsReviewCount: 2,
+      episodeCount: 30,
       fileCount: 30,
       versionCount: null,
       hasSubtitle: false,
@@ -82,6 +97,17 @@ describe('queryLocalLibrary 的形状与据实', () => {
       hasPermissionIssue: false,
       lastScannedAt: 500,
     });
+    // 没算过识别的存量行（DB v11）：`null` 而不是 `0` / `'other'`，界面上是「未识别」
+    expect(result.items[1]).toMatchObject({
+      mediaKind: null,
+      year: null,
+      episodeCount: null,
+      parseConfidence: null,
+      needsReviewCount: 0,
+      dirPath: '没认出来的目录',
+    });
+    // 这两格本批没有任何可信来源：MD-03 封面、PL-01 版本数
+    expect(result.items[0]).toMatchObject({ posterUrl: null, versionCount: null });
     expect(result.hasMore).toBe(false);
     expect(result.nextCursor).toBeNull();
     expect(result.scanTruncated).toBe(false);
@@ -123,6 +149,60 @@ describe('queryLocalLibrary 的形状与据实', () => {
     expect((await libraryService.queryLocalLibrary({ hasSubtitle: '0' as never })).items.map((i) => i.title)).toEqual([
       '没字幕',
     ]);
+  });
+
+  it('类型只筛识别出结果的行：未识别的既不 match「电影」也不 match「剧集」', async () => {
+    await seed([
+      work(ROOT_A, '电影A', { mediaKind: 'movie', lastScannedAt: 300 }),
+      work(ROOT_A, '剧集A', { mediaKind: 'series', lastScannedAt: 200 }),
+      work(ROOT_A, '没认出来', { lastScannedAt: 100 }),
+    ]);
+
+    expect((await libraryService.queryLocalLibrary({ mediaKind: 'movie' })).items.map((i) => i.title)).toEqual([
+      '电影A',
+    ]);
+    // 未识别的目录不会「兜底」进任何一档——选了类型就少一半，是筛选口径而不是数据丢了，界面要念出来
+    expect((await libraryService.queryLocalLibrary({ mediaKind: 'other' })).items).toEqual([]);
+    expect((await libraryService.queryLocalLibrary({ mediaKind: null })).items).toHaveLength(3);
+  });
+
+  it('年代区间同样只筛有年份的行，单侧开放也成立', async () => {
+    await seed([
+      work(ROOT_A, '1994', { year: 1994, lastScannedAt: 500 }),
+      work(ROOT_A, '2006', { year: 2006, lastScannedAt: 400 }),
+      work(ROOT_A, '2024', { year: 2024, lastScannedAt: 300 }),
+      work(ROOT_A, '没年份', { lastScannedAt: 200 }),
+    ]);
+
+    const titles = (from: number | null, to: number | null) =>
+      libraryService
+        .queryLocalLibrary({ yearRange: { from, to } })
+        .then((r) => r.items.map((i) => i.title));
+
+    expect(await titles(2000, 2010)).toEqual(['2006']);
+    expect(await titles(2000, null)).toEqual(['2006', '2024']);
+    expect(await titles(null, 2010)).toEqual(['1994', '2006']);
+    // 边界含端点，且「不限」不动任何一边
+    expect(await titles(1994, 1994)).toEqual(['1994']);
+    expect(await titles(null, null)).toHaveLength(4);
+  });
+
+  it('类型/年代与可用性、根筛选是「与」关系，不互相顶掉', async () => {
+    await seed([
+      work(ROOT_A, 'A可播剧集', { mediaKind: 'series', year: 2006, availableCount: 2, lastScannedAt: 500 }),
+      work(ROOT_A, 'A缺文件剧集', { mediaKind: 'series', year: 2006, availableCount: 0, hasMissing: true, lastScannedAt: 400 }),
+      work(ROOT_A, 'A电影', { mediaKind: 'movie', year: 2006, availableCount: 1, lastScannedAt: 300 }),
+      work(ROOT_B, 'B剧集', { mediaKind: 'series', year: 2006, availableCount: 1, lastScannedAt: 200 }),
+    ]);
+
+    const result = await libraryService.queryLocalLibrary({
+      rootId: ROOT_A,
+      mediaKind: 'series',
+      yearRange: { from: 2000, to: 2010 },
+      availability: 'missing',
+    });
+
+    expect(result.items.map((i) => i.title)).toEqual(['A缺文件剧集']);
   });
 
   it('availability 只看视频：海报/nfo 缺失不算作品缺失', async () => {
@@ -195,6 +275,25 @@ describe('queryLocalLibrary 排序', () => {
     expect(result.items.map((i) => i.fileCount)).toEqual([1, 2, 3]);
   });
 
+  it('year 排序：没识别出年份的一律垫底，升序降序都一样', async () => {
+    await seed([
+      work(ROOT_A, '1994', { year: 1994, lastScannedAt: 500 }),
+      work(ROOT_A, '2024', { year: 2024, lastScannedAt: 400 }),
+      work(ROOT_A, '2006', { year: 2006, lastScannedAt: 300 }),
+      work(ROOT_A, '没年份甲', { lastScannedAt: 200 }),
+      work(ROOT_A, '没年份乙', { lastScannedAt: 100 }),
+    ]);
+
+    const asc = await libraryService.queryLocalLibrary({ sort: { by: 'year', direction: 'asc' } });
+    const desc = await libraryService.queryLocalLibrary({ sort: { by: 'year', direction: 'desc' } });
+
+    // 「还不知道」不能被夹在两个真年份中间：那会被读成「这部确实是 0 年」
+    expect(asc.items.map((i) => i.year)).toEqual([1994, 2006, 2024, null, null]);
+    expect(desc.items.map((i) => i.year)).toEqual([2024, 2006, 1994, null, null]);
+    // 垫底那几行之间靠 workId 定序，两轮一致
+    expect(asc.items.slice(3).map((i) => i.workId)).toEqual(desc.items.slice(3).map((i) => i.workId));
+  });
+
   it('同值行的先后是确定的（workId 升序），不会每轮随机', async () => {
     await seed([
       work(ROOT_B, '同值甲', { lastScannedAt: 300 }),
@@ -216,6 +315,19 @@ describe('queryLocalLibrary 游标分页', () => {
   const rows = (n: number) =>
     Array.from({ length: n }, (_, i) => work(ROOT_A, `片${String(i).padStart(2, '0')}`, { lastScannedAt: i + 1 }));
   const PAGE = 20;
+
+  /** 按展示序翻到底，返回每行的标题；分页用例用它一次看完「重 / 漏」 */
+  async function collectAll(sort: { by: 'lastScannedAt' | 'title' | 'fileCount' | 'year'; direction: 'asc' | 'desc' }) {
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 10; pages += 1) {
+      const page = await libraryService.queryLocalLibrary({ sort, pageSize: PAGE, cursor });
+      seen.push(...page.items.map((i) => i.title));
+      if (!page.hasMore) return seen;
+      cursor = page.nextCursor;
+    }
+    throw new Error('翻页没收敛');
+  }
 
   it('逐页取完不重不漏，末页没有游标', async () => {
     await seed(rows(45));
@@ -303,6 +415,26 @@ describe('queryLocalLibrary 游标分页', () => {
     expect(page2.hasMore).toBe(false);
   });
 
+  it('按年份逐页取完不重不漏：未知年份的哨兵游标不会把真年份吃掉', async () => {
+    // 年份散布在 1000–9999 之外还混着未识别行；哨兵 `0` 落在合法区间外才安全
+    const mixed = Array.from({ length: 45 }, (_, i) =>
+      work(ROOT_A, `片${String(i).padStart(2, '0')}`, { year: i % 3 === 0 ? null : 1990 + i }),
+    );
+    await seed(mixed);
+
+    const order = await collectAll({ by: 'year', direction: 'asc' });
+    expect(order).toHaveLength(45);
+    expect(new Set(order).size).toBe(45);
+
+    const yearByTitle = new Map(mixed.map((r) => [r.title, r.year ?? null]));
+    const years = order.map((title) => yearByTitle.get(title) ?? null);
+    const firstNull = years.indexOf(null);
+    expect(firstNull).toBeGreaterThanOrEqual(0);
+    // 未识别的都在末尾，且升序时真年份单调递增
+    expect(years.slice(0, firstNull).every((y, idx, arr) => idx === 0 || Number(arr[idx - 1]) <= Number(y))).toBe(true);
+    expect(years.slice(firstNull).every((y) => y === null)).toBe(true);
+  });
+
   it('畸形游标降级成首页而不是报错（地址是用户可以手改的）', async () => {
     await seed(rows(3));
 
@@ -313,24 +445,21 @@ describe('queryLocalLibrary 游标分页', () => {
 });
 
 describe('queryLocalLibrary 的边界与取消', () => {
-  it('year / mediaKind / versionCount 与它们的排序不参与查询，但被点名披露', async () => {
+  it('只有 versionCount 与它的排序不参与查询，但被点名披露', async () => {
     await seed([
       work(ROOT_A, '甲', { lastScannedAt: 300 }),
       work(ROOT_A, '乙', { lastScannedAt: 100 }),
     ]);
-    const dirty = normalizeLibraryQuery({
-      yearRange: { from: 1990, to: 2000 },
-      mediaKind: 'movie',
-      versionCount: 'multi',
-      sort: { by: 'versionCount' },
-    });
+    const dirty = normalizeLibraryQuery({ versionCount: 'multi', sort: { by: 'versionCount' } });
 
     const result = await libraryService.queryLocalLibrary(dirty);
 
     // 结果等于「什么都没筛」：不能猜、不能当成空集
     expect(result.items.map((i) => i.title)).toEqual(['甲', '乙']);
-    expect(localIgnoredDimensions(dirty)).toEqual(['year', 'mediaKind', 'versionCount', 'sort:versionCount']);
-    expect(localIgnoredDimensions(normalizeLibraryQuery({ sort: { by: 'year' } }))).toContain('sort:year');
+    expect(localIgnoredDimensions(dirty)).toEqual(['versionCount', 'sort:versionCount']);
+    expect(localIgnoredDimensions(normalizeLibraryQuery({ sort: { by: 'year' } }))).toEqual([]);
+    expect(localIgnoredDimensions(normalizeLibraryQuery({ mediaKind: 'movie' }))).toEqual([]);
+    expect(localIgnoredDimensions(normalizeLibraryQuery({ yearRange: { from: 1990 } }))).toEqual([]);
     expect(localIgnoredDimensions(normalizeLibraryQuery({}))).toEqual([]);
   });
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
@@ -16,6 +17,7 @@ import { newId } from '@/shared/id';
 import type {
   LocalEntryKind,
   LocalFileEntry,
+  LocalParseOverride,
   LocalRootRecord,
   LocalScanRun,
   LocalScanStats,
@@ -31,9 +33,12 @@ import { resetAll, tick } from './helpers';
  * 直接造索引条目与台账，断言全部落在库里的行上（"算对了"只有落库才算数）。
  * 钉住的四类回归：
  * - 结算口径全是事实：一个目录一行、字幕按主干配对、可用性分项汇总，没有一项是猜的；
+ *   识别字段（MD-01）另走一档——它带把握度落库，认不出就是 `null`，见「识别字段落库」；
  * - 脏轮 / 非干净终态 / 代次对不上，一律不动旧投影——宁可旧，不可假；
  * - 调度是事件驱动、一次一根、串行，重复事件合流成「还要再跑」而不是并发第二条游标；
  * - 单根失败只脏自己，取消不写半个批次。
+ * - 用户确认（MD-01 批次 C）只在 `fileId` 与 `revision` 都对得上时才盖过推断，
+ *   改名照旧生效、换内容作废但确认行不删、跨根不串。
  */
 
 const RUN_ID = 'run-1';
@@ -208,7 +213,7 @@ afterEach(() => {
   __resetLocalWorkProjection();
 });
 
-describe('单目录结算（全是事实，不含推断）', () => {
+describe('单目录结算（计数与可用性是事实）', () => {
   it('一个目录一行：目录名即标题，根目录散文件用授权展示名', async () => {
     const rootId = await seedRoot();
     await seedRun(rootId);
@@ -366,6 +371,201 @@ describe('单目录结算（全是事实，不含推断）', () => {
     expect((await rowsOf(rootA)).map((r) => r.fileCount)).toEqual([1]);
     expect(await localWorksRepo.countByRoot(rootB)).toBe(0);
     expect(localWorkProjectionService.stateOf(rootB)).toBeNull();
+  });
+});
+
+describe('识别字段落库（MD-01 批次 B）', () => {
+  it('目录级身份随投影一起落库：集数、类型、年份、待确认数都是读回来的', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['士兵突击/S01E01.1080p.mkv'],
+      ['士兵突击/S01E02.1080p.mkv'],
+      ['士兵突击/S01E03.1080p.mkv'],
+      ['Round 6 (2021)/Round.6.2021.S01E01.mkv'],
+      ['Round 6 (2021)/Round.6.2021.S01E02.mkv'],
+      ['随手拍/a.mp4', 'video'],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const rows = byDir(await rowsOf(rootId));
+
+    expect(rows.get('士兵突击')).toMatchObject({
+      title: '士兵突击',
+      mediaKind: 'series',
+      episodeCount: 3,
+      parseConfidence: 'high',
+      needsReviewCount: 0,
+      year: null,
+    });
+    expect(rows.get('Round 6 (2021)')).toMatchObject({
+      mediaKind: 'series',
+      episodeCount: 2,
+      year: 2021,
+      parsedTitle: 'Round 6',
+    });
+    // 认不出来就整片留空：`title` 还是目录名，其余一律 null，不填 0 也不填 'other'
+    expect(rows.get('随手拍')).toMatchObject({
+      title: '随手拍',
+      mediaKind: null,
+      episodeCount: null,
+      year: null,
+      parsedTitle: null,
+      parseConfidence: 'low',
+    });
+  });
+
+  it('重建是幂等的：同一批条目连建两轮，识别字段不会漂', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['狂飙/S01E01.mkv'],
+      ['狂飙/S01E02.mkv'],
+      ['狂飙/S01E03.mkv'],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const first = await rowsOf(rootId);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const second = await rowsOf(rootId);
+
+    const identity = (rows: LocalWorkRecord[]) =>
+      rows.map((r) => [
+        r.dirPath, r.year, r.mediaKind, r.episodeCount, r.parsedTitle, r.parseConfidence, r.needsReviewCount,
+      ]);
+    expect(identity(second)).toEqual(identity(first));
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ episodeCount: 3, mediaKind: 'series', parseConfidence: 'high' });
+  });
+
+  it('脏轮跳过重建时，旧投影里已经确认过的识别字段原样留着', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['老友记/S01E01.mkv'],
+      ['老友记/S01E02.mkv'],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    // 下一轮半途取消（脏轮）：闸门该拦住整根替换，识别结果不能凭空变成 null
+    await addLatestRun(rootId, { state: 'canceled', stats: cleanStats({ seen: 3 }) });
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = byDir(await rowsOf(rootId));
+    expect(rows.get('老友记')).toMatchObject({ episodeCount: 2, mediaKind: 'series' });
+    expect(localWorkProjectionService.stateOf(rootId)?.lastSkipped).toBeTruthy();
+  });
+});
+
+describe('确认覆盖生效与判活（MD-01 批次 C / 决策 X4）', () => {
+  async function firstEntry(rootId: string, dirPath = ''): Promise<LocalFileEntry> {
+    const { entries } = await localFileRepo.listDirEntries(rootId, dirPath);
+    const row = entries[0];
+    if (!row) throw new Error(`夹具缺少 ${dirPath} 的条目`);
+    return row;
+  }
+
+  /** 写一条确认，形状与 `localParseReviewService` 落库的完全一致（判定只看 fileId + revision） */
+  async function confirmFile(
+    entry: LocalFileEntry,
+    patch: LocalParseOverride['patch'],
+    over: Partial<LocalParseOverride> = {},
+  ): Promise<void> {
+    await localParseOverrideRepo.save({
+      fileId: entry.id,
+      rootId: entry.rootId,
+      relativePath: entry.relativePath,
+      name: entry.name,
+      revision: entry.revision ?? 1,
+      patch,
+      confirmedAt: 2_000,
+      ...over,
+    });
+  }
+
+  it('确认过的那几格随投影落库，把握度记成 `user`', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['随手拍/a.mp4'], ['随手拍/b.mp4']]);
+    // 整目录读不出任何东西：无确认时是 low，两条都要过目
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    expect(byDir(await rowsOf(rootId)).get('随手拍')).toMatchObject({
+      parseConfidence: 'low',
+      year: null,
+      needsReviewCount: 2,
+    });
+
+    await confirmFile(await firstEntry(rootId, '随手拍'), { year: 1994 });
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const row = byDir(await rowsOf(rootId)).get('随手拍');
+    expect(row).toMatchObject({ year: 1994, parseConfidence: 'user' });
+    // 生效那条退出队列，另一条还留着：徽标该从 2 变 1，不是清零
+    expect(row?.needsReviewCount).toBe(1);
+  });
+
+  it('改名（`fileId` 与代次都没动）后重扫，确认照样生效', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['沙丘/Dune.2021.1080p.mkv']]);
+    const entry = await firstEntry(rootId, '沙丘');
+    await confirmFile(entry, { title: '沙丘', year: 2021 });
+
+    // 用户在文件系统里改了名：扫描侧按同一身份更新条目（`id` 不变、代次不变）
+    await localFileRepo.putBatch([{ ...entry, relativePath: '沙丘/沙丘.mp4', name: '沙丘.mp4', ext: 'mp4' }]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(byDir(await rowsOf(rootId)).get('沙丘')).toMatchObject({
+      parsedTitle: '沙丘',
+      year: 2021,
+      parseConfidence: 'user',
+      needsReviewCount: 0,
+    });
+  });
+
+  it('内容换了（代次不一致）→ 本轮不采用确认，但确认行留着', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [['沙丘/Dune.2021.mkv']]);
+    const entry = await firstEntry(rootId, '沙丘');
+    await confirmFile(entry, { year: 1994 });
+
+    // 同一路径换内容：`revision` +1，那条确认说的已经不是现在这个文件
+    await localFileRepo.putBatch([{ ...entry, revision: 2 }]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const row = byDir(await rowsOf(rootId)).get('沙丘');
+    expect(row).toMatchObject({ year: 2021, needsReviewCount: 1 });
+    expect(row?.parseConfidence).not.toBe('user');
+    // 一次内容变化不该把用户说过的话抹掉：行仍在库里，等他重新确认
+    expect(await localParseOverrideRepo.get(entry.id)).toMatchObject({ revision: 1, patch: { year: 1994 } });
+  });
+
+  it('确认按根隔离：别的根有同名同路径文件也不会被顶掉', async () => {
+    const rootA = await seedRoot(URI_A);
+    const rootB = await seedRoot(URI_B);
+    await seedRun(rootA);
+    await seedRun(rootB);
+    await seedFiles(rootA, [['沙丘/Dune.2021.mkv']]);
+    await seedFiles(rootB, [['沙丘/Dune.1984.mkv']]);
+    await confirmFile(await firstEntry(rootA, '沙丘'), { year: 1970 });
+
+    await localWorkProjectionService.requestRebuild(rootA);
+    await localWorkProjectionService.requestRebuild(rootB);
+    await settleRounds();
+
+    expect(byDir(await rowsOf(rootA)).get('沙丘')).toMatchObject({ year: 1970, parseConfidence: 'user' });
+    expect(byDir(await rowsOf(rootB)).get('沙丘')).toMatchObject({ year: 1984 });
+    expect(byDir(await rowsOf(rootB)).get('沙丘')?.parseConfidence).not.toBe('user');
   });
 });
 

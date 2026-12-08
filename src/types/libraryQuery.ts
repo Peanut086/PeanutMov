@@ -4,7 +4,7 @@
  * 源浏览继续使用 `MediaItem` 与 `LibraryFilters`；本地片库使用作品投影模型。
  * HM-02A 只交付类型、地址恢复与状态隔离，查询实现依赖 v9 本地数据域（HM-02B）。
  */
-import type { MediaType } from '@/types';
+import type { LocalParseConfidence, MediaType } from '@/types';
 
 export type LibraryMode = 'source' | 'local';
 
@@ -60,25 +60,44 @@ export interface LibraryQuery {
 /**
  * 片库列表项（界面消费的形状）。
  *
- * HM-02B 只有目录粒度的投影，所以可信来源缺失的四格一律 `null`：
- * `posterUrl`（MD-03）、`mediaKind` 与 `year`（MD-01）、`episodeCount`（MD-02）、
- * `versionCount`（PL-01）。**空就是「还不知道」**，界面据此显示占位而不是猜一个，
- * 更不能拿 `0` 或 `'other'` 冒充真值——那会把「没接入」显示成「这片没有封面/没有版本」。
+ * `mediaKind` / `year` / `episodeCount` 自 MD-01 起有真值就给；仍然给不出来源的两格一律 `null`：
+ * `posterUrl`（MD-03）、`versionCount`（PL-01）。**空就是「还不知道」**，界面据此显示占位
+ * 而不是猜一个，更不能拿 `0` 或 `'other'` 冒充真值——那会把「没接入」显示成「这片没有封面/没有版本」。
  */
 export interface LocalWorkListItem {
   workId: string;
+  /** 目录名（决策 U1 的展示主名） */
   title: string;
   posterUrl: string | null;
   mediaKind: MediaType | null;
   year: number | null;
   rootIds: string[];
+  /** 该作品在根下的目录相对路径。待确认面板要按它取文件，`workId` 是不透明串，界面无从拆 */
+  dirPath: string;
   episodeCount: number | null;
   fileCount: number;
   versionCount: number | null;
+  /** 六格结论合起来的把握度；`null` = 这一行是 MD-01 之前建的投影，压根没算过 */
+  parseConfidence: LocalParseConfidence | null;
+  /** 需要用户过目的文件条数，界面上的「N 个待确认」徽标；`0` 就是没有，不显示徽标 */
+  needsReviewCount: number;
   hasSubtitle: boolean;
   hasMissing: boolean;
   hasPermissionIssue: boolean;
   lastScannedAt: number;
+}
+
+/**
+ * 待确认面板的入口参数（MD-01 批次 C）。
+ *
+ * 为什么不直接传 `workId`：它是不透明串（`rootId` + 目录路径的散列），面板要按
+ * `rootId` + `dirPath` 去 `localFiles` 取那一批文件，界面无从把它拆回来。
+ * `title` 只为面板念标题，不参与任何判定。
+ */
+export interface LocalParseReviewTarget {
+  rootId: string;
+  dirPath: string;
+  title: string;
 }
 
 export interface LocalLibraryQueryResult {
@@ -91,26 +110,30 @@ export interface LocalLibraryQueryResult {
 }
 
 /**
- * HM-02B 给不出真值、因此**不参与筛选与排序**的维度。
+ * 给不出真值、因此**不参与筛选与排序**的维度。
  *
- * 地址里带了它们时不能悄悄丢掉（用户会以为筛过了）：界面按这份清单明说「本轮未生效」，
- * 并指出各自归属的后续项（MD-01 / MD-02 / PL-01）。
+ * MD-01 之前这里还包括 `year` / `mediaKind`，现在那两项已有真值、退出了这份清单——只剩
+ * `versionCount`（等 PL-01）。地址里带了清单上的维度时不能悄悄丢掉（用户会以为筛过了）：
+ * 界面按这份清单明说「本轮未生效」，并指出归属的后续项。
  */
-export type LibraryIgnoredDimension =
-  | 'year'
-  | 'mediaKind'
-  | 'versionCount'
-  | 'sort:year'
-  | 'sort:versionCount';
+export type LibraryIgnoredDimension = 'versionCount' | 'sort:versionCount';
 
 export function localIgnoredDimensions(query: LibraryQuery): LibraryIgnoredDimension[] {
   const out: LibraryIgnoredDimension[] = [];
-  if (query.yearRange.from !== null || query.yearRange.to !== null) out.push('year');
-  if (query.mediaKind !== null) out.push('mediaKind');
   if (query.versionCount !== null) out.push('versionCount');
-  if (query.sort.by === 'year') out.push('sort:year');
   if (query.sort.by === 'versionCount') out.push('sort:versionCount');
   return out;
+}
+
+/**
+ * 「类型 / 年代」这两项自 MD-01 起生效，但口径是**只筛有识别结果的行**：
+ * 未识别的作品既不 match「电影」也不 match「1990 年后」，直接从结果里消失。
+ * 选中这两项时界面要念出这句话——筛掉一片库却不说原因，比不筛更糟。
+ */
+export function localIdentityFilterActive(query: LibraryQuery): boolean {
+  return (
+    query.mediaKind !== null || query.yearRange.from !== null || query.yearRange.to !== null
+  );
 }
 
 export const LIBRARY_DEFAULT_PAGE_SIZE = 30;

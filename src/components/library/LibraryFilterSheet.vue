@@ -1,14 +1,17 @@
 <script setup lang="ts">
 /**
- * 本地片库筛选弹层（HM-02B 批次 D）
+ * 本地片库筛选弹层（HM-02B 批次 D + MD-01 批次 D）
  *
  * 只吃 `LibraryQuery`：本批不引入第二套筛选模型，弹层产出的就是查询对象本身，
  * 地址回写、chip、Store 都消费同一份字段（决策 V7）。
  *
  * 两件事必须同时成立：
- * - 本批给得出真值的维度（目录 / 字幕 / 可用性 / 排序）正常可选；
- * - 给不出真值的维度（类型 / 年代 / 版本数）**摆在面上但禁用**，并说清等各哪项接入。
- *   隐藏它们更省事，但用户会以为「这页不支持筛选」，也会误以为地址里带的 `?kind=` 生效了。
+ * - MD-01 之后类型 / 年代 / 排序（含年代）都有真值了，正常可选；
+ * - 还给不出真值的维度（版本数）**摆在面上但禁用**，并说清等各哪项接入。
+ *   隐藏它更省事，但用户会以为「这页不支持筛选」，也会误以为地址里带的 `?versions=` 生效了。
+ *
+ * 「类型 / 年代」另有一句必须念出来的口径：这两项**只筛已识别出的作品**，未识别的直接不在结果里。
+ * 不说这句，选中「电影」后片库少一半会被读成「那半边不是电影」。
  *
  * 与 `src/components/media/FilterSheet.vue` 一样只编辑本地副本，点「应用」才向外 emit。
  */
@@ -52,19 +55,29 @@ const VERSION_OPTIONS: Array<{ value: LibraryVersionFilter; label: string }> = [
   { value: 'multi', label: '多版本' },
 ];
 
-/** 本批可排的三档 + 两档「等接入」：排序键与 `LOCAL_SORTABLE_KEYS` 的差集就是禁用集 */
+/** 可排的四档 + 一档「等接入」：`year` 自 MD-01 起有真值，`versionCount` 还等 PL-01 */
 const SORT_OPTIONS: Array<{ value: LibrarySortKey; label: string; ready: boolean }> = [
   { value: 'lastScannedAt', label: '最近扫描', ready: true },
   { value: 'title', label: '名称', ready: true },
   { value: 'fileCount', label: '文件数', ready: true },
-  { value: 'year', label: '年代', ready: false },
+  { value: 'year', label: '年代', ready: true },
   { value: 'versionCount', label: '版本数', ready: false },
 ];
 
 const UNREADY_NOTE =
-  '类型、年代、版本数这三项要等文件名解析（MD-01）、集数与年份识别（MD-02）、多版本合并（PL-01）接入；本批即使选中也不会参与筛选与排序。';
+  '版本数这一项要等多版本合并（PL-01）接入；本批即使选中也不会参与筛选与排序。';
+
+const IDENTITY_NOTE = '类型与年代只筛已识别出的作品：文件名认不出的作品不会出现在结果里。';
 
 const draft = ref<LibraryQuery>(createDefaultLibraryQuery());
+/**
+ * 年代输入按字符串收：`type=number` 的空值是 `''`，直接绑 `number | null` 会把「清空」变成 `NaN`。
+ * 也正因为这个 `type`，**不能用 `v-model`**——Vue 对 `type="number"` 的输入会自动 `looseToNumber`，
+ * 把数字塞进这个字符串镜像，`toYear()` 里的 `.trim()` 当场抛错，年代筛选变成永远不生效。
+ * 所以这里跟 `LocalParseReviewSheet` 一样用 `:value` + `@input` 自己收原始字符串。
+ */
+const yearFromText = ref('');
+const yearToText = ref('');
 const roots = computed(() => localRootService.roots.value);
 
 watch(
@@ -72,6 +85,8 @@ watch(
   (open) => {
     if (!open) return;
     draft.value = { ...props.query, yearRange: { ...props.query.yearRange }, sort: { ...props.query.sort } };
+    yearFromText.value = draft.value.yearRange.from === null ? '' : String(draft.value.yearRange.from);
+    yearToText.value = draft.value.yearRange.to === null ? '' : String(draft.value.yearRange.to);
     void localRootService.list().catch(() => undefined);
   },
 );
@@ -81,25 +96,21 @@ const activeCount = computed(() => {
   if (draft.value.rootId !== null) n += 1;
   if (draft.value.hasSubtitle !== null) n += 1;
   if (draft.value.availability !== null) n += 1;
+  if (draft.value.mediaKind !== null) n += 1;
+  if (draft.value.yearRange.from !== null || draft.value.yearRange.to !== null) n += 1;
   return n;
 });
 
-/** 地址里带着本批给不出真值的维度时仍要显示出来：由界面明说「未生效」，而不是弹层里假装没这回事 */
-const hasUnreadyFilter = computed(
-  () =>
-    draft.value.mediaKind !== null ||
-    draft.value.versionCount !== null ||
-    draft.value.yearRange.from !== null ||
-    draft.value.yearRange.to !== null,
-);
+/** 地址里带着还给不出真值的维度时仍要显示出来：由界面明说「未生效」，而不是弹层里假装没这回事 */
+const hasUnreadyFilter = computed(() => draft.value.versionCount !== null);
 
-/** 年代在禁用区里的读法：把地址里带的起止原样念出来，不折算成「不限」 */
-const yearText = computed(() => {
+/** 年代当前的读法：把已生效的起止念出来，空值说「不限」，与输入框里的原始文本分开 */
+const yearSummary = computed(() => {
   const { from, to } = draft.value.yearRange;
-  if (from === null && to === null) return '自选起止';
+  if (from === null && to === null) return '不限';
   if (from !== null && to !== null) return `${from}–${to}`;
-  if (from !== null) return `${from} 年后`;
-  return `${to} 年前`;
+  if (from !== null) return `${from} 年起`;
+  return `${to} 年止`;
 });
 
 function setRoot(rootId: string | null): void {
@@ -114,6 +125,44 @@ function setAvailability(value: LibraryAvailabilityFilter | null): void {
   draft.value = { ...draft.value, availability: draft.value.availability === value ? null : value };
 }
 
+function setKind(kind: MediaType | null): void {
+  draft.value = { ...draft.value, mediaKind: draft.value.mediaKind === kind ? null : kind };
+}
+
+/**
+ * 年代输入 → 查询字段。非法值（非 1000–9999 的整数、起止反向）不擅自交换也不夹到边界，
+ * 而是**当作没填**：地址里手改一个 `year_from=30000` 时，「这条不生效」比「悄悄改成 9999」好解释。
+ */
+function syncYearRange(): void {
+  const from = toYear(yearFromText.value);
+  const to = toYear(yearToText.value);
+  const reversed = from !== null && to !== null && from > to;
+  draft.value = {
+    ...draft.value,
+    yearRange: reversed ? { from: null, to: null } : { from, to },
+  };
+}
+
+function toYear(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isInteger(n) && n >= 1000 && n <= 9999 ? n : null;
+}
+
+function clearYears(): void {
+  yearFromText.value = '';
+  yearToText.value = '';
+  syncYearRange();
+}
+
+/** 自己收原始字符串（口径同 `LocalParseReviewSheet` 的 `onInput`）：这里要的是「用户敲了什么」，不是数字 */
+function setYearText(side: 'from' | 'to', raw: string): void {
+  if (side === 'from') yearFromText.value = raw;
+  else yearToText.value = raw;
+  syncYearRange();
+}
+
 function setSort(by: LibrarySortKey): void {
   draft.value = { ...draft.value, sort: { ...draft.value.sort, by } };
 }
@@ -125,16 +174,13 @@ function toggleDirection(): void {
 
 /** 禁用维度不能变成「关不掉的死条件」：这里给一条明确的清除路径 */
 function clearUnready(): void {
-  draft.value = {
-    ...draft.value,
-    mediaKind: null,
-    versionCount: null,
-    yearRange: { from: null, to: null },
-  };
+  draft.value = { ...draft.value, versionCount: null };
 }
 
 function reset(): void {
   draft.value = createDefaultLibraryQuery();
+  yearFromText.value = '';
+  yearToText.value = '';
   emit('reset');
 }
 
@@ -245,6 +291,73 @@ function apply(): void {
     </div>
 
     <div class="filter-group">
+      <h3 class="filter-group__title">类型</h3>
+      <div class="filter-chips">
+        <button
+          class="filter-chip"
+          :class="{ 'filter-chip--active': draft.mediaKind === null }"
+          type="button"
+          :aria-pressed="draft.mediaKind === null"
+          @click="setKind(null)"
+        >
+          不限
+        </button>
+        <button
+          v-for="kind in KIND_OPTIONS"
+          :key="kind"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': draft.mediaKind === kind }"
+          type="button"
+          :aria-pressed="draft.mediaKind === kind"
+          @click="setKind(kind)"
+        >
+          {{ MEDIA_TYPE_LABELS[kind] }}
+        </button>
+      </div>
+      <p class="filter-hint">{{ IDENTITY_NOTE }}</p>
+    </div>
+
+    <div class="filter-group">
+      <div class="filter-group__head">
+        <h3 class="filter-group__title">年代</h3>
+        <button
+          v-if="draft.yearRange.from !== null || draft.yearRange.to !== null"
+          class="filter-clear"
+          type="button"
+          @click="clearYears"
+        >
+          清除
+        </button>
+      </div>
+      <div class="filter-years">
+        <input
+          class="filter-years__input"
+          type="number"
+          inputmode="numeric"
+          min="1000"
+          max="9999"
+          placeholder="起始年"
+          aria-label="起始年份"
+          :value="yearFromText"
+          @input="setYearText('from', ($event.target as HTMLInputElement).value)"
+        />
+        <span class="filter-years__sep">—</span>
+        <input
+          class="filter-years__input"
+          type="number"
+          inputmode="numeric"
+          min="1000"
+          max="9999"
+          placeholder="结束年"
+          aria-label="结束年份"
+          :value="yearToText"
+          @input="setYearText('to', ($event.target as HTMLInputElement).value)"
+        />
+        <span class="filter-years__state">{{ yearSummary }}</span>
+      </div>
+    </div>
+
+    <div class="filter-group">
       <h3 class="filter-group__title">排序</h3>
       <div class="filter-chips">
         <button
@@ -275,6 +388,9 @@ function apply(): void {
           {{ draft.sort.direction === 'asc' ? '升序' : '降序' }}
         </button>
       </div>
+      <p v-if="draft.sort.by === 'year'" class="filter-hint">
+        没识别出年份的作品一律排在最后，升序降序都一样——把它夹在两个真年份之间更容易被当成真年份读。
+      </p>
     </div>
 
     <div class="filter-group">
@@ -287,34 +403,6 @@ function apply(): void {
           @click="clearUnready"
         >
           清除
-        </button>
-      </div>
-
-      <div class="filter-chips">
-        <span class="filter-chip__legend">类型</span>
-        <button
-          v-for="kind in KIND_OPTIONS"
-          :key="kind"
-          class="filter-chip filter-chip--unready"
-          :class="{ 'filter-chip--active': draft.mediaKind === kind }"
-          type="button"
-          disabled
-          aria-disabled="true"
-        >
-          {{ MEDIA_TYPE_LABELS[kind] }}
-        </button>
-      </div>
-
-      <div class="filter-chips">
-        <span class="filter-chip__legend">年代</span>
-        <button
-          class="filter-chip filter-chip--unready"
-          :class="{ 'filter-chip--active': draft.yearRange.from !== null || draft.yearRange.to !== null }"
-          type="button"
-          disabled
-          aria-disabled="true"
-        >
-          {{ yearText }}
         </button>
       </div>
 
@@ -439,6 +527,41 @@ function apply(): void {
   margin-top: var(--space-3);
   font: var(--text-caption);
   color: var(--color-text-tertiary);
+}
+
+/* 年代起止两个输入 + 当前生效值的读法：填错（非 1000–9999 的整数）时这里会回显「不限」，用户看得见 */
+.filter-years {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.filter-years__input {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 120px;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font: var(--text-label-strong);
+}
+
+.filter-years__input:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
+}
+
+.filter-years__sep {
+  color: var(--color-text-tertiary);
+}
+
+.filter-years__state {
+  margin-left: auto;
+  font: var(--text-caption);
+  color: var(--color-text-secondary);
 }
 
 .filter-actions {

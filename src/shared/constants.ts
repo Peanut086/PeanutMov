@@ -33,9 +33,10 @@ export const DB_NAME = 'cinema-db';
  *    「按作品身份 + 季集号存记录，并带采集时的时长做投影分母」；
  * v9（IM-01）：localRoots store（本地目录根 + 权限状态）；
  * v10（IM-02）：scanRuns / localFiles 两张 store（扫描任务台账 + 本地文件索引）；
- * v11（HM-02B）：localWorks store（本地作品投影，可整根重建的派生数据，不进备份）。
+ * v11（HM-02B）：localWorks store（本地作品投影，可整根重建的派生数据，不进备份）；
+ * v12（MD-01）：localParseOverrides store（用户对单文件识别结果的确认，按 fileId 存，不进备份）。
  */
-export const DB_VERSION = 11;
+export const DB_VERSION = 12;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -390,6 +391,14 @@ export const LOCAL_OVERVIEW_SUBTITLE_CAP = 4000;
 export const LOCAL_WORKS_QUERY_SCAN_CAP = 20_000;
 /** 重建投影时每批写库多少行（与 `LOCAL_SCAN_BATCH_SIZE` 同量级，让单事务不至于太长） */
 export const LOCAL_WORKS_REBUILD_BATCH = 200;
+/**
+ * 待确认面板一次最多列多少个文件（MD-01 批次 C）。
+ *
+ * 面板是按需重算的（解析结果不落库，决策 X3），所以这里必须设上限而不是无界读：
+ * 一个平铺几千个文件的目录会把整目录读进内存并逐条解析。触顶时界面写「可能还有未列出的文件」，
+ * 口径同 `LOCAL_WORKS_QUERY_SCAN_CAP`——宁可说没列全，不能说没有。
+ */
+export const LOCAL_PARSE_REVIEW_MAX_FILES = 300;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;

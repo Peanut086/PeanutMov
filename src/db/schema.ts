@@ -20,6 +20,7 @@ import type {
   HistoryRecord,
   LiveRecord,
   LocalFileEntry,
+  LocalParseOverride,
   LocalRootRecord,
   LocalScanRun,
   LocalWorkRecord,
@@ -66,6 +67,8 @@ export const STORE_NAMES = {
   localFiles: 'localFiles',
   /** v11（HM-02B）：本地作品投影（一个目录 = 一行，可整根重建的派生数据） */
   localWorks: 'localWorks',
+  /** v12（MD-01）：用户对单个文件识别结果的确认（按 fileId 钉，重建覆盖不掉它） */
+  localParseOverrides: 'localParseOverrides',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -255,8 +258,10 @@ export interface CinemaDB extends DBSchema {
     };
   };
   /**
-   * v11（HM-02B）：本地作品投影。主键 = `workId`（本批语义 = `rootId` + 目录相对路径，
-   * 见 `LocalWorkRecord` 的注释——MD-01 落地后必然变，所以这表**只能派生、不许被引用**）。
+   * v11（HM-02B）：本地作品投影。主键 = `workId`（`rootId` + 目录相对路径，见 `LocalWorkRecord`
+   * 的文件头注释）。MD-01 落地后这个语义**不变**（决策 X1）：跨目录聚合与多来源标题归属留给
+   * PL-01 / MD-02，本表仍是「一个目录一行」的派生投影，所以这条纪律照旧成立——
+   * 它**只能派生、不许被引用**，用户数据一律按 `fileId` 存（见 `localParseOverrides`）。
    *
    * 只建 `by-root`：查询的根过滤与「按根整批重建」都要用它。刻意**不建** `by-title` /
    * `by-built`——排序与分页在调用方的内存里做（作品条数 ≪ 文件条数，见 HM-02B 批次 C），
@@ -266,6 +271,20 @@ export interface CinemaDB extends DBSchema {
   localWorks: {
     key: string;
     value: LocalWorkRecord;
+    indexes: {
+      'by-root': string;
+    };
+  };
+  /**
+   * v12（MD-01）：用户对识别结果的确认。主键 = `fileId`（决策 X4）。
+   *
+   * 只建 `by-root`：重建前按根预载（几十~几百条）与移除根时清账都要它。
+   * **不建** `by-revision` 之类的索引——过期判定是「取到条目后比一格」，
+   * 没有独立查询场景，而每条索引都是升级后删不掉的成本（同 v11 `localWorks` 的取舍）。
+   */
+  localParseOverrides: {
+    key: string;
+    value: LocalParseOverride;
     indexes: {
       'by-root': string;
     };

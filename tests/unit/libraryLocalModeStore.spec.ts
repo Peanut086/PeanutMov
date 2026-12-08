@@ -129,6 +129,9 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
     mediaKind: null,
     year: null,
     rootIds: ['lr:a'],
+    dirPath: '',
+    parseConfidence: null,
+    needsReviewCount: 0,
     episodeCount: null,
     fileCount: 1,
     versionCount: null,
@@ -455,11 +458,18 @@ describe('libraryStore HM-02B 索引入口与脏维度披露', () => {
     markReady();
     const library = newStore();
 
-    await library.applyLocalLibraryState({ yearRange: { from: 1990, to: 2000 }, versionCount: 'multi' });
+    await library.applyLocalLibraryState({ versionCount: 'multi' });
 
-    expect(library.localIgnoredFilters).toEqual(['year', 'versionCount']);
-    // 查询照发（其它维度是真话），但不带年份条件：normalize 后仍在 query 里，由服务层不参与筛选
+    expect(library.localIgnoredFilters).toEqual(['versionCount']);
+    // 查询照发（其它维度是真话），但版本数条件由服务层不参与筛选
     expect(queryMock).toHaveBeenCalledTimes(1);
+
+    // MD-01 起「年代」有真值了，不再算「未生效」，不该出现在披露里
+    await library.setLocalQuery({ versionCount: null, yearRange: { from: 1990, to: 2000 } });
+    expect(library.localIgnoredFilters).toEqual([]);
+
+    await library.setLocalQuery({ sort: { by: 'versionCount' } });
+    expect(library.localIgnoredFilters).toEqual(['sort:versionCount']);
   });
 
   it('干净查询没有需要披露的维度', async () => {

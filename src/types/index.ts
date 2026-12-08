@@ -1399,16 +1399,28 @@ export interface LocalScanRun {
 }
 
 /**
+ * 本地条目识别结果的把握度（MD-01 / 决策 X1）。
+ *
+ * 前三档是解析器给的：`high` = 文件名里写了明确季集标记，`medium` = 只命中模板层线索
+ * （纯数字集号、年份、画质标记），`low` = 只剩目录名或什么都没命中。`'user'` 由用户确认那一层写：
+ * 那是用户确认而不是推断结果，混进同一枚举，界面就没法回答「这条是我看的还是它猜的」。
+ */
+export type LocalParseConfidence = 'high' | 'medium' | 'low' | 'user';
+
+/**
  * 本地作品投影的一行（DB v11 / `localWorks` store，HM-02B / 决策 U1）。
  *
  * **本批的「作品」= 一个目录**：`workId = rootId + 目录相对路径`，`title` 取目录名。
- * 这不是产品意义上的最终作品身份——MD-01（文件名解析）落地后语义必然变。正因为它是
+ * 这不是产品意义上的最终作品身份——跨源合并与多来源标题归属仍属 MD-02。正因为它是
  * 派生数据、随时可以整根重建，才允许落库；**任何用户数据都不许按 `workId` 存**
- * （进度、收藏、标记一旦绑上去，MD-01 换键就等于凭空丢数据）。
+ * （进度、收藏、标记一旦绑上去，将来换键就等于凭空丢数据；用户确认按 `fileId` 存，见 MD-01 批次 C）。
  *
- * 刻意没有 `year / mediaKind / episodeCount / versionCount / posterUrl` 五格：
- * 本批没有任何可信来源（分别属于待实施的 MD-01、MD-02、PL-01、MD-03），
- * 填进去就是把猜的当真的显示。缺的维度在界面上显式置灰并说明来源在哪。
+ * MD-01 之后本行多了六个识别字段（`year / mediaKind / episodeCount / parsedTitle /
+ * parseConfidence / needsReviewCount`）：它们全部**可选**，因为 v11 的存量行没有这几格，
+ * 读出来按「未知」处理即可，不必为此升版本。**空 = 还不知道**这条口径不变——
+ * 认不出年份就留 `null`，不许回落 `0`；认不出类型也不许填 `'other'`。
+ * 仍然没有的两格是 `posterUrl`（MD-03）与 `versionCount`（PL-01）：本批没有任何可信来源，
+ * 填进去就是把猜的当真的显示。
  */
 export interface LocalWorkRecord {
   /** `rootId` + 目录相对路径（根目录本身为空串），见文件头注释的语义边界 */
@@ -1438,6 +1450,57 @@ export interface LocalWorkRecord {
   scanGeneration: number;
   /** 投影构建时刻；重建按根整体替换，所以同根内此值一致 */
   builtAt: number;
+  /* ---- MD-01 起的识别结果（可选，v11 存量行读出来就是「还没算过」） ---- */
+  /** 目录内**一致**的年份证据；没有证据或互相矛盾时为 `null`，不回落 0 */
+  year?: number | null;
+  /** 类型：≥2 个不同集号或任一文件写了明确季集标记算剧集；单文件且它自己读得出片名/年份算电影；其余 `null`（不冒充 `'other'`） */
+  mediaKind?: MediaType | null;
+  /** 已识别集数：只在目录内**每个**视频都拿到集号时给数，否则 `null` */
+  episodeCount?: number | null;
+  /** 文件名里一致的那段片名（≥2 个文件同写法才成立）；`title` 仍是目录名，界面上谁用哪一格见 MD-01 批次 D */
+  parsedTitle?: string | null;
+  /** 上面几格合起来的把握度；`'user'` 留给用户确认覆盖（批次 C） */
+  parseConfidence?: LocalParseConfidence | null;
+  /** 该目录内需要用户过目的文件条数（把握度 low 的 + 年份矛盾里各执一词的 + 确认过但内容已换的），片库卡片念成「N 个待确认」 */
+  needsReviewCount?: number;
+}
+
+/**
+ * 用户对**一个视频文件**识别结果的确认（DB v12 / `localParseOverrides`，MD-01 决策 X4）。
+ *
+ * 三条口径决定了这张表长成什么样：
+ *
+ * 1. **主键是 `fileId` 不是 `workId`**。作品行是目录投影、随时整根重建，把确认绑在它上面，
+ *    将来改「作品」的定义就等于凭空丢掉用户的确认（`LocalWorkRecord` 文件头那条纪律）。
+ *    `fileId` 反过来不稳定——它由 `newId()` 随机生成，所以这张表**不进备份**：换机重扫必然
+ *    换值，搬过去的确认指不到任何文件（`BACKUP_SCHEMA_VERSION` 保持 5）。
+ * 2. **只存 `patch`，不存整份解析结果**。没写的格子由解析器说话——一次确认不必把六格全钉死，
+ *    也让「改了集号」与「连片名一起改了」在数据上区别得开。
+ * 3. **`revision` 是这条确认还成不成立的唯一依据**。改名 / 移动不换 `fileId`、也不加代次，
+ *    确认照旧生效；同路径换内容会让 IM-03 把 `revision` +1，那条确认描述的就不是现在这个文件了，
+ *    于是判过期、重新进待确认队列，但**行留着**——用户的话不该被一次内容变化悄悄抹掉。
+ */
+export interface LocalParseOverride {
+  /** `LocalFileEntry.id`：一条确认钉在一个文件身份上，不钉在路径上 */
+  fileId: string;
+  rootId: string;
+  /** 确认那一刻的相对路径，仅供面板念「你确认过的是这条」，不参与任何判定 */
+  relativePath: string;
+  /** 确认那一刻的文件名叶子，同上（改名后仍能看出改了什么） */
+  name: string;
+  /** 确认那一刻的 `LocalFileEntry.revision`（缺省按 1 读）；与当前不等即判过期 */
+  revision: number;
+  patch: LocalParseOverridePatch;
+  confirmedAt: number;
+}
+
+/** 用户确认的字段子集：只覆盖写了的那几格 */
+export interface LocalParseOverridePatch {
+  title?: string | null;
+  year?: number | null;
+  season?: number | null;
+  episode?: number | null;
+  episodeTitle?: string | null;
 }
 
 /** 本地作品投影在单根上的重建结果（服务层与界面之间的一句话契约） */

@@ -54,10 +54,20 @@
  *   迁移内**不回填**：投影只能由「一轮干净走完的扫描」产出，升级当场既没有轮次也没有代次，
  *   回填等于凭空造一批不可信的「作品」；首装/升级后由 `localWorkProjectionService`
  *   的冷启动 pending 自动补建（HM-02B 批次 B）。
- *   不进备份（沿用 v9/v10 口径）：可整根重建的派生数据，且 `workId` 语义在 MD-01
- *   （文件名解析）落地后必然变，把它搬到别的设备只会搬出一份过期的片库假象。
+ *   不进备份（沿用 v9/v10 口径）：整根可重建的派生数据，装到别的设备只会搬出一份过期的片库假象，
+ *   重新扫一轮就是真相。`workId` 的「一个目录 = 一行」语义在 MD-01 落地后**保持不变**（决策 X1），
+ *   跨目录聚合留给 PL-01 / MD-02；用户确认另有其表（v12），不按 `workId` 存。
  *   回滚方式：`git revert` 后 v10 及以下客户端忽略多出的 store；装过 v11 的设备装回 v10 包
  *   同样走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v12（2026-12-08，MD-01）：新增 `localParseOverrides` store（用户对单个文件识别结果的确认，
+ *   主键 `fileId`）。纯新增 store，不碰既有数据，迁移内**不回填**：确认只能由用户在界面上点出来，
+ *   versionchange 窗口里既读不到业务数据也没有可确认的对象（同 v7/v8/v9 的口径）。
+ *   不进备份（决策 X4）：`fileId` 由 `newId()` 随机生成（`localScanService` 首见时赋），换机重扫
+ *   必然换值，搬过去的确认指不到任何文件；`BACKUP_SCHEMA_VERSION` 保持 5。要跨机迁移得另立一项
+ *   （按「根 + 相对路径」重放，并处理同名多版本的歧义）。
+ *   回滚方式：`git revert` 后 v11 及以下客户端忽略多出的 store，用户的确认随之不再被读到
+ *   （识别结果退回纯推断口径，不会读到脏数据）；装过 v12 的设备装回 v11 包走
+ *   `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -221,12 +231,22 @@ export function upgrade(
   // versionchange 窗口里读不到业务数据（同 v7/v9 的说明），且投影的资格闸门是「一轮干净扫描」，
   // 升级当场既没有轮次也没有代次可比，回填等于凭空造一批不可信的「作品」。
   // 首装/升级后由 `localWorkProjectionService` 的冷启动 pending 自动补建（批次 B）。
-  // 不进备份（沿用 v9/v10 决策口径）：派生数据，重建即可，且 `workId` 语义会随 MD-01 变，
-  // 把按它组织的行搬到别的设备只会搬出一份过期的片库假象。
+  // 不进备份（沿用 v9/v10 决策口径）：派生数据，重建即可；`workId` 的目录语义按决策 X1 保持不变，
+  // 用户数据一律不按它存（确认另在 v12 `localParseOverrides`，按 `fileId`）。
   // 回滚方式：`git revert` 后 v10 及以下客户端忽略多出的 store；装过 v11 的设备装回 v10 包
   // 会走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不 deleteDatabase），需清应用数据才能降级。
   if (oldVersion < 11) {
     const localWorks = db.createObjectStore('localWorks', { keyPath: 'workId' });
     localWorks.createIndex('by-root', 'rootId');
+  }
+  // v12（MD-01）：localParseOverrides（用户确认）。纯新增 store，不碰既有数据，迁移内不回填——
+  // 确认这个动作只能由人在界面上做出，versionchange 窗口里没有可确认的对象（同 v7/v9 的说明）。
+  // 按 `fileId` 而不是 `workId` 存（决策 X4）：`localWorks` 是整根可重建的派生投影，把用户的话
+  // 绑在一个随时会被删表重写的键上，下一轮扫描就会把它冲掉——那正是「已确认结果不被下一次扫描覆盖」
+  // 这条验收标准要防的事。`by-root` 供重建前预载与移除根时清账。
+  // 不进备份：`fileId` 随机生成，换机重扫必然换值，搬过去指不到任何文件（`BACKUP_SCHEMA_VERSION` 保持 5）。
+  if (oldVersion < 12) {
+    const overrides = db.createObjectStore('localParseOverrides', { keyPath: 'fileId' });
+    overrides.createIndex('by-root', 'rootId');
   }
 }

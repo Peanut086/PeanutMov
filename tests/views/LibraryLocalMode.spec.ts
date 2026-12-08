@@ -5,7 +5,8 @@
  * 本批把这些换成真界面：
  * - 四屏按 `localIndexState` 分（未接入 / 建立中 / 失败 / 正常列表），
  *   「索引没建」绝不能长得像「本地没有内容」；
- * - 列表用 `LocalWorkList`（不是海报墙），条目不可点（PL-01 未接入）；
+ * - 列表用 `LocalWorkList`（不是海报墙），条目本身不可点（PL-01 未接入）；MD-01 批次 C 之后
+ *   行里唯一的可点元素是「N 个待确认」徽标，它开的是识别确认面板，与播放入口无关；
  * - 本批给不出真值的维度只在弹层里禁用并写明归属，地址带了就明说「未生效」；
  * - 筛选弹层只消费 `LibraryQuery`，与地址回写共用同一份字段。
  *
@@ -129,8 +130,11 @@ vi.mock('@/services/libraryService', async (importOriginal) => {
 });
 
 import LibraryView from '@/views/LibraryView.vue';
+import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
+import { buildReviewItems, type LocalIdentityReviewItem } from '@/services/localIdentityService';
+import { localParseReviewService } from '@/services/localParseReviewService';
 import { useLibraryStore } from '@/stores/libraryStore';
-import type { MediaItem } from '@/types';
+import type { LocalFileEntry, MediaItem } from '@/types';
 import type { LocalWorkListItem } from '@/types/libraryQuery';
 
 function makeItem(): MediaItem {
@@ -166,6 +170,9 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
     mediaKind: null,
     year: null,
     rootIds: ['lr:a'],
+    dirPath: '',
+    parseConfidence: null,
+    needsReviewCount: 0,
     episodeCount: null,
     fileCount: 3,
     versionCount: null,
@@ -175,6 +182,32 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
     lastScannedAt: Date.now(),
     ...over,
   };
+}
+
+/**
+ * 面板行由真函数造（口径同 `tests/components/LocalParseReviewSheet.spec.ts`）：
+ * 视图这一层测的是「徽标 → 面板 → 重建」的接线，判定本身不在这里重复。
+ */
+function reviewItemOf(relativePath: string): LocalIdentityReviewItem {
+  const name = relativePath.slice(relativePath.lastIndexOf('/') + 1);
+  const entry: LocalFileEntry = {
+    id: `f:${relativePath}`,
+    rootId: 'lr:a',
+    relativePath,
+    name,
+    ext: name.slice(name.lastIndexOf('.') + 1),
+    kind: 'video',
+    documentId: `doc:${relativePath}`,
+    mimeType: 'video/mp4',
+    size: 1_024,
+    mtimeMs: 1,
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+    lastScanId: 'run-1',
+  };
+  const [item] = buildReviewItems([entry]);
+  if (!item) throw new Error(`构造面板行失败：${relativePath}`);
+  return item;
 }
 
 function makeRoot(id: string, displayName: string): LocalRootRecord {
@@ -312,6 +345,8 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount();
   activeLibrary?.$dispose();
   activeLibrary = null;
+  // 确认面板那两个 spy 打在真服务单例上：不收回去，后面的用例会读到上一轮的桩实现
+  vi.restoreAllMocks();
 });
 
 describe('LibraryView HM-02A 双模式边界', () => {
@@ -437,18 +472,109 @@ describe('LibraryView HM-02B 索引四屏', () => {
     expect(wrapper.text(), '工具行念的是投影里真实的部数').toContain('2 部作品');
   });
 
-  it('条目不可点：列表行里没有可点元素，点击也不会跳详情', async () => {
+  it('条目本身不可点：行里没有链接，点正文不跳详情', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
     goLibrary({ mode: 'local' });
     const wrapper = await mountView();
     await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(2));
 
     expect(wrapper.findAll('.work-row a')).toHaveLength(0);
+    // 这批 fixture 没有待确认条目，所以整行确实一个按钮都没有（有徽标时的接线见下一组用例）
     expect(wrapper.findAll('.work-row button')).toHaveLength(0);
     await wrapper.find('.work-row').trigger('click');
     await settle();
     expect(routerMocks.push).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('作品条目还不能点开');
+  });
+
+  it('待确认徽标按条目出现，确认过的那行另有标记；没有待确认时不给按钮', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [
+        makeWork('甲', { needsReviewCount: 3 }),
+        makeWork('乙', { parseConfidence: 'user' }),
+        makeWork('丙'),
+      ],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(3));
+
+    const rows = wrapper.findAll('.work-row');
+    expect(rows[0].find('.work-tag--review').text()).toContain('3 个待确认');
+    expect(rows[0].find('.work-tag--review').attributes('aria-label')).toContain('打开确认面板');
+    // `'user'` 那档要说「按你的确认」，但不能反过来冒出待确认按钮——徽标只念待确认数
+    expect(rows[1].text()).toContain('已按你的确认显示');
+    expect(rows[1].find('.work-tag--review').exists()).toBe(false);
+    // 既没确认也没有待确认的行：一个可点元素都不该有
+    expect(rows[2].findAll('button')).toHaveLength(0);
+  });
+
+  it('点徽标只开确认面板：读的是那一格的根 + 目录，且不跳详情', async () => {
+    const list = vi
+      .spyOn(localParseReviewService, 'listReviewItems')
+      .mockResolvedValue({ items: [reviewItemOf('沙丘/花絮.mp4')], truncated: false });
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('沙丘', { needsReviewCount: 1, dirPath: '沙丘' })],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(1));
+
+    await wrapper.find('.work-tag--review').trigger('click');
+    await settle();
+
+    const sheet = wrapper.findComponent(LocalParseReviewSheet);
+    expect(sheet.exists()).toBe(true);
+    expect(sheet.props('modelValue')).toBe(true);
+    // 面板拿到的就是这一行：归属取行的第一个根，目录取投影里的 `dirPath`
+    expect(sheet.props('target')).toEqual({ rootId: 'lr:a', dirPath: '沙丘', title: '沙丘' });
+    expect(list).toHaveBeenCalledWith('lr:a', '沙丘');
+    expect(wrapper.find('.rv-name').text()).toBe('花絮.mp4');
+    expect(routerMocks.push).not.toHaveBeenCalled();
+  });
+
+  it('面板里确认后收起，请求落到投影服务：徽标才会跟着降', async () => {
+    vi.spyOn(localParseReviewService, 'listReviewItems').mockResolvedValue({
+      items: [reviewItemOf('沙丘/花絮.mp4')],
+      truncated: false,
+    });
+    const confirm = vi.spyOn(localParseReviewService, 'confirm').mockResolvedValue(true);
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('沙丘', { needsReviewCount: 1, dirPath: '沙丘' })],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(1));
+    expect(h.requestRebuild).not.toHaveBeenCalled();
+
+    await wrapper.find('.work-tag--review').trigger('click');
+    await settle();
+    await wrapper.find('.rv-head').trigger('click');
+    await settle();
+    const asParsed = wrapper
+      .findAll('.rv-actions button')
+      .find((b) => b.text().includes('按原样确认'));
+    await asParsed?.trigger('click');
+    await settle();
+    expect(confirm).toHaveBeenCalledWith({ rootId: 'lr:a', fileId: 'f:沙丘/花絮.mp4' });
+
+    await wrapper.find('.rv-close').trigger('click');
+    await settle();
+
+    expect(h.requestRebuild).toHaveBeenCalledTimes(1);
+    expect(h.requestRebuild).toHaveBeenCalledWith('lr:a');
   });
 
   it('有字幕与有缺失的标记按条目据实出现', async () => {
@@ -501,19 +627,32 @@ describe('LibraryView HM-02B 索引四屏', () => {
 });
 
 describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
-  it('地址带着本批给不出真值的维度时，界面明说未生效而不是静默应用', async () => {
+  it('地址带着版本数时界面明说未生效，类型与年代则改成念口径而不是「未生效」', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
-    goLibrary({ mode: 'local', kind: 'movie', yearFrom: '1990' });
+    goLibrary({ mode: 'local', kind: 'movie', yearFrom: '1990', versions: 'multi' });
     const wrapper = await mountView();
     await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
     await settle();
 
     const note = wrapper.find('.library-local-notes').text();
+    // 只有版本数还拿不到真值（等 PL-01）
+    expect(note).toContain('版本数 还拿不到可靠数据');
     expect(note).toContain('没有参与筛选与排序');
-    expect(note).toContain('MD-01');
-    expect(useLibraryStore().localIgnoredFilters).toEqual(['year', 'mediaKind']);
-    // 查询照发，但服务层拿到的年份/类型条件不参与筛选：这里断的是「没被当成筛过了」的界面证据
-    expect(wrapper.findAll('.library-active-filters__chip').map((chip) => chip.text()).join()).toContain('（未生效）');
+    expect(note).not.toContain('年代 还拿不到');
+    // 类型/年代自 MD-01 起真的参与筛选，但口径是「只筛认得出来的」，这句必须念出来
+    expect(note).toContain('只筛已识别出的作品');
+    expect(useLibraryStore().localIgnoredFilters).toEqual(['versionCount']);
+
+    const chips = wrapper.findAll('.library-active-filters__chip').map((chip) => chip.text());
+    expect(chips.join()).toContain('类型：电影');
+    expect(chips.join()).toContain('年代：');
+    expect(chips.filter((t) => t.includes('（未生效）'))).toHaveLength(1);
+    expect(chips.find((t) => t.includes('（未生效）'))).toContain('版本：多版本');
+    // 查询条件原样交给服务层：类型与年代是真话，版本数由服务层不参与
+    expect(queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0]).toMatchObject({
+      mediaKind: 'movie',
+      yearRange: { from: 1990, to: null },
+    });
   });
 
   it('本地筛选按钮打开弹层，应用后条件写进查询并同步地址', async () => {
@@ -554,7 +693,9 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
       .find((button) => button.text() === '多版本');
     expect(multi?.attributes('disabled')).toBeDefined();
     expect(multi?.classes()).toContain('filter-chip--active');
-    expect(wrapper.find('.sheet').text()).toContain('MD-01');
+    // 禁用区只剩版本数一项，且说清等各哪项接入
+    expect(wrapper.find('.sheet').text()).toContain('PL-01');
+    expect(wrapper.find('.sheet').text()).not.toContain('年代这一项要等');
 
     const countBefore = queryMock.mock.calls.length;
     await multi?.trigger('click');
@@ -563,9 +704,78 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     expect(queryMock.mock.calls.length).toBe(countBefore);
   });
 
+  it('弹层里类型与年代已可选，选中后写进查询与地址', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    const callsBefore = queryMock.mock.calls.length;
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    await clickSheetButton(wrapper, '剧集');
+    await clickSheetButton(wrapper, '应用');
+
+    const library = useLibraryStore();
+    expect(library.localQuery.mediaKind).toBe('series');
+    expect(library.localIgnoredFilters).toEqual([]);
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'series' });
+    expect(queryMock.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0]).toMatchObject({
+      mediaKind: 'series',
+      cursor: null,
+    });
+  });
+
+  it('年代起止填了就参与筛选，非法或反向当没填（回显「不限」）', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    const inputs = wrapper.findAll('.filter-years__input');
+    await inputs[0]?.setValue('2000');
+    await inputs[1]?.setValue('2010');
+    await settle();
+    expect(wrapper.find('.filter-years__state').text()).toBe('2000–2010');
+    await clickSheetButton(wrapper, '应用');
+    expect(useLibraryStore().localQuery.yearRange).toEqual({ from: 2000, to: 2010 });
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', yearFrom: '2000', yearTo: '2010' });
+    expect(queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0]).toMatchObject({
+      yearRange: { from: 2000, to: 2010 },
+    });
+
+    // 反向区间：不擅自交换也不夹到边界，当作没填（读法回「不限」，连「清除」按钮都不再出现）
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    const again = wrapper.findAll('.filter-years__input');
+    await again[0]?.setValue('2020');
+    await again[1]?.setValue('1980');
+    await settle();
+    expect(wrapper.find('.filter-years__state').text()).toBe('不限');
+    expect(wrapper.find('.filter-clear').exists()).toBe(false);
+    await clickSheetButton(wrapper, '应用');
+    expect(useLibraryStore().localQuery.yearRange).toEqual({ from: null, to: null });
+    expect(lastReplaceQuery()).toEqual({ mode: 'local' });
+
+    // 合法区间填了再手动清掉：地址同样回到干净形状
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    const third = wrapper.findAll('.filter-years__input');
+    await third[0]?.setValue('1990');
+    await settle();
+    expect(wrapper.find('.filter-years__state').text()).toBe('1990 年起');
+    await clickSheetButton(wrapper, '清除');
+    await clickSheetButton(wrapper, '应用');
+    expect(useLibraryStore().localQuery.yearRange).toEqual({ from: null, to: null });
+    expect(lastReplaceQuery()).toEqual({ mode: 'local' });
+  });
+
   it('清除未生效条件后地址回到干净形状', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
-    goLibrary({ mode: 'local', kind: 'series' });
+    goLibrary({ mode: 'local', versions: 'multi', kind: 'series' });
     const wrapper = await mountView();
     await settle();
 
@@ -574,9 +784,15 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     await clickSheetButton(wrapper, '清除');
     await clickSheetButton(wrapper, '应用');
 
-    expect(useLibraryStore().localQuery.mediaKind).toBeNull();
-    expect(useLibraryStore().localIgnoredFilters).toEqual([]);
-    expect(lastReplaceQuery()).toEqual({ mode: 'local' });
+    const library = useLibraryStore();
+    expect(library.localQuery.versionCount).toBeNull();
+    // 「未生效」那条披露随之消失，但类型的口径说明还在（它仍参与筛选）
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).not.toContain('没有参与筛选与排序');
+    expect(note).toContain('只筛已识别出的作品');
+    // 只清掉禁用那一项，生效的类型条件留着
+    expect(library.localQuery.mediaKind).toBe('series');
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'series' });
   });
 
   it('索引就绪但一条都不命中时，说的是「没有符合条件的本地作品」而不是「没有索引」', async () => {

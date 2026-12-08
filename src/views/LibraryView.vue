@@ -10,10 +10,12 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, 
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import type { LibraryFilters, LocalRootRecord, MediaItem } from '@/types';
+import { localIdentityFilterActive } from '@/types/libraryQuery';
 import type {
   LibraryAvailabilityFilter,
   LibraryQueryInput,
   LibraryVersionFilter,
+  LocalParseReviewTarget,
 } from '@/types/libraryQuery';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
@@ -30,6 +32,7 @@ import CategoryTabs from '@/components/media/CategoryTabs.vue';
 import FilterSheet from '@/components/media/FilterSheet.vue';
 import HueSpectrumBar from '@/components/media/HueSpectrumBar.vue';
 import LocalWorkList from '@/components/library/LocalWorkList.vue';
+import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
 import LibraryFilterSheet from '@/components/library/LibraryFilterSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
@@ -163,6 +166,7 @@ const libraryModeOptions = computed(() => [
 async function setLibraryMode(local: boolean): Promise<void> {
   filterOpen.value = false;
   localFilterOpen.value = false;
+  localReviewOpen.value = false;
   sourceOpen.value = false;
   try {
     await library.setMode(local);
@@ -174,8 +178,18 @@ async function setLibraryMode(local: boolean): Promise<void> {
 /* ---------- HM-02B 批次 D：本地片库这一侧的界面派生数据 ---------- */
 
 const localFilterOpen = ref(false);
+/** MD-01 批次 C：待确认面板的目标目录（`null` = 没开）。整行仍不可点，只有徽标能开它 */
+const localReviewOpen = ref(false);
+const localReviewTarget = ref<LocalParseReviewTarget | null>(null);
 /** 目录名只在本地模式用得着，进页/回页时补拉一次；拉不到就留空，chip 会退回「未命名目录」 */
 const localRoots = ref<LocalRootRecord[]>([]);
+
+function openLocalReview(target: LocalParseReviewTarget): void {
+  // rootId 缺失（投影行没有归属）时不开面板：宁可没入口，也不给一个取不到文件的空壳
+  if (!target.rootId) return;
+  localReviewTarget.value = target;
+  localReviewOpen.value = true;
+}
 
 const localRootNames = computed<Record<string, string>>(() => {
   const map: Record<string, string> = {};
@@ -225,12 +239,9 @@ const localIndexNote = computed(() => {
   return `${name}：${reason}。`;
 });
 
-/** 本批给不出真值的维度：地址里带了就必须明说，不能让用户以为筛过了 */
+/** 给不出真值的维度（MD-01 之后只剩「版本数」）：地址里带了就必须明说，不能让用户以为筛过了 */
 const IGNORED_LABEL: Record<string, string> = {
-  year: '年代',
-  mediaKind: '类型',
   versionCount: '版本数',
-  'sort:year': '按年代排序',
   'sort:versionCount': '按版本数排序',
 };
 
@@ -238,7 +249,16 @@ const localIgnoredNote = computed(() => {
   const keys = library.localIgnoredFilters;
   if (keys.length === 0) return null;
   const names = keys.map((key) => IGNORED_LABEL[key] ?? key).join('、');
-  return `${names} 本批还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等 MD-01 / MD-02 / PL-01 接入后自动生效。`;
+  return `${names} 还拿不到可靠数据，已保留在地址里但没有参与筛选与排序；等多版本合并（PL-01）接入后自动生效。`;
+});
+
+/**
+ * 「类型 / 年代」的口径说明。这两项自 MD-01 起真的参与筛选了，但只筛**认得出来**的作品——
+ * 不说这句，选中「电影」后片库少一半会被读成「那半边不是电影」，而实情是「还不知道」。
+ */
+const localIdentityFilterNote = computed(() => {
+  if (!localIdentityFilterActive(library.localQuery)) return null;
+  return '类型与年代只筛已识别出的作品；文件名认不出的作品不在结果里，可在作品行的「待确认」里补全。';
 });
 
 const localTruncatedNote = computed(() => {
@@ -249,6 +269,7 @@ const localTruncatedNote = computed(() => {
 const localNotes = computed(() =>
   [
     localIgnoredNote.value,
+    localIdentityFilterNote.value,
     localTruncatedNote.value,
     localPartialNote.value,
     localIndexNote.value,
@@ -455,14 +476,15 @@ const localChips = computed(() => {
     });
   }
   if (q.mediaKind) {
+    // MD-01 起类型真的参与筛选了，「（未生效）」那三个字必须摘掉；口径（只筛已识别行）由上方披露说
     chips.push({
-      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}（未生效）`,
+      label: `类型：${TYPE_LABELS[q.mediaKind] ?? q.mediaKind}`,
       remove: () => removeLocalFilter({ mediaKind: null }),
     });
   }
   if (q.yearRange.from !== null || q.yearRange.to !== null) {
     chips.push({
-      label: `年代：${localYearLabel(q.yearRange.from, q.yearRange.to)}（未生效）`,
+      label: `年代：${localYearLabel(q.yearRange.from, q.yearRange.to)}`,
       remove: () => removeLocalFilter({ yearRange: { from: null, to: null } }),
     });
   }
@@ -1020,7 +1042,7 @@ function openSettings(): void {
               v-if="localEmptyReason === 'filtered'"
               variant="search"
               title="没有符合条件的本地作品"
-              description="索引里有内容，但当前条件（目录 / 字幕 / 可用性）一条都没命中。放宽条件或清除筛选试试。"
+              description="索引里有内容，但当前条件（目录 / 字幕 / 可用性 / 类型 / 年代）一条都没命中。放宽条件或清除筛选试试；选了类型或年代时，文件名认不出的作品本来就不在结果里。"
               action-text="清除筛选"
               @action="resetFilters"
             />
@@ -1040,10 +1062,14 @@ function openSettings(): void {
               <button class="btn btn--secondary btn--sm" type="button" @click="refresh">重试</button>
             </div>
 
-            <LocalWorkList :items="library.localItems" :root-names="localRootNames" />
+            <LocalWorkList
+              :items="library.localItems"
+              :root-names="localRootNames"
+              @review="openLocalReview"
+            />
 
             <p class="library-local-tip">
-              作品条目还不能点开：从目录到选集需要版本与集数识别（MD-02 / PL-01），接入后才能给出可播通道。
+              作品条目还不能点开：从目录到可播通道需要多版本合并（PL-01），接入后才能给出稳定可播的那一路。
             </p>
 
             <div ref="sentinelRef" class="library-sentinel" aria-hidden="true" />
@@ -1278,6 +1304,14 @@ function openSettings(): void {
       :query="localQuery"
       @apply="applyLocalFilters"
       @reset="resetFilters"
+    />
+
+    <!-- 识别结果待确认面板（MD-01 批次 C）：只由作品行的徽标打开，与播放入口无关 -->
+    <LocalParseReviewSheet
+      v-if="library.localMode"
+      v-model="localReviewOpen"
+      :target="localReviewTarget"
+      :root-name="localRootNames[localReviewTarget?.rootId ?? ''] ?? null"
     />
 
     <!-- 长按快捷 -->

@@ -35,6 +35,7 @@ import { shallowRef } from 'vue';
 
 import { withTx } from '@/db/index';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
@@ -1218,11 +1219,14 @@ export const localScanService = {
     const control = controls.get(rootId);
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
-    await withTx(['localRoots', 'localFiles', 'scanRuns', 'localWorks'], 'readwrite', async (tx) => {
+    await withTx(['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides'], 'readwrite', async (tx) => {
       await localFileRepo.clearByRoot(rootId, tx);
       await scanRunRepo.clearByRoot(rootId, tx);
       // HM-02B：作品投影同属这个根的派生数据，留着它等于让已删的目录继续出现在片库里
       await localWorksRepo.deleteByRoot(rootId, tx);
+      // MD-01：确认按 `fileId` 存，根本身没了这些 id 就再也不会被复用到（`fileId` 随机生成），
+      // 但留着既读不到也占地方，而且换机/重挂同名目录时理论上可能撞车——同根一并清掉
+      await localParseOverrideRepo.deleteByRoot(rootId, tx);
     });
     setRun(null, rootId);
     emitChanged(null, null, null);

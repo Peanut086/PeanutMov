@@ -13,6 +13,11 @@ export function dirOfPath(path: string): string {
   return idx < 0 ? '' : path.slice(0, idx);
 }
 
+/** 文件名叶子（含扩展名）：解析器吃的是「这个名字」，不是它在树里的位置 */
+export function nameOfPath(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
 /** 文件名主干（去最后一段扩展名、小写）：字幕与视频的配对只看它 */
 export function stemOfPath(path: string): string {
   const name = path.slice(path.lastIndexOf('/') + 1);
