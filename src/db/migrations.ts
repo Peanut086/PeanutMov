@@ -68,6 +68,13 @@
  *   回滚方式：`git revert` 后 v11 及以下客户端忽略多出的 store，用户的确认随之不再被读到
  *   （识别结果退回纯推断口径，不会读到脏数据）；装过 v12 的设备装回 v11 包走
  *   `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v13（2026-12-08，MD-03）：新增 `localPosterOverrides` store（用户为某部作品指定的封面图，
+ *   主键 = 挑中那张图的 `fileId`）。纯新增 store，迁移内不回填（同 v12：这类记录只能由用户在界面上
+ *   点出来，versionchange 窗口里没有可点的对象）。「一个目录只留一条」是服务层的写事务保证的
+ *   （写新同时清同目录旧条），库里不加约束：`dirPath` 不是可索引的唯一键。
+ *   不进备份（决策 X4 同一口径）：`fileId` 随机生成，换机重扫必然换值；`BACKUP_SCHEMA_VERSION` 保持 5。
+ *   回滚方式：`git revert` 后 v12 及以下客户端忽略多出的 store，封面退回纯推断口径；装过 v13 的设备
+ *   装回 v12 包走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -248,5 +255,19 @@ export function upgrade(
   if (oldVersion < 12) {
     const overrides = db.createObjectStore('localParseOverrides', { keyPath: 'fileId' });
     overrides.createIndex('by-root', 'rootId');
+  }
+  // v13（MD-03）：localPosterOverrides（用户为某部作品指定的封面图）。纯新增 store，不碰既有数据，
+  // 迁移内不回填——「换封面」是用户在面板里点出来的动作，versionchange 窗口里没有可点的界面（同 v12）。
+  // 主键同样是 `fileId`（挑中的那张图）而不是 `workId`：`localWorks` 是整根删表重写的派生投影，
+  // 把用户的话绑在派生键上，下一轮扫描就把它冲掉了（决策 X4 的同一条理由，沿用 v12 的口径）。
+  // 「一个目录只留一条」由服务层负责（`localPosterService.set` 写新清旧，同一事务），
+  // 不在库里加唯一索引：`dirPath` 不是合法键路径，而 IndexedDB 也没有「按属性唯一」这种约束。
+  // 不进备份（同 v12）：`fileId` 由 `newId()` 随机生成，换机重扫必然换值，搬过去指不到任何文件；
+  // `BACKUP_SCHEMA_VERSION` 保持 5。
+  // 回滚方式：`git revert` 后 v12 及以下客户端忽略多出的 store，封面退回纯推断口径（不会读到脏数据）；
+  // 装过 v13 的设备装回 v12 包走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 13) {
+    const posters = db.createObjectStore('localPosterOverrides', { keyPath: 'fileId' });
+    posters.createIndex('by-root', 'rootId');
   }
 }

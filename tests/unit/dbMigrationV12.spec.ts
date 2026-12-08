@@ -203,7 +203,8 @@ describe('DB v12：localParseOverrides（识别结果的用户确认）', () => 
   });
 
   it('v12 升版本了，备份口径一点没动：schema 仍是 5，确认不进备份文件', async () => {
-    expect(DB_VERSION).toBe(12);
+    // 本代只钉「至少升到 12」：整库当前版本归最新那代（v13 那份）钉死，否则每加一代表就得回来改一句旧断言
+    expect(DB_VERSION).toBeGreaterThanOrEqual(12);
     expect(BACKUP_SCHEMA_VERSION).toBe(5);
 
     const root = seedRoot();

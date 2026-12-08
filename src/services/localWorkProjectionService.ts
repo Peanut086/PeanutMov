@@ -7,7 +7,9 @@
  * 四条口径是这块能上线的前提：
  *
  * 1. **「作品」= 一个目录**（决策 U1）。`title` 就是目录名：MD-01 认出来的片名另存
- *    `parsedTitle`，不覆盖 `title`（决策 X1）；封面与多版本仍属待实施的 MD-03 / PL-01。
+ *    `parsedTitle`，不覆盖 `title`（决策 X1）；封面自 MD-03 批次 A 起带出目录里那张图
+ *    （`poster`，身份不是地址），批次 C 起用户指定过的那张优先（`source: 'user'`）；
+ *    多版本仍属待实施的 PL-01。
  *    识别字段（`year / mediaKind / episodeCount`）只写文件名里读得出的证据，
  *    认不出就是 `null`——把目录说成作品是真话，把没证据的「2016 年 12 集」写上去是假话。
  *    用户确认过的那几格按 `fileId` 从 `localParseOverrides` 合并进来（批次 C），
@@ -31,17 +33,26 @@ import { shallowRef } from 'vue';
 import { withTx } from '@/db/index';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
+import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { appEvents } from '@/services/events';
-import { availabilityOf } from '@/services/localFingerprint';
+import { availabilityOf, revisionOf } from '@/services/localFingerprint';
 import {
   createIdentityAccumulator,
   feedVideo,
   resolveIdentity,
   type IdentityAccumulator,
 } from '@/services/localIdentityService';
+import {
+  createPosterAccumulator,
+  feedImage,
+  posterRefOf,
+  resolveDirPoster,
+  type LocalPosterCandidate,
+  type PosterAccumulator,
+} from '@/services/localPosterResolver';
 import { dirOfPath, stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
 import { LOCAL_SCAN_MAX_ENTRIES } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
@@ -50,6 +61,7 @@ import { logger } from '@/shared/logger';
 import type {
   LocalFileEntry,
   LocalParseOverride,
+  LocalPosterOverride,
   LocalScanState,
   LocalWorkProjectionOutcome,
   LocalWorkProjectionReport,
@@ -104,6 +116,14 @@ interface DirBucket {
   lastSeenAt: number;
   /** MD-01：同一批视频文件的解析候选在这里滚动聚合，结算时换成目录级身份 */
   identity: IdentityAccumulator;
+  /** MD-03：同一批图片候选在这里滚动聚合，结算时换成一张封面（没有就是 null） */
+  poster: PosterAccumulator;
+  /**
+   * MD-03 批次 C：用户为这个目录指定的那张图（命中即盖掉 `poster` 的推断结果）。
+   * 单独一格而不是塞进 `poster.candidates`——候选有 `LOCAL_POSTER_MAX_CANDIDATES` 上限，
+   * 用户挑中的那张若因目录里混进更多图被挤出窗口，指定照样该生效。
+   */
+  userPoster: LocalPosterCandidate | null;
 }
 
 function newBucket(dirPath: string): DirBucket {
@@ -119,6 +139,8 @@ function newBucket(dirPath: string): DirBucket {
     availableCount: 0,
     lastSeenAt: 0,
     identity: createIdentityAccumulator(),
+    poster: createPosterAccumulator(),
+    userPoster: null,
   };
 }
 
@@ -144,6 +166,25 @@ function accept(bucket: DirBucket, row: LocalFileEntry, ctx: BuildContext): void
     // 字幕后到：回头确认它是不是某个已经进来的视频的字幕
     if (!bucket.hasSubtitle && bucket.videoStems.length > 0 && videoHasAnySubtitle(bucket)) {
       bucket.hasSubtitle = true;
+    }
+    return;
+  }
+  if (row.kind === 'image') {
+    // MD-03：图片只喂封面那一账，且照可用性分流——取不到（缺失 / 需授权）的那张不进候选。
+    // 可用性三项照旧只数视频：一张取不到的海报不该替作品说「有内容缺失」，
+    // 反过来，能选出的封面也不该让「仅看可用」把还有 12 集能播的作品筛掉。
+    feedImage(bucket.poster, row);
+    // MD-03 批次 C：用户指定过的图直接认身份，不进候选池、不参与比较——
+    // 拿它的 `fileId` 命中的是**当前这一行**，所以代次取实时的（缓存键必须跟着内容版本），
+    // 而指定行里的 `revision` 只是当时抄的线索，不作闸门（决策 U5）。
+    // 取不到的那张不当封面的理由与批次 A 同一句：宁可显示占位，不给一张永远加载不出来的图。
+    if (ctx.posterOverrides.has(row.id) && availabilityOf(row) === 'available') {
+      bucket.userPoster = {
+        fileId: row.id,
+        revision: revisionOf(row),
+        name: row.name,
+        relativePath: row.relativePath,
+      };
     }
     return;
   }
@@ -176,11 +217,18 @@ function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
   // MD-01：目录级身份。`title` 依旧用目录名（决策 U1），认出来的片名另存 `parsedTitle`，
   // 界面上显示哪个、什么时候拿去让用户确认，归批次 C/D 决定，不在这里替用户选。
   const identity = resolveIdentity(bucket.identity);
+  const dirName = titleOf(bucket.dirPath, ctx.rootDisplayName);
+  // MD-03：封面只按「作品叫什么」找同名图，再退到 poster/folder/… 与第一张。
+  // 用户指定过图（批次 C）时这一格直接是那句话的答案，不参与也不覆盖推断的候选池。
+  const poster =
+    bucket.userPoster !== null
+      ? posterRefOf(bucket.userPoster, 'user')
+      : resolveDirPoster(bucket.poster, [dirName, identity.parsedTitle]);
   return {
     workId: localWorkIdOf(ctx.rootId, bucket.dirPath),
     rootId: ctx.rootId,
     dirPath: bucket.dirPath,
-    title: titleOf(bucket.dirPath, ctx.rootDisplayName),
+    title: dirName,
     fileCount: bucket.videoCount,
     subtitleCount: bucket.subtitleCount,
     hasSubtitle: bucket.hasSubtitle,
@@ -197,6 +245,7 @@ function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
     parsedTitle: identity.parsedTitle,
     parseConfidence: identity.parseConfidence,
     needsReviewCount: identity.needsReviewCount,
+    poster,
   };
 }
 
@@ -218,6 +267,12 @@ interface BuildContext {
    * 而折叠时每批查一次库会把同步游标纪律破坏掉（事务在 await 期自动提交）。
    */
   overrides: Map<string, LocalParseOverride>;
+  /**
+   * 该根的用户指定封面（`fileId` → 行），与上面同一批预载、同一份纪律（事务外、同步查）。
+   * 键用 `fileId` 而不是目录：目录里那张图换了（改名/移动）指定跟着文件走，
+   * 而 `dirPath` 只给面板念，不参与生效判定（见 `LocalPosterOverride` 的字段注释）。
+   */
+  posterOverrides: Map<string, LocalPosterOverride>;
 }
 
 /**
@@ -327,7 +382,11 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
   // 预载确认（只读、事务外）：放在折叠前而不是事务里，是为了不破坏游标的同步纪律，
   // 也让「读到确认之前的快照」成为可能——用户刚点完、重建已在跑，那一轮按旧确认算，
   // 下一次重建（面板收起时会再请一次）就补上。代价说清楚，比在事务里混读要诚实。
-  const overrides = await localParseOverrideRepo.mapByRoot(rootId);
+  // 指定封面走同一扇门：两份都是用户说过的话，一次并行读，别让第二轮往返把折叠推迟。
+  const [overrides, posterOverrides] = await Promise.all([
+    localParseOverrideRepo.mapByRoot(rootId),
+    localPosterOverrideRepo.mapByRoot(rootId),
+  ]);
   const { rows, files, aborted } = await foldRoot(
     {
       rootId,
@@ -336,6 +395,7 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
       generation: verdict.generation,
       builtAt,
       overrides,
+      posterOverrides,
     },
     signal,
   );
@@ -367,6 +427,10 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
   const identified = rows.filter((r) => r.parseConfidence !== 'low').length;
   const confirmed = rows.filter((r) => r.parseConfidence === 'user').length;
   const needsReview = rows.reduce((sum, r) => sum + (r.needsReviewCount ?? 0), 0);
+  // `posters` = 有封面身份的行数（真机验收要读「几百部里到底认出了几张封面」）；
+  // `userPosters` = 其中来自用户换图的那部分，批次 C 起才会非零，两处口径分开才看得出覆盖有没有生效
+  const posters = rows.filter((r) => r.poster != null).length;
+  const userPosters = rows.filter((r) => r.poster?.source === 'user').length;
   logger.info('本地作品投影重建完成', {
     rootId,
     works: rows.length,
@@ -375,6 +439,11 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
     confirmed,
     needsReview,
     overrides: overrides.size,
+    posters,
+    userPosters,
+    // 与 `overrides` 同一用途：`userPosters` < `posterOverrides` = 有指定落在了不存在的条目、
+    // 纯图片目录，或那张图现在取不到了（真机排查「我明明换过封面」只看这两个数）
+    posterOverrides: posterOverrides.size,
     durationMs: Date.now() - startedAt,
   });
   return report('rebuilt', { works: rows.length, files });

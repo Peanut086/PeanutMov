@@ -96,6 +96,8 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.localWorks]: 11,
   // v12（MD-01）：用户对识别结果的确认，纯新增
   [STORE_NAMES.localParseOverrides]: 12,
+  // v13（MD-03）：用户指定的封面图，纯新增
+  [STORE_NAMES.localPosterOverrides]: 13,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

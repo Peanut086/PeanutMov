@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
+import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
@@ -39,6 +40,8 @@ import { resetAll, tick } from './helpers';
  * - 单根失败只脏自己，取消不写半个批次。
  * - 用户确认（MD-01 批次 C）只在 `fileId` 与 `revision` 都对得上时才盖过推断，
  *   改名照旧生效、换内容作废但确认行不删、跨根不串。
+ * - 用户指定封面（MD-03 批次 C）与确认**判活口径相反**：代次变了照样生效（用户认的是那张图），
+ *   但图取不到时不覆盖推断（不给一张加载不出来的封面），且按 `fileId` 跟着文件搬家。
  */
 
 const RUN_ID = 'run-1';
@@ -938,5 +941,235 @@ describe('冷启动核对（pending → ready 那段）', () => {
     await localWorkProjectionService.ensureForKnownRoots();
     expect(localWorkProjectionService.statuses.value).not.toBe(before);
     expect(localWorkProjectionService.statuses.value[rootId]?.state).toBe('ready');
+  });
+});
+
+describe('封面身份落库（MD-03 批次 A）', () => {
+  it('目录里的图选一张盖上作品：带 fileId / revision / 来源，只有身份没有地址', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['爱在黎明/爱在黎明.mp4', 'video'],
+      ['爱在黎明/爱在黎明.jpg', 'image'],
+      ['爱在黎明/poster.jpg', 'image'],
+      ['爱在黎明/剧照.S01E02.jpg', 'image'],
+      ['纯图/poster.jpg', 'image'],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const rows = byDir(await rowsOf(rootId));
+    // 纯图片目录仍然不成行（批次 A 没改变「只有视频才是一个作品」这条）
+    expect([...rows.keys()].sort()).toEqual(['爱在黎明']);
+    const poster = rows.get('爱在黎明')?.poster;
+    // 与作品同名那张赢过 poster.jpg；剧照那张不参与——候选名里不含集号
+    expect(poster?.source).toBe('dir-image');
+    expect(poster?.revision).toBe(1);
+    const picked = poster ? await localFileRepo.get(poster.fileId) : null;
+    expect(picked?.relativePath).toBe('爱在黎明/爱在黎明.jpg');
+  });
+
+  it('图片取不到不影响可用性三格：那三项只数视频', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/poster.jpg', 'image', { availability: 'missing' }],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const row = (await rowsOf(rootId))[0];
+    expect(row?.poster).toBeNull();
+    // 一张取不到的海报不该替作品说「有内容缺失」——那会让筛选「可用」把片库筛空
+    expect(row).toMatchObject({ hasMissing: false, hasPermissionIssue: false, fileCount: 1 });
+  });
+
+  it('内容代次跟着走：海报换了 revision +1，身份随之指向新内容', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/poster.jpg', 'image', { revision: 4 }],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    expect((await rowsOf(rootId))[0]?.poster).toMatchObject({ revision: 4 });
+  });
+
+  it('重复重建选出同一张：封面身份不能每次扫一遍就漂', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/b.jpg', 'image'],
+      ['movie/z.jpg', 'image'],
+    ]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const first = (await rowsOf(rootId))[0]?.poster;
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const second = (await rowsOf(rootId))[0]?.poster;
+    // 命中同一行（workId 派生）且选出同一条 fileId，缓存键才不会天天失效
+    expect(second).toEqual(first);
+    expect(await localWorksRepo.countByRoot(rootId)).toBe(1);
+  });
+});
+
+describe('用户指定封面盖过推断（MD-03 批次 C）', () => {
+  /** 指定一条：口径与面板写入一致（`dirPath` 只作显示，不参与判定） */
+  async function pickPoster(entry: LocalFileEntry, dirPath: string): Promise<void> {
+    await localPosterOverrideRepo.replaceForDir({
+      fileId: entry.id,
+      rootId: entry.rootId,
+      dirPath,
+      name: entry.name,
+      revision: entry.revision ?? 1,
+      pickedAt: 1_700_000_300_000,
+    });
+  }
+
+  it('挑中的那张赢过同名图：来源记 `user`，推断的结果不再作数', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['爱在黎明/爱在黎明.mp4', 'video'],
+      ['爱在黎明/爱在黎明.jpg', 'image'],
+      ['爱在黎明/剧照.S01E02.jpg', 'image'],
+    ]);
+    const rows = await localFileRepo.listByRoot(rootId, 50);
+    await pickPoster(rows.find((r) => r.name === '剧照.S01E02.jpg') as LocalFileEntry, '爱在黎明');
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const poster = (await rowsOf(rootId))[0]?.poster;
+    // 没有用户指定时同名图会赢（批次 A 已钉）；这里指定的那张必须盖过它
+    expect(poster?.source).toBe('user');
+    const picked = poster ? await localFileRepo.get(poster.fileId) : null;
+    expect(picked?.name).toBe('剧照.S01E02.jpg');
+  });
+
+  it('图换了内容仍然生效（与识别确认相反）：用户认的是「这张图」，代次只跟着身份走', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/poster.jpg', 'image'],
+    ]);
+    const picked = (await localFileRepo.listByRoot(rootId, 50)).find((r) => r.kind === 'image');
+    expect(picked).toBeTruthy();
+    await pickPoster(picked as LocalFileEntry, 'movie');
+
+    // 同名文件被换成另一张海报：`revision` +1，`fileId` 不变
+    await localFileRepo.putBatch([{ ...(picked as LocalFileEntry), revision: 7, mtimeMs: 1_800_000_000_000 }]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const poster = (await rowsOf(rootId))[0]?.poster;
+    expect(poster).toMatchObject({ fileId: (picked as LocalFileEntry).id, source: 'user' });
+    // 缓存键必须指向新内容，否则换完海报卡片还是旧字节
+    expect(poster?.revision).toBe(7);
+  });
+
+  it('指定的那张现在取不到时退回推断：宁可给一张能显示的，也不给一张永远加载不出来的', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/a.jpg', 'image'],
+      ['movie/b.jpg', 'image'],
+    ]);
+    const rows = await localFileRepo.listByRoot(rootId, 50);
+    // 指定的是 `a.jpg`（同名图，本来就会赢），但它现在取不到了
+    await pickPoster(rows.find((r) => r.name === 'a.jpg') as LocalFileEntry, 'movie');
+    await localFileRepo.putBatch([{ ...(rows.find((r) => r.name === 'a.jpg') as LocalFileEntry), availability: 'missing' }]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const poster = (await rowsOf(rootId))[0]?.poster;
+    expect(poster?.source).toBe('dir-image');
+    const picked = poster ? await localFileRepo.get(poster.fileId) : null;
+    expect(picked?.name).toBe('b.jpg');
+  });
+
+  it('图搬进别的目录后指定跟着走：老目录退回推断，新目录用它，不留一条指不到东西的挂账', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['甲/a.mp4', 'video'],
+      ['甲/pick.jpg', 'image'],
+      ['乙/b.mp4', 'video'],
+    ]);
+    const picked = (await localFileRepo.listByRoot(rootId, 50)).find((r) => r.kind === 'image');
+    expect(picked).toBeTruthy();
+    await pickPoster(picked as LocalFileEntry, '甲');
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+    const byDirA = byDir(await rowsOf(rootId));
+    expect(byDirA.get('甲')?.poster?.source).toBe('user');
+    expect(byDirA.get('乙')?.poster).toBeNull();
+
+    // 搬家 = 同一条 `fileId` 换了相对路径（IM-03 的改名保留身份），指定行的 `dirPath` 已是旧值。
+    // 老路径不必单独删：`putBatch` 写的是同一主键，条目从甲移到乙，索引里只剩一条
+    await localFileRepo.putBatch([{ ...(picked as LocalFileEntry), relativePath: '乙/pick.jpg', name: 'pick.jpg' }]);
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    const moved = byDir(await rowsOf(rootId));
+    expect(moved.get('乙')?.poster?.source).toBe('user');
+    // 老目录没有别的图了：它退回「没有封面」，而不是继续认那张已经不在这里的图
+    expect(moved.get('甲')?.poster).toBeNull();
+  });
+
+  it('跨根不串：两个根里同名同路径的文件，各自只认自己的指定', async () => {
+    const rootA = await seedRoot();
+    const rootB = await seedRoot(URI_B);
+    await seedRun(rootA);
+    await seedRun(rootB);
+    await seedFiles(rootA, [
+      ['movie/a.mp4', 'video'],
+      ['movie/a.jpg', 'image'],
+      ['movie/b.jpg', 'image'],
+    ]);
+    await seedFiles(rootB, [
+      ['movie/b.mp4', 'video'],
+      ['movie/a.jpg', 'image'],
+      ['movie/b.jpg', 'image'],
+    ]);
+    const rowsB = await localFileRepo.listByRoot(rootB, 50);
+    await pickPoster(rowsB.find((r) => r.name === 'b.jpg') as LocalFileEntry, 'movie');
+
+    await localWorkProjectionService.requestRebuild(rootA);
+    await localWorkProjectionService.requestRebuild(rootB);
+    await settleRounds();
+
+    expect(byDir(await rowsOf(rootA)).get('movie')?.poster?.source).toBe('dir-image');
+    const bPoster = byDir(await rowsOf(rootB)).get('movie')?.poster;
+    expect(bPoster?.source).toBe('user');
+    expect(bPoster?.fileId).toBe((rowsB.find((r) => r.name === 'b.jpg') as LocalFileEntry).id);
+  });
+
+  it('重建冲得掉投影行，冲不掉指定：第二轮仍是 `user`（用户的话不随整根替换蒸发）', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video'],
+      ['movie/a.jpg', 'image'],
+      ['movie/b.jpg', 'image'],
+    ]);
+    const rows = await localFileRepo.listByRoot(rootId, 50);
+    const wanted = rows.find((r) => r.name === 'b.jpg') as LocalFileEntry;
+    await pickPoster(wanted, 'movie');
+
+    for (let i = 0; i < 2; i += 1) {
+      await localWorkProjectionService.requestRebuild(rootId);
+      await settleRounds();
+      expect((await rowsOf(rootId))[0]?.poster).toMatchObject({ fileId: wanted.id, source: 'user' });
+    }
   });
 });

@@ -113,6 +113,31 @@ vi.mock('@/services/sourceService', () => ({
 const browseMock = vi.hoisted(() => vi.fn());
 const queryMock = vi.hoisted(() => vi.fn());
 
+/**
+ * 换封面面板的 IO（MD-03 批次 C）。视图这一层只钉接线：徽标 → 面板 → 收起时请一次重建。
+ * 候选口径、指定落库、搬家跟文件，都在 `tests/unit/localPosterService.spec.ts`。
+ */
+const posterH = vi.hoisted(() => {
+  type ChoiceRow = { fileId: string; revision: number; name: string; relativePath: string };
+  const blank = () => ({
+    candidates: [] as ChoiceRow[],
+    imageCount: 0,
+    unusableCount: 0,
+    truncated: false,
+    currentFileId: null as string | null,
+  });
+  return {
+    blank,
+    choices: blank(),
+    listChoices: vi.fn(),
+    pick: vi.fn(),
+    reset: vi.fn(),
+    requestRefresh: vi.fn(),
+  };
+});
+
+vi.mock('@/services/localPosterService', () => ({ localPosterService: posterH }));
+
 vi.mock('@/services/libraryService', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@/services/libraryService')>();
   return {
@@ -131,6 +156,7 @@ vi.mock('@/services/libraryService', async (importOriginal) => {
 
 import LibraryView from '@/views/LibraryView.vue';
 import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
+import LocalPosterSheet from '@/components/library/LocalPosterSheet.vue';
 import { buildReviewItems, type LocalIdentityReviewItem } from '@/services/localIdentityService';
 import { localParseReviewService } from '@/services/localParseReviewService';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -166,7 +192,7 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
   return {
     workId: `lw:${title}`,
     title,
-    posterUrl: null,
+    poster: null,
     mediaKind: null,
     year: null,
     rootIds: ['lr:a'],
@@ -336,6 +362,12 @@ beforeEach(() => {
   h.roots.value = [makeRoot('lr:a', '影视库')];
   h.list.mockReset();
   h.list.mockResolvedValue([makeRoot('lr:a', '影视库')]);
+  // 换封面的桩实现装在每轮开头：`afterEach` 的 `vi.restoreAllMocks()` 会把上一轮挂的收回去，
+  // 留着不重装的话 `listChoices()` 返回 `undefined`，面板渲染时直接炸在候选读取上
+  posterH.choices = posterH.blank();
+  posterH.listChoices.mockImplementation(async () => posterH.choices);
+  posterH.pick.mockImplementation(async () => true);
+  posterH.reset.mockImplementation(async () => undefined);
   route = reactive({ name: 'library', path: '/library', params: {}, query: {}, fullPath: '/library' });
   routeBox.current = route;
   goLibrary();
@@ -479,21 +511,26 @@ describe('LibraryView HM-02B 索引四屏', () => {
     await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(2));
 
     expect(wrapper.findAll('.work-row a')).toHaveLength(0);
-    // 这批 fixture 没有待确认条目，所以整行确实一个按钮都没有（有徽标时的接线见下一组用例）
-    expect(wrapper.findAll('.work-row button')).toHaveLength(0);
+    // 行里可点的只有「换封面」（这批 fixture 没有待确认条目）：它是面板入口，不是播放入口
+    const buttons = wrapper.findAll('.work-row button');
+    expect(buttons).toHaveLength(2);
+    expect(buttons.every((b) => b.classes().includes('work-tag--poster'))).toBe(true);
     await wrapper.find('.work-row').trigger('click');
     await settle();
     expect(routerMocks.push).not.toHaveBeenCalled();
+    // 点正文连面板都不该带出来——只有按钮那一下才算数
+    expect(wrapper.findComponent(LocalPosterSheet).props('modelValue')).toBe(false);
     expect(wrapper.text()).toContain('作品条目还不能点开');
   });
 
-  it('待确认徽标按条目出现，确认过的那行另有标记；没有待确认时不给按钮', async () => {
+  it('待确认徽标按条目出现，确认过的那行另有标记；每行只有徽标可点', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
     queryMock.mockResolvedValue({
       items: [
         makeWork('甲', { needsReviewCount: 3 }),
         makeWork('乙', { parseConfidence: 'user' }),
         makeWork('丙'),
+        makeWork('丁', { poster: { fileId: 'f:丁/x.jpg', revision: 2, source: 'user' } }),
       ],
       nextCursor: null,
       hasMore: false,
@@ -501,7 +538,7 @@ describe('LibraryView HM-02B 索引四屏', () => {
     });
     goLibrary({ mode: 'local' });
     const wrapper = await mountView();
-    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(3));
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(4));
 
     const rows = wrapper.findAll('.work-row');
     expect(rows[0].find('.work-tag--review').text()).toContain('3 个待确认');
@@ -509,8 +546,108 @@ describe('LibraryView HM-02B 索引四屏', () => {
     // `'user'` 那档要说「按你的确认」，但不能反过来冒出待确认按钮——徽标只念待确认数
     expect(rows[1].text()).toContain('已按你的确认显示');
     expect(rows[1].find('.work-tag--review').exists()).toBe(false);
-    // 既没确认也没有待确认的行：一个可点元素都不该有
-    expect(rows[2].findAll('button')).toHaveLength(0);
+    // 整行仍然不可点（PL-01 未接入）：既没确认也没待确认的行，只剩「换封面」这一个可点元素
+    expect(rows[2].findAll('button')).toHaveLength(1);
+    expect(rows[2].findAll('button')[0]?.classes()).toContain('work-tag--poster');
+    // 用户指定过封面的行要说「封面由你指定」，按钮文案也跟着改成「改封面」
+    expect(rows[3].text()).toContain('封面由你指定');
+    expect(rows[3].find('.work-tag--poster').text()).toBe('改封面');
+  });
+
+  it('点「换封面」只开换封面面板：读的是那一格的根 + 目录，且不跳详情', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    posterH.choices = {
+      candidates: [
+        { fileId: 'f:沙丘/x.jpg', revision: 1, name: 'x.jpg', relativePath: '沙丘/x.jpg' },
+        { fileId: 'f:沙丘/y.jpg', revision: 3, name: 'y.jpg', relativePath: '沙丘/y.jpg' },
+      ],
+      imageCount: 2,
+      unusableCount: 0,
+      truncated: false,
+      currentFileId: 'f:沙丘/y.jpg',
+    };
+    queryMock.mockResolvedValue({
+      items: [makeWork('沙丘', { dirPath: '沙丘' })],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(1));
+
+    await wrapper.find('.work-tag--poster').trigger('click');
+    await settle();
+
+    const sheet = wrapper.findComponent(LocalPosterSheet);
+    expect(sheet.exists()).toBe(true);
+    expect(sheet.props('modelValue')).toBe(true);
+    // 面板拿到的就是这一行：归属取行的第一个根，目录取投影里的 `dirPath`
+    expect(sheet.props('target')).toEqual({ rootId: 'lr:a', dirPath: '沙丘', title: '沙丘' });
+    expect(posterH.listChoices).toHaveBeenCalledWith('lr:a', '沙丘');
+    expect(wrapper.findAll('.ps-name').map((n) => n.text())).toEqual(['x.jpg', 'y.jpg']);
+    // 「当前使用」标在生效那张上，不是标在第一张
+    expect(wrapper.find('.ps-pick[aria-pressed="true"] .ps-name')?.text()).toBe('y.jpg');
+    expect(routerMocks.push).not.toHaveBeenCalled();
+  });
+
+  it('换封面面板里挑一张后收起，重建请求才发一次（一次会话换几张不该折叠几次）', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    posterH.choices = {
+      candidates: [
+        { fileId: 'f:沙丘/x.jpg', revision: 1, name: 'x.jpg', relativePath: '沙丘/x.jpg' },
+        { fileId: 'f:沙丘/y.jpg', revision: 1, name: 'y.jpg', relativePath: '沙丘/y.jpg' },
+      ],
+      imageCount: 2,
+      unusableCount: 0,
+      truncated: false,
+      currentFileId: null,
+    };
+    queryMock.mockResolvedValue({
+      items: [makeWork('沙丘', { dirPath: '沙丘' })],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(1));
+    expect(posterH.requestRefresh).not.toHaveBeenCalled();
+
+    await wrapper.find('.work-tag--poster').trigger('click');
+    await settle();
+    const first = wrapper.findAll('.ps-pick')[0];
+    await first?.trigger('click');
+    await settle();
+    expect(posterH.pick).toHaveBeenCalledWith('lr:a', '沙丘', 'f:沙丘/x.jpg');
+    // 挑完只是落库，卡片要等整根折叠才换：这期间不发重建，面板里先给一句话说明
+    expect(posterH.requestRefresh).not.toHaveBeenCalled();
+    expect(wrapper.find('.ps-notice').text()).toContain('收起面板后');
+
+    await wrapper.find('.ps-close').trigger('click');
+    await settle();
+    expect(posterH.requestRefresh).toHaveBeenCalledTimes(1);
+    expect(posterH.requestRefresh).toHaveBeenCalledWith('lr:a');
+  });
+
+  it('没挑过图时收起面板不请重建：只开只看，投影没必要为一次读重跑整根', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('沙丘', { dirPath: '沙丘' })],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(1));
+
+    await wrapper.find('.work-tag--poster').trigger('click');
+    await settle();
+    await wrapper.find('.ps-close').trigger('click');
+    await settle();
+
+    expect(posterH.requestRefresh).not.toHaveBeenCalled();
   });
 
   it('点徽标只开确认面板：读的是那一格的根 + 目录，且不跳详情', async () => {

@@ -1,22 +1,29 @@
 <script setup lang="ts">
 /**
- * 本地作品列表（HM-02B 批次 D + MD-01 批次 C/D）
+ * 本地作品列表（HM-02B 批次 D + MD-01 批次 C/D + MD-03 批次 B/C）
  *
- * 用列表而不是海报墙：本批的封面来源还没接入（MD-03），`posterUrl` 恒为 `null`，
- * 海报墙只会把「还不知道有没有图」放大成一片骨架屏；列表恰好能把这一批真说得清的事实
+ * 用列表而不是海报墙：这一批的封面仍然只是「目录里那张小图」，一部剧的目录有没有图、
+ * 图是不是剧照，质量参差到不足以撑起一面墙；列表恰好能把这一批真说得清的事实
  * （目录名、文件数、字幕、可用性、扫描时间、识别结果）平铺出来。
  *
+ * 封面位三种状态，占位方块只有一个（MD-03 批次 B）：有地址 → 图；有身份但还在读 → 同一块
+ * 占位（不闪骨架屏，也不闪一张生成的片名海报）；没有身份或确实读不出 → 还是这块占位。
+ * 「等着」与「没有」在列表上给同一个视觉，差别只在**不重复发请求**：负账由
+ * `localPosterCache` 记，翻页回来不会重新读一遍。
+ *
  * 整行刻意不可点（PL-01 未接入）：投影里的目录不是可播通道，点开一个必然报错的播放器
- * 比不给入口更糟。唯一的按钮是「N 个待确认」——它开的是识别确认面板，与播放无关，
+ * 比不给入口更糟。两个按钮开的是识别确认面板与换封面面板，与播放无关，
  * 所以这行仍然不冒泡点击、不带 `a`。
  *
  * 缺字段就说缺：`mediaKind` / `year` / `episodeCount` / `versionCount` 为 `null` 时
  * 不猜默认值——`0` 或 `'其它'` 会把「没接入」渲染成「这片子没有集数/不是任何类型」。
  */
 import { computed } from 'vue';
+import PosterImage from '@/components/common/PosterImage.vue';
 import { MEDIA_TYPE_LABELS } from '@/components/common/format';
+import { useLocalPosterUrls } from '@/composables/useLocalPosters';
 import { formatRelativeTime } from '@/shared/time';
-import type { LocalParseReviewTarget, LocalWorkListItem } from '@/types/libraryQuery';
+import type { LocalParseReviewTarget, LocalPosterTarget, LocalWorkListItem } from '@/types/libraryQuery';
 
 const props = withDefaults(
   defineProps<{
@@ -29,10 +36,13 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'review', target: LocalParseReviewTarget): void;
+  (e: 'poster', target: LocalPosterTarget): void;
 }>();
 
-/** 封面占位里的字形：与「还没有封面来源」这件事对齐，不放假海报 */
+/** 没有可用封面时的字形：与「这一格没有图」这件事对齐，不放假海报 */
 const POSTER_MARK = '—';
+
+const localPosters = useLocalPosterUrls(computed(() => props.items));
 
 const rows = computed(() =>
   props.items.map((item) => ({
@@ -40,17 +50,26 @@ const rows = computed(() =>
     rootName: props.rootNames?.[item.rootIds[0] ?? ''] ?? null,
     kindLabel: item.mediaKind ? MEDIA_TYPE_LABELS[item.mediaKind] : null,
     scanLabel: formatRelativeTime(item.lastScannedAt) || null,
-    /** 确认徽标只在「用户确实点过某条」时出现：`medium` 是推断出来的，不是谁认定的，不占位置 */
+    // 地址是会话级的 `blob:`，取不到就是 null；容器 aria-hidden 着，所以不重复念一遍片名
+    posterUrl: localPosters.posterUrlOf(item),
+    /** 用户确认过的那几格才打标：`medium` 是推断出来的，不是谁认定的，不占位置 */
     confirmed: item.parseConfidence === 'user',
+    /** 封面是你指定的（不是同名图/第一张推出来的）：徽标文案与「改」这个动作都要跟着变 */
+    posterManual: item.poster?.source === 'user',
   })),
 );
 </script>
 
 <template>
   <ul class="work-list" aria-label="本地作品列表">
-    <li v-for="{ item, rootName, kindLabel, scanLabel, confirmed } in rows" :key="item.workId" class="work-row">
+    <li
+      v-for="{ item, rootName, kindLabel, scanLabel, confirmed, posterManual, posterUrl } in rows"
+      :key="item.workId"
+      class="work-row"
+    >
       <div class="work-row__poster" aria-hidden="true">
-        <span class="work-row__poster-mark">{{ POSTER_MARK }}</span>
+        <PosterImage v-if="posterUrl" :src="posterUrl" :alt="item.title" :rounded="false" />
+        <span v-else class="work-row__poster-mark">{{ POSTER_MARK }}</span>
       </div>
 
       <div class="work-row__body">
@@ -71,14 +90,12 @@ const rows = computed(() =>
           <span v-if="scanLabel">扫描于 {{ scanLabel }}</span>
         </p>
 
-        <div
-          v-if="item.hasSubtitle || item.hasMissing || item.hasPermissionIssue || confirmed || item.needsReviewCount > 0"
-          class="work-row__tags"
-        >
+        <div class="work-row__tags">
           <span v-if="item.hasSubtitle" class="work-tag work-tag--ok">有匹配字幕</span>
           <span v-if="item.hasMissing" class="work-tag work-tag--warn">有缺失文件</span>
           <span v-if="item.hasPermissionIssue" class="work-tag work-tag--bad">需补充授权</span>
           <span v-if="confirmed" class="work-tag work-tag--ok">已按你的确认显示</span>
+          <span v-if="posterManual" class="work-tag work-tag--ok">封面由你指定</span>
           <button
             v-if="item.needsReviewCount > 0"
             class="work-tag work-tag--review"
@@ -87,6 +104,16 @@ const rows = computed(() =>
             @click="emit('review', { rootId: item.rootIds[0] ?? '', dirPath: item.dirPath, title: item.title })"
           >
             {{ item.needsReviewCount }} 个待确认
+          </button>
+          <!-- 每行都给入口：目录里没图（或挑错了）正是需要手动指定的那个原因，
+               只给「有封面的行」挂按钮会把最需要修的那些留在够不着的地方 -->
+          <button
+            class="work-tag work-tag--poster"
+            type="button"
+            :aria-label="`为 ${item.title} 指定封面，打开换封面面板`"
+            @click="emit('poster', { rootId: item.rootIds[0] ?? '', dirPath: item.dirPath, title: item.title })"
+          >
+            {{ posterManual ? '改封面' : '换封面' }}
           </button>
         </div>
       </div>
@@ -110,7 +137,7 @@ const rows = computed(() =>
   background-color: var(--color-bg-surface);
 }
 
-/* 16:9 占位：与海报卡同比例，将来接上 MD-03 只是把块里的占位换成 PosterImage */
+/* 封面位：2:3，与海报卡同比例。没图时这块底色 + 破折号就是「这一格没有可用的图」 */
 .work-row__poster {
   position: relative;
   flex: none;
@@ -120,6 +147,8 @@ const rows = computed(() =>
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-md);
+  /* 圆角要真的把图切掉：PosterImage 自己不再收圆角，否则方图压在圆块上会露角 */
+  overflow: hidden;
   background-color: var(--color-bg-elevated);
   color: var(--color-text-disabled);
 }
@@ -189,8 +218,9 @@ const rows = computed(() =>
   font: var(--text-caption);
 }
 
-/* 徽标是这一行唯一的可点元素：外观与其它标签同级，但要有按压反馈和 44 的命中区（规范 §12.1） */
-.work-tag--review {
+/* 这两个徽标是这一行仅有的可点元素：外观与其它标签同级，但要有按压反馈和 44 的命中区（规范 §12.1） */
+.work-tag--review,
+.work-tag--poster {
   position: relative;
   border: 1px solid var(--color-border-strong);
   background-color: var(--color-bg-elevated);
@@ -198,13 +228,15 @@ const rows = computed(() =>
   transition: var(--transition-color);
 }
 
-.work-tag--review::after {
+.work-tag--review::after,
+.work-tag--poster::after {
   content: '';
   position: absolute;
   inset: -8px 0;
 }
 
-.work-tag--review:active {
+.work-tag--review:active,
+.work-tag--poster:active {
   background-color: var(--color-brand-soft);
   border-color: var(--color-brand);
   color: var(--color-brand-text);

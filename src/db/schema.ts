@@ -21,6 +21,7 @@ import type {
   LiveRecord,
   LocalFileEntry,
   LocalParseOverride,
+  LocalPosterOverride,
   LocalRootRecord,
   LocalScanRun,
   LocalWorkRecord,
@@ -69,6 +70,8 @@ export const STORE_NAMES = {
   localWorks: 'localWorks',
   /** v12（MD-01）：用户对单个文件识别结果的确认（按 fileId 钉，重建覆盖不掉它） */
   localParseOverrides: 'localParseOverrides',
+  /** v13（MD-03）：用户为某部作品指定的封面图（同样按 fileId 钉） */
+  localPosterOverrides: 'localPosterOverrides',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -285,6 +288,19 @@ export interface CinemaDB extends DBSchema {
   localParseOverrides: {
     key: string;
     value: LocalParseOverride;
+    indexes: {
+      'by-root': string;
+    };
+  };
+  /**
+   * v13（MD-03）：用户指定的封面。主键同样是 `fileId`（挑中的那张图）。
+   *
+   * 索引口径照抄 v12：`by-root` 供重建前预载与移除根时清账，别的都不建——
+   * 「这个目录有没有被人工指定过封面」是在折叠里对着本目录候选比主键，不需要按目录查。
+   */
+  localPosterOverrides: {
+    key: string;
+    value: LocalPosterOverride;
     indexes: {
       'by-root': string;
     };

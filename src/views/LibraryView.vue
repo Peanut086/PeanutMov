@@ -16,6 +16,7 @@ import type {
   LibraryQueryInput,
   LibraryVersionFilter,
   LocalParseReviewTarget,
+  LocalPosterTarget,
 } from '@/types/libraryQuery';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
@@ -33,6 +34,7 @@ import FilterSheet from '@/components/media/FilterSheet.vue';
 import HueSpectrumBar from '@/components/media/HueSpectrumBar.vue';
 import LocalWorkList from '@/components/library/LocalWorkList.vue';
 import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
+import LocalPosterSheet from '@/components/library/LocalPosterSheet.vue';
 import LibraryFilterSheet from '@/components/library/LibraryFilterSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
@@ -181,6 +183,9 @@ const localFilterOpen = ref(false);
 /** MD-01 批次 C：待确认面板的目标目录（`null` = 没开）。整行仍不可点，只有徽标能开它 */
 const localReviewOpen = ref(false);
 const localReviewTarget = ref<LocalParseReviewTarget | null>(null);
+/** MD-03 批次 C：换封面面板的目标目录。每行都有入口，所以它与待确认面板互不相干 */
+const localPosterOpen = ref(false);
+const localPosterTarget = ref<LocalPosterTarget | null>(null);
 /** 目录名只在本地模式用得着，进页/回页时补拉一次；拉不到就留空，chip 会退回「未命名目录」 */
 const localRoots = ref<LocalRootRecord[]>([]);
 
@@ -189,6 +194,13 @@ function openLocalReview(target: LocalParseReviewTarget): void {
   if (!target.rootId) return;
   localReviewTarget.value = target;
   localReviewOpen.value = true;
+}
+
+function openLocalPoster(target: LocalPosterTarget): void {
+  // 同上：没有归属根就列不出这个目录里的图片，给了入口也只会得到一个空面板
+  if (!target.rootId) return;
+  localPosterTarget.value = target;
+  localPosterOpen.value = true;
 }
 
 const localRootNames = computed<Record<string, string>>(() => {
@@ -1066,6 +1078,7 @@ function openSettings(): void {
               :items="library.localItems"
               :root-names="localRootNames"
               @review="openLocalReview"
+              @poster="openLocalPoster"
             />
 
             <p class="library-local-tip">
@@ -1312,6 +1325,14 @@ function openSettings(): void {
       v-model="localReviewOpen"
       :target="localReviewTarget"
       :root-name="localRootNames[localReviewTarget?.rootId ?? ''] ?? null"
+    />
+
+    <!-- 换封面面板（MD-03 批次 C）：同样只由作品行的按钮打开 -->
+    <LocalPosterSheet
+      v-if="library.localMode"
+      v-model="localPosterOpen"
+      :target="localPosterTarget"
+      :root-name="localRootNames[localPosterTarget?.rootId ?? ''] ?? null"
     />
 
     <!-- 长按快捷 -->

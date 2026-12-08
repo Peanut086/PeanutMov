@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：23 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides）与全部索引均存在', async () => {
+  it('建表：24 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -63,6 +63,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localFiles',
         'localWorks',
         'localParseOverrides',
+        'localPosterOverrides',
         'media',
         'reminders',
         'scanRuns',
@@ -90,6 +91,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localFiles',
         'localWorks',
         'localParseOverrides',
+        'localPosterOverrides',
       ],
       'readonly',
     );
@@ -136,6 +138,10 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 只有 by-root——重建前按根预载成 Map，条数是「用户点过几次」的量级，不值得再建复合键
     expect([...tx.objectStore('localParseOverrides').indexNames].sort()).toEqual(['by-root']);
     expect(tx.objectStore('localParseOverrides').keyPath).toBe('fileId');
+    // v13（MD-03）新增 localPosterOverrides：主键同样是 `fileId`（钉的是「用这张图」那句指向的文件），
+    // 索引口径照抄 v12——「这个目录换过封面没」是在折叠里对着本目录候选比主键，不需要按目录查
+    expect([...tx.objectStore('localPosterOverrides').indexNames].sort()).toEqual(['by-root']);
+    expect(tx.objectStore('localPosterOverrides').keyPath).toBe('fileId');
     await tx.done;
   });
 
