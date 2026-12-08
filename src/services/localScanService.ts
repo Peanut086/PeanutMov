@@ -40,6 +40,7 @@ import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRe
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
+import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
 import { appEvents } from '@/services/events';
 import { hashLocalSample, revisionOf } from '@/services/localFingerprint';
@@ -1221,7 +1222,7 @@ export const localScanService = {
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
     await withTx(
-      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides'],
+      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata'],
       'readwrite',
       async (tx) => {
         await localFileRepo.clearByRoot(rootId, tx);
@@ -1233,6 +1234,8 @@ export const localScanService = {
         await localParseOverrideRepo.deleteByRoot(rootId, tx);
         // MD-03：用户指定的封面同一条理由（也按 `fileId` 钉），根没了就是死账
         await localPosterOverrideRepo.deleteByRoot(rootId, tx);
+        // MD-02：元数据行按同一个 `workId` 口径挂在这个根上，漏删就是 join 不上的死行
+        await workMetadataRepo.deleteByRoot(rootId, tx);
       },
     );
     // 批次 D：封面缓存也跟着清账——落盘文件不删就是「根已移除但仍占着空间」的孤儿，

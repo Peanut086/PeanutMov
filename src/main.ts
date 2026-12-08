@@ -20,6 +20,7 @@ import {
   initLineHealth,
   initLocalRoots,
   initLocalScans,
+  initLocalMetadata,
   initLocalWorkProjection,
   initMediaCustomization,
   initSessionRestore,
@@ -110,6 +111,9 @@ async function bootstrap(): Promise<void> {
   // HM-02B：本地作品投影的启动装配（订扫描终态重建 + 冷启动补建）。同样不 await——
   // 补建要整根读 localFiles，慢设备上是百毫秒级；进度由 localScan:changed 与状态快照驱动界面。
   initLocalWorkProjection();
+  // MD-02：目录级 NFO 元数据采集的启动装配（订扫描终态补采 + 冷启动核对）。同样不 await——
+  // 每根最多 200 次桥读取，慢盘上是秒级；结果只影响片库的年代/类型/集数三格，没有同步等待方。
+  initLocalMetadata();
   // OPT-10：弹幕/EPG 纯缓存的 TTL 过期 + 超上限淘汰（内部只开两个小事务，
   // 不 await——读时过期已覆盖功能正确性，这里只解决「再也不会被读到」的占用滞留）
   void initCacheSweep();

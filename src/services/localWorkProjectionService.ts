@@ -320,7 +320,7 @@ async function foldRoot(
 
 /* ---------- 重建资格（决策 W3 的闸门搬到投影侧） ---------- */
 
-interface Eligibility {
+export interface Eligibility {
   eligible: boolean;
   outcome: LocalWorkProjectionOutcome | null;
   runId: string;
@@ -334,8 +334,12 @@ interface Eligibility {
  * 为什么重建要单独判一次而不是复用对账的结论：对账的 `dirty_run` 只写进返回值，
  * 台账里没有「这轮干净」这一格（IM-03 刻意不加字段以免升版本），所以只能就地重算。
  * 重算的输入（`stats` 四个数）都是台账原值，两处判据不会分岔。
+ *
+ * 导出是给 MD-02 的元数据采集复用同一道闸（而不是抄一份）：「半截的扫描能不能代表整根」
+ * 这个判断两处必须同答，抄一遍就会在未来某次调整 `judge` 时分岔，而分岔的表现是
+ * 「年代比作品数更早被脏轮污染」——最难查的那种。
  */
-async function judge(rootId: string): Promise<Eligibility> {
+export async function judgeCleanRun(rootId: string): Promise<Eligibility> {
   const root = await localRootRepo.get(rootId);
   if (!root) return { eligible: false, outcome: 'skipped_not_clean_terminal', runId: '', generation: 0 };
   const run = await scanRunRepo.latestByRoot(rootId);
@@ -370,7 +374,7 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
     ...over,
   });
 
-  const verdict = await judge(rootId);
+  const verdict = await judgeCleanRun(rootId);
   if (signal?.aborted) return report('skipped_not_clean_terminal', { reason: 'aborted' });
   if (!verdict.eligible) {
     return report(verdict.outcome ?? 'skipped_not_clean_terminal');
@@ -630,7 +634,7 @@ export const localWorkProjectionService = {
         });
         continue;
       }
-      const verdict = await judge(root.id);
+      const verdict = await judgeCleanRun(root.id);
       if (!verdict.eligible) {
         setStatus(root.id, blankOf(root.id, 'none', verdict.outcome));
         continue;

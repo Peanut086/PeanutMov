@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
+import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { appEvents } from '@/services/events';
 import {
   __resetLocalScanService,
@@ -14,6 +16,7 @@ import {
   localScanService,
 } from '@/services/localScanService';
 import { localRootIdOf } from '@/services/localRootService';
+import { localWorkIdOf } from '@/services/localWorkProjectionService';
 import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
 import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanRun, LocalScanState } from '@/types';
 
@@ -550,16 +553,54 @@ describe('故障与闸门', () => {
     expect(maxDepth).toBeLessThanOrEqual(LOCAL_SCAN_MAX_DEPTH);
   });
 
-  it('根移除时索引与台账一起清掉', async () => {
+  it('根移除时索引、台账与派生表一起清掉', async () => {
     const rootId = await seedRoot();
     seedTree();
     await localScanService.scan(rootId);
     await drain(rootId);
     expect(await localFileRepo.countByRoot(rootId)).toBeGreaterThan(0);
 
+    // 两张派生表（HM-02B 投影 / MD-02 元数据）与索引同属这个根：漏删就是永远 join 不上的死行
+    await localWorksRepo.replaceRoot(rootId, [
+      {
+        workId: localWorkIdOf(rootId, 'a'),
+        rootId,
+        dirPath: 'a',
+        title: 'a',
+        fileCount: 1,
+        subtitleCount: 0,
+        hasSubtitle: false,
+        hasMissing: false,
+        hasPermissionIssue: false,
+        availableCount: 1,
+        lastScannedAt: 100,
+        sourceRunId: 'run-1',
+        scanGeneration: 1,
+        builtAt: 100,
+      },
+    ]);
+    await workMetadataRepo.replaceRoot(rootId, [
+      {
+        workId: localWorkIdOf(rootId, 'a'),
+        rootId,
+        dirPath: 'a',
+        year: 1997,
+        mediaKind: 'movie',
+        provenance: { year: { source: 'nfo', confidence: 1, updatedAt: 100 } },
+        nfoPath: 'a/tvshow.nfo',
+        nfoFileId: 'lf-a',
+        nfoRevision: 1,
+        builtAt: 100,
+        sourceRunId: 'run-1',
+        scanGeneration: 1,
+      },
+    ]);
+
     await localScanService.purgeRoot(rootId);
     expect(await localFileRepo.countByRoot(rootId)).toBe(0);
     expect(await scanRunRepo.listByRoot(rootId)).toEqual([]);
+    expect(await localWorksRepo.countByRoot(rootId)).toBe(0);
+    expect(await workMetadataRepo.countByRoot(rootId)).toBe(0);
     expect(localScanService.get(rootId)).toBeNull();
   });
 });

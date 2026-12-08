@@ -346,6 +346,29 @@ export function __resetLocalWorksBinding(): void {
   localWorksBound = false;
 }
 
+let localMetadataBound = false;
+
+/**
+ * MD-02 批次 B：本地作品元数据（目录级 NFO）采集的启动装配（订扫描终态 + 冷启动补采）。
+ *
+ * 三条纪律与投影同源（动态 import / 不 await / 不挂定时器），而且**必须排在投影之后**：
+ * 采集服务复用投影服务的干净轮闸门与 `workId` 口径，同一次扫描完成事件两边各排一次队，
+ * 但各自串行——把补采放在首屏等不到的位置，是因为它每根最多花 200 次桥读取（决策 V2），
+ * 比投影的纯库读慢一到两个数量级，绝不能变成开屏的同步代价。
+ */
+export function initLocalMetadata(): void {
+  if (localMetadataBound) return;
+  localMetadataBound = true;
+  void import('@/services/localMetadataService').then(({ localMetadataService }) => {
+    localMetadataService.start();
+  });
+}
+
+/** 测试用：清掉「已装配」标记 */
+export function __resetLocalMetadataBinding(): void {
+  localMetadataBound = false;
+}
+
 /**
  * 数据层事件 → 全局 Toast 桥接。
  *
