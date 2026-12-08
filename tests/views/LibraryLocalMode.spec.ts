@@ -1018,3 +1018,107 @@ describe('LibraryView HM-02B 筛选弹层与未生效披露', () => {
     expect(lastReplaceQuery()).toEqual({ mode: 'local' });
   });
 });
+
+describe('LibraryView SE-01 本地关键词搜索', () => {
+  it('输入走防抖：窗口内不发查询，到点才把关键词发下去并写进地址', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+    const library = useLibraryStore();
+    const callsBefore = queryMock.mock.calls.length;
+
+    await wrapper.find('.library-toolbar__search').setValue('士兵');
+    await settle();
+    expect(queryMock.mock.calls.length, '防抖没到点就发查询，等于每敲一个字重查一次片库').toBe(callsBefore);
+
+    await new Promise((resolve) => setTimeout(resolve, 360));
+    await settle();
+
+    expect(library.localQuery.keyword).toBe('士兵');
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', q: '士兵' });
+    expect(queryMock.mock.calls[callsBefore]?.[0]).toMatchObject({ keyword: '士兵' });
+  });
+
+  it('地址里的 q 会渲染成可清除的搜索 chip，清除后关键词归零', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: false,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const chip = wrapper
+      .findAll('.library-active-filters__chip')
+      .find((button) => button.text().includes('搜索：士兵'));
+    expect(chip, '关键词要看得见，否则用户以为筛没生效').toBeTruthy();
+    expect((wrapper.find('.library-toolbar__search').element as HTMLInputElement).value).toBe('士兵');
+
+    await chip?.trigger('click');
+    await settle();
+
+    expect(useLibraryStore().localQuery.keyword).toBeNull();
+    expect(lastReplaceQuery()).toEqual({ mode: 'local' });
+  });
+
+  it('元数据触顶 + 关键词时说「仍按相关度排序」，不许说成退回扫描时间', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: true,
+      indexMissing: false,
+      indexPartial: false,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).toContain('没读全它们的年代与类型');
+    expect(note).toContain('仍按相关度排序');
+    expect(note).not.toContain('已改回按最近扫描排序');
+  });
+
+  it('索引缺失时说明「这次按全表找」，与「列表可能不完整」分开播报', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: true,
+      indexPartial: false,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).toContain('按全表逐条找');
+    expect(note).not.toContain('列表可能不完整');
+  });
+});

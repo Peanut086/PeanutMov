@@ -423,6 +423,8 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
     logger.warn('本地作品投影重建被代次闸门丢弃', { rootId, runId: verdict.runId });
     return report('fenced', { files });
   }
+  // SE-01：索引服务订这个事件。必须在这里发、不能在扫描终态那里发——那时候投影还没换。
+  appEvents.emit('localWorks:changed', { rootId, builtAt, works: rows.length });
   // 这条 info 是真机验收读数的来源（整根折叠到底花多久、识别覆盖了多大一片），别删。
   // `identified` = 把握度不只靠目录名的行数；`needsReview` = 待确认**文件**条数之和
   // （不是行数，一行可能欠好几个文件），与卡片上的「N 个待确认」同一口径；

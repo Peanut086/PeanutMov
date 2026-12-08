@@ -231,4 +231,19 @@ describe('HM-02A 本地模式地址', () => {
     const parsed = parseLibraryQuery({ mode: 'local', work: ['a', 'b', 'a'] });
     expect(parsed.localQuery.workIds).toEqual(['a', 'b']);
   });
+
+  it('SE-01：关键词 q 用对象 query 往返，含空格不失真', () => {
+    const original = state({
+      mode: 'local',
+      localQuery: localQuery({ keyword: '士兵 突击' }),
+    });
+    const built = buildLibraryQuery(original);
+    expect(built.q).toBe('士兵 突击');
+    expect(hasLibraryQuery(built)).toBe(true);
+    expect(parseLibraryQuery(built).localQuery.keyword).toBe('士兵 突击');
+  });
+
+  it('源模式不认本地关键词', () => {
+    expect(parseLibraryQuery({ q: '士兵突击' }).localQuery.keyword).toBeNull();
+  });
 });

@@ -114,6 +114,11 @@ export const KV_KEY_AUTO_CLEANUP_UNDO = 'auto-cleanup-undo';
  * 刻意不进备份白名单：它是本机一次性的避让状态，搬过去等于把另一台机器的崩溃史带过来。
  */
 export const KV_KEY_PLAYBACK_CRASH_STREAK = 'playback-crash-streak';
+/**
+ * SE-01：本地搜索索引的分词口径版本。值 ≠ `LOCAL_SEARCH_INDEX_VER` 时整库重建，
+ * 不做迁移。派生状态，不进备份白名单。
+ */
+export const KV_KEY_LOCAL_SEARCH_INDEX_VERSION = 'local-search-index-version';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 
@@ -140,6 +145,8 @@ export const KV_PREFIX_MEDIA_OVERLAY = 'media.overlay.';
 export const KV_PREFIX_SUBTITLE_CHARSET = 'subtitle-charset:';
 /** MD-04 批次 D：某一条字幕的时间偏移（秒，-60~60），按同一 `bindingKey` 存 */
 export const KV_PREFIX_SUBTITLE_OFFSET = 'subtitle-offset:';
+/** SE-01：每根搜索索引所基于的作品投影代次（`localWorks.builtAt`），按 rootId 分桶 */
+export const KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP = 'local-search-index-stamp:';
 
 /** `danmakuLikes:${mediaId}#${episodeNumber}` */
 export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
@@ -164,6 +171,11 @@ export function subtitleCharsetKeyOf(bindingKey: string): string {
 /** `subtitle-offset:<bindingKey>` */
 export function subtitleOffsetKeyOf(bindingKey: string): string {
   return `${KV_PREFIX_SUBTITLE_OFFSET}${bindingKey}`;
+}
+
+/** `local-search-index-stamp:<rootId>` */
+export function localSearchIndexStampKeyOf(rootId: string): string {
+  return `${KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP}${rootId}`;
 }
 
 /* ---------- key → 落库形状 ---------- */
@@ -192,6 +204,7 @@ export interface KvSchema {
   'backup-pre-import': PreImportSnapshot;
   'auto-cleanup-undo': CleanupUndoEntry[];
   'playback-crash-streak': PlaybackCrashStreak;
+  'local-search-index-version': number;
   [key: `danmakuLikes:${string}`]: LikeBook;
   [key: `palette:v1:${string}`]: CachedSeed;
   [key: `skipmark:${string}`]: LegacySkipMarks;
@@ -202,6 +215,7 @@ export interface KvSchema {
   [key: `media.overlay.${string}`]: MediaOverlay;
   [key: `subtitle-charset:${string}`]: string;
   [key: `subtitle-offset:${string}`]: number;
+  [key: `local-search-index-stamp:${string}`]: number;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
@@ -235,6 +249,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_BACKUP_PRE_IMPORT,
   KV_KEY_AUTO_CLEANUP_UNDO,
   KV_KEY_PLAYBACK_CRASH_STREAK,
+  KV_KEY_LOCAL_SEARCH_INDEX_VERSION,
 ];
 
 /** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */
@@ -249,6 +264,7 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_KEY_SKIPMARK_PREFIX,
   KV_KEY_SKIPBIAS_PREFIX,
   KV_KEY_SKIPCAL_PREFIX,
+  KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP,
 ];
 
 /**

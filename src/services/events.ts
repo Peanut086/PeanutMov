@@ -43,6 +43,11 @@ export type AppEventMap = {
   };
   /** IM-02：扫描状态翻转或台账被清。`rootId = null` 沿用仓内 `*:changed` 口径 = 结构变了，订阅方重取整表 */
   'localScan:changed': { rootId: string | null; runId: string | null; state: LocalScanState | null };
+  /**
+   * SE-01：作品投影整根重建成功。索引服务订它而不是订 `localScan:changed`——
+   * 两者同时订扫描终态时索引会读到重建前的旧投影，这个竞态没有报错、只有搜不到新片。
+   */
+  'localWorks:changed': { rootId: string; builtAt: number; works: number };
   'settings:changed': { patch: Record<string, unknown> };
   'toast': { text: string; type: 'info' | 'success' | 'error' };
   /** 播放链路阶段上报（问题一/问题二：进度条 + 重试提示） */

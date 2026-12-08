@@ -136,7 +136,15 @@ describe('queryLocalLibrary 的形状与据实', () => {
 
   it('空投影表回空列表：与「投影还没建」是两件事（后者由 localIndexState 说）', async () => {
     const result = await libraryService.queryLocalLibrary({});
-    expect(result).toEqual({ items: [], nextCursor: null, hasMore: false, scanTruncated: false, metadataPartial: false });
+    expect(result).toEqual({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: false,
+    });
   });
 
   it('rootId 只圈该根，不串到别的根的同名目录', async () => {

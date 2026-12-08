@@ -522,6 +522,24 @@ export const LOCAL_NFO_BUDGET_PER_RUN = 200;
 /** 一次读回多少行 NFO 元数据用于 join（行 = 一个有可用 NFO 的目录，量级小于 `localWorks`） */
 export const LOCAL_METADATA_SCAN_CAP = 20_000;
 
+/* ---------- 本地搜索索引（SE-01） ---------- */
+/** 分词口径版本。改了分词规则就 +1，旧索引整库重建，不做迁移 */
+export const LOCAL_SEARCH_INDEX_VER = 1;
+/** 一部作品最多留下多少 token（按权重降序取），防止长目录名把索引撑爆 */
+export const LOCAL_SEARCH_TOKENS_PER_WORK = 64;
+/** 建索引时每个作品最多看几个文件名（文件名是低权字段，多了只会稀释片名） */
+export const LOCAL_SEARCH_FILE_NAMES_PER_WORK = 16;
+/** 整库倒排行的硬上限；触顶的那一轮保留旧索引，只回报 partial */
+export const LOCAL_SEARCH_INDEX_MAX_ROWS = 400_000;
+/** 一次查询最多返回多少个候选作品 */
+export const LOCAL_SEARCH_QUERY_TOP_K = 200;
+/** 单次索引查询预算；触顶回 partial，不静默截断。刻意不与在线搜索预算共用 */
+export const LOCAL_SEARCH_QUERY_BUDGET_MS = 250;
+/** 查询词最多展开多少个 token */
+export const LOCAL_SEARCH_QUERY_MAX_TOKENS = 32;
+/** 库页关键词长度上限（外部输入，超长直接拒绝而不是拿去跑索引） */
+export const LOCAL_SEARCH_KEYWORD_MAX_LEN = 64;
+
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
 export const SOURCE_NAME_MIN_LENGTH = 1;

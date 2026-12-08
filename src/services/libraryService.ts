@@ -14,6 +14,8 @@ import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { localSearchIndexService } from '@/services/localSearchIndexService';
+import { tokenizeQuery } from '@/services/localSearchTokenizer';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
@@ -40,7 +42,7 @@ import { classifySourceFailure, isTransientFailure, sanitizeSourceMessage } from
 import { isSourceBlocked } from '@/services/sourceBlockState';
 import { playTraceService } from '@/services/playTraceService';
 import { playUrlLifetimeService } from '@/services/playUrlLifetimeService';
-import { isKeywordIgnored } from '@/services/searchAggregate';
+import { isKeywordIgnored, scoreRelevance } from '@/services/searchAggregate';
 import {
   PREWARM_SERIAL_STEP_DELAY_MS,
   beginPlaybackDemand,
@@ -878,7 +880,8 @@ function pickSubtitleUrls(
  * 哪一端由 `NULL_YEAR_CURSOR` 与 `compareYearValues` 决定，筛选时一律排除。
  */
 const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>(['lastScannedAt', 'title', 'fileCount', 'year']);
-type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount' | 'year';
+/** `relevance` 只在关键词命中索引时内部启用，不接受外部 `sort.by` 指定 */
+type LocalSortKey = 'lastScannedAt' | 'title' | 'fileCount' | 'year' | 'relevance';
 
 /**
  * 未知年份在游标里的哨兵值。年份取值被 `normalizeYear` 钉在 1000–9999，
@@ -895,6 +898,8 @@ const NULL_YEAR_CURSOR = '0';
 interface LocalWorkRow {
   work: LocalWorkRecord;
   meta: LocalWorkMetadata | null;
+  /** 索引命中得分；只在 `by === 'relevance'` 时有值 */
+  score?: number;
 }
 
 /**
@@ -949,6 +954,7 @@ function effectiveEpisodeCount(row: LocalWorkRow): number | null {
  * 未知年份在展示序里的位置见 `compareYearValues`（恒排在有年份之后，不随升降翻面）。
  */
 function localSortValue(row: LocalWorkRow, by: LocalSortKey): string {
+  if (by === 'relevance') return String(row.score ?? 0);
   if (by === 'title') return row.work.title;
   if (by === 'year') {
     const year = effectiveYear(row);
@@ -1203,8 +1209,37 @@ export const libraryService: LibraryService = {
     let by: LocalSortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
       ? (query.sort.by as LocalSortKey)
       : 'lastScannedAt';
-    const direction = query.sort.direction === 'asc' ? 1 : -1;
+    let direction = query.sort.direction === 'asc' ? 1 : -1;
     const wanted = query.workIds.length > 0 ? new Set(query.workIds) : null;
+
+    /**
+     * SE-01：关键词先走倒排拿候选与得分。索引没建好时**退回全表扫描并置 `indexMissing`**
+     * ——给空结果会让用户以为片库里没有这部片，那正是本项要消掉的假结论。
+     * 得分排序是内部口径，不接受外部 `sort.by='relevance'`，也不改既有排序的游标语义。
+     */
+    let scores: Map<string, number> | null = null;
+    let fallbackScoreOf: ((work: LocalWorkRecord) => number) | null = null;
+    let indexMissing = false;
+    let indexPartial = false;
+    const keyword = query.keyword;
+    if (keyword !== null) {
+      if (await localSearchIndexService.available()) {
+        const hit = await localSearchIndexService.queryTokens(tokenizeQuery(keyword), { signal });
+        scores = hit.scores;
+        indexPartial = hit.partial;
+      } else {
+        indexMissing = true;
+        // 全表扫描也照关键词筛，并把相关度排上来：只是慢，不是把整库倒给用户
+        fallbackScoreOf = (work) =>
+          Math.max(
+            scoreRelevance(work.title, keyword),
+            scoreRelevance(work.parsedTitle ?? '', keyword),
+            scoreRelevance(work.dirPath, keyword),
+          );
+      }
+      by = 'relevance';
+      direction = -1;
+    }
 
     /**
      * 元数据要不要整表读。
@@ -1226,7 +1261,9 @@ export const libraryService: LibraryService = {
         // 比默默拿不完整的表排出一个看似全局的年代序更可靠（同 `scanTruncated` 的立场）。
         logger.warn('本地作品元数据触上限，年代/类型维度本轮未生效', { rows: loaded.byWork.size });
         metadataPartial = true;
-        by = 'lastScannedAt';
+        // 只降「年代排序」这一格。带关键词时 `by` 是 relevance，动它等于把相关度排序丢了
+        // （决策 U5：相关度为主），而触顶不确定的只是年代；那条路径的 `direction` 归关键词管。
+        if (by === 'year') by = 'lastScannedAt';
       } else {
         metaMap = loaded.byWork;
       }
@@ -1251,7 +1288,14 @@ export const libraryService: LibraryService = {
       }
       for (const work of batch) {
         scanned += 1;
-        const row: LocalWorkRow = { work, meta: metaMap?.get(work.workId) ?? null };
+        if (scores && !scores.has(work.workId)) continue;
+        const fallbackScore = fallbackScoreOf?.(work) ?? 0;
+        if (fallbackScoreOf && fallbackScore === 0) continue;
+        const row: LocalWorkRow = {
+          work,
+          meta: metaMap?.get(work.workId) ?? null,
+          score: scores?.get(work.workId) ?? fallbackScore,
+        };
         if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
       }
       if (scanned >= LOCAL_WORKS_QUERY_SCAN_CAP) {
@@ -1278,6 +1322,8 @@ export const libraryService: LibraryService = {
       hasMore,
       scanTruncated: truncated,
       metadataPartial,
+      indexMissing,
+      indexPartial,
     };
   },
 

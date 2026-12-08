@@ -39,6 +39,7 @@ export const LIBRARY_QUERY_KEYS = {
   /** 服务端筛选维度前缀：`ext.<维度 key>=<选项 value>` */
   extPrefix: 'ext.',
   localRoot: 'root',
+  localKeyword: 'q',
   localKind: 'kind',
   localSubtitle: 'subtitle',
   localAvailability: 'availability',
@@ -184,6 +185,7 @@ export function parseLibraryQuery(query: RouteQueryLike): LibraryQueryState {
       localQuery: normalizeLibraryQuery({
         workIds: allValues(query[K.localWork]),
         rootId: firstValue(query[K.localRoot]),
+        keyword: firstValue(query[K.localKeyword]),
         mediaKind: parseType(firstValue(query[K.localKind])),
         yearRange: { from: yearFrom, to: yearTo },
         hasSubtitle: parseBooleanFilter(firstValue(query[K.localSubtitle])),
@@ -224,6 +226,7 @@ export function buildLibraryQuery(state: LibraryQueryState): Record<string, stri
     out[K.mode] = 'local';
     const q = state.localQuery;
     if (q.rootId) out[K.localRoot] = q.rootId;
+    if (q.keyword) out[K.localKeyword] = q.keyword;
     if (q.mediaKind) out[K.localKind] = q.mediaKind;
     if (q.yearRange.from !== null) out[K.yearFrom] = String(q.yearRange.from);
     if (q.yearRange.to !== null) out[K.yearTo] = String(q.yearRange.to);
@@ -262,6 +265,7 @@ export function hasLibraryQuery(query: RouteQueryLike): boolean {
     keys.includes(K.yearTo) ||
     keys.includes(K.area) ||
     keys.includes(K.localRoot) ||
+    keys.includes(K.localKeyword) ||
     keys.includes(K.localKind) ||
     keys.includes(K.localSubtitle) ||
     keys.includes(K.localAvailability) ||

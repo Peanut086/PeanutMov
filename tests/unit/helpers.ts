@@ -2,6 +2,7 @@
  * 数据层测试公共工具（非 spec 文件，不被 vitest 作为用例收集）
  */
 import { closeDb, deleteDatabase, resetDbConnection } from '@/db/index';
+import { closeSearchIndexDb, deleteSearchIndexDb } from '@/db/searchIndexDb';
 import { STORE_NAMES } from '@/db/schema';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { settingsService } from '@/services/settingsService';
@@ -39,6 +40,13 @@ export async function resetAll(): Promise<void> {
     }
   }
   resetDbConnection();
+  await resetSearchIndex();
+}
+
+/** 清 SE-01 的独立派生库（主库 resetAll 会一并调用） */
+export async function resetSearchIndex(): Promise<void> {
+  await closeSearchIndexDb();
+  await deleteSearchIndexDb();
 }
 
 /** 读取 kv 值（断言语义用） */

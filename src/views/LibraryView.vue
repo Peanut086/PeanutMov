@@ -280,6 +280,10 @@ const localIdentityFilterNote = computed(() => {
  */
 const localMetadataNote = computed(() => {
   if (!library.localMetadataPartial) return null;
+  if (library.localQuery.keyword !== null) {
+    // 带关键词时列表本来就走相关度，不能说「已改回按最近扫描排序」
+    return '本地作品太多，这一轮没读全它们的年代与类型：这两个筛选本次未生效，结果仍按相关度排序。';
+  }
   return '本地作品太多，这一轮没读全它们的年代与类型：按年代排序和这两个筛选本次未生效，已改回按最近扫描排序。';
 });
 
@@ -294,10 +298,54 @@ const localNotes = computed(() =>
     localIdentityFilterNote.value,
     localMetadataNote.value,
     localTruncatedNote.value,
+    localSearchNote.value,
     localPartialNote.value,
     localIndexNote.value,
   ].filter((note): note is string => note !== null),
 );
+
+/* ---------- SE-01：本地片库关键词（跟手输入、300ms 后发查询） ---------- */
+const localKeywordDraft = ref('');
+let localKeywordTimer: ReturnType<typeof setTimeout> | null = null;
+
+function onLocalKeywordInput(event: Event): void {
+  localKeywordDraft.value = (event.target as HTMLInputElement).value;
+  if (localKeywordTimer !== null) clearTimeout(localKeywordTimer);
+  localKeywordTimer = setTimeout(() => {
+    localKeywordTimer = null;
+    void library.setLocalQuery({ keyword: localKeywordDraft.value.trim() || null });
+  }, 300);
+}
+
+function clearLocalKeyword(): void {
+  if (localKeywordTimer !== null) {
+    clearTimeout(localKeywordTimer);
+    localKeywordTimer = null;
+  }
+  localKeywordDraft.value = '';
+  void library.setLocalQuery({ keyword: null });
+}
+
+watch(
+  () => library.localQuery.keyword,
+  (keyword) => {
+    if (keyword !== localKeywordDraft.value) localKeywordDraft.value = keyword ?? '';
+  },
+);
+
+onBeforeUnmount(() => {
+  if (localKeywordTimer !== null) clearTimeout(localKeywordTimer);
+});
+
+/** 索引没建好 / 没读全要各自说清，不能让一次搜索看起来像「片库里没有」 */
+const localSearchNote = computed(() => {
+  if (library.localQuery.keyword === null) return null;
+  if (library.localIndexMissing) {
+    return '搜索索引还没建好，这次按全表逐条找；结果仍是整个片库，只是会慢一些。';
+  }
+  if (library.localIndexPartial) return '搜索索引这一轮没读全，结果可能不完整——换个更具体的词或稍后重试。';
+  return null;
+});
 
 /**
  * 逐根明细行（pending / failed 两屏用）：聚合状态只能说「有一个根就绪就算能查」，
@@ -490,6 +538,9 @@ const VERSION_LABELS: Record<LibraryVersionFilter, string> = {
 const localChips = computed(() => {
   const chips: Array<{ label: string; remove: () => void }> = [];
   const q = localQuery.value;
+  if (q.keyword) {
+    chips.push({ label: `搜索：${q.keyword}`, remove: clearLocalKeyword });
+  }
   if (q.rootId) {
     // 地址里存的是根 id（哈希），用户看不出来是哪个目录，所以 chip 念名字
     chips.push({
@@ -997,6 +1048,14 @@ function openSettings(): void {
       </template>
 
       <div v-else class="library-toolbar">
+        <input
+          class="library-toolbar__search"
+          type="search"
+          :value="localKeywordDraft"
+          placeholder="搜片名 / 目录 / 文件名"
+          aria-label="搜索本地片库"
+          @input="onLocalKeywordInput"
+        />
         <button class="library-toolbar__btn" type="button" @click="localFilterOpen = true">
           <span class="library-toolbar__label">筛选{{ activeLocalFilterCount > 0 ? `（${activeLocalFilterCount}）` : '' }}</span>
           <IconChevron :size="14" direction="down" />
@@ -1457,6 +1516,27 @@ function openSettings(): void {
   font: var(--text-caption);
   font-family: var(--font-family-base);
   font-size: var(--font-size-14);
+}
+
+.library-toolbar__search {
+  flex: 1 1 auto;
+  min-width: 96px;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-full);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-14);
+  outline: none;
+}
+
+.library-toolbar__search::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.library-toolbar__search:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .library-toolbar__label {

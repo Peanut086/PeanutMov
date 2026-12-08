@@ -79,6 +79,9 @@ export const useLibraryStore = defineStore('library', () => {
   const localScanTruncated = ref(false);
   /** MD-02：元数据触上限，本轮年代/类型维度主动没参与（界面另说一句，不与上面那句混） */
   const localMetadataPartial = ref(false);
+  /** SE-01：关键词本轮没用上索引（退回全表扫描）/ 索引命中触上限 */
+  const localIndexMissing = ref(false);
+  const localIndexPartial = ref(false);
   const localState = ref<LoadState>('idle');
   const localError = ref<AppErrorShape | null>(null);
   let localRequestSeq = 0;
@@ -536,6 +539,8 @@ export const useLibraryStore = defineStore('library', () => {
     localNextCursor.value = null;
     localScanTruncated.value = false;
     localMetadataPartial.value = false;
+    localIndexMissing.value = false;
+    localIndexPartial.value = false;
     localError.value = null;
     // `idle` 而不是 `empty`：投影没就绪时这一屏是「还没查」，不是「查了没有符合条件的作品」。
     // 「未接入 / 待建立 / 重建失败」由 `localIndexState` 说，不让列表状态兼职讲这件事。
@@ -628,6 +633,8 @@ export const useLibraryStore = defineStore('library', () => {
       localNextCursor.value = result.nextCursor;
       localScanTruncated.value = result.scanTruncated;
       localMetadataPartial.value = result.metadataPartial;
+      localIndexMissing.value = result.indexMissing;
+      localIndexPartial.value = result.indexPartial;
       localState.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -669,6 +676,8 @@ export const useLibraryStore = defineStore('library', () => {
       localNextCursor.value = result.nextCursor;
       localScanTruncated.value = localScanTruncated.value || result.scanTruncated;
       localMetadataPartial.value = localMetadataPartial.value || result.metadataPartial;
+      localIndexMissing.value = localIndexMissing.value || result.indexMissing;
+      localIndexPartial.value = localIndexPartial.value || result.indexPartial;
       localState.value = localItems.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -1497,6 +1506,8 @@ export const useLibraryStore = defineStore('library', () => {
     localNextCursor,
     localScanTruncated,
     localMetadataPartial,
+    localIndexMissing,
+    localIndexPartial,
     localState,
     localError,
     setMode,

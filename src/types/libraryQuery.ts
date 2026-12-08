@@ -5,6 +5,7 @@
  * HM-02A 只交付类型、地址恢复与状态隔离，查询实现依赖 v9 本地数据域（HM-02B）。
  */
 import type { LocalParseConfidence, LocalPosterRef, MediaType } from '@/types';
+import { LOCAL_SEARCH_KEYWORD_MAX_LEN } from '@/shared/constants';
 
 export type LibraryMode = 'source' | 'local';
 
@@ -32,6 +33,8 @@ export interface LibraryYearRange {
 export interface LibraryQueryInput {
   workIds?: readonly string[] | null;
   rootId?: string | null;
+  /** SE-01：本地片库关键词；空 / 超长都归一成 null（纯浏览） */
+  keyword?: string | null;
   mediaKind?: MediaType | null;
   yearRange?: Partial<LibraryYearRange> | null;
   hasSubtitle?: boolean | null;
@@ -47,6 +50,7 @@ export interface LibraryQueryInput {
 export interface LibraryQuery {
   workIds: string[];
   rootId: string | null;
+  keyword: string | null;
   mediaKind: MediaType | null;
   yearRange: LibraryYearRange;
   hasSubtitle: boolean | null;
@@ -132,6 +136,13 @@ export interface LocalLibraryQueryResult {
   /** 为凑这一页扫到上限就收工了（结果可能不全），界面要说明「可能还有未列出的作品」 */
   scanTruncated: boolean;
   /**
+   * SE-01：关键词查询时索引不可用（还没建 / 版本不匹配 / 有根失败），本轮**退回全表扫描**。
+   * 与 `scanTruncated` 分开：那句是「可能没列全」，这句是「没用上索引」。
+   */
+  indexMissing: boolean;
+  /** 索引命中触到行上限或时间预算，结果可能不全；与 `indexMissing` 不会同时为真 */
+  indexPartial: boolean;
+  /**
    * 年代/类型维度本轮**主动没参与**：`workMetadata` 行数触到 `LOCAL_METADATA_SCAN_CAP`，
    * 半截元数据排不出可信的全局年代序，于是退回扫描时间排序并筛掉这两个条件。
    *
@@ -210,6 +221,11 @@ function normalizeTrimmedString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizeKeyword(value: unknown): string | null {
+  const raw = normalizeTrimmedString(value);
+  return raw && raw.length <= LOCAL_SEARCH_KEYWORD_MAX_LEN ? raw : null;
+}
+
 function normalizeYear(value: unknown): number | null {
   const n = typeof value === 'number' ? value : Number(value);
   return Number.isInteger(n) && n >= 1000 && n <= 9999 ? n : null;
@@ -286,6 +302,7 @@ export function normalizeLibraryQuery(input: LibraryQueryInput = {}): LibraryQue
   return {
     workIds: normalizeWorkIds(input.workIds),
     rootId: normalizeTrimmedString(input.rootId),
+    keyword: normalizeKeyword(input.keyword),
     mediaKind: normalizeMediaKind(input.mediaKind),
     yearRange: normalizeYearRange(input.yearRange),
     hasSubtitle: normalizeHasSubtitle(input.hasSubtitle),
@@ -301,6 +318,7 @@ export function normalizeLibraryQuery(input: LibraryQueryInput = {}): LibraryQue
 export function sameNormalizedLibraryQuery(a: LibraryQuery, b: LibraryQuery): boolean {
   return (
     a.rootId === b.rootId &&
+    a.keyword === b.keyword &&
     a.mediaKind === b.mediaKind &&
     a.yearRange.from === b.yearRange.from &&
     a.yearRange.to === b.yearRange.to &&

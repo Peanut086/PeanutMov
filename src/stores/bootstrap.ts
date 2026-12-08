@@ -369,6 +369,27 @@ export function __resetLocalMetadataBinding(): void {
   localMetadataBound = false;
 }
 
+let localSearchIndexBound = false;
+
+/**
+ * SE-01 批次 C：本地搜索索引的启动装配。
+ *
+ * 排在投影之后：索引服务订的是 `localWorks:changed`，而冷启动补建投影时也会发这个事件；
+ * 先装订才能接住那一轮。与同组三条纪律一致——动态 import、不 await、不挂定时器。
+ */
+export function initLocalSearchIndex(): void {
+  if (localSearchIndexBound) return;
+  localSearchIndexBound = true;
+  void import('@/services/localSearchIndexService').then(({ localSearchIndexService }) => {
+    localSearchIndexService.start();
+  });
+}
+
+/** 测试用：清掉「已装配」标记 */
+export function __resetLocalSearchIndexBinding(): void {
+  localSearchIndexBound = false;
+}
+
 /**
  * 数据层事件 → 全局 Toast 桥接。
  *

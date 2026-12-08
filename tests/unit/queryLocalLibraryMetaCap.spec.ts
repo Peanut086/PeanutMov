@@ -79,6 +79,24 @@ it('元数据行数触顶：退回扫描时间排序并标 metadataPartial', asy
   expect(result.items.map((i) => i.title)).toEqual(['乙', '丙', '甲']);
 });
 
+it('带关键词时触顶只吃掉年代那一格：相关度排序不许跟着退回扫描时间', async () => {
+  await localWorksRepo.replaceRoot(ROOT, [
+    work('士兵突击', { lastScannedAt: 300 }),
+    work('士兵', { lastScannedAt: 100 }),
+  ]);
+
+  // 年代筛选让整表元数据必须读，于是触顶；此时排序走的是相关度，与年代那格无关
+  const result = await libraryService.queryLocalLibrary({
+    keyword: '士兵',
+    yearRange: { from: 2010, to: null },
+  });
+
+  expect(result.metadataPartial).toBe(true);
+  // 退回扫描时间会把「士兵突击」排前面（它扫得更晚），相关度序里精确命中必须在最前
+  expect(result.items.map((i) => i.title)).toEqual(['士兵', '士兵突击']);
+  expect(result.indexMissing).toBe(true);
+});
+
 it('触顶那年带筛选也不参与：结果等于没筛，而不是拿半截数据筛出「只剩两部」', async () => {
   const result = await libraryService.queryLocalLibrary({ yearRange: { from: 2010, to: null } });
 

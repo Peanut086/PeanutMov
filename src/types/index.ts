@@ -1562,6 +1562,21 @@ export interface LocalWorkRecord {
   poster?: LocalPosterRef | null;
 }
 
+/** SE-01：倒排行的字段来源。权重只用于同一 token 多字段撞车时取最大，不参与界面展示 */
+export type LocalSearchField = 'title' | 'parsedTitle' | 'dir' | 'fileName';
+
+/**
+ * SE-01：本地搜索索引的一行。主键 `[token, workId]`，所以一个作品的一个 token 只占一行，
+ * 同一 token 出现在多个字段时由 tokenizer 取最高权重。`rootId` 只用于整根替换与移除根清账。
+ */
+export interface LocalSearchIndexRow {
+  token: string;
+  workId: string;
+  rootId: string;
+  field: LocalSearchField;
+  weight: number;
+}
+
 /**
  * 用户对**一个视频文件**识别结果的确认（DB v12 / `localParseOverrides`，MD-01 决策 X4）。
  *
