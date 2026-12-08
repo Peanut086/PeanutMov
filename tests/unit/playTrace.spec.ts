@@ -158,8 +158,14 @@ describe('文本形态', () => {
     expect(text).toContain('位置: 12s / 2400s');
     expect(text).toContain('该host的地址寿命: N/A');
     expect(text).toContain('attempt｜用户点播本集');
-    // 链路每行都带「距窗口起点多少毫秒」：同一次起播里的事件按这个轴对齐
-    expect(text).toMatch(/\+0ms\s+attempt｜用户点播本集/);
+    // 链路每行都带「距窗口起点多少毫秒」：同一次起播里的事件按这个轴对齐。这根轴是
+    // `beginAttempt()` 与 `note()` 各取一次 `Date.now()` 相减，满载跑会跨 1~2ms 边界，
+    // 所以锁「紧贴起点的小非负整数 + 两条事件同轴单调」；匹配不上按 -1 算，字面 0 不锁。
+    const attemptMs = Number(/\+(\d+)ms\s+attempt｜用户点播本集/.exec(text)?.[1] ?? -1);
+    const resolveMs = Number(/\+(\d+)ms\s+resolve｜回源失败/.exec(text)?.[1] ?? -1);
+    expect(attemptMs).toBeGreaterThanOrEqual(0);
+    expect(attemptMs).toBeLessThanOrEqual(2);
+    expect(resolveMs).toBeGreaterThanOrEqual(attemptMs);
     expect(text).toContain('line=半日App');
     expect(text).toContain('resolve｜回源失败：E_SOURCE_BUSY');
     expect(text).toContain('busyKind=queue');
