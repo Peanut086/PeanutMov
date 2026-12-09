@@ -207,3 +207,68 @@ describe('已下载字幕 Blob URL 生命周期（MD-04 批次 C）', () => {
     expect(liveBlobUrls()).toEqual([second]);
   });
 });
+
+/**
+ * PL-04 批次 D：把「回收」拆成两个可断言的口径。
+ *
+ * 进程台账（`liveBlobUrls()`）只能证明地址被撤销了，证不了 service 不再认账；缓存键没删的失效
+ * 形态正好相反——地址还活着但没人引用（泄漏），或地址被撤销而缓存仍把它当有效（下次装配把死
+ * 地址交给字幕轨，表现是字幕再也不出现）。两个口径一起断言才分得开「泄漏」与「交付死地址」。
+ */
+describe('已下载字幕 URL 的账目口径（PL-04 批次 D）', () => {
+  it('装配后计数与台账同步：几条字幕就是几个活跃地址', async () => {
+    await seedWebTask(makeTask('ep1', ['zh', 'en']));
+    await mountSubtitles('ep1');
+
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(2);
+    expect(liveBlobUrls()).toHaveLength(2);
+  });
+
+  it('换集不留旧账：service 与台账都只剩当前这一集', async () => {
+    await seedWebTask(makeTask('ep3', ['zh', 'en']));
+    await seedWebTask(makeTask('ep4', ['zh']));
+    await mountSubtitles('ep3');
+    await mountSubtitles('ep4');
+
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(1);
+    expect(liveBlobUrls()).toHaveLength(1);
+  });
+
+  it('换到「没有字幕」的一集：两边账目一起归零', async () => {
+    await seedWebTask(makeTask('ep3', ['zh']));
+    await seedWebTask(makeTask('empty', []));
+    await mountSubtitles('ep3');
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(1);
+
+    await mountSubtitles('empty');
+
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(0);
+    expect(liveBlobUrls()).toEqual([]);
+  });
+
+  it('回收既撤销又删键：重新装配给的是新的活跃地址，不是上一个死地址', async () => {
+    await seedWebTask(makeTask('ep1', ['zh']));
+    const stale = urlsOf(await mountSubtitles('ep1'))[0];
+    downloadService.releaseLocalSubtitles();
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(0);
+    expect(liveBlobUrls()).toEqual([]);
+
+    const fresh = urlsOf(await mountSubtitles('ep1'))[0];
+
+    // 缓存键没删的话，这里会把已撤销的 stale 原样交出去，字幕轨加载必然静默失败
+    expect(fresh).toBeTruthy();
+    expect(fresh).not.toBe(stale);
+    expect(liveBlobUrls()).toEqual([fresh]);
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(1);
+  });
+
+  it('按任务回收与全清都让计数落到 0（PlayerView 离开链路走的就是这条路）', async () => {
+    await seedWebTask(makeTask('epA', ['zh']));
+    await mountSubtitles('epA');
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(1);
+
+    downloadService.releaseLocalSubtitles('epA');
+    expect(downloadService.cachedSubtitleUrlCount()).toBe(0);
+    expect(liveBlobUrls()).toEqual([]);
+  });
+});

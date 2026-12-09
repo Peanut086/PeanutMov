@@ -113,6 +113,16 @@ export interface HudState {
   deltaSec: number;
 }
 
+/**
+ * 上一代播放页实例的销毁链（PL-04 批次 B）。
+ *
+ * 必须在模块级：换源/换线会让 App 按 query 重建播放页，旧页 `onBeforeUnmount` 只能把
+ * 异步 `destroy()` 发出去（Vue 不等钩子里的 Promise），新页 `setup` 紧接着就跑——
+ * 两代引擎因此重叠。新实例起引擎前取这条链等它落地（上限见 `PlayerController`）。
+ * 换集走路由参数、不重建组件，所以重叠只发生在整页重建那几处。
+ */
+let priorDestroy: Promise<void> | null = null;
+
 export function usePlayerController(options: UsePlayerControllerOptions) {
   const player = usePlayerStore();
   const ui = useUiStore();
@@ -370,6 +380,8 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
   let awakeGeneration = 0;
   /** View 侧走动态 import，冷启动期分片/桥抖动可能整条 reject，补三次再认输 */
   const AWAKE_RETRY_MS = [1000, 3000, 9000];
+  /** 在飞的重试定时器（PL-04 批次 B）：卸载即清，别让退出后 9 秒内还有回调摸本页状态 */
+  const awakeTimers = new Set<ReturnType<typeof setTimeout>>();
 
   function requestKeepAwake(on: boolean, attempt = 0): void {
     awakeIntent = on;
@@ -381,9 +393,11 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
         logger.warn('常亮请求连续失败，交由复核周期兜底', { on });
         return;
       }
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        awakeTimers.delete(timer);
         if (generation === awakeGeneration) requestKeepAwake(awakeIntent, attempt + 1);
       }, delayMs);
+      awakeTimers.add(timer);
     });
   }
 
@@ -449,6 +463,8 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       // AC-52：全屏隐藏状态栏 / 退出恢复（Web 下 Service 自身 no-op）
       setStatusBarVisible: (visible) => options.setStatusBarVisible?.(visible),
       setImmersive: (on) => options.setImmersive?.(on),
+      // PL-04 批次 B：整页重建时先等上一代释放完再起引擎（见 `priorDestroy`）
+      priorRelease: () => priorDestroy,
     });
     bindController(c);
     c.mount(container);
@@ -997,21 +1013,43 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     });
   });
 
-  onBeforeUnmount(() => {
+  /**
+   * 卸载收口（PL-04 批次 B）：页面级痕迹同步清完，再把引擎释放作为可等待的链交出去。
+   *
+   * Vue 不等异步钩子，所以「发起」与「等待」必须分开：本页只负责发出销毁并接住异常
+   * （改造前是裸 `void`，抛错即静默），下一代实例在 `attachEngine` 里等这条链落地。
+   * 背光/常亮/store 复位不排在引擎后面——原生 `destroy` 一旦卡住，这些就会永远留在播放页手里，
+   * 表现为「退出播放页屏幕仍常亮、亮度还是我压的那档」。
+   */
+  let teardown: Promise<void> | null = null;
+
+  function teardownController(): Promise<void> {
+    if (teardown) return teardown;
     alive = false;
     logger.info('播放器卸载：销毁 controller', { hasController: controller.value != null });
+    const target = controller.value;
+    controller.value = null;
     document.removeEventListener('visibilitychange', handleVisibility);
     if (hideTimer !== null) clearTimeout(hideTimer);
     if (hudTimer !== null) clearTimeout(hudTimer);
+    for (const timer of awakeTimers) clearTimeout(timer);
+    awakeTimers.clear();
     cancelAutoNext();
-    void controller.value?.destroy();
-    controller.value = null;
     // 窗口背光覆盖只该在播放页生效：离开即交还系统（须在 reset 把 levelSource 改回 'app' 前判）
     // 音量不恢复——它是全局状态，按产品决策保留。
     if (player.levelSource === 'system') void options.levels?.releaseBrightness();
     player.reset();
     // AC-53：离开播放页释放屏幕常亮（卸载时状态往往还停在 playing，watcher 不会再触发）
     requestKeepAwake(false);
+    teardown = (target?.destroy() ?? Promise.resolve()).catch((error) => {
+      logger.warn('播放器卸载：controller.destroy 抛错', error);
+    });
+    priorDestroy = teardown;
+    return teardown;
+  }
+
+  onBeforeUnmount(() => {
+    void teardownController();
   });
 
   /* ---------- 派生状态 ---------- */

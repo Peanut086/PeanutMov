@@ -691,6 +691,20 @@ export function revokeLocalSubtitleUrls(taskId?: string): void {
   }
 }
 
+/**
+ * 缓存里仍挂着的字幕 ObjectURL 条数（PL-04 批次 D）。
+ *
+ * 与测试侧 Blob 台账（`liveBlobUrls()`）是两个口径：台账记「进程里还活着的地址」，
+ * 这里记「service 还认账的地址」。回收必须**既撤销又删键**——只撤销不删键，下一次同任务
+ * 重新挂载会把一个已失效的 `blob:` 交给字幕轨，表现是「切回来字幕再也不出现」。
+ * 两个数一起断言才能把这两种失效分开抓住。
+ */
+export function countCachedSubtitleUrls(): number {
+  let total = 0;
+  for (const urls of subtitleUrlCache.values()) total += urls.length;
+  return total;
+}
+
 /** 把 `task.subtitlePaths` 映射为 `SubtitleTrack[]`（source='downloaded'，FR-64） */
 async function localSubtitlesOf(task: DownloadTask): Promise<SubtitleTrack[]> {
   // 换集回收放在最前面：这一集有没有字幕都要把上一集那批地址放掉，否则空字幕的那一集反而让旧账一直挂着
@@ -1866,6 +1880,11 @@ export const downloadService = {
   /** EXT-04/FR-64：释放已下载字幕的 ObjectURL（Web；离开播放页/卸载时调用） */
   releaseLocalSubtitles(taskId?: string): void {
     revokeLocalSubtitleUrls(taskId);
+  },
+
+  /** PL-04 批次 D：service 侧还认账的字幕 ObjectURL 条数（回收是否真的落地的可断言口径） */
+  cachedSubtitleUrlCount(): number {
+    return countCachedSubtitleUrls();
   },
 
   /**

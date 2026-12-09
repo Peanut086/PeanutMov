@@ -1,0 +1,74 @@
+/**
+ * Store 的退出收口（PL-04 批次 E）
+ *
+ * 7 个 store 都写了 `$dispose`（取消订阅、abort 在飞请求、清定时器），但应用根部只调过
+ * `library` 那一份——其余 6 份契约写完就没被履行过：退出与 HMR 重建时订阅仍在、请求仍在飞，
+ * 测试里还会跨例串状态。这里把它们一次接上。
+ *
+ * 三条口径：
+ * - **逐个隔离**：一个 store 抛错不能带走其他 6 个。退出路径上没人接异常，抛出来只会把
+ *   后面的收口全部跳过，那正是本批次要治的形态。
+ * - **缺方法当问题上报**：登记表里的 store 没有 `$dispose` 时计入 `missing` 并记日志，
+ *   而不是静默跳过——「新加的 store 忘了接」必须看得见（守卫用例见 `tests/arch/lifecycleGuards`）。
+ * - **只调用不销毁实例**：Pinia 实例留在注册表里，重装后 CHG-28 的「返回保留结果」仍成立
+ *   （与 `libraryStore.$dispose` 的同款说明）。
+ */
+import { useCacheStore } from '@/stores/cacheStore';
+import { useDownloadStore } from '@/stores/downloadStore';
+import { useFavoriteStore } from '@/stores/favoriteStore';
+import { useHistoryStore } from '@/stores/historyStore';
+import { useLibraryStore } from '@/stores/libraryStore';
+import { useSettingsStore } from '@/stores/settingsStore';
+import { useSourceStore } from '@/stores/sourceStore';
+import { logger } from '@/shared/logger';
+
+/** setup store 返回的同名属性会盖掉 Pinia 自带的 `$dispose`，这里只按「有没有」判定 */
+type DisposableStore = { $dispose?: () => void };
+
+const DISPOSAL_TARGETS: ReadonlyArray<readonly [string, () => DisposableStore]> = [
+  ['library', useLibraryStore],
+  ['history', useHistoryStore],
+  ['favorite', useFavoriteStore],
+  ['settings', useSettingsStore],
+  ['download', useDownloadStore],
+  ['cache', useCacheStore],
+  ['source', useSourceStore],
+];
+
+/** 登记表覆盖的 store id：守卫用例用它核对源码里导出 `$dispose` 的 store 全集 */
+export const DISPOSED_STORE_IDS: readonly string[] = DISPOSAL_TARGETS.map(([id]) => id);
+
+export interface StoreDisposalReport {
+  /** 成功收口的 id */
+  disposed: string[];
+  /** 调用抛错的 id */
+  failed: string[];
+  /** 压根没有 `$dispose` 的 id（契约缺失，不是运行期故障） */
+  missing: string[];
+}
+
+/**
+ * 应用根部退出时收口全部登记的 store。
+ *
+ * 返回值供调用方决定要不要提示，不抛错：这条路只在 `onUnmounted` 上跑，
+ * 抛出去只会把同批次的其他清理带走。
+ */
+export function disposeAllStores(): StoreDisposalReport {
+  const report: StoreDisposalReport = { disposed: [], failed: [], missing: [] };
+  for (const [id, factory] of DISPOSAL_TARGETS) {
+    try {
+      const store = factory();
+      if (typeof store.$dispose !== 'function') {
+        report.missing.push(id);
+        logger.warn(`store 退出收口缺失：${id} 未实现 $dispose`);
+        continue;
+      }
+      store.$dispose();
+      report.disposed.push(id);
+    } catch (error) {
+      report.failed.push(id);
+      logger.warn(`store 退出收口失败：${id}`, error);
+    }
+  }
+  return report;
+}

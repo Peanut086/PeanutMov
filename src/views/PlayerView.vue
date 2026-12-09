@@ -123,6 +123,7 @@ import {
 import { decodeSubtitleBytes } from "@/player/subtitleCodec";
 import { AppError } from "@/shared/errors";
 import { resolveDanmakuIdentity } from "@/player/danmakuIdentity";
+import { createLocalPlayResources } from "@/player/localPlayResources";
 import type { GestureIntent } from "@/player/GestureRecognizer";
 import DanmakuSettingsSheet from "@/components/player/DanmakuSettingsSheet.vue";
 import DanmakuStylePanel from "@/components/player/DanmakuStylePanel.vue";
@@ -234,23 +235,20 @@ const localWorkIdentity = ref<{
   fileId: string | null;
   title: string;
 } | null>(null);
-/** Web handle 的 blob URL 撤销句柄；下一次真正起播时才收回上一个 */
-let localBlobRevoke: (() => void) | null = null;
 /**
- * 被预载顶替掉的旧句柄。`PlayerController.preloadNext` 也用 `resolveEpisode`，那次装配
- * 不能撤销**正在播**的那集——blob 一旦收回，播放中的元素再取流就断了，所以先挂在这里，
- * 等下一次 `load()` 真的接手画面时再释放。
+ * Web handle 的本地 blob 句柄账本（PL-04 批次 C）。
+ *
+ * 原来这里是一个 `localBlobRevoke` 加一个「被预载顶替」的 `localBlobPendingRevoke`：
+ * 单槽互相顶替会挤掉没人再能撤销的句柄，且卸载后到达的装配会把地址写进死变量里悬着。
+ * 现在登记只追加、销毁统一由账本负责，页面死后到达的句柄当场撤销。
  */
-let localBlobPendingRevoke: (() => void) | null = null;
+const localResources = createLocalPlayResources();
 /** PL-01：当前本地文件的同目录字幕候选，交给 SubtitleManager 按轨 id 取字节 */
 const localSidecars = ref<LocalSubtitleCandidate[]>([]);
 
-/** 收回本地 blob 句柄：正在播的那个，加上被预载顶替后挂起的那个 */
+/** 收回本地 blob 句柄：真正起播前清空上一集留下的全部句柄 */
 function releaseLocalBlobs(): void {
-  localBlobRevoke?.();
-  localBlobRevoke = null;
-  localBlobPendingRevoke?.();
-  localBlobPendingRevoke = null;
+  localResources.releaseAll();
 }
 
 const completedLocalTasks = computed(() =>
@@ -1581,9 +1579,11 @@ function locatorOptionsOf(
 ): PlayerLoadOptions {
   localSidecars.value = resolved.sidecars;
   if (resolved.locator.kind === "web_handle") {
-    // 预载（`preloadNext`）也会走到这里，那一集当时还在播：旧句柄先挂起，等下一次真正起播再收回
-    localBlobPendingRevoke = localBlobRevoke;
-    localBlobRevoke = resolved.locator.revoke ?? null;
+    /*
+     * 只追加登记。预载（`preloadNext`）也会走到这里，那一集当时还在播：账本不会因为
+     * 新登记而挤掉在用的句柄，收回时机一律由下一次真正起播前的 `releaseLocalBlobs()` 定。
+     */
+    localResources.adopt(resolved.locator.revoke);
   }
   localWorkIdentity.value = {
     workId,
@@ -1604,6 +1604,12 @@ function locatorOptionsOf(
     episodes: resolved.episodes,
     preferLocal: true,
     preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
+    /*
+     * D3：Web handle 不预载。这条链上「预载下一集」= 提前把整片读进内存造一个 `blob:`，
+     * 而 Web 端那个地址就是可播地址本身，没有「只解析不取流」的中间形态可留；
+     * 真换集时页面走路由重建，那份预载结果也没有消费者。
+     */
+    disablePreload: resolved.locator.kind === "web_handle",
   };
 }
 
@@ -1631,6 +1637,12 @@ async function loadLocatorPlay(
       await ctl.flushProgress().catch(() => undefined);
     }
     releaseLocalBlobs();
+    /*
+     * 离开下载任务链路：本地作品这一集的字幕来自侧车，`localSubtitlesOf` 再不会被触发，
+     * 于是「换集就地回收」那道闸失效——上一集已下载字幕那批 `blob:`（每组都是一整份字幕文本）
+     * 会一直挂到退出播放页。这里当场放掉，`downloadService` 的缓存与进程台账同时归零。
+     */
+    downloadService.releaseLocalSubtitles();
 
     const resolved = await playbackLocatorService.resolve(
       { kind: "local_work", workId, episodeKey },
@@ -1665,6 +1677,15 @@ async function loadLocatorPlay(
           workId,
           episodeKey: nextEpisodeKey,
         });
+        /*
+         * 回来时这一轮已经不作数了（页面卸载，或被更新的加载取代）：这一集 never 上屏，
+         * 句柄就地收回后作废。少了这道闸，卸载后到达的装配会把 `blob:` 写进一个没人引用的
+         * 变量里——页面早没了，地址一直挂在进程上（PL-04 批次 C 的 G1）。
+         */
+        if (!pageAlive || epoch !== loadEpoch || !localResources.alive) {
+          if (next.locator.kind === "web_handle") next.locator.revoke?.();
+          throw new AppError("E_ABORTED", "播放页已离开，本次切集作废");
+        }
         return locatorOptionsOf(workId, next, 0);
       },
     };
@@ -1743,6 +1764,8 @@ async function resolveAndLoad(): Promise<boolean> {
   localSidecars.value = [];
   // 同上：在线解析接手画面后，本地 web_handle 的 blob 没有消费者了，立刻撤销
   releaseLocalBlobs();
+  // 同上（PL-04 批次 D）：在线这一路的字幕由解析结果给，已下载字幕那批地址就地回收，不留到退出页面
+  downloadService.releaseLocalSubtitles();
   const it = item.value;
   const ep = currentEpisode.value;
   /*
@@ -2948,7 +2971,8 @@ const { keyNav } = usePlayerKeyWheel({
 // 离开页面时那次撤销回调可能还没跑；留着 html.native-underlay 会让整站背景透明。
 onBeforeUnmount(() => {
   document.documentElement.classList.remove("native-underlay");
-  releaseLocalBlobs();
+  // 终态销毁（不是 releaseAll）：之后任何迟到的装配句柄一登记就被撤销，G1 从根上封住
+  localResources.dispose();
 });
 
 /* ---------- OPT-06 / EXT-07：画中画（B3 第三批③ 拆到 composable） ---------- */

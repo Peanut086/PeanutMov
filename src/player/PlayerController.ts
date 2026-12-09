@@ -177,6 +177,9 @@ const DETERMINISTIC_NATIVE_CODES = new Set<ErrorCode>([
  */
 const ENGINE_HANDOFF_GRACE_MS = 32;
 
+/** PL-04 批次 B：等上一代控制器释放的上限，超了就先起新的，不让旧引擎拖住新片 */
+const PRIOR_RELEASE_WAIT_MS = 1000;
+
 async function waitForEngineHandoff(): Promise<void> {
   await new Promise<void>((resolve) => {
     let done = false;
@@ -230,6 +233,15 @@ export interface PlayerControllerDeps {
    * 由 View 注入原生插件代理；Web/测试环境不传即为 no-op。
    */
   setImmersive?: (on: boolean) => void | Promise<void>;
+  /**
+   * PL-04 批次 B：上一代控制器的在飞销毁链。
+   *
+   * 换源/换线会让 App 按 query 重建播放页：旧页 `onBeforeUnmount` 只把 `destroy()` 发出去
+   * （Vue 不等异步钩子），新页的 `setup` 紧接着跑，两代引擎会重叠到旧引擎真正释放为止。
+   * 本机解码器实例有限，重叠不是「多占点内存」而是可能起不来，所以起新引擎前先等这条链——
+   * 上限 {@link PRIOR_RELEASE_WAIT_MS}，一台卡死的旧引擎不该把新片也拖成黑屏。
+   */
+  priorRelease?: () => Promise<void> | null;
 }
 
 /**
@@ -253,6 +265,8 @@ export class PlayerController {
   private engine: PlayableEngine | null = null;
   private loadingEngine: PlayableEngine | null = null;
   private engineDestroyPromise: Promise<void> | null = null;
+  /** PL-04 G4：销毁只做一次，重复调用复用同一条 Promise（View 与路由守卫会各等一次） */
+  private destroyPromise: Promise<void> | null = null;
   private nativeAttemptActive = false;
   /** v1.8/CHG-25：当前引擎类型（native/hls/video），供 View 做能力互斥（弹幕/字幕） */
   private engineKind: 'native' | 'hls' | 'video' | null = null;
@@ -603,6 +617,25 @@ export class PlayerController {
     }
   }
 
+  /**
+   * 起新引擎前等上一代实例释放完（PL-04 批次 B）。
+   * 没注入、已落地、或超过上限都直接放行——这是优化不是门禁。
+   */
+  private async awaitPriorRelease(): Promise<void> {
+    const pending = this.deps.priorRelease?.();
+    if (!pending) return;
+    const startedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      pending.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, PRIOR_RELEASE_WAIT_MS);
+      }),
+    ]);
+    if (timer !== null) clearTimeout(timer);
+    logger.info('attachEngine: 上一代释放交接', { waitedMs: Date.now() - startedAt });
+  }
+
   private async disposeLoadingEngine(engine: PlayableEngine): Promise<void> {
     try {
       await engine.destroy();
@@ -636,6 +669,7 @@ export class PlayerController {
     const format = playback.format === 'other' ? guessFormatFromUrl(playback.url) ?? 'mp4' : playback.format;
 
     await this.destroyEngine();
+    await this.awaitPriorRelease();
     this.assertEngineAttempt(attempt);
 
     const host = this.videoHost ?? this.container;
@@ -2116,7 +2150,7 @@ export class PlayerController {
   preloadNext(): void {
     const next = this.nextEpisodeRef();
     const opts = this.options;
-    if (!next || !opts?.resolveEpisode) return;
+    if (!next || !opts?.resolveEpisode || opts.disablePreload) return;
     if (this.preloadEpisodeId === next.episodeId && this.preloadOpts) return;
     this.preloadEpisodeId = next.episodeId;
     this.preloadOpts = opts.resolveEpisode(next.episodeId).catch(() => {
@@ -2241,42 +2275,92 @@ export class PlayerController {
     }
   }
 
+  /**
+   * 销毁控制器并释放全部资源（PL-04 批次 B）。
+   *
+   * 三条规矩：
+   * - **闸门先立**：`destroyed` 与在飞代次在任何 await 之前同步生效，并发回来的引擎回调
+   *   立刻看见「这一轮已作废」，不会在释放途中又写状态；
+   * - **只做一次**：重复调用复用同一条 Promise，卸载钩子与下一代实例的交接闸门可以各等一次
+   *   而不会双拆；
+   * - **逐步隔离**：每一项单独捕获，前面抛错不挡住后面的回收。改造前 `progress.flush` 之后
+   *   的 `recognizer/subtitles/fullscreen/orientation/DOM 摘除` 是一条串行尾巴，任一步抛错
+   *   就整段跳过（真机实证过一次：flush 抛错 → 离开播放页后声音不停）。
+   */
   async destroy(): Promise<void> {
-    logger.info('destroy: 开始', { hasEngine: this.engine != null });
     this.destroyed = true;
     this.engineAttempt += 1;
     this.engineLoadingAttempt = null;
+    if (this.destroyPromise) return this.destroyPromise;
+    logger.info('destroy: 开始', { hasEngine: this.engine != null });
     this.supersedePreflight();
-    if (this.hideTimer !== null) clearTimeout(this.hideTimer);
-    this.hideTimer = null;
-    this.clearRetryTimer();
-    this.clearNoVideoCheck();
-    this.clearFirstFrameWait();
-    this.configureLoadedEngine = null;
-    this.stopStallWatchdog();
-    this.progress.stop();
-    // 引擎先拆：原生引擎出声不归页面 DOM 管，进度落盘卡住/失败不得拖住销毁
-    // （真机实证：flush 抛错中断 destroy → 离开播放页后声音不停）
-    await this.destroyEngine();
-    this.engineKind = null;
-    // EXT-07：轨道状态与订阅者一并释放（不通知，View 正在卸载）
-    this.embeddedTracks = emptyEmbeddedTracks();
-    this.trackListeners.clear();
-    try {
-      await this.progress.flush();
-    } catch {
-      /* 落盘失败可忽略 */
+    this.destroyPromise = this.releaseResources();
+    return this.destroyPromise;
+  }
+
+  /**
+   * 销毁链本身（不触发销毁）：未开始时立即 resolve。
+   * 供两处在飞等待用——本实例的 `awaitPriorRelease`、以及泄漏用例确认「释放真的落地」。
+   */
+  whenDestroyed(): Promise<void> {
+    return this.destroyPromise ?? Promise.resolve();
+  }
+
+  /**
+   * 按「先断外呼、再拆引擎、最后清页面痕迹」的顺序逐项释放，单项失败只记日志。
+   *
+   * 顺序即语义：`destroyEngine` 排在进度落盘与 DOM 摘除之前——真机上「离开播放页后声音不停」
+   * 就是串行尾巴被 flush 抛错带停的结果，所以这里既不能调序，也不能让任一步中断循环。
+   */
+  private async releaseResources(): Promise<void> {
+    const steps: [string, () => void | Promise<void>][] = [
+      ['seekSettle', () => this.clearSeekSettle()],
+      ['hideTimer', () => {
+        if (this.hideTimer !== null) clearTimeout(this.hideTimer);
+        this.hideTimer = null;
+      }],
+      ['retryTimer', () => this.clearRetryTimer()],
+      ['noVideoTimer', () => this.clearNoVideoCheck()],
+      ['firstFrameTimer', () => this.clearFirstFrameWait()],
+      ['configureLoadedEngine', () => {
+        this.configureLoadedEngine = null;
+      }],
+      ['stallWatchdog', () => this.stopStallWatchdog()],
+      ['progress.stop', () => this.progress.stop()],
+      // 引擎先拆：原生引擎出声不归页面 DOM 管，进度落盘卡住/失败不得拖住销毁
+      ['engine', () => this.destroyEngine()],
+      ['trackState', () => {
+        this.engineKind = null;
+        // EXT-07：轨道状态与订阅者一并释放（不通知，View 正在卸载）
+        this.embeddedTracks = emptyEmbeddedTracks();
+        this.trackListeners.clear();
+      }],
+      ['progress.flush', () => this.progress.flush()],
+      ['progress.dispose', () => this.progress.dispose()],
+      ['recognizer', () => {
+        this.recognizer?.destroy();
+        this.recognizer = null;
+      }],
+      ['subtitles', () => this.subtitles.clear()],
+      ['fullscreen', () => this.fullscreen.destroy()],
+      ['orientation', () => this.orientation.destroy()],
+      ['videoHost', () => {
+        if (this.videoHost?.parentElement) this.videoHost.parentElement.removeChild(this.videoHost);
+        this.videoHost = null;
+      }],
+      ['listeners', () => {
+        this.container = null;
+        this.listeners.clear();
+        this.state = 'idle';
+      }],
+    ];
+    for (const [label, run] of steps) {
+      try {
+        await run();
+      } catch (error) {
+        logger.warn(`destroy: ${label} 释放失败`, error);
+      }
     }
-    this.progress.dispose();
-    this.recognizer?.destroy();
-    this.recognizer = null;
-    this.subtitles.clear();
-    this.fullscreen.destroy();
-    this.orientation.destroy();
-    if (this.videoHost?.parentElement) this.videoHost.parentElement.removeChild(this.videoHost);
-    this.videoHost = null;
-    this.container = null;
-    this.listeners.clear();
-    this.state = 'idle';
+    logger.info('destroy: 资源已释放');
   }
 }

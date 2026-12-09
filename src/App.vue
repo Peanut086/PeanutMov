@@ -15,7 +15,7 @@ import { canGoBack } from '@/composables/useBackButton';
 import { finishSharedCoverRewind, sharedCoverActive } from '@/composables/useSharedElement';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useAchievementStore } from '@/stores/achievementStore';
-import { useLibraryStore } from '@/stores/libraryStore';
+import { disposeAllStores } from '@/stores/storeDisposal';
 import { setBackFallback } from '@/native/appLifecycle';
 import { hasAllFilesAccess, readCookieFile } from '@/native/netdiskPlugin';
 import { getAllPlatforms } from '@/services/netdiskPlatforms';
@@ -103,7 +103,6 @@ const fatal = ref<Error | null>(null);
 const theme = useTheme();
 const settings = useSettingsStore();
 const achievements = useAchievementStore();
-const library = useLibraryStore();
 const toast = useToast();
 useOnlineStatus();
 
@@ -233,9 +232,12 @@ onUnmounted(() => {
   stopReminderAutoReconcile?.();
   stopReminderAutoReconcile = null;
   firedToastKeys.clear();
-  // HM-03A：库/搜索的在飞请求与定时器在应用根部收口。
-  // 各 store 的 `$dispose` 以前只是存在、没人调用，等于生命周期契约是空的。
-  library.$dispose();
+  /*
+   * HM-03A / PL-04 批次 E：库/搜索/下载/历史/收藏/设置/源/缓存的在飞请求、订阅与定时器
+   * 在应用根部一起收口。以前这里只调 `library.$dispose()`，其余 6 份契约写完就没履行过；
+   * 登记表与逐个隔离都在 `storeDisposal`，新增带 `$dispose` 的 store 只需加一行。
+   */
+  disposeAllStores();
 });
 
 watch(

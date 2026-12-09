@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { localPosterCache } from '@/services/localPosterCache';
 import {
   LOCAL_POSTER_BLOB_MAX_BYTES,
+  LOCAL_POSTER_BLOB_MAX_ENTRIES,
   LOCAL_POSTER_MAX_CONCURRENCY,
   LOCAL_POSTER_READ_TIMEOUT_MS,
 } from '@/shared/constants';
@@ -321,5 +322,22 @@ describe('localPosterCache.urlOf', () => {
     const reads = readImage.mock.calls.length;
     await expect(localPosterCache.urlOf(ref('lf-a', 1))).resolves.toBe(urlA);
     expect(readImage).toHaveBeenCalledTimes(reads);
+  });
+
+  it('条数上限是硬闸：超出即淘汰，被挤掉的一律撤销（PL-04 批次 D 的上限断言）', async () => {
+    stubHappyPath();
+    readImage.mockImplementation(() => Promise.resolve(jpeg(1_024)));
+    const urls: string[] = [];
+    for (let i = 0; i < LOCAL_POSTER_BLOB_MAX_ENTRIES + 5; i += 1) {
+      const url = await localPosterCache.urlOf(ref(`lf-cap-${i}`, 1));
+      if (url) urls.push(url);
+    }
+
+    // 每张字节都很小，触发淘汰的只能是条数这一栏
+    expect(urls).toHaveLength(LOCAL_POSTER_BLOB_MAX_ENTRIES + 5);
+    expect(localPosterCache.cachedCount()).toBe(LOCAL_POSTER_BLOB_MAX_ENTRIES);
+    expect(localPosterCache.stats().bytes).toBeLessThanOrEqual(LOCAL_POSTER_BLOB_MAX_BYTES);
+    // 淘汰不是「从 Map 里删掉」而已：地址必须真的被撤销，否则位图还挂在进程上
+    expect(revoked).toEqual(expect.arrayContaining(urls.slice(0, 5)));
   });
 });
