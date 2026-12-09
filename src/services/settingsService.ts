@@ -17,6 +17,8 @@ import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { workHistoryRepo } from '@/db/repositories/workHistoryRepo';
+import { KV_KEY_HI_WORK_HISTORY_REBUILT } from '@/db/kvKeys';
 import { withTx } from '@/db/index';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
 import { appEvents } from '@/services/events';
@@ -509,8 +511,8 @@ export const settingsService = {
   },
 
   /**
-   * 清空业务数据（源/媒体/线路/剧集/分类/历史/收藏/下载/Blob + 弹幕/EPG 缓存 + 节目提醒），
-   * 可选保留演示源与演示条目。
+   * 清空业务数据（源/媒体/线路/剧集/分类/历史/收藏/下载/Blob + 弹幕/EPG 缓存 + 节目提醒
+   * + 作品级观看投影），可选保留演示源与演示条目。
    * 设置本身（主题、搜索历史、合规状态）保留；`keepDemo` 为 true 时重新种入演示数据。
    *
    * 「清空全部」语义（OPT-02）：连弹幕/EPG 缓存与节目提醒一并清除，避免旧源数据残留被新订阅误命中。
@@ -524,6 +526,7 @@ export const settingsService = {
       [
         'sources', 'media', 'lines', 'episodes', 'categories', 'history', 'favorites',
         'downloads', 'blobs', 'danmakuCache', 'epgCache', 'reminders', 'playbackProgress',
+        'workHistory',
       ],
       'readwrite',
       async (tx) => {
@@ -537,6 +540,8 @@ export const settingsService = {
         await downloadRepo.clear(tx);
         // PL-02 决策 V2：版本进度与历史同属「看到哪」，只清历史会留下「清空了但还记着位置」
         await playbackProgressRepo.clear(tx);
+        // HI-01 决策 W4 的第三面：投影跟着事实表同事务清掉，否则「清空全部」之后历史页还留着卡
+        await workHistoryRepo.clear(tx);
         // blobs / 缓存 / 提醒也在此事务内（tx 已包含这些 store）
         await tx.objectStore('blobs').clear();
         await tx.objectStore('danmakuCache').clear();
@@ -546,6 +551,11 @@ export const settingsService = {
     ).catch((e: unknown) => {
       throw e instanceof AppError ? e : new AppError('E_DB', undefined, { detail: String(e) });
     });
+
+    // 重建标记跟着投影一起作废（kvRepo 没有并入外层事务的入口，只能放在事务之后）。
+    // 顺序反了也不会写脏：标记只决定「这轮要不要扫」，残留的最坏结果是开机少扫一遍，
+    // 而清空之后事实表本来就是空的，扫与不扫结论一致。
+    await kvRepo.delete(KV_KEY_HI_WORK_HISTORY_REBUILT);
 
     if (opts.keepDemo) {
       // 重新种入演示源与演示条目（AC-99）：演示源、分类、12 条媒体、线路与剧集
@@ -559,6 +569,7 @@ export const settingsService = {
     appEvents.emit('history:changed', { id: null });
     appEvents.emit('favorites:changed', { id: null });
     appEvents.emit('downloads:changed', { id: null });
+    appEvents.emit('work-history:changed', { workId: null });
   },
 
   /** 存储统计（设置页展示；Web 端 blobs + 下载任务记录） */

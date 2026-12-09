@@ -70,4 +70,13 @@ export interface ResolvedPlayback {
   posterUrl: string | null;
   episodeNumber: number | null;
   episodes: EpisodeRef[];
+  /**
+   * HI-01 决策 W3：本地文件所属的扫描根（非本地分支为空串）。
+   *
+   * 版本进度行要带它，`purgeRoot` 才知道哪些行随这个根一起消失。只有解析侧同时知道根与文件，
+   * 所以随解析结果一起交出去，而不是让 View 再查一次。
+   */
+  rootId: string;
+  /** 本地文件的内容代次（`localFingerprint.revisionOf`）；非本地分支为 null */
+  fileRevision: number | null;
 }

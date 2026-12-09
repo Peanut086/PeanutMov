@@ -38,9 +38,11 @@ export const DB_NAME = 'cinema-db';
  * v13（MD-03）：localPosterOverrides store（用户为某部作品指定的封面图，按 fileId 存，不进备份）；
  * v14（MD-02）：workMetadata store（目录级 NFO 采出来的作品元数据 + 字段级来源，不进备份）；
  * v15（PL-02）：playbackProgress store（逐集逐文件版本进度，一行 = 一个版本；备份只收在线域，
- *    见下面 BACKUP_SCHEMA_VERSION 的 v6 那条）。
+ *    见下面 BACKUP_SCHEMA_VERSION 的 v6 那条）；
+ * v16（HI-01）：workHistory store（作品级观看记录投影，一行 = 一部作品的一张卡；
+ *    整表可由 `history` + `playbackProgress` 重算，不进备份）。
  */
-export const DB_VERSION = 15;
+export const DB_VERSION = 16;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -212,6 +214,15 @@ export const PROGRESS_FINISHED_THRESHOLD = 0.95;
 export const PLAYBACK_PROGRESS_MAX = 5000;
 /** 同集版本候选一次取回的上限（同集版本数是个位数，取到这么多说明键算错了，宁少不多） */
 export const PROGRESS_SIBLING_LIMIT = 50;
+/**
+ * 作品级观看记录投影（HI-01）的卡片数上限，超出按 `updatedAt` 淘汰最久没看的。
+ *
+ * 取 `HISTORY_MAX` 的两倍：一行投影至少要有一条事实行，但事实行比 history 更宽
+ * （`playbackProgress` 可到 `PLAYBACK_PROGRESS_MAX`），一部剧每集每版本一行却只出一张卡。
+ * 裁掉一张卡不丢进度——两张事实表都还在，下一次重建会长回来，所以这里的闸门只需要
+ * 「不太频繁地裁掉用户还在看的作品」，不需要精确等于作品数上界。
+ */
+export const WORK_HISTORY_MAX = 1_000;
 /** 播放器控制条自动隐藏延时（FR-18） */
 export const CONTROLS_AUTO_HIDE_MS = 3000;
 

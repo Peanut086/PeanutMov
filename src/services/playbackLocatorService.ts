@@ -16,10 +16,11 @@ import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { localProgressKeyOf, localVersionPreferenceKeyOf } from '@/db/kvKeys';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
 import { downloadService } from '@/services/downloadService';
-import { availabilityOf } from '@/services/localFingerprint';
+import { localEpisodeInfoOf } from '@/services/localEpisodeKey';
+import { availabilityOf, revisionOf } from '@/services/localFingerprint';
 import { listSidecarsForVideo } from '@/services/localSubtitleService';
 import { mediaFormatOfName, mimeOfName } from '@/shared/mediaMime';
-import { dirOfPath, nameOfPath, stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
+import { stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
 import { AppError } from '@/shared/errors';
 import { isNative } from '@/shared/platform';
 import { logger } from '@/shared/logger';
@@ -30,7 +31,7 @@ import {
   containerOf,
   shouldSniffContainer,
 } from '@/player/playbackCapability';
-import { parseLocalFileName, readReleaseMarks } from '@/sources/mapping/localFileNameParser';
+import { readReleaseMarks } from '@/sources/mapping/localFileNameParser';
 import type {
   LocalFileEntry,
   LocalParseOverride,
@@ -49,32 +50,6 @@ import type {
   WorkEpisodeVersions,
   LocalProgressRecord,
 } from '@/types/playbackLocator';
-
-function asserted(patch: LocalParseOverride['patch'] | undefined, key: keyof LocalParseOverride['patch']): boolean {
-  return patch !== undefined && Object.prototype.hasOwnProperty.call(patch, key);
-}
-
-function episodeInfoOf(entry: LocalFileEntry, override: LocalParseOverride | null): {
-  episodeKey: string;
-  episodeNumber: number | null;
-} {
-  const parsed = parseLocalFileName({
-    fileName: nameOfPath(entry.relativePath),
-    dirPath: dirOfPath(entry.relativePath),
-  });
-  const patch = override?.patch;
-  const episode = patch && asserted(patch, 'episode')
-    ? (patch.episode ?? null)
-    : parsed.episode;
-  const season = patch && asserted(patch, 'season')
-    ? (patch.season ?? null)
-    : parsed.season;
-  // 没有集号的文件全部并到 `movie`：目录级作品本来就是一部片，逐个列出来让用户认
-  return {
-    episodeKey: episode === null ? 'movie' : `${season ?? '-'}|${episode}`,
-    episodeNumber: episode,
-  };
-}
 
 const RESOLUTION_RANK: Record<string, number> = { '4K': 4, '2160P': 4, '1080P': 3, '720P': 2, '480P': 1 };
 
@@ -194,7 +169,7 @@ async function loadWorkGroups(workId: string): Promise<WorkGroups> {
     .map((entry) => stemOfPath(entry.relativePath));
   const groups = new Map<string, LocalFileEntry[]>();
   for (const entry of entries.filter((row) => row.kind === 'video')) {
-    const key = episodeInfoOf(entry, overrides.get(entry.id) ?? null).episodeKey;
+    const key = localEpisodeInfoOf(entry, overrides.get(entry.id) ?? null).episodeKey;
     const bucket = groups.get(key);
     if (bucket) bucket.push(entry);
     else groups.set(key, [entry]);
@@ -239,7 +214,7 @@ async function resolveLocalWork(
     );
   }
   const selected = group.find((entry) => entry.id === selectedVersion.fileId)!;
-  const episodeNumber = episodeInfoOf(selected, overrides.get(selected.id) ?? null).episodeNumber;
+  const episodeNumber = localEpisodeInfoOf(selected, overrides.get(selected.id) ?? null).episodeNumber;
 
   const target: LocalRootTarget = { uri: root.uri, handle: root.handle ?? null };
   const file = sampleOf(selected);
@@ -295,6 +270,9 @@ async function resolveLocalWork(
     posterUrl: null,
     episodeNumber,
     episodes,
+    // HI-01 决策 W3：版本进度令牌要的根与代次只有这里同时知道
+    rootId: root.id,
+    fileRevision: revisionOf(selected),
   };
 }
 
@@ -362,7 +340,7 @@ export const playbackLocatorService = {
     const rows: WorkEpisodeVersions[] = [];
     for (const [episodeKey, entries] of groups) {
       const preferred = await kvRepo.get<string>(localVersionPreferenceKeyOf(workId, episodeKey));
-      const number = episodeInfoOf(entries[0]!, overrides.get(entries[0]!.id) ?? null).episodeNumber;
+      const number = localEpisodeInfoOf(entries[0]!, overrides.get(entries[0]!.id) ?? null).episodeNumber;
       for (const entry of entries) {
         if (!provider || sniffBudget <= 0 || entry.kind !== 'video' || !shouldSniffContainer(entry.name)) continue;
         sniffBudget -= 1;
@@ -415,6 +393,9 @@ export const playbackLocatorService = {
         posterUrl: target.task.posterUrl,
         episodeNumber: target.task.episodeNumber,
         episodes: [],
+        // 下载链路自己有一族键（`dl:<taskId>`），不参与本地根的清账
+        rootId: '',
+        fileRevision: null,
       };
     }
     return {
@@ -429,6 +410,9 @@ export const playbackLocatorService = {
       posterUrl: null,
       episodeNumber: null,
       episodes: [],
+      // 在线链路的版本键是 `w:<sourceId>:<mediaId>:<episodeId>` 那一族，与本地根/文件无关
+      rootId: '',
+      fileRevision: null,
     };
   },
 

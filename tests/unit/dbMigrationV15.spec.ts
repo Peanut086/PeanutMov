@@ -238,8 +238,8 @@ describe('DB v15：playbackProgress（逐集逐文件版本进度）', () => {
     })();
     await tick();
 
-    // 本代是最新一代，精确钉住；上一代（v14）那份用例只钉「至少到 14」
-    expect(DB_VERSION).toBe(15);
+    // 上一代（v15）只钉「至少到 15」：最新一代的精确断言在 v16 那份用例里
+    expect(DB_VERSION).toBeGreaterThanOrEqual(15);
     expect(shape.hasProgress).toBe(true);
     // 主键是版本键（决策 U1），不是文档里的 workId 四元组
     expect(shape.keyPath).toBe('id');
@@ -267,7 +267,8 @@ describe('DB v15：playbackProgress（逐集逐文件版本进度）', () => {
     resetDbConnection();
 
     const db = await getDb();
-    expect(db.version).toBe(15);
+    // 钉「升到当前代」而不是字面 15：本代之后 DB_VERSION 还会走（v16 起就是 16）
+    expect(db.version).toBe(DB_VERSION);
     expect(await playbackProgressRepo.count()).toBe(0);
     // 老库的历史一行不少：进度表是「另起一表并行写」，不是把 history 改造掉
     expect(await historyRepo.count()).toBe(2);

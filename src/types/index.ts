@@ -825,6 +825,73 @@ export interface PlaybackProgressRecord {
   updatedAt: Timestamp;
 }
 
+/**
+ * 作品级观看记录投影的「起播线索」一行（HI-01）。
+ *
+ * 它不是身份，只是「这张卡点下去该往哪儿跳」的那组路由参数——字段与
+ * `router.push({ name: 'player' })` 的 params/query 一一对应：本地链路是
+ * `{ mediaId: workId, query: { local:'1', ep: episodeKey, file: fileId } }`（`LibraryView` 的
+ * 版本选择就是这么推的），下载链路是 `{ mediaId, episodeId, query: { local:'1', lineId } }`，
+ * 在线链路是 `{ mediaId, episodeId, query: { lineId } }`。
+ *
+ * 因此 `mediaId` 与 `episodeId` 两格在本地链路里装的是 `workId` / `episodeKey`：名字跟着路由参数走，
+ * 不另起一套「这个不是真 mediaId」的说法——那等于把一次映射摊成八个调用方各自的注释。
+ */
+export interface WorkHistoryNav {
+  /** 起播走哪条链路，取值同 `PlaybackProgressOrigin` */
+  origin: PlaybackProgressOrigin;
+  sourceId: string | null;
+  /** 本地链路这一格是 `workId`，其余是源侧 `mediaId` */
+  mediaId: string | null;
+  /** 本地链路这一格是 `episodeKey`，其余是 `episodeId` */
+  episodeId: string | null;
+  lineId: string | null;
+  /** `origin = 'download'` 时的那条下载任务 */
+  taskId: string | null;
+  /** `origin = 'local'` 时选中的那个版本（路由 query.file） */
+  fileId: string | null;
+}
+
+/**
+ * 作品级观看记录投影（HI-01，`workHistory` store，DB v16）。
+ *
+ * 一行 = 一部作品的一张卡，回答的是用户心里的「这部我看到哪了」，而不是「这一份文件看到哪了」。
+ * 事实源仍是 `history`（同源同作品最后看到哪）与 `playbackProgress`（逐版本）两张表，本表是它们的
+ * **派生投影**——可整表重建，不作为任何链路的唯一事实源，也不进备份。
+ *
+ * 主键是**作品键**（`workKeyOf` 的产物：归一化根标题 + 折叠手动合并边），不是 `workId` 也不是 mediaId：
+ * `localWorks.workId` 是目录投影键（schema 明令「只能派生、不许被引用」），而在线与下载链路没有它；
+ * 根标题口径与 `downloadRecordGroupKey` / `skipRefOf` / `media.merge.` 共用同一把身份，
+ * 所以「并一次」在这几处同时生效。
+ *
+ * `historyIds` / `showKeys` 两个账本是给「整组删除」与「展开各源进度」用的：有它们，删一组
+ * 是点查点删；没有它们，就得扫全表反查谁属于这部作品。它们是**线索不是外键**——
+ * 重建时整组重算，指向不存在的行按缺失处理。
+ */
+export interface WorkHistoryRecord {
+  /** 作品键（折叠手动合并后的根标题） */
+  id: string;
+  title: string | null;
+  posterUrl: string | null;
+  /** 最近看的那一季；无季/解析不出为 null（不进索引） */
+  season: number | null;
+  /** 最近看的那一集；未知与电影写 `-1`（`EPISODE_ANY`），绝不写 null */
+  episodeNumber: number;
+  /** 起播线索；两条事实表都指不出可播目标时为 null（卡片照旧显示，点击退到详情页） */
+  nav: WorkHistoryNav | null;
+  positionSec: number;
+  durationSec: number;
+  /** 0~1，与 `HistoryRecord.progress` 同一算法（完播为 1） */
+  progress: number;
+  finished: boolean;
+  /** 属于这一组的 `history` 行主键（整组删除与展开各源进度用） */
+  historyIds: string[];
+  /** 属于这一组的 `showKey`（`showRefOf` 口径，展开各源进度用） */
+  showKeys: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 export interface FavoriteRecord {
   /** `${sourceId}:${mediaId}` */
   id: string;

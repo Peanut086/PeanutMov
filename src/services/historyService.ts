@@ -9,6 +9,8 @@
  * - 同一 `sourceId:mediaId` 只保留一条（主键覆盖，`createdAt` 保持不变）；
  * - HI-03 决策 U1：调用方带 `takenAt`（采样时刻）时走条件写——库内行比它新即整笔拒掉，
  *   迟到的旧采样覆盖不了新进度；不带则按落库时刻，行为与本条加入前一致；
+ * - HI-01 决策 W2：`saveProgress` / `restore` / `remove` / `clear` 都在事实落库、事件发出之后才写穿作品卡投影
+ *   （高频那一跳 `void` 不 await，被陈旧闸门拒掉的读数不写穿）——投影是派生表，绝不领先于真相；
  * - 上限 500 条，超出按 `updatedAt` 淘汰；
  * - 不节流（节流由 PlayerController 负责）。
  */
@@ -18,6 +20,11 @@ import { historyRepo, type HistorySaveOutcome } from '@/db/repositories/historyR
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { appEvents } from '@/services/events';
 import { settingsService } from '@/services/settingsService';
+import {
+  clearAllWorks,
+  dropHistoryRecord,
+  touchHistoryRecord,
+} from '@/services/workHistoryService';
 import { CONTINUE_WATCHING_LIMIT, HISTORY_MAX, PROGRESS_FINISHED_THRESHOLD } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
 import { historyIdOf } from '@/shared/id';
@@ -189,6 +196,9 @@ export const historyService: HistoryService = {
       return { record: (await historyRepo.get(id)) ?? record, outcome };
     }
     appEvents.emit('history:changed', { id });
+    // HI-01 写穿：不 await（每 10s 一次的落盘路径），投影内部自捕异常。
+    // 排在被拒分支之后：陈旧闸门挡下的读数没进库，卡片也不该为它重算。
+    void touchHistoryRecord(record);
     return { record, outcome };
   },
 
@@ -228,8 +238,12 @@ export const historyService: HistoryService = {
   },
 
   async remove(id: string): Promise<void> {
+    // HI-01：删之前先把这条捞出来。整组重算要的是「这行属于哪张卡、卡里还有哪些行」，
+    // 删完再查就没了输入，卡片会一直停在被删掉的那一集。
+    const record = await historyRepo.get(id);
     await historyRepo.remove(id);
     appEvents.emit('history:changed', { id });
+    if (record) await dropHistoryRecord(record);
   },
 
   /**
@@ -237,13 +251,18 @@ export const historyService: HistoryService = {
    * `toRaw`：视图传进来的是列表里的响应式代理，Proxy 进不了 IndexedDB。
    */
   async restore(record: HistoryRecord): Promise<void> {
-    await historyRepo.save(toRaw(record));
+    const raw = toRaw(record);
+    await historyRepo.save(raw);
     appEvents.emit('history:changed', { id: record.id });
+    // HI-01：撤销要连作品卡一起回——整组删除（`removeWorks`）是把三张表一起清掉的
+    await touchHistoryRecord(raw);
   },
 
   async clear(): Promise<void> {
     await historyRepo.clear();
     appEvents.emit('history:changed', { id: null });
+    // HI-01 第三面：事实表空了，投影不能留着旧卡（否则历史页清空后卡片还在）
+    await clearAllWorks();
   },
 
   async count(): Promise<number> {

@@ -14,9 +14,11 @@ import FavoritesView from '@/views/FavoritesView.vue';
 import HistoryListItem from '@/components/media/HistoryListItem.vue';
 import HistoryView from '@/views/HistoryView.vue';
 import ToastHost from '@/components/common/ToastHost.vue';
+import WorkHistoryItem from '@/components/media/WorkHistoryItem.vue';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { workHistoryRepo } from '@/db/repositories/workHistoryRepo';
 import { favoriteService } from '@/services/favoriteService';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -87,6 +89,27 @@ function actionButton(): DOMWrapper<Element> {
 /** 让 IndexedDB（fake-indexeddb 走宏任务）真正跑完一轮，再看界面 */
 async function settle(): Promise<void> {
   for (let i = 0; i < 4; i++) {
+    await flushPromises();
+    await tick(1);
+  }
+}
+
+/**
+ * 等到条件成立为止。
+ *
+ * 作品级投影的重算是一串串行事务（点查历史行 → 读卡 → 按账本读回全组 → 覆盖写 → 发事件 → 页面重读），
+ * 固定轮数的 `settle()` 满载时会赌输——本文件曾在整批套件里红在「卡还没掉」这一格，单独跑又绿。
+ * 轮询到成立才返回：真不成立时仍然红，但报的是断言本身的差异，不是时序。
+ */
+async function settleUntil(predicate: () => boolean | Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 30; i++) {
+    await flushPromises();
+    await tick(1);
+    if (await predicate()) break;
+  }
+  // 成立之后再多排两轮：进入动画（`StateView` 的 keyed 替换）与订阅里的后续读要等 Vue 的
+  // 调度器跑完才在 DOM 上看得见，判据一成立就返回会看见「数据有了、卡片还没有」。
+  for (let i = 0; i < 2; i++) {
     await flushPromises();
     await tick(1);
   }
@@ -165,26 +188,36 @@ describe('删除历史记录 → 撤销', () => {
   it('撤销按原样写回：进度与所属分组（updatedAt）都不重算', async () => {
     await historyRepo.save(HISTORY_RECORD);
     const history = useHistoryStore();
-    await history.load();
+    await Promise.all([history.load(), history.loadWorks()]);
 
     const view = mountAll(HistoryView);
-    await settle();
+    await settleUntil(() => history.works.length === 1);
     expect(history.items).toHaveLength(1);
+    expect(history.works).toHaveLength(1);
+
+    // HI-01 之后历史页顶层是作品卡，各源记录收在展开层里：先展开才点得到「删除这条记录」
+    const card = history.works[0];
+    view.findComponent(WorkHistoryItem).vm.$emit('toggle', card);
+    await settleUntil(() => view.findAllComponents(HistoryListItem).length === 1);
 
     view.findComponent(HistoryListItem).vm.$emit('menu', HISTORY_RECORD);
     await view.vm.$nextTick();
     const danger = view.findAll('.sheet-list__item--danger')[0];
     expect(danger?.text()).toContain('删除这条记录');
     await danger?.trigger('click');
-    await settle();
+    await settleUntil(() => history.works.length === 0);
 
     expect(history.items).toHaveLength(0);
+    // 整组空了，卡也跟着掉（决策 W4 的另一半：只删事实行会留下幽灵卡）
+    expect(history.works).toHaveLength(0);
+    expect(await workHistoryRepo.get(card.id)).toBeNull();
     expect(ui.toasts[0]?.action?.label).toBe('撤销');
 
     await actionButton().trigger('click');
-    await settle();
+    await settleUntil(() => history.works.length === 1);
 
     expect(await historyRepo.get(HISTORY_RECORD.id)).toEqual(HISTORY_RECORD);
     expect(history.items.map((row) => row.id)).toEqual([HISTORY_RECORD.id]);
+    expect(history.works.map((work) => work.id)).toEqual([card.id]);
   });
 });

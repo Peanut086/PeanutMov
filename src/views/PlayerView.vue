@@ -1627,6 +1627,24 @@ function locatorOptionsOf(
     preferLocal: true,
     preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
     /*
+     * HI-01 决策 W3：本地片库这一族从此也写版本表（`origin: 'local'`，键 `lp:<fileId>`）。
+     * 令牌随这一次加载绑定，`resolveEpisode` 换集时重新装配会随之换新——与下载链路的
+     * `downloadProgressIdentity` 同一口径：读位置与写位置必须用同一个算子，否则「记在 A 键、
+     * 查 B 键」就是静默续播失败。起播位置仍然先看 kv 的轻量续播（决策 D4 不改），版本表是它
+     * 下面那层「这一份文件看到哪」的事实源，本批只要求它被写出来供作品级投影折算。
+     */
+    progressIdentity: {
+      origin: "local",
+      mediaId: workId,
+      episodeId: resolved.episodeKey,
+      episodeNumber: resolved.episodeNumber,
+      lineId: "local",
+      title: resolved.title,
+      fileId: resolved.fileId,
+      fileRevision: resolved.fileRevision,
+      rootId: resolved.rootId,
+    },
+    /*
      * D3：Web handle 不预载。这条链上「预载下一集」= 提前把整片读进内存造一个 `blob:`，
      * 而 Web 端那个地址就是可播地址本身，没有「只解析不取流」的中间形态可留；
      * 真换集时页面走路由重建，那份预载结果也没有消费者。

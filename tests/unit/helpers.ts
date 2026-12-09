@@ -121,6 +121,8 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.workMetadata]: 14,
   // v15（PL-02）：逐集逐文件版本进度，纯新增
   [STORE_NAMES.playbackProgress]: 15,
+  // v16（HI-01）：作品级观看记录投影，纯新增
+  [STORE_NAMES.workHistory]: 16,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

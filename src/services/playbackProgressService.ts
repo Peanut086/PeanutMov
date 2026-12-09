@@ -28,6 +28,7 @@ import { KV_KEY_PL_PROGRESS_PROJECTED } from '@/db/kvKeys';
 import type { CinemaTx } from '@/db/schema';
 import { historyService } from '@/services/historyService';
 import { EPISODE_ANY, showRefOf } from '@/services/skipProjection';
+import { touchVersionProgress } from '@/services/workHistoryService';
 import { PROGRESS_FINISHED_THRESHOLD, PROGRESS_START_THRESHOLD } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
 import { newId, stableId } from '@/shared/id';
@@ -224,7 +225,11 @@ export async function recordProgress(input: RecordProgressInput): Promise<Record
   if (!Number.isFinite(input.durationSec) || input.durationSec <= 0) return 'skipped_no_key';
   const row = buildRow(input, input.positionSec, input.durationSec, input.finished, at);
   if (!row) return 'skipped_no_key';
-  return playbackProgressRepo.putGuarded(row, at);
+  const outcome = await playbackProgressRepo.putGuarded(row, at);
+  // HI-01 写穿（决策 W2）：判定陈旧被拒的快照没写进版本表，自然也不该动作品卡。
+  // 不 await——这是每 10s 一次的播放热路径，投影内部自捕异常，绝不变成播放报错（同 PL-02 决策 U7）。
+  if (outcome !== 'rejected_stale') void touchVersionProgress(row);
+  return outcome;
 }
 
 /** 点查某一版的进度（详情页/播放页要确切知道「这一份看到哪」时用） */

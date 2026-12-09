@@ -93,6 +93,14 @@
  *   回滚方式：`git revert` 后 v14 及以下客户端忽略多出的 store，续播退回 `history` 那一条
  *   （不会读到脏数据）；装过 v15 的设备装回 v14 包同样走 `E_VERSION_UNSUPPORTED`
  *   （db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v16（2026-12-09，HI-01）：新增 `workHistory` store（作品级观看记录投影，主键 = 作品键，
+ *   只建 `by-updated`）。纯新增 store，迁移内**不回填**：投影要从 `history` 与 `playbackProgress`
+ *   两张表现算再折叠手动合并边，全是业务读，versionchange 窗口里做不了（同 v8/v11/v14/v15 那句）；
+ *   升级后由 `workHistoryService.rebuild()` 在启动链路里建一次（批次 C）。
+ *   不进备份（沿用 v9~v14 口径）：它是纯派生数据，换机后由那台机器自己的事实表算出来才可信。
+ *   回滚方式：`git revert` 后 v15 及以下客户端忽略多出的 store，历史页退回「一条 = 一个源条目」
+ *   的老口径（读的直接是 `history`，不会读到脏数据）；装过 v16 的设备装回 v15 包同样走
+ *   `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -315,5 +323,15 @@ export function upgrade(
     progress.createIndex('by-show-episode', ['showKey', 'episodeNumber']);
     progress.createIndex('by-updated', 'updatedAt');
     progress.createIndex('by-root', 'rootId');
+  }
+  // v16（HI-01）：workHistory（作品级观看记录投影）。纯新增 store，只建 `by-updated`
+  // （历史页分组 + 超限淘汰同一个口子），迁移内不回填——投影是业务读的产物，
+  // versionchange 窗口里做不了（同 v8/v11/v14/v15 那句），由 `workHistoryService.rebuild()`
+  // 在启动链路里建。不进备份：整表可算，搬过去只会把另一台机器的看过记录当成这里的实况。
+  // 回滚方式：git revert 后 v15 及以下客户端忽略多出的 store，历史页退回读 `history` 的老口径；
+  // 装过 v16 的设备装回 v15 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 16) {
+    const workHistory = db.createObjectStore('workHistory', { keyPath: 'id' });
+    workHistory.createIndex('by-updated', 'updatedAt');
   }
 }

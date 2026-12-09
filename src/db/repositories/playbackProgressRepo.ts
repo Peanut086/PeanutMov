@@ -122,6 +122,20 @@ export const playbackProgressRepo = {
   },
 
   /**
+   * 整表读（HI-01 重建专用）——本仓储唯一一处「整表读出来」的口子。
+   *
+   * 与文件头规矩 2 的冲突是有意开的：作品级投影必须按「同一部作品跨源多行」聚合，
+   * 而聚合键是标题根，不是任何已建索引，逐作品点查要付整表扫 × 作品数的代价。
+   * 代价可控：行数受 `PLAYBACK_PROGRESS_MAX` 上限兜底（`putVia` 每次写入后都裁），
+   * 且只在重建/开机补建时跑一次，不在播放热路径上。
+   */
+  listAllForRollup(limit = PLAYBACK_PROGRESS_MAX): Promise<PlaybackProgressRecord[]> {
+    return withTx(['playbackProgress'], 'readonly', (tx) =>
+      tx.objectStore(STORE_NAMES.playbackProgress).getAll(undefined, limit),
+    );
+  },
+
+  /**
    * 备份导出：按 `by-updated` 倒序游标扫，服务层再按 `origin === 'web'` 过滤（决策 V4）。
    * 不给 `origin` 建索引——低基数布尔式索引的收益配不上「建了删不掉」的永久债（升级规则 1）。
    */
@@ -210,6 +224,22 @@ export const playbackProgressRepo = {
   async deleteByRoot(rootId: string, tx?: CinemaTx): Promise<number> {
     if (tx) return deleteByRootVia(tx, rootId);
     return withTx(['playbackProgress'], 'readwrite', (inner) => deleteByRootVia(inner, rootId));
+  },
+
+  /**
+   * 按主键批量删（HI-01 整组清账用）。
+   *
+   * 只接受调用方算好的 id 清单——「哪些行属于这部作品」是业务判断，不在仓储里做。
+   */
+  async removeMany(ids: string[], tx?: CinemaTx): Promise<number> {
+    if (ids.length === 0) return 0;
+    const run = async (inner: CinemaTx): Promise<number> => {
+      const store = inner.objectStore(STORE_NAMES.playbackProgress);
+      for (const id of ids) await store.delete(id);
+      return ids.length;
+    };
+    if (tx) return run(tx);
+    return withTx(['playbackProgress'], 'readwrite', run);
   },
 
   /**

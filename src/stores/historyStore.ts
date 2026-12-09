@@ -6,15 +6,18 @@ import { ref } from 'vue';
 
 import { historyService } from '@/services/historyService';
 import { appEvents } from '@/services/events';
+import { workHistoryService } from '@/services/workHistoryService';
 import { resolveLatestPlaybackProgress, resolvePlaybackProgress } from '@/services/crossSourceProgressMatch';
 import type { PlaybackProgressMatch, PlaybackProgressTarget } from '@/services/crossSourceProgressMatch';
 import { toErrorShape } from '@/shared/errors';
 import { historyIdOf } from '@/shared/id';
-import type { AppErrorShape, HistoryRecord, LoadState, SaveProgressInput } from '@/types';
+import type { AppErrorShape, HistoryRecord, LoadState, SaveProgressInput, WorkHistoryRecord } from '@/types';
 
 export const useHistoryStore = defineStore('history', () => {
   const items = ref<HistoryRecord[]>([]);
   const continueWatching = ref<HistoryRecord[]>([]);
+  /** HI-01：作品级投影的卡面（历史页专用；`items` 原样保留，首页「继续观看」不切——决策 W5） */
+  const works = ref<WorkHistoryRecord[]>([]);
   const state = ref<LoadState>('idle');
   const error = ref<AppErrorShape | null>(null);
 
@@ -84,6 +87,58 @@ export const useHistoryStore = defineStore('history', () => {
     }
   }
 
+  let worksUnsubscribe: (() => void) | null = null;
+  let worksRunning: Promise<void> | null = null;
+  let worksRerunRequested = false;
+  /** 本会话是否已经补建过一次（`loadWorks` 只在第一次真正扫） */
+  let worksEnsured = false;
+
+  async function readWorks(): Promise<void> {
+    try {
+      works.value = await workHistoryService.listWorks();
+    } catch {
+      // 投影是派生表：读不到就维持上一次的样子，不该把历史页整页判成错误态
+    }
+  }
+
+  /** 与 `refresh()` 同一套合并策略：播放期每 10s 一次写穿会连着发事件，只读一轮 */
+  async function refreshWorks(): Promise<void> {
+    if (worksRunning) {
+      worksRerunRequested = true;
+      return worksRunning;
+    }
+    worksRunning = (async () => {
+      do {
+        worksRerunRequested = false;
+        await readWorks();
+      } while (worksRerunRequested);
+    })().finally(() => {
+      worksRunning = null;
+    });
+    return worksRunning;
+  }
+
+  /**
+   * 历史页的入口（只有它调，首页那类 `load()` 不碰投影）。
+   *
+   * 先过一次带闸门的补建再读：开机那道 `initWorkHistoryProjection` 是不 await 的，用户可能比它
+   * 先走到这一页，那时表还是空的，页面会显示「还没有观看记录」。闸门让这一次补建几乎免费
+   * （事实面没有更新的行就整段跳过），一个会话只补一次，之后的更新全靠写穿事件。
+   */
+  async function loadWorks(): Promise<void> {
+    if (!worksEnsured) {
+      worksEnsured = true;
+      // 补建失败不改写页面的错误态：接着读，读到什么算什么，下一次开机还会再补
+      await workHistoryService.rebuild().catch(() => undefined);
+    }
+    await refreshWorks();
+    if (!worksUnsubscribe) {
+      worksUnsubscribe = appEvents.on('work-history:changed', () => {
+        void refreshWorks();
+      });
+    }
+  }
+
   async function save(input: SaveProgressInput): Promise<HistoryRecord> {
     const record = await historyService.saveProgress(input);
     await awaitPostWriteRefresh();
@@ -99,6 +154,8 @@ export const useHistoryStore = defineStore('history', () => {
     await historyService.clear();
     items.value = [];
     continueWatching.value = [];
+    // HI-01 决策 W4：清空是三面一起清（服务层里连着投影表与重建标记），这里跟着落地
+    works.value = [];
     state.value = 'empty';
   }
 
@@ -119,14 +176,20 @@ export const useHistoryStore = defineStore('history', () => {
   function $dispose(): void {
     unsubscribe?.();
     unsubscribe = null;
+    worksUnsubscribe?.();
+    worksUnsubscribe = null;
+    worksEnsured = false;
   }
 
   return {
     items,
     continueWatching,
+    works,
     state,
     error,
     load,
+    loadWorks,
+    refreshWorks,
     save,
     remove,
     clear,

@@ -35,6 +35,7 @@ import type {
   Source,
   SourceType,
   Subscription,
+  WorkHistoryRecord,
 } from '@/types';
 
 /* ---------- store 名常量 ---------- */
@@ -78,6 +79,8 @@ export const STORE_NAMES = {
   workMetadata: 'workMetadata',
   /** v15（PL-02）：逐集逐文件版本的播放进度（一行 = 一个版本） */
   playbackProgress: 'playbackProgress',
+  /** v16（HI-01）：作品级观看记录投影（一行 = 一部作品的一张卡，可整表重建） */
+  workHistory: 'workHistory',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -345,6 +348,22 @@ export interface CinemaDB extends DBSchema {
       'by-show-episode': [string, number];
       'by-updated': number;
       'by-root': string;
+    };
+  };
+  /**
+   * v16（HI-01）：作品级观看记录投影。一行 = 一部作品的一张卡，主键 = 作品键
+   * （折叠手动合并后的根标题，见 `WorkHistoryRecord`）。
+   *
+   * 只建 `by-updated`：历史页按「最近看过」分组排序，超限淘汰也从这一头裁，两者同一个索引。
+   * **不建** `by-show` / `by-source` 之类——本表的行本来就按作品聚合（一部作品一行），
+   * 而「展开各源进度」是拿账本里的 `showKeys` / `historyIds` 回事实表点查（决策 W6），
+   * 在这张派生表上再开索引只是把一次浪费焊进库里（升级规则 1：索引建了删不掉）。
+   */
+  workHistory: {
+    key: string;
+    value: WorkHistoryRecord;
+    indexes: {
+      'by-updated': number;
     };
   };
 }

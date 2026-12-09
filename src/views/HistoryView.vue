@@ -2,13 +2,17 @@
 /**
  * 观看历史（页面蓝图 §8）
  *
- * 今天 / 昨天 / 更早 分组（sticky）；行内 ⋯ 操作；清空需二次确认。
- * 纯本地数据：不显示离线横幅。源已移除时行内提示且不可播放（AC-35）。
+ * HI-01 之后这一页读的是**作品级投影**：一部作品一张卡（决策 W1——跨源、跨季都折成一张，
+ * 卡面回答的是用户心里的「这部看到哪了」），各源分别看到哪收在展开层里，展开时按卡上的账本
+ * 实时读事实行（决策 W6：不把各源摘要固化进投影）。
+ * 今天 / 昨天 / 更早 分组（sticky）；卡内 ⋯ 操作；删除是整组清账，可撤销（决策 W4）。
+ * 纯本地数据：不显示离线横幅。源已移除时标出来且不可播放（AC-35）。
  */
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
-import type { HistoryRecord, LoadState } from '@/types';
+import type { HistoryRecord, LoadState, WorkHistoryNav, WorkHistoryRecord } from '@/types';
+import type { WorkHistorySnapshot } from '@/services/workHistoryService';
 import { historyGroupOf } from '@/shared/time';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
@@ -17,9 +21,10 @@ import ErrorState from '@/components/common/ErrorState.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import StateView from '@/components/common/StateView.vue';
 import BottomSheet from '@/components/common/BottomSheet.vue';
-import HistoryListItem from '@/components/media/HistoryListItem.vue';
+import WorkHistoryItem from '@/components/media/WorkHistoryItem.vue';
 import { useHistoryStore } from '@/stores/historyStore';
 import { historyService } from '@/services/historyService';
+import { workHistoryService } from '@/services/workHistoryService';
 import { useSourceStore } from '@/stores/sourceStore';
 import { useToast } from '@/composables/useToast';
 import { beginSharedCover } from '@/composables/useSharedElement';
@@ -32,11 +37,18 @@ const sources = useSourceStore();
 const toast = useToast();
 const ui = useUiStore();
 
+const menuWork = ref<WorkHistoryRecord | null>(null);
 const menuRecord = ref<HistoryRecord | null>(null);
 const menuOpen = ref(false);
 
+/**
+ * 展开层：键在 = 展开，值 `null` = 正在按账本点查事实行。
+ * 用整体替换而不是原地改，Vue 的响应式才看得见（`ref<Record>` 不做深层代理）。
+ */
+const expanded = ref<Record<string, HistoryRecord[] | null>>({});
+
 const loading = computed(() => history.state === 'idle' || history.state === 'loading');
-const isEmpty = computed(() => history.state === 'empty' || history.items.length === 0);
+const isEmpty = computed(() => history.works.length === 0);
 
 /** 交给 StateView 的四态；优先级与原 v-if/v-else-if 链逐条一致 */
 const viewState = computed<LoadState>(() => {
@@ -46,11 +58,19 @@ const viewState = computed<LoadState>(() => {
   return 'success';
 });
 
+/** 已移除的源 id：卡与展开层都要标「源已移除」（AC-35） */
+const removedSourceIds = computed(() => {
+  const alive = new Set(sources.sources.map((source) => source.id));
+  const out = new Set<string>();
+  for (const rec of history.items) if (!alive.has(rec.sourceId)) out.add(rec.sourceId);
+  return out;
+});
+
 const groups = computed(() => {
-  const sorted = [...history.items].sort((a, b) => b.updatedAt - a.updatedAt);
-  const buckets: Record<'今天' | '昨天' | '更早', HistoryRecord[]> = { 今天: [], 昨天: [], 更早: [] };
-  for (const rec of sorted) {
-    buckets[historyGroupOf(rec.updatedAt)].push(rec);
+  const sorted = [...history.works].sort((a, b) => b.updatedAt - a.updatedAt);
+  const buckets: Record<'今天' | '昨天' | '更早', WorkHistoryRecord[]> = { 今天: [], 昨天: [], 更早: [] };
+  for (const card of sorted) {
+    buckets[historyGroupOf(card.updatedAt)].push(card);
   }
   return (['今天', '昨天', '更早'] as const)
     .map((label) => ({ label, items: buckets[label] }))
@@ -58,15 +78,63 @@ const groups = computed(() => {
 });
 
 onMounted(async () => {
-  await Promise.all([sources.load(), history.load()]);
+  // `loadWorks` 与 `load` 分开：投影只在历史页要（决策 W5——首页沿用 history，不读投影）
+  await Promise.all([sources.load(), history.load(), history.loadWorks()]);
 });
 
-function isSourceRemoved(rec: HistoryRecord): boolean {
-  return !sources.sources.some((s) => s.id === rec.sourceId);
+function isSourceRemoved(sourceId: string | null): boolean {
+  if (!sourceId) return false;
+  return !sources.sources.some((source) => source.id === sourceId);
 }
 
-function play(rec: HistoryRecord, origin?: HTMLElement): void {
-  if (isSourceRemoved(rec)) {
+/**
+ * 卡面起播按重播线索分派三条链路。键的口径与播放页一致：
+ * 本地片库要 `?work=&ep=&file=`，下载要 `?local=1`（本地文件缺失才退回在线），在线只带线路。
+ */
+function routeOfNav(nav: WorkHistoryNav): Parameters<typeof router.push>[0] {
+  if (nav.origin === 'local') {
+    return {
+      name: 'player',
+      params: { mediaId: nav.mediaId ?? '' },
+      query: {
+        local: '1',
+        work: nav.mediaId ?? '',
+        ...(nav.episodeId ? { ep: nav.episodeId } : {}),
+        ...(nav.fileId ? { file: nav.fileId } : {}),
+      },
+    };
+  }
+  if (nav.origin === 'download') {
+    return {
+      name: 'player',
+      params: { mediaId: nav.mediaId ?? '', ...(nav.episodeId ? { episodeId: nav.episodeId } : {}) },
+      query: { local: '1', ...(nav.lineId ? { lineId: nav.lineId } : {}) },
+    };
+  }
+  return {
+    name: 'player',
+    params: { mediaId: nav.mediaId ?? '', ...(nav.episodeId ? { episodeId: nav.episodeId } : {}) },
+    query: nav.lineId ? { lineId: nav.lineId } : {},
+  };
+}
+
+function playWork(card: WorkHistoryRecord, origin?: HTMLElement): void {
+  const nav = card.nav;
+  if (!nav?.mediaId) {
+    // 两条事实表都指不出可播目标（老记录没留身份、本地条目已换根）：卡片照旧显示，起播让路给片库
+    toast.info('这条记录指不出播放目标，请到媒体库或详情页重新起播');
+    return;
+  }
+  if (isSourceRemoved(nav.sourceId)) {
+    toast.error('无法播放，源已移除');
+    return;
+  }
+  beginSharedCover(origin);
+  void router.push(routeOfNav(nav));
+}
+
+function playRecord(rec: HistoryRecord, origin?: HTMLElement): void {
+  if (isSourceRemoved(rec.sourceId)) {
     toast.error('无法播放，源已移除');
     return;
   }
@@ -78,8 +146,50 @@ function play(rec: HistoryRecord, origin?: HTMLElement): void {
   });
 }
 
-function openMenu(rec: HistoryRecord): void {
+async function toggleWork(card: WorkHistoryRecord): Promise<void> {
+  if (card.id in expanded.value) {
+    const next = { ...expanded.value };
+    delete next[card.id];
+    expanded.value = next;
+    return;
+  }
+  expanded.value = { ...expanded.value, [card.id]: null };
+  try {
+    // 决策 W6：展开是实时读事实行，读卡里固化的摘要会陈旧
+    const rows = await workHistoryService.listSourcesOfWork(card.id);
+    expanded.value = { ...expanded.value, [card.id]: rows };
+  } catch (e) {
+    const next = { ...expanded.value };
+    delete next[card.id];
+    expanded.value = next;
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+/** 展开层里的事实行变了（删了一条 / 撤销回来）时，把开着的几层重读一遍 */
+async function refreshExpanded(): Promise<void> {
+  for (const workId of Object.keys(expanded.value)) {
+    const rows = await workHistoryService.listSourcesOfWork(workId).catch(() => null);
+    if (rows) expanded.value = { ...expanded.value, [workId]: rows };
+  }
+}
+
+/** 弹层里的「展开/收起各源进度」：关掉弹层再走卡片那条同一入口，避免两处逻辑各写一遍 */
+function toggleWorkFromMenu(): void {
+  const card = menuWork.value;
+  menuOpen.value = false;
+  if (card) void toggleWork(card);
+}
+
+function openWorkMenu(card: WorkHistoryRecord): void {
+  menuWork.value = card;
+  menuRecord.value = null;
+  menuOpen.value = true;
+}
+
+function openRecordMenu(rec: HistoryRecord): void {
   menuRecord.value = rec;
+  menuWork.value = null;
   menuOpen.value = true;
 }
 
@@ -89,6 +199,7 @@ async function removeOne(): Promise<void> {
   menuOpen.value = false;
   try {
     await history.remove(rec.id);
+    await refreshExpanded();
     toast.action('已删除该条记录', { label: '撤销', onClick: () => void restoreRecord(rec) }, 'success');
   } catch (e) {
     toast.error(toErrorShape(e).message);
@@ -99,23 +210,69 @@ async function removeOne(): Promise<void> {
 async function restoreRecord(rec: HistoryRecord): Promise<void> {
   try {
     await historyService.restore(rec);
+    await refreshExpanded();
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+/**
+ * 整组删除（决策 W4）：卡 + `history` 行 + `playbackProgress` 行同轮清账，撤销按快照原样写回。
+ * 只删卡不删事实行是「卡没了、记录还在」的反面——这里三张表一起动，界面才不会再长回同一张卡。
+ */
+async function removeWorkGroup(): Promise<void> {
+  const card = menuWork.value;
+  if (!card) return;
+  menuOpen.value = false;
+  try {
+    const snapshots = await workHistoryService.removeWorks([card.id]);
+    const next = { ...expanded.value };
+    delete next[card.id];
+    expanded.value = next;
+    await Promise.all([history.load(), history.refreshWorks()]);
+    toast.action(
+      `已删除《${card.title || '该作品'}》的全部记录`,
+      { label: '撤销', onClick: () => void undoWorkRemoval(snapshots) },
+      'success',
+    );
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+async function undoWorkRemoval(snapshots: WorkHistorySnapshot[]): Promise<void> {
+  try {
+    await workHistoryService.restoreWorks(snapshots);
+    await Promise.all([history.load(), history.refreshWorks(), refreshExpanded()]);
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
 }
 
 function viewDetail(): void {
+  const card = menuWork.value;
   const rec = menuRecord.value;
   menuOpen.value = false;
-  if (!rec) return;
-  void router.push({ name: 'detail', params: { mediaId: rec.mediaId }, query: { sourceId: rec.sourceId } });
+  const sourceId = rec?.sourceId ?? card?.nav?.sourceId ?? '';
+  const mediaId = rec?.mediaId ?? card?.nav?.mediaId ?? '';
+  if (!sourceId || !mediaId) {
+    toast.info('这条记录没有可跳转的条目，请到媒体库或详情页查找');
+    return;
+  }
+  void router.push({ name: 'detail', params: { mediaId }, query: { sourceId } });
 }
 
 function download(): void {
+  const card = menuWork.value;
   const rec = menuRecord.value;
   menuOpen.value = false;
-  if (!rec) return;
-  void router.push({ name: 'detail', params: { mediaId: rec.mediaId }, query: { sourceId: rec.sourceId } });
+  const sourceId = rec?.sourceId ?? card?.nav?.sourceId ?? '';
+  const mediaId = rec?.mediaId ?? card?.nav?.mediaId ?? '';
+  if (!sourceId || !mediaId) {
+    toast.info('这条记录指不出条目，请先到详情页选择');
+    return;
+  }
+  void router.push({ name: 'detail', params: { mediaId }, query: { sourceId } });
   toast.info('请在详情页选择要下载的集数');
 }
 
@@ -129,6 +286,7 @@ async function clearAll(): Promise<void> {
   if (!ok) return;
   try {
     await history.clear();
+    expanded.value = {};
     toast.success('已清空观看历史');
   } catch (e) {
     toast.error(toErrorShape(e).message);
@@ -149,7 +307,7 @@ function goReport(): void {
 }
 
 async function retry(): Promise<void> {
-  await history.load();
+  await Promise.all([history.load(), history.loadWorks()]);
 }
 </script>
 
@@ -202,12 +360,17 @@ async function retry(): Promise<void> {
         <section v-for="group in groups" :key="group.label" class="history-group">
           <h2 class="history-group__title">{{ group.label }}</h2>
           <ul>
-            <li v-for="rec in group.items" :key="rec.id">
-              <HistoryListItem
-                :record="rec"
-                :source-removed="isSourceRemoved(rec)"
-                @select="play"
-                @menu="openMenu"
+            <li v-for="card in group.items" :key="card.id">
+              <WorkHistoryItem
+                :record="card"
+                :expanded="card.id in expanded"
+                :sources="expanded[card.id] ?? null"
+                :removed-source-ids="removedSourceIds"
+                @select="playWork"
+                @toggle="toggleWork"
+                @menu="openWorkMenu"
+                @play-source="playRecord"
+                @menu-source="openRecordMenu"
               />
             </li>
           </ul>
@@ -215,13 +378,24 @@ async function retry(): Promise<void> {
       </StateView>
     </div>
 
-    <BottomSheet v-model="menuOpen" :title="menuRecord?.title ?? '操作'">
+    <!-- 卡的操作（`menuWork`）与展开层里某条源记录的操作（`menuRecord`）共用这一张弹层 -->
+    <BottomSheet v-model="menuOpen" :title="menuWork?.title ?? menuRecord?.title ?? '操作'">
       <ul class="sheet-list">
+        <li v-if="menuWork">
+          <button class="sheet-list__item" type="button" @click="toggleWorkFromMenu">
+            {{ menuWork.id in expanded ? '收起各源进度' : '展开各源进度' }}
+          </button>
+        </li>
         <li><button class="sheet-list__item" type="button" @click="download">下载</button></li>
         <li><button class="sheet-list__item" type="button" @click="viewDetail">查看详情</button></li>
-        <li>
+        <li v-if="menuRecord">
           <button class="sheet-list__item sheet-list__item--danger" type="button" @click="removeOne">
             删除这条记录
+          </button>
+        </li>
+        <li v-if="menuWork">
+          <button class="sheet-list__item sheet-list__item--danger" type="button" @click="removeWorkGroup">
+            删除整部作品的记录
           </button>
         </li>
       </ul>

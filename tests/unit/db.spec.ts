@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：26 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress）与全部索引均存在', async () => {
+  it('建表：27 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -72,6 +72,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'sources',
         'subscriptions',
         'workMetadata',
+        'workHistory',
       ].sort(),
     );
 
@@ -96,6 +97,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localPosterOverrides',
         'workMetadata',
         'playbackProgress',
+        'workHistory',
       ],
       'readonly',
     );
@@ -156,6 +158,10 @@ describe('DB 表结构与事务（AC-14）', () => {
       ['by-root', 'by-show-episode', 'by-updated'].sort(),
     );
     expect(tx.objectStore('playbackProgress').keyPath).toBe('id');
+    // v16（HI-01）新增 workHistory：一部作品一行，只有 by-updated（分组排序 + 超限淘汰同一个口子）。
+    // 展开各源进度是拿账本回事实表点查，不在派生表上预留索引（升级规则 1：建了删不掉）
+    expect([...tx.objectStore('workHistory').indexNames].sort()).toEqual(['by-updated']);
+    expect(tx.objectStore('workHistory').keyPath).toBe('id');
     await tx.done;
   });
 

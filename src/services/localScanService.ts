@@ -1257,6 +1257,15 @@ export const localScanService = {
     } catch (e) {
       logger.warn('清理本地封面缓存失败（根已移除）', rootId, e);
     }
+    // HI-01 决策 W4：这个根的本地事实行刚被连片清掉，作品卡上「最近看到哪」可能正是从它们折出来的。
+    // 走整表强制重建而不是按根点删卡片——一部作品可以挂在多个根上，只有重算才知道它还剩什么。
+    // 同样动态 import（本模块被投影侧的事实读取链够到）+ 失败只记日志，清账不该让用户删不掉目录。
+    try {
+      const { rebuild } = await import('@/services/workHistoryService');
+      await rebuild({ force: true });
+    } catch (e) {
+      logger.warn('移除根后作品级投影重建失败（根已移除）', rootId, e);
+    }
     setRun(null, rootId);
     emitChanged(null, null, null);
   },

@@ -77,6 +77,7 @@ import {
 import { reminderService } from '@/services/reminderService';
 import { settingsService, settingsForBackup } from '@/services/settingsService';
 import { resetDanmakuLikeCache } from '@/services/danmakuLikeService';
+import { rebuild as rebuildWorkHistory } from '@/services/workHistoryService';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -1641,6 +1642,13 @@ export const backupService: BackupService = {
         logger.warn('备份设置恢复失败（不影响数据导入）', e);
       }
     }
+
+    // HI-01：`workHistory` 是派生表，不进备份导出，所以导入完必须按刚恢复的事实行整表重算一次
+    // （强制：kv 标记记的是导入前那批事实的最大时刻，闸门会把该扫的这一轮判成不用扫）。
+    // 失败不影响数据导入——下一次开机补建或任意一次写穿都会对平；宁可卡片短暂陈旧也不能报错回滚。
+    await rebuildWorkHistory({ force: true }).catch((e: unknown) => {
+      logger.warn('导入后作品级投影重建失败', e);
+    });
 
     appEvents.emit('sources:changed', { reason: 'import' });
     appEvents.emit('favorites:changed', { id: null });

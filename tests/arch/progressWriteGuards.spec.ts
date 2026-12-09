@@ -69,6 +69,7 @@ const WRITE_METHODS = new Set([
   'putGuarded',
   'remove',
   'removeBySource',
+  'removeMany',
   'save',
   'saveGuarded',
   'saveMany',
@@ -82,6 +83,12 @@ const REPO_CALL = /\b(historyRepo|playbackProgressRepo)\.([a-zA-Z]+)\s*\(/g;
  * 现存写入口（`文件 :: 仓库.方法`）。加一条得先说清「为什么不能收进服务层」：
  * `settingsService` 那两条是「清空全部数据」的卸载路径，`backupService` 那五条是备份导入本身，
  * `historyService.restore` 是撤销删除（用户的显式动作，刻意不套陈旧闸门）。
+ *
+ * HI-01 批次 C 的 `workHistoryService` 四条与 `restore` 同族，都是「撤销整组删除」这一件事的两面：
+ * 删卡片是在一个事务里连删 `history` / `playbackProgress` / `workHistory` 三张表（`removeMany`），
+ * 撤销就得把同一份快照原样放回去（`saveMany`）。这里不套陈旧闸门：快照是删除那一刻读到的本机事实，
+ * 行又刚被删掉，套闸门等于让「撤销」在删完后任何一次写之后永久失效；也不走新者胜——被删的行已不在库里，
+ * 没有可比较的对象。投影表自身（`workHistoryRepo`）不在本清单口径内，它由 `projectionGuards` 守。
  *
  * 清单的粒度是「哪个文件能用哪个写方法」而不是调用次数——`playbackProgressService` 里
  * `putGuarded` 有两处（`recordProgress` 与 `projectFromHistory` 补建），它们共用同一个白名单条目。
@@ -101,6 +108,10 @@ const WRITE_SURFACE_BASELINE = [
   'src/services/playbackProgressService.ts :: playbackProgressRepo.putGuarded',
   'src/services/settingsService.ts :: historyRepo.clear',
   'src/services/settingsService.ts :: playbackProgressRepo.clear',
+  'src/services/workHistoryService.ts :: historyRepo.removeMany',
+  'src/services/workHistoryService.ts :: historyRepo.saveMany',
+  'src/services/workHistoryService.ts :: playbackProgressRepo.removeMany',
+  'src/services/workHistoryService.ts :: playbackProgressRepo.saveMany',
 ];
 
 function writeSurfaceOf(text: string, rel: string): string[] {

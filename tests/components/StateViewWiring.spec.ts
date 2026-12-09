@@ -19,7 +19,7 @@ vi.mock('vue-router', () => ({
 
 import FavoritesView from '@/views/FavoritesView.vue';
 import HistoryView from '@/views/HistoryView.vue';
-import HistoryListItem from '@/components/media/HistoryListItem.vue';
+import WorkHistoryItem from '@/components/media/WorkHistoryItem.vue';
 import { favoriteService } from '@/services/favoriteService';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
@@ -166,6 +166,19 @@ describe('FavoritesView 四态交给 StateView', () => {
 });
 
 describe('HistoryView 四态交给 StateView', () => {
+  /**
+   * HI-01 之后这一页读的是作品级投影（`history.works`），不是 `history.items`。
+   * 先把投影那一面读出来再挂：`onMounted` 里的补建是七八段串行事务，靠 `settle()` 轮数碰运气
+   * 只会让用例按时序抖动——补建本身的时序由 `historyWorkCards.spec.ts` 覆盖。
+   */
+  async function mountHistory(): Promise<ReturnType<typeof mount>> {
+    const history = useHistoryStore();
+    await Promise.all([history.load(), history.loadWorks()]);
+    const view = mount(HistoryView, { global: { stubs: { Teleport: true } } });
+    await settle();
+    return view;
+  }
+
   it('有 error 时走 error 态（与原 v-else-if="history.error" 的优先级一致）', async () => {
     const history = useHistoryStore();
     const view = mount(HistoryView, { global: { stubs: { Teleport: true } } });
@@ -173,6 +186,7 @@ describe('HistoryView 四态交给 StateView', () => {
 
     history.error = { code: 'E_DB', message: '历史读取失败', detail: null, retryable: true, httpStatus: null };
     history.items = [];
+    history.works = [];
     history.state = 'success';
     await view.vm.$nextTick();
 
@@ -183,12 +197,9 @@ describe('HistoryView 四态交给 StateView', () => {
 
   it('有记录走 success 态并按分组渲染', async () => {
     await historyRepo.save(HISTORY_RECORD);
-    const history = useHistoryStore();
-    await history.load();
+    const view = await mountHistory();
 
-    const view = mount(HistoryView, { global: { stubs: { Teleport: true } } });
-    await settle();
-
+    expect(useHistoryStore().works).toHaveLength(1);
     expect(stateOf(view)).toBe('success');
     expect(view.findAll('.history-group')).toHaveLength(1);
     view.unmount();
@@ -197,10 +208,9 @@ describe('HistoryView 四态交给 StateView', () => {
   it('继续播放显式携带历史线路', async () => {
     const record = { ...HISTORY_RECORD, lineId: 'line-2' };
     await historyRepo.save(record);
-    const view = mount(HistoryView, { global: { stubs: { Teleport: true } } });
-    await settle();
+    const view = await mountHistory();
 
-    view.findComponent(HistoryListItem).vm.$emit('select', record);
+    view.findComponent(WorkHistoryItem).vm.$emit('select', useHistoryStore().works[0]);
 
     expect(routerPush).toHaveBeenCalledWith({
       name: 'player',
@@ -212,10 +222,9 @@ describe('HistoryView 四态交给 StateView', () => {
 
   it('旧历史没有线路时不塞空 query，仍走 episode owner 回退', async () => {
     await historyRepo.save(HISTORY_RECORD);
-    const view = mount(HistoryView, { global: { stubs: { Teleport: true } } });
-    await settle();
+    const view = await mountHistory();
 
-    view.findComponent(HistoryListItem).vm.$emit('select', HISTORY_RECORD);
+    view.findComponent(WorkHistoryItem).vm.$emit('select', useHistoryStore().works[0]);
 
     expect(routerPush).toHaveBeenCalledWith({
       name: 'player',

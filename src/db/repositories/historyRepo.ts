@@ -159,10 +159,32 @@ export const historyRepo = {
     return withTx(['history'], 'readwrite', run);
   },
 
-  async remove(id: string): Promise<void> {
-    await withTx(['history'], 'readwrite', async (tx) => {
+  /**
+   * 删除一条历史。
+   *
+   * `tx` 由调用方给出时并入外层事务（HI-01 的整组清账要在一个事务里同时动 `history` /
+   * `playbackProgress` / `workHistory` 三张表，分事务就会出现「卡没了、记录还在」的半删）。
+   */
+  async remove(id: string, tx?: CinemaTx): Promise<void> {
+    if (tx) {
       await tx.objectStore(STORE_NAMES.history).delete(id);
+      return;
+    }
+    await withTx(['history'], 'readwrite', async (inner) => {
+      await inner.objectStore(STORE_NAMES.history).delete(id);
     });
+  },
+
+  /** 按主键批量删（HI-01 整组清账用），返回请求条数 */
+  async removeMany(ids: string[], tx?: CinemaTx): Promise<number> {
+    if (ids.length === 0) return 0;
+    const run = async (inner: CinemaTx): Promise<number> => {
+      const store = inner.objectStore(STORE_NAMES.history);
+      for (const id of ids) await store.delete(id);
+      return ids.length;
+    };
+    if (tx) return run(tx);
+    return withTx(['history'], 'readwrite', run);
   },
 
   async removeBySource(sourceId: string): Promise<void> {

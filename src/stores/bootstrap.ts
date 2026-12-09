@@ -29,6 +29,7 @@ import { mediaOverlayService } from '@/services/mediaOverlay';
 import { libraryService } from '@/services/libraryService';
 import { skipMarkService } from '@/services/skipMarkService';
 import { projectFromHistory } from '@/services/playbackProgressService';
+import { rebuild as rebuildWorkHistory } from '@/services/workHistoryService';
 import { configureDoubanRuntime } from '@/sources/douban/doubanRuntime';
 import { useUiStore } from '@/stores/uiStore';
 import { toAppError } from '@/shared/errors';
@@ -189,6 +190,25 @@ export async function initPlaybackProgressProjection(): Promise<void> {
     }
   } catch (e) {
     logger.warn('版本进度补建失败（不阻塞启动）', toAppError(e, 'E_DB').message);
+  }
+}
+
+/**
+ * HI-01：`history` + `playbackProgress` → `workHistory` 的开机补建（决策 W2）。
+ *
+ * 与 PL-02 那道补建的差别只在**接棒顺序**：`main.ts` 把它挂在 `initPlaybackProgressProjection()`
+ * 之后跑。版本表是投影的主要事实源，抢在它前面折会得到「只按 history 算」的卡，而 kv 标记会把
+ * 这轮结论锁成「已是最新」，要等下一次事实变化才纠正。幂等同样两道：kv 标记决定这轮扫不扫，
+ * 重算本身决定每张卡写什么（见 `rebuild`）。失败只记日志，不阻塞启动。
+ */
+export async function initWorkHistoryProjection(): Promise<void> {
+  try {
+    const report = await rebuildWorkHistory();
+    if (report.written > 0 || report.skipped > 0) {
+      logger.debug('作品级投影补建完成', { ...report });
+    }
+  } catch (e) {
+    logger.warn('作品级投影补建失败（不阻塞启动）', toAppError(e, 'E_DB').message);
   }
 }
 

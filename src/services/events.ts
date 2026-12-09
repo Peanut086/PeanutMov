@@ -19,6 +19,12 @@ export type AppEventMap = {
   /** 直播域数据变化（直播源 / EPG 源 / 频道偏好 / 提醒），备份导入后广播 */
   'live:changed': { reason: 'import' | 'restore' };
   'history:changed': { id: string | null };
+  /**
+   * HI-01：作品级观看记录投影变化。`workId = null` 沿用仓内 `*:changed` 口径 = 整表重算过，
+   * 订阅方重取全量；单独发它而不是让历史页去订 `history:changed`——投影是异步写穿的，
+   * 订事实事件会读到写穿还没落下的旧卡。
+   */
+  'work-history:changed': { workId: string | null };
   'favorites:changed': { id: string | null };
   'downloads:changed': { id: string | null };
   /** 已下载任务但本地文件/Blob 丢失（AC-78 / REV-23）：UI 提示并提供「重新下载」 */

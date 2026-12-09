@@ -128,6 +128,14 @@ export const KV_KEY_LOCAL_SEARCH_INDEX_VERSION = 'local-search-index-version';
  * 派生状态，不进备份白名单——换机的版本表由导入的 web 行自己带。
  */
 export const KV_KEY_PL_PROGRESS_PROJECTED = 'pl02-progress-projected-at';
+/**
+ * HI-01：`workHistory` 作品级投影的重建标记。
+ *
+ * 与上面那把同构——值记「本轮重建看到的事实行最大 `updatedAt`」而不是布尔：投影是派生数据，
+ * 事实面只要有更新的行就该重算一轮，而重建本身是「整表重算」，重跑无副作用。
+ * 派生状态，不进备份白名单——换机后那张表由导入的 `history` / `playbackProgress` 重算出来。
+ */
+export const KV_KEY_HI_WORK_HISTORY_REBUILT = 'hi01-work-history-rebuilt-at';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 
@@ -231,6 +239,7 @@ export interface KvSchema {
   'auto-cleanup-undo': CleanupUndoEntry[];
   'playback-crash-streak': PlaybackCrashStreak;
   'local-search-index-version': number;
+  'hi01-work-history-rebuilt-at': number;
   [key: `danmakuLikes:${string}`]: LikeBook;
   [key: `palette:v1:${string}`]: CachedSeed;
   [key: `skipmark:${string}`]: LegacySkipMarks;
@@ -270,6 +279,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_SUBSCRIPTION_REFRESH_STATE,
   KV_KEY_SUBSCRIPTION_REFRESH_OUTCOMES,
   KV_KEY_SOURCE_HEALTH_STREAK,
+  KV_KEY_HI_WORK_HISTORY_REBUILT,
   KV_KEY_LIVE_CHANNEL_FAVORITES,
   KV_KEY_SPIDER_LOAD_FAILURES,
   KV_KEY_BACKUP_INDEX,

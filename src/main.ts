@@ -31,6 +31,7 @@ import {
   initSkipMarkMigration,
   initSpiderWarmup,
   initSubscriptionAutoRefresh,
+  initWorkHistoryProjection,
 } from "@/stores/bootstrap";
 
 import "@/styles/global.css";
@@ -130,7 +131,9 @@ async function bootstrap(): Promise<void> {
 
   // PL-02 批次 E：把老历史反推成「逐集逐版本」进度（只补不覆盖，重跑无副作用）。同样不 await——
   // 补建要整表读 history，老用户是几百到几千行；期间起播自然回落到 history 那条老路，没有正确性代价。
-  void initPlaybackProgressProjection();
+  // HI-01 接在它后面是有意的顺序依赖：版本表还没长出来就折投影，得到的是「只按 history 算」的卡，
+  // 而 kv 标记会把这轮结论锁成「已是最新」，要等到下一次事实变化才纠正。两者都自捕异常，不会 reject。
+  void initPlaybackProgressProjection().then(initWorkHistoryProjection);
 
   // G3：冷启动回到上次那集（进程被 ROM 清掉时用户看到的就是"闪退"）。
   // 必须 await 且在 app.use(router) 之前——它要抢在首帧导航前挂好改写守卫。

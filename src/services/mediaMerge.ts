@@ -77,6 +77,20 @@ function assertRoot(root: string, label: string): string {
 }
 
 /**
+ * 边表一变，作品卡就要整表重算（HI-01 决策 W1 的聚合键吃的正是这张边表）：并一次会把两批卡
+ * 折成一张，拆一次要退回两张，靠写穿推不出来——写穿只重算「这一组」，被并过来的那一组不在手里。
+ *
+ * 用惰性 import：`workHistoryService` 静态依赖本模块读边表，反向再静态引用回来就成环
+ * （`downloadService` 对 `libraryService` 同样处理）。不 await，也不让失败冒泡到用户动作上：
+ * 关系已经落库，重建最晚在下一次开机补建时对平。
+ */
+function invalidateWorkProjection(): void {
+  void import('@/services/workHistoryService')
+    .then(({ rebuild }) => rebuild({ force: true }))
+    .catch((e: unknown) => logger.scope('mediaMerge').warn('合并关系变更后作品投影重建失败', e));
+}
+
+/**
  * 所有对外方法的入参统一洗名：UI 拿到的是条目标题（`琅琊榜 2015`），存储里是根标题（`琅琊榜`）。
  * 不在写侧做，就会出现「写的时候按标题落键、读的时候按根查表」这种静默不生效的边。
  */
@@ -119,6 +133,7 @@ export const mediaMergeService = {
     await kvRepo.set(mediaMergeKeyOf(fromCanonical), { into: intoCanonical, at: Date.now() } satisfies MediaMergeRelation);
     await refresh();
     logger.scope('mediaMerge').info('合并关系写入', { from: fromCanonical, into: intoCanonical });
+    invalidateWorkProjection();
     return true;
   },
 
@@ -129,6 +144,7 @@ export const mediaMergeService = {
     if (!table.value[root]) return false;
     await kvRepo.delete(mediaMergeKeyOf(root));
     await refresh();
+    invalidateWorkProjection();
     return true;
   },
 
@@ -143,7 +159,10 @@ export const mediaMergeService = {
     const canonical = resolveMergeRoot(rootArg(title, '作品'), table.value);
     const members = Object.keys(table.value).filter((key) => resolveMergeRoot(key, table.value) === canonical);
     for (const key of members) await kvRepo.delete(mediaMergeKeyOf(key));
-    if (members.length > 0) await refresh();
+    if (members.length > 0) {
+      await refresh();
+      invalidateWorkProjection();
+    }
     return members.length;
   },
 
