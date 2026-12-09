@@ -1,5 +1,5 @@
 /**
- * Store 的退出收口（PL-04 批次 E）
+ * 应用根部的退出收口（PL-04 批次 E + HM-03B）
  *
  * 7 个 store 都写了 `$dispose`（取消订阅、abort 在飞请求、清定时器），但应用根部只调过
  * `library` 那一份——其余 6 份契约写完就没被履行过：退出与 HMR 重建时订阅仍在、请求仍在飞，
@@ -12,7 +12,13 @@
  *   而不是静默跳过——「新加的 store 忘了接」必须看得见（守卫用例见 `tests/arch/lifecycleGuards`）。
  * - **只调用不销毁实例**：Pinia 实例留在注册表里，重装后 CHG-28 的「返回保留结果」仍成立
  *   （与 `libraryStore.$dispose` 的同款说明）。
+ *
+ * HM-03B 起还捎上服务层的会话缓存：`libraryService` 那三份聚合/候选/播放地址缓冲住在**模块作用域**，
+ * 不受任何 store 生命周期约束——`$dispose` 管不到它们，收口只在这里才有人履行。
+ * 它不进 `report`：清缓存失败没有用户可处置的后果（下一次翻页自己回源），记一条日志足够，
+ * 而把非 store 的名字塞进 `disposed` 会弄脏守卫用例那条「登记表就是实现 `$dispose` 的 store 全集」的等式。
  */
+import { clearSessionCaches } from '@/services/libraryService';
 import { useCacheStore } from '@/stores/cacheStore';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
@@ -69,6 +75,13 @@ export function disposeAllStores(): StoreDisposalReport {
       report.failed.push(id);
       logger.warn(`store 退出收口失败：${id}`, error);
     }
+  }
+  // 服务层的会话缓存与 store 同批收口，但要单独套一层：上面 7 个 store 里谁抛错都不该影响它，
+  // 反过来它抛错也不该回头影响 store（store 循环已经跑完了）
+  try {
+    clearSessionCaches();
+  } catch (error) {
+    logger.warn('服务层会话缓存收口失败', error);
   }
   return report;
 }

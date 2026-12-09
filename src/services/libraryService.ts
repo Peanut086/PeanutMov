@@ -27,6 +27,10 @@ import { settingsService } from '@/services/settingsService';
 import { sourceRegistry } from '@/sources/registry';
 import { healthOfError } from '@/sources/base/BaseAdapter';
 import {
+  LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+  LIBRARY_AGGREGATE_KEYS_MAX,
+  LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
+  LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
   LOCAL_WORKS_QUERY_SCAN_CAP,
   PAGE_SIZE,
   SEARCH_LOCAL_LIMIT,
@@ -36,6 +40,7 @@ import {
 import { AppError, isCanceled, toAppError, toErrorShape } from '@/shared/errors';
 import { HEALTH_TIER_ORDER, healthTierOf } from '@/shared/healthTier';
 import { mediaIdOf } from '@/shared/id';
+import { LruMap, estimateJsonBytes } from '@/shared/lruMap';
 import { SEARCH_BUDGET_MIN_MS, resolveGlobalDeadlineMs, resolveSearchTimeoutMs } from '@/shared/searchBudget';
 import type { SearchBudgetPreset } from '@/shared/searchBudget';
 import { classifySourceFailure, isTransientFailure, sanitizeSourceMessage } from '@/shared/sourceFailure';
@@ -213,7 +218,14 @@ interface CandidateCacheEntry {
   at: number;
   items: MediaItem[];
 }
-const candidateCache = new Map<string, CandidateCacheEntry>();
+const candidateCache = new LruMap<string, CandidateCacheEntry>({
+  maxEntries: LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
+  sizeOf: (entry) => estimateJsonBytes(entry.items),
+});
+/**
+ * 在飞登记不是缓存，不做 LRU：淘汰一条在飞的 promise 既省不下内存（调用方还握着它），
+ * 又会让同一请求重复发出。它的账由各条 promise 自己的收尾摘干净（见 `listSourceCandidates`）。
+ */
 const candidateInflight = new Map<string, Promise<MediaItem[]>>();
 
 /** 播放地址内存缓存（避免每次播放都重跑 detailContent + playerContent） */
@@ -222,7 +234,14 @@ interface ResolvedPlayCacheEntry {
   cachedAt: number;
 }
 const RESOLVED_PLAY_TTL_MS = 30 * 60 * 1000;
-const resolvedPlayCache = new Map<string, ResolvedPlayCacheEntry>();
+/**
+ * HM-03B：这里只有条数上限——三重过期（固定 TTL / 源侧 `expiresAt` / 学到的直链寿命）
+ * 依旧在 `getResolvedPlayCache` 判：那是业务规则，塞进容器就变成两套过期判据互相打脸。
+ */
+const resolvedPlayCache = new LruMap<string, ResolvedPlayCacheEntry>({
+  maxEntries: LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
+  sizeOf: (entry) => estimateJsonBytes(entry.playback),
+});
 
 /**
  * P0-2：后台详情刷新的最小间隔。
@@ -285,11 +304,7 @@ function setResolvedPlayCache(key: string, playback: PlaybackSource): void {
 }
 
 function invalidateResolvedPlayCache(mediaId: string): void {
-  for (const key of resolvedPlayCache.keys()) {
-    if (key.startsWith(`${mediaId}|`)) {
-      resolvedPlayCache.delete(key);
-    }
-  }
+  resolvedPlayCache.deleteWhere((key) => key.startsWith(`${mediaId}|`));
 }
 
 const EMPTY_FILTERS: LibraryFilters = { type: null, yearFrom: null, yearTo: null, area: null, ext: null };
@@ -344,8 +359,24 @@ function applyFiltersLocally(items: MediaItem[], filters: LibraryFilters): Media
  * 保证翻页不重复不丢条。均为会话内存态，不落库。
  */
 const AGGREGATE_MAX_RAW_PAGES = 10;
-const aggregateCursor = new Map<string, number>();
-const aggregateBuffer = new Map<string, MediaItem[]>();
+
+/** 一个组合键的聚合态：已消费到的原始页 + 凑页后溢出的过滤结果 */
+interface AggregateState {
+  rawPage: number;
+  buffer: MediaItem[];
+}
+
+/**
+ * HM-03B：游标与缓冲**合成一份状态**放进同一个 LruMap，而不是两个各自淘汰的 Map。
+ *
+ * 分成两份会出重复条目：游标被挤掉而缓冲还留着时，下一页从原始页第 1 页重新凑、
+ * 又把旧缓冲接在前面。合成一份后一条上限同时管住两者，字节估值也只算缓冲（游标是一个数字）。
+ */
+const aggregateState = new LruMap<string, AggregateState>({
+  maxEntries: LIBRARY_AGGREGATE_KEYS_MAX,
+  maxBytes: LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+  sizeOf: (state) => estimateJsonBytes(state.buffer),
+});
 
 function aggregateKey(query: BrowseQuery): string {
   return `${query.sourceId}|${query.categoryId ?? ''}|${JSON.stringify(query.filters)}`;
@@ -358,10 +389,11 @@ async function aggregateBrowse(
 ): Promise<PageResult<MediaItem>> {
   const key = aggregateKey(query);
   const pageSize = params.pageSize;
-  if (query.page <= 1) {
-    aggregateCursor.set(key, 0);
-    aggregateBuffer.set(key, []);
-  }
+  // 第 1 页从头凑（并把存储位一起重置，中途报错也不给下一轮留半截游标）；组合键被淘汰过
+  // （page>1 却取不到状态）同样从头凑——代价是多回几页源，不是给错数据。
+  const existing = query.page <= 1 ? undefined : aggregateState.get(key);
+  const state: AggregateState = existing ?? { rawPage: 0, buffer: [] };
+  if (!existing) aggregateState.set(key, state);
 
   const collected: MediaItem[] = [];
   const seen = new Set<string>();
@@ -374,21 +406,23 @@ async function aggregateBrowse(
   };
 
   // 先吃上次溢出的过滤结果
-  const buffered = aggregateBuffer.get(key) ?? [];
-  takeFrom(buffered);
+  takeFrom(state.buffer);
 
-  let rawPage = aggregateCursor.get(key) ?? 0;
+  let rawPage = state.rawPage;
   let rawHasMore = true;
   for (let i = 0; i < AGGREGATE_MAX_RAW_PAGES && collected.length < pageSize; i++) {
     rawPage += 1;
     const res = await adapter.browse({ ...params, page: rawPage });
     rawHasMore = res.hasMore;
-    aggregateCursor.set(key, rawPage);
+    // 只在回源成功之后推进游标：中途抛错时下一页仍从这一页重取，不会整页丢掉
+    state.rawPage = rawPage;
     takeFrom(applyFiltersLocally(res.items, query.filters));
     if (!res.hasMore) break;
   }
 
-  aggregateBuffer.set(key, collected.slice(pageSize));
+  state.buffer = collected.slice(pageSize);
+  // 写回顺带 touch：这一组刚被翻过，不该是最先被挤出去的那个
+  aggregateState.set(key, state);
   return {
     items: collected.slice(0, pageSize),
     page: query.page,
@@ -398,14 +432,60 @@ async function aggregateBrowse(
     hasMore:
       collected.length > pageSize ||
       (rawHasMore && collected.length >= pageSize) ||
-      (aggregateBuffer.get(key)?.length ?? 0) > 0,
+      state.buffer.length > 0,
   };
 }
 
 /** 清空聚合分页的会话态（测试用） */
 export function resetAggregateState(): void {
-  aggregateCursor.clear();
-  aggregateBuffer.clear();
+  aggregateState.clear();
+}
+
+/**
+ * HM-03B：会话缓存的只读快照。
+ *
+ * 验收标准写的是「连续 100 次搜索后缓存条目有上限」——这句话得有一个能读的判据，
+ * 否则只能靠堆快照猜。同时给上限本身，断言才是「条数 ≤ 上限」而不是一句感觉。
+ * 本批只有单测在读它；真机那边要用时按同一入口取数即可，不再另造一套读数。
+ */
+export function sessionCacheStats(): {
+  aggregate: { entries: number; entryCap: number; bytes: number; byteCap: number };
+  candidate: { entries: number; entryCap: number; bytes: number; inflight: number };
+  resolvedPlay: { entries: number; entryCap: number; bytes: number };
+} {
+  return {
+    aggregate: {
+      entries: aggregateState.size,
+      entryCap: aggregateState.entryCapOf,
+      bytes: aggregateState.bytes,
+      byteCap: LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+    },
+    candidate: {
+      entries: candidateCache.size,
+      entryCap: candidateCache.entryCapOf,
+      bytes: candidateCache.bytes,
+      inflight: candidateInflight.size,
+    },
+    resolvedPlay: {
+      entries: resolvedPlayCache.size,
+      entryCap: resolvedPlayCache.entryCapOf,
+      bytes: resolvedPlayCache.bytes,
+    },
+  };
+}
+
+/**
+ * HM-03B：应用根部收口时丢掉服务层的会话缓存（HMR / 卸载）。
+ *
+ * `libraryStore.$dispose()` 管的是 store 的在飞请求与定时器，这三份 `LruMap` 住在模块作用域，
+ * 不受 store 生命周期约束——不收口的话「换个会话回来」仍旧顶着上一轮的内存账。
+ * `candidateInflight` 不在清理之列：在飞登记的账由各自的收尾摘（见 `listSourceCandidates`），
+ * 强清只会让同一请求重复发出（promise 本身仍被调用方持有，清 Map 也省不下那点内存）。
+ */
+export function clearSessionCaches(): void {
+  aggregateState.clear();
+  candidateCache.clear();
+  resolvedPlayCache.clear();
 }
 
 /**
@@ -2042,9 +2122,11 @@ export const libraryService: LibraryService = {
 
     // 缓存 key：rootTitle + year + excludeSourceId（排除项影响结果）
     const cacheKey = `${keyword}|${target.year ?? ''}|${opts?.excludeSourceId ?? ''}`;
-    const cached = candidateCache.get(cacheKey);
-    if (scope === 'cache' && cached && Date.now() - cached.at < CANDIDATE_CACHE_TTL_MS) {
-      return cached.items;
+    // HM-03B：只有真要拿缓存的那一路才 `get`——LRU 的「用过」必须与「用上了」一致，
+    // 否则 network scope 顺路看一眼就会把一条没人用的候选顶成新数据，晚一步被淘汰。
+    if (scope === 'cache') {
+      const cached = candidateCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < CANDIDATE_CACHE_TTL_MS) return cached.items;
     }
 
     // in-flight 去重：同一 key 的并发请求共享 Promise
@@ -2077,11 +2159,20 @@ export const libraryService: LibraryService = {
 
       const items = candidates.map((c) => c.item);
       candidateCache.set(cacheKey, { at: Date.now(), items });
-      candidateInflight.delete(cacheKey);
       return items;
     })();
 
     candidateInflight.set(cacheKey, promise);
+    /*
+     * HM-03B（缺陷修复）：以前只在成功路径摘登记——一次失败就把那个已拒绝的 promise 永驻
+     * Map，此后同键拿到的都是它，**换源候选对这部片永久拒答**（重启前不会自愈），账也白占一份。
+     * 改成成功/失败两条分支都摘，且只摘自己这一条：同键后来的请求已把条目换掉时不能误删别人的。
+     * 这里不用 `finally`：它会再派生一个同样被拒绝的 promise，`void` 掉就是未处理拒绝。
+     */
+    const forget = (): void => {
+      if (candidateInflight.get(cacheKey) === promise) candidateInflight.delete(cacheKey);
+    };
+    void promise.then(forget, forget);
     return promise;
   },
 

@@ -722,3 +722,36 @@ export const REMINDER_MAX = 50;
 export const REMINDER_LEAD_OPTIONS = [0, 5, 10, 15, 30] as const;
 /** 提醒错过判定宽限：startAt + 10min 仍未触发 → missed */
 export const REMINDER_GRACE_MS = 10 * 60 * 1000;
+
+/* ---------- 媒体库会话缓存上限（HM-03B） ---------- */
+/**
+ * 聚合分页同时保留多少个「源 | 分类 | 筛选」组合（HM-03 第 1 条）。
+ *
+ * 一屏只用得上当前那一组：组合键随用户点过的筛选排列组合线性增长，而每个键都挂着
+ * 「已消费到第几原始页」与一份溢出缓冲。20 组够装「同源的几个分类 + 常用筛选」来回切，
+ * 再多的键本来就是翻回去重取一次的代价（游标丢了就从第 1 页重新凑，不会给错数据）。
+ */
+export const LIBRARY_AGGREGATE_KEYS_MAX = 20;
+/**
+ * 聚合溢出缓冲的合计字节估值上限（HM-03 第 1 条，与条数上限取先到者）。
+ *
+ * 条数挡不住「一次凑页攒下几百条 `MediaItem`」：每个字段都是标题/演员/海报地址，
+ * 20 组各攒几页就是几十 MB 级。口径同 `LOCAL_POSTER_BLOB_MAX_*`——两条一起才算得住。
+ */
+export const LIBRARY_AGGREGATE_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * 换源候选缓存同时保留多少个「片名 | 年份 | 排除源」组合（HM-03 第 1 条）。
+ *
+ * TTL 早已是 5 分钟，但过期只在**同键被再次读到**时才生效：连续比几十部片的换源候选，
+ * 每一部都留下一整条 `MediaItem[]` 直到下次再点到它。50 组够覆盖「一段连续操作」，
+ * 超出去就是用户已经不看的那几部先出去。
+ */
+export const LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES = 50;
+/**
+ * 播放地址内存缓存同时保留多少条「媒体 | 线路 | 集」（HM-03 第 1 条）。
+ *
+ * 一条地址本就带着 TTL 30 分钟、源侧 `expiresAt`、学到的直链寿命三重过期，但同样只在
+ * 命中时生效。200 条覆盖得住「连着追一部剧的几十集 + 几轮重播」；被淘汰的代价只是
+ * 重新解析一次地址，而不是重新下载，值这个内存。
+ */
+export const LIBRARY_RESOLVED_PLAY_MAX_ENTRIES = 200;
