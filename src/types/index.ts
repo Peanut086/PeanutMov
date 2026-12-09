@@ -2225,7 +2225,24 @@ export interface AppSettings {
   backgroundLineProbeEnabled?: boolean;
   /** EXT-06/FR-66：EPG 源上限（缺省取 constants 默认值） */
   epg?: EpgSourceLimits;
+  /**
+   * HM-03 批次 3：媒体库会话缓存上限档位（缺省取 constants 默认值，即 Y1 确认的那组数）。
+   * 三份缓存的账活在模块作用域，不落库也不进备份之外的地方——这只是 `AppSettings` 的一格。
+   */
+  sessionCacheCaps?: SessionCacheCaps;
   updatedAt: Timestamp;
+}
+
+/** 媒体库会话缓存的四条上限（口径见 `libraryService.sessionCacheStats()`） */
+export interface SessionCacheCaps {
+  /** 聚合分页保留的「源 | 分类 | 筛选」组合键数 */
+  aggregateKeys: number;
+  /** 聚合溢出缓冲的合计字节估值上限 */
+  aggregateBytes: number;
+  /** 换源候选缓存的键数 */
+  candidateEntries: number;
+  /** 播放地址缓存的条数 */
+  resolvedPlayEntries: number;
 }
 
 /** P4: 网盘画质与线程配置 */

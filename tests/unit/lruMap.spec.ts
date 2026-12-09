@@ -154,6 +154,107 @@ describe('LruMap 摘除与清空', () => {
   });
 });
 
+describe('LruMap 淘汰计数与改水位', () => {
+  it('evictions 只数被上限挤出去的条数，读写自身不计数', () => {
+    const cache = new LruMap<string, number>({ maxEntries: 2 });
+    expect(cache.evictions).toBe(0);
+    cache.set('a', 1);
+    cache.get('a');
+    cache.has('a');
+    cache.delete('a');
+    expect(cache.evictions).toBe(0);
+    cache.set('a', 1);
+    cache.set('b', 2);
+    cache.set('c', 3);
+    expect(cache.evictions).toBe(1);
+  });
+
+  it('字节上限挤掉的同样计数（单条自挤也是淘汰，不是没写进去）', () => {
+    const cache = new LruMap<string, number[]>({
+      maxEntries: 10,
+      maxBytes: 10,
+      sizeOf: (v) => v.length,
+    });
+    cache.set('big', new Array(100).fill(0));
+    expect(cache.size).toBe(0);
+    expect(cache.evictions).toBe(1);
+  });
+
+  it('setCaps 收紧条数上限：超出部分立即出去，水位与条数同步', () => {
+    const cache = new LruMap<string, number>({ maxEntries: 5 });
+    for (const key of ['a', 'b', 'c', 'd', 'e']) cache.set(key, 1);
+    expect(cache.evictions).toBe(0);
+    cache.setCaps({ maxEntries: 2 });
+    expect(cache.entryCapOf).toBe(2);
+    expect(cache.size).toBe(2);
+    expect(cache.evictions).toBe(3);
+    expect(cache.has('e')).toBe(true);
+    expect(cache.has('a')).toBe(false);
+  });
+
+  it('setCaps 放宽上限不清空在用的数据：改档不该把翻页缓冲扔掉', () => {
+    const cache = new LruMap<string, number>({ maxEntries: 2 });
+    cache.set('a', 1);
+    cache.set('b', 2);
+    cache.setCaps({ maxEntries: 4 });
+    cache.set('c', 3);
+    cache.set('d', 4);
+    expect(cache.size).toBe(4);
+    expect(cache.entryCapOf).toBe(4);
+    // 放宽水位不该顺手淘汰任何一条：计数为 0 才是「只动水位」的证据
+    expect(cache.evictions).toBe(0);
+  });
+
+  it('setCaps 未传的项保持原水位（聚合缓冲只调键数时不该顺手关掉字节上限）', () => {
+    const cache = new LruMap<string, number[]>({
+      maxEntries: 3,
+      maxBytes: 100,
+      sizeOf: (v) => v.length,
+    });
+    cache.setCaps({ maxEntries: 9 });
+    expect(cache.entryCapOf).toBe(9);
+    expect(cache.byteCapOf).toBe(100);
+    cache.setCaps({});
+    expect(cache.entryCapOf).toBe(9);
+    expect(cache.byteCapOf).toBe(100);
+  });
+
+  it('setCaps 与构造同口径钳制脏值：允许退化不允许关掉上限', () => {
+    const cache = new LruMap<string, number>({ maxEntries: 4 });
+    for (const cap of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      cache.setCaps({ maxEntries: cap });
+      expect(cache.entryCapOf).toBe(1);
+    }
+    cache.setCaps({ maxBytes: -3 });
+    expect(cache.byteCapOf).toBe(0);
+  });
+
+  it('setCaps 收紧字节上限也会立即淘汰', () => {
+    const cache = new LruMap<string, number[]>({
+      maxEntries: 10,
+      maxBytes: 100,
+      sizeOf: (v) => v.length,
+    });
+    cache.set('a', new Array(40).fill(0));
+    cache.set('b', new Array(40).fill(0));
+    expect(cache.bytes).toBe(80);
+    cache.setCaps({ maxBytes: 50 });
+    expect(cache.byteCapOf).toBe(50);
+    expect(cache.bytes).toBeLessThanOrEqual(50);
+    expect(cache.has('a')).toBe(false);
+    expect(cache.evictions).toBe(1);
+  });
+
+  it('淘汰计数是累计值，clear 不清零（收口后设置页仍看得见历史淘汰量）', () => {
+    const cache = new LruMap<string, number>({ maxEntries: 1 });
+    cache.set('a', 1);
+    cache.set('b', 2);
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.evictions).toBe(1);
+  });
+});
+
 describe('estimateJsonBytes', () => {
   it('按 UTF-16 码元数 ×2 估：一个中文与一个字母同样计两字节', () => {
     // '["ab"]' 与 '["士兵"]' 都是 6 个码元 → 12

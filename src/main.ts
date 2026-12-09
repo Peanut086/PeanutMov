@@ -26,6 +26,7 @@ import {
   initLocalWorkProjection,
   initMediaCustomization,
   initPlaybackProgressProjection,
+  initSessionCacheCaps,
   initSessionRestore,
   initSettings,
   initSkipMarkMigration,
@@ -63,6 +64,10 @@ async function bootstrap(): Promise<void> {
   bindAppToasts();
 
   await initSettings();
+
+  // HM-03 批次 3：把设置里的会话缓存水位下发给媒体库那三份 LruMap（读的是刚预热好的缓存）。
+  // 放在 initSettings 之后是硬要求——提前跑就只是把默认档又写一遍。
+  await initSessionCacheCaps();
 
   // 批次1 + 演示数据 + B9 手动合并/自定义元数据：三者互不依赖（分别读写 kv 的独立键与
   // sources/media/lines/episodes），并行省掉一次 IDB 冷启动往返。仍在挂载前完成——HomeView

@@ -23,7 +23,7 @@ import { kvRepo } from '@/db/repositories/kvRepo';
 import { appEvents } from '@/services/events';
 import { downloadService } from '@/services/downloadService';
 import { healthService } from '@/services/healthService';
-import { settingsService } from '@/services/settingsService';
+import { defaultSessionCacheCaps, settingsService } from '@/services/settingsService';
 import { sourceRegistry } from '@/sources/registry';
 import { healthOfError } from '@/sources/base/BaseAdapter';
 import {
@@ -79,6 +79,7 @@ import type {
   PlaybackSource,
   ResolvePlayOrigin,
   SearchResult,
+  SessionCacheCaps,
   Source,
   SourceAdapter,
   SourceHealth,
@@ -446,32 +447,56 @@ export function resetAggregateState(): void {
  *
  * 验收标准写的是「连续 100 次搜索后缓存条目有上限」——这句话得有一个能读的判据，
  * 否则只能靠堆快照猜。同时给上限本身，断言才是「条数 ≤ 上限」而不是一句感觉。
- * 本批只有单测在读它；真机那边要用时按同一入口取数即可，不再另造一套读数。
+ * `evictions` 是「上限真的咬过」的读数：只有条数时，「没到上限」和「到了但没人看见」长得一样。
  */
 export function sessionCacheStats(): {
-  aggregate: { entries: number; entryCap: number; bytes: number; byteCap: number };
-  candidate: { entries: number; entryCap: number; bytes: number; inflight: number };
-  resolvedPlay: { entries: number; entryCap: number; bytes: number };
+  aggregate: { entries: number; entryCap: number; bytes: number; byteCap: number; evictions: number };
+  candidate: { entries: number; entryCap: number; bytes: number; inflight: number; evictions: number };
+  resolvedPlay: { entries: number; entryCap: number; bytes: number; evictions: number };
 } {
   return {
     aggregate: {
       entries: aggregateState.size,
       entryCap: aggregateState.entryCapOf,
       bytes: aggregateState.bytes,
-      byteCap: LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+      byteCap: aggregateState.byteCapOf ?? LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+      evictions: aggregateState.evictions,
     },
     candidate: {
       entries: candidateCache.size,
       entryCap: candidateCache.entryCapOf,
       bytes: candidateCache.bytes,
       inflight: candidateInflight.size,
+      evictions: candidateCache.evictions,
     },
     resolvedPlay: {
       entries: resolvedPlayCache.size,
       entryCap: resolvedPlayCache.entryCapOf,
       bytes: resolvedPlayCache.bytes,
+      evictions: resolvedPlayCache.evictions,
     },
   };
+}
+
+/**
+ * HM-03 批次 3：把设置里的水位下发给三份会话缓存（缺省回默认档，即 Y1 那组常量）。
+ *
+ * 改水位而不是重建实例：重建等于把在用的聚合缓冲清空，用户正在翻的那一页会退回第 1 页；
+ * 改水位只让超出新上限的部分先出去，够得着的条目照旧。
+ * 生效面是「下一次淘汰起按新水位」，不做主动扫描——上限收紧后由 `setCaps` 立即淘汰一次。
+ */
+export function applySessionCacheCaps(caps?: SessionCacheCaps | null): void {
+  const next = caps ?? defaultSessionCacheCaps();
+  aggregateState.setCaps({ maxEntries: next.aggregateKeys, maxBytes: next.aggregateBytes });
+  candidateCache.setCaps({ maxEntries: next.candidateEntries });
+  resolvedPlayCache.setCaps({ maxEntries: next.resolvedPlayEntries });
+  logger.info('媒体库会话缓存上限已生效', {
+    aggregateKeys: next.aggregateKeys,
+    aggregateBytes: next.aggregateBytes,
+    candidateEntries: next.candidateEntries,
+    resolvedPlayEntries: next.resolvedPlayEntries,
+    evictions: sessionCacheStats().aggregate.evictions,
+  });
 }
 
 /**
@@ -481,11 +506,20 @@ export function sessionCacheStats(): {
  * 不受 store 生命周期约束——不收口的话「换个会话回来」仍旧顶着上一轮的内存账。
  * `candidateInflight` 不在清理之列：在飞登记的账由各自的收尾摘（见 `listSourceCandidates`），
  * 强清只会让同一请求重复发出（promise 本身仍被调用方持有，清 Map 也省不下那点内存）。
+ *
+ * 收口时留一条读数：真机验收要的是「这一轮的条数/字节/淘汰数」，日志页可直接取回，
+ * 不必连电脑抓堆快照（同 HM-01「本地片库概览核对完成」那条 info 的用途）。
  */
 export function clearSessionCaches(): void {
+  const stats = sessionCacheStats();
   aggregateState.clear();
   candidateCache.clear();
   resolvedPlayCache.clear();
+  logger.info('媒体库会话缓存已收口', {
+    aggregate: { entries: stats.aggregate.entries, bytes: stats.aggregate.bytes, evictions: stats.aggregate.evictions },
+    candidate: { entries: stats.candidate.entries, bytes: stats.candidate.bytes, evictions: stats.candidate.evictions },
+    resolvedPlay: { entries: stats.resolvedPlay.entries, bytes: stats.resolvedPlay.bytes, evictions: stats.resolvedPlay.evictions },
+  });
 }
 
 /**

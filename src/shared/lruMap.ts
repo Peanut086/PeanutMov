@@ -11,7 +11,9 @@
  * - 淘汰序 = 会话内最近使用，`get` 命中也算「用过」（同 `localPosterCache.touch`）；
  * - 条数与字节两条上限**取先到者**（同 `LOCAL_POSTER_BLOB_MAX_ENTRIES` / `_BYTES`）；
  * - 单条估值就超字节上限时，写进去会被自己立刻挤出去——留着它，上限就只是个装饰；
- * - 不设定时器：淘汰只在 `set` 之后发生，闲置的缓存不会自己动（仓内「无常驻定时器」惯例）。
+ * - 不设定时器：淘汰只在 `set` 之后发生，闲置的缓存不会自己动（仓内「无常驻定时器」惯例）；
+ * - 淘汰计数（`evictions`）与改水位（`setCaps`）也是同一件容器的事：前者给验收当判据，
+ *   后者给设置面调档用，都不引入定时器。
  *
  * TTL 不在这里做：各调用点的过期规则不同（播放地址除了固定 TTL 还要看源侧 `expiresAt`
  * 与「学到的直链寿命」），搬进容器就变成两套过期判据互相打脸。
@@ -31,23 +33,30 @@ interface LruEntry<V> {
   bytes: number;
 }
 
+/** 上限的钳制口径集中在这里：构造与改水位必须一模一样，否则「改一次上限」就换一套规则 */
+function clampEntries(value: number): number {
+  const entries = Number.isFinite(value) ? Math.floor(value) : 1;
+  return Math.max(1, entries);
+}
+
+function clampBytes(value: number): number {
+  const bytes = Number.isFinite(value) ? Math.floor(value) : 0;
+  return Math.max(0, bytes);
+}
+
 export class LruMap<K, V> {
   /** 插入序 = 淘汰序：末尾是最近使用的，队首是最久没用的 */
   private readonly store = new Map<K, LruEntry<V>>();
   private bytesTotal = 0;
-  private readonly entryCap: number;
-  private readonly byteCap: number | null;
+  private entryCap: number;
+  private byteCap: number | null;
   private readonly sizeOf: ((value: V, key: K) => number) | null;
+  /** 被上限挤出去的条数：验收要区分「没到上限」与「到了但没读数」 */
+  private evictedCount = 0;
 
   constructor(options: LruMapOptions<K, V>) {
-    const entries = Number.isFinite(options.maxEntries) ? Math.floor(options.maxEntries) : 1;
-    this.entryCap = Math.max(1, entries);
-    if (options.maxBytes == null) {
-      this.byteCap = null;
-    } else {
-      const bytes = Number.isFinite(options.maxBytes) ? Math.floor(options.maxBytes) : 0;
-      this.byteCap = Math.max(0, bytes);
-    }
+    this.entryCap = clampEntries(options.maxEntries);
+    this.byteCap = options.maxBytes == null ? null : clampBytes(options.maxBytes);
     this.sizeOf = options.sizeOf ?? null;
   }
 
@@ -66,6 +75,20 @@ export class LruMap<K, V> {
 
   get byteCapOf(): number | null {
     return this.byteCap;
+  }
+
+  get evictions(): number {
+    return this.evictedCount;
+  }
+
+  /**
+   * 改水位而不是重建实例：重建等于把在用的聚合缓冲清空，用户翻页会突然回第 1 页；
+   * 改水位只让超出新上限的部分先出去，够得着的条目照旧。传 `undefined` 即该项不动。
+   */
+  setCaps(next: { maxEntries?: number; maxBytes?: number }): void {
+    if (next.maxEntries !== undefined) this.entryCap = clampEntries(next.maxEntries);
+    if (next.maxBytes !== undefined) this.byteCap = clampBytes(next.maxBytes);
+    this.evict();
   }
 
   /** 存在性判断**不**改变淘汰序：只想看一眼就别把一条老数据顶成新数据 */
@@ -136,6 +159,7 @@ export class LruMap<K, V> {
       const entry = this.store.get(oldest.value);
       this.store.delete(oldest.value);
       if (entry) this.bytesTotal = Math.max(0, this.bytesTotal - entry.bytes);
+      this.evictedCount += 1;
     }
   }
 }

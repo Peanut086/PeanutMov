@@ -3,11 +3,14 @@
  *
  * 真值上限（聚合 20 键 / 缓冲 8MB / 候选 50 键 / 播放地址 200 键）下要铺到触顶，得为每个组合
  * 真跑一遍回源，代价与收益不成比例；而「谁先被淘汰、淘汰后账怎么扣」已由 `lruMap.spec.ts`
- * 按容器语义钉死。这里只钉服务层**接线**独有的三件事，口径同 `queryLocalLibraryCap.spec.ts`
+ * 按容器语义钉死。这里只钉服务层**接线**独有的四件事，口径同 `queryLocalLibraryCap.spec.ts`
  * （`vi.hoisted` + 部分 `vi.mock('@/shared/constants')`）：
  * 1. 100 个筛选组合 / 100 个关键词跑完后，条目数压在替身上限之内——上限真的接上了，不是装饰；
  * 2. 聚合缓冲的字节估值真的在记（把 `sizeOf` 接错位置时，条数上限照样通过）；
- * 3. 组合键被淘汰后翻下一页：从原始页第 1 页重新凑，不抛错、不给错数据。
+ * 3. 组合键被淘汰后翻下一页：从原始页第 1 页重新凑，不抛错、不给错数据；
+ * 4. 设置面的水位下发（`applySessionCacheCaps`）三份一起动、改的是水位不是实例，且读数与日志
+ *    能证明「上限咬过」——验收判据要靠 `sessionCacheStats().*.evictions`，只有条数时
+ *    「没到上限」和「到了但没人看见」长得一样。
  *
  * 淘汰序（`get` 命中算用过、队首先淘汰）不在这里重复断言，那是容器的账。
  */
@@ -18,11 +21,13 @@ import { episodeRepo } from '@/db/repositories/episodeRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import {
+  applySessionCacheCaps,
   clearSessionCaches,
   libraryService,
   resetAggregateState,
   sessionCacheStats,
 } from '@/services/libraryService';
+import { logger } from '@/shared/logger';
 import { sourceRegistry } from '@/sources/registry';
 import { sourceService } from '@/services/sourceService';
 import { mediaIdOf } from '@/shared/id';
@@ -131,6 +136,8 @@ describe('聚合分页缓冲的触顶（HM-03B）', () => {
     expect(stats.aggregate.bytes).toBeLessThanOrEqual(stats.aggregate.byteCap);
     // 每页都在原样返回数据：淘汰只影响「下一页还能不能续上」，不影响这一页给不给得出
     expect(stats.aggregate.entries).toBeLessThan(100);
+    // 「上限真的咬过」的证据：100 个组合里超出上限的那些必须能在读数里数出来
+    expect(stats.aggregate.evictions).toBeGreaterThanOrEqual(100 - h.aggKeys);
   });
 
   it('单条缓冲就超字节上限：这次显示不受影响，账也不会留在册上', async () => {
@@ -208,6 +215,8 @@ describe('换源候选与播放地址的条数触顶（HM-03B）', () => {
     expect(stats.candidate.entryCap).toBe(h.candEntries);
     expect(stats.candidate.entries).toBe(h.candEntries);
     expect(stats.candidate.inflight).toBe(0);
+    // 同上：100 个关键词超出上限的部分要在读数里数得出来
+    expect(stats.candidate.evictions).toBeGreaterThanOrEqual(100 - h.candEntries);
     expect(searchSpy).toHaveBeenCalledTimes(100);
     searchSpy.mockRestore();
   });
@@ -287,6 +296,122 @@ describe('换源候选与播放地址的条数触顶（HM-03B）', () => {
     expect(stats.resolvedPlay.entries).toBe(h.playEntries);
     // 条数上限之外还要能说「估值这条路是通的」：一旦 sizeOf 接错，这条就是 0
     expect(stats.resolvedPlay.bytes).toBeGreaterThan(0);
+    expect(stats.resolvedPlay.evictions).toBeGreaterThanOrEqual(100 - h.playEntries);
     resolveSpy.mockRestore();
+  });
+});
+
+/**
+ * 水位下发（HM-03 批次 3 / BK-01 的「缓存策略可查看、修改立即生效」）。
+ *
+ * 这里刻意不重跑回源：`applySessionCacheCaps` 的契约是「动三份 `LruMap` 的水位」，
+ * 与数据怎么进来的无关。要钉的是四件容易写错的事——三份是否同时动、收紧时是否顺手清空了
+ * 在用的缓冲（等于把用户正在翻的那一页打回第 1 页）、缺省时是否回落默认档而不是关掉上限、
+ * 以及读数与日志是否留得下「咬过几口」。
+ */
+describe('会话缓存水位的下发（HM-03 批次 3）', () => {
+  beforeEach(async () => {
+    await resetAll();
+    resetAggregateState();
+    await seedDemoData();
+    clearSessionCaches();
+    // 水位是模块级可变状态，用例之间会互相污染：每条用例都从默认档起步
+    applySessionCacheCaps(null);
+  });
+
+  it('三份缓存同时按新水位生效，读数即当前生效值', () => {
+    applySessionCacheCaps({
+      aggregateKeys: 1,
+      aggregateBytes: 1_024,
+      candidateEntries: 5,
+      resolvedPlayEntries: 7,
+    });
+    const stats = sessionCacheStats();
+    expect(stats.aggregate.entryCap).toBe(1);
+    expect(stats.aggregate.byteCap).toBe(1_024);
+    expect(stats.candidate.entryCap).toBe(5);
+    expect(stats.resolvedPlay.entryCap).toBe(7);
+  });
+
+  it('传空回落默认档：设置里没有这一项时不该把上限拆了', () => {
+    applySessionCacheCaps({ aggregateKeys: 1, aggregateBytes: 512, candidateEntries: 1, resolvedPlayEntries: 1 });
+    applySessionCacheCaps(null);
+    const stats = sessionCacheStats();
+    expect(stats.aggregate.entryCap).toBe(h.aggKeys);
+    expect(stats.aggregate.byteCap).toBe(h.aggBytes);
+    expect(stats.candidate.entryCap).toBe(h.candEntries);
+    expect(stats.resolvedPlay.entryCap).toBe(h.playEntries);
+  });
+
+  it('脏档位按容器口径钳制：允许退化到一条，不允许把上限调没', () => {
+    applySessionCacheCaps({
+      aggregateKeys: 0,
+      aggregateBytes: Number.NaN,
+      candidateEntries: -3,
+      resolvedPlayEntries: Number.POSITIVE_INFINITY,
+    });
+    const stats = sessionCacheStats();
+    expect(stats.aggregate.entryCap).toBe(1);
+    expect(stats.aggregate.byteCap).toBe(0);
+    expect(stats.candidate.entryCap).toBe(1);
+    // Infinity 钳到 1：非有限值不能退化成「不淘汰」，否则上限形同不传
+    expect(stats.resolvedPlay.entryCap).toBe(1);
+  });
+
+  it('改的是水位不是实例：放宽不动数据，收紧只挤超出的一条', async () => {
+    // 淘汰计数是累计值（`clear()` 不清零），断言只能取增量，否则会被同文件前序用例污染
+    const base = sessionCacheStats().candidate.evictions;
+    const searchSpy = vi
+      .spyOn(libraryService, 'search')
+      .mockResolvedValue({ items: [], failed: [], skipped: [] } as never);
+    // 先按替身上限（2 条）铺三个关键词，留下一次淘汰
+    for (let i = 0; i < 3; i += 1) {
+      await libraryService.listSourceCandidates({ title: `水位关键词 ${i}`, year: null }, { scope: 'network' });
+    }
+    applySessionCacheCaps({
+      aggregateKeys: h.aggKeys,
+      aggregateBytes: h.aggBytes,
+      candidateEntries: 5,
+      resolvedPlayEntries: h.playEntries,
+    });
+    const widened = sessionCacheStats();
+    expect(widened.candidate.entryCap).toBe(5);
+    expect(widened.candidate.entries).toBe(2);
+    expect(widened.candidate.evictions).toBe(base + 1);
+
+    applySessionCacheCaps({
+      aggregateKeys: h.aggKeys,
+      aggregateBytes: h.aggBytes,
+      candidateEntries: 1,
+      resolvedPlayEntries: h.playEntries,
+    });
+    const tightened = sessionCacheStats();
+    expect(tightened.candidate.entryCap).toBe(1);
+    // 收紧后只留最近用过的那条：淘汰是「超出的部分出去」，不是「整份清空」
+    expect(tightened.candidate.entries).toBe(1);
+    expect(tightened.candidate.evictions).toBe(base + 2);
+    searchSpy.mockRestore();
+  });
+
+  it('下发与收口各留一条带读数的日志：真机验收不必连电脑抓堆快照', () => {
+    const infoSpy = vi.spyOn(logger, 'info');
+    applySessionCacheCaps({ aggregateKeys: 2, aggregateBytes: 2_048, candidateEntries: 3, resolvedPlayEntries: 4 });
+    const applied = infoSpy.mock.calls.find((call) => call[0] === '媒体库会话缓存上限已生效');
+    expect(applied?.[1]).toMatchObject({
+      aggregateKeys: 2,
+      aggregateBytes: 2_048,
+      candidateEntries: 3,
+      resolvedPlayEntries: 4,
+    });
+
+    infoSpy.mockClear();
+    clearSessionCaches();
+    const closed = infoSpy.mock.calls.find((call) => call[0] === '媒体库会话缓存已收口');
+    expect(closed?.[1]).toMatchObject({
+      aggregate: { entries: expect.any(Number), bytes: expect.any(Number), evictions: expect.any(Number) },
+      candidate: { entries: expect.any(Number), bytes: expect.any(Number), evictions: expect.any(Number) },
+      resolvedPlay: { entries: expect.any(Number), bytes: expect.any(Number), evictions: expect.any(Number) },
+    });
+    infoSpy.mockRestore();
   });
 });

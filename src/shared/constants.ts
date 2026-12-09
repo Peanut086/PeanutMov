@@ -766,3 +766,14 @@ export const LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES = 50;
  * 重新解析一次地址，而不是重新下载，值这个内存。
  */
 export const LIBRARY_RESOLVED_PLAY_MAX_ENTRIES = 200;
+
+/* ---------- 会话缓存上限的可调档位（HM-03 修改方案批次 3） ---------- */
+/**
+ * 设置页只给档位不给自由输入，且**每档都提供「比默认小」的选择**：用户能往小调省内存，
+ * 但调不到 0——上限一旦能被关掉，HM-03 第 1 条就白做了（口径同 `LruMap` 的钳制：
+ * 允许退化，不允许关掉上限）。默认档一律是上面 Y1 确认过的取值。
+ */
+export const LIBRARY_AGGREGATE_KEYS_PRESETS = [10, 20, 50] as const;
+export const LIBRARY_AGGREGATE_BYTES_PRESETS = [4 * 1024 * 1024, 8 * 1024 * 1024, 16 * 1024 * 1024] as const;
+export const LIBRARY_CANDIDATE_ENTRIES_PRESETS = [20, 50, 100] as const;
+export const LIBRARY_RESOLVED_PLAY_ENTRIES_PRESETS = [100, 200, 500] as const;

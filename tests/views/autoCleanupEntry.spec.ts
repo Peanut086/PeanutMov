@@ -2,7 +2,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { CleanupUndoEntry } from '@/types';
+import type { CleanupUndoEntry, SessionCacheCaps } from '@/types';
 import DownloadsView from '@/views/DownloadsView.vue';
 import SettingsView from '@/views/SettingsView.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
@@ -76,6 +76,23 @@ vi.mock('@/composables/useCompletionCeremony', () => ({
 }));
 vi.mock('@/composables/useDebounce', () => ({
   useDebounce: (fn: () => void) => Object.assign(fn, { flush: vi.fn(), cancel: vi.fn() }),
+}));
+/**
+ * HM-03 批次 2：设置页那行念的是媒体库会话缓存的现场读数。
+ * 给一份定死的账，是为了能断言「淘汰总数怎么汇总」和「读数是不是打开时重拍的」——
+ * 真实的触顶行为由 `tests/unit/librarySessionCacheCap.spec.ts` 覆盖。
+ */
+const cacheReadout = vi.hoisted(() => ({
+  value: {
+    aggregate: { entries: 6, entryCap: 20, bytes: 2 * 1024 * 1024, byteCap: 8 * 1024 * 1024, evictions: 12 },
+    candidate: { entries: 50, entryCap: 50, bytes: 4 * 1024, inflight: 1, evictions: 88 },
+    resolvedPlay: { entries: 180, entryCap: 200, bytes: 8 * 1024, evictions: 20 },
+  } as Record<string, Record<string, number>>,
+}));
+vi.mock('@/services/libraryService', async (importOriginal) => ({
+  // 每拍一次给一份新副本，否则用例里改数字会连旧快照一起改掉，「重拍」就验不出来
+  ...(await importOriginal<typeof import('@/services/libraryService')>()),
+  sessionCacheStats: () => structuredClone(cacheReadout.value),
 }));
 /** IM-01：设置页那行只念服务层缓存，测试直接喂缓存内容（探针与落库由 service/sheet 两处 spec 覆盖） */
 const localRoots = vi.hoisted(() => ({
@@ -415,5 +432,142 @@ describe('SettingsView IM-01 本地目录入口', () => {
 
     await localRootsRow(wrapper)?.trigger('click');
     expect(wrapper.findComponent(LocalRootSheet).props('modelValue')).toBe(true);
+  });
+});
+
+/**
+ * HM-03 批次 2/3（BK-01 的「缓存策略可查看、修改立即生效」）：会话缓存上限的界面落点。
+ *
+ * 这个面板存在的意义是「上限从代码里的常量变成用户看得见、调得动的东西」，所以要钉的是：
+ * 行上给不给得出当前档、面板里给不给得出此刻的占用与淘汰总数、四组档位是不是都在、
+ * 点一下设置是否整份写回并立刻反映到界面，以及**没有关掉上限的档位**。
+ */
+describe('SettingsView HM-03 会话缓存上限', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.load();
+    cacheReadout.value = {
+      aggregate: { entries: 6, entryCap: 20, bytes: 2 * 1024 * 1024, byteCap: 8 * 1024 * 1024, evictions: 12 },
+      candidate: { entries: 50, entryCap: 50, bytes: 4 * 1024, inflight: 1, evictions: 88 },
+      resolvedPlay: { entries: 180, entryCap: 200, bytes: 8 * 1024, evictions: 20 },
+    };
+    // 替身按真实语义落库：patch 里的档位写回 store，界面才会跟着换「当前」标记
+    vi.spyOn(settings, 'update').mockImplementation(async (patch) => {
+      const caps = (patch as { sessionCacheCaps?: SessionCacheCaps }).sessionCacheCaps;
+      if (caps && settings.settings) settings.settings.sessionCacheCaps = caps;
+    });
+    h.toast.success.mockReset();
+    h.toast.error.mockReset();
+  });
+
+  function capsRow(wrapper: ReturnType<typeof mountSettings>) {
+    return wrapper.findAllComponents(SettingsRow).find((row) => row.props('label') === '会话缓存上限');
+  }
+
+  function openSheet(wrapper: ReturnType<typeof mountSettings>) {
+    return wrapper.get('[data-title="会话缓存上限"]');
+  }
+
+  it('行上写出当前三档，摘要不含内存字节（字节随现场变，档位才是设置）', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    expect(capsRow(wrapper)?.props('value')).toBe('20 组 · 50 候选 · 200 地址');
+    expect(capsRow(wrapper)?.props('description')).toContain('内存水位');
+  });
+
+  it('面板给四组档位 × 三档，并且没有「关闭」这一档', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+    capsRow(wrapper)?.trigger('click');
+    await flushPromises();
+
+    const sheet = openSheet(wrapper);
+    const groups = sheet.findAll('.sheet-group');
+    expect(groups).toHaveLength(4);
+    expect(groups.map((g) => g.get('.sheet-group-title').text())).toEqual([
+      '聚合翻页保留的筛选组合数',
+      '聚合缓冲的内存上限',
+      '换源候选保留的组合数',
+      '播放地址保留的条数',
+    ]);
+    for (const group of groups) expect(group.findAll('.sheet-list__item')).toHaveLength(3);
+    // Y1 口径：上限不可关。出现「关闭 / 不限 / 0」任一措辞，HM-03 第 1 条就白做了
+    // 注：当前档的按钮文本带「当前」角标（如 `8 MB 当前`），所以按包含判断而非全等
+    const texts = sheet.findAll('.sheet-list__item').map((b) => b.text()).join('|');
+    expect(texts).not.toMatch(/关闭|不限|无上限|\b0 (组|条|MB)/);
+    expect(texts).toContain('8 MB');
+    expect(texts).toContain('200 条');
+  });
+
+  it('打开面板才拍读数，淘汰总数是三份相加', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+    // 没打开过就不该有读数段落（打开时才取一次，不给设置页挂常驻订阅）
+    expect(wrapper.find('[data-title="会话缓存上限"]').find('.sheet-desc').exists()).toBe(false);
+
+    capsRow(wrapper)?.trigger('click');
+    await flushPromises();
+
+    const text = openSheet(wrapper).get('.sheet-desc').text();
+    expect(text).toContain('聚合翻页 6/20 组');
+    expect(text).toContain('换源候选 50/50');
+    expect(text).toContain('播放地址 180/200');
+    expect(text).toContain('本次会话已淘汰 120 条');
+  });
+
+  it('点一档整份写回、立刻反映到行与「当前」标记，并重拍读数', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+    capsRow(wrapper)?.trigger('click');
+    await flushPromises();
+
+    // 现场先变一下：点完档位应当重拍，而不是继续显示打开面板那一刻的账
+    cacheReadout.value.aggregate.entries = 8;
+    cacheReadout.value.aggregate.evictions = 40;
+    const firstGroup = openSheet(wrapper).findAll('.sheet-group')[0];
+    const activeOf = () => firstGroup.findAll('.sheet-list__item--active').map((b) => b.text()).join('|');
+    expect(activeOf()).toContain('20 组');
+    const ten = firstGroup.findAll('.sheet-list__item').find((b) => b.text().includes('10 组'));
+    ten?.trigger('click');
+    await flushPromises();
+
+    expect(useSettingsStore().update).toHaveBeenCalledWith({
+      sessionCacheCaps: {
+        aggregateKeys: 10,
+        aggregateBytes: 8 * 1024 * 1024,
+        candidateEntries: 50,
+        resolvedPlayEntries: 200,
+      },
+    });
+    expect(h.toast.success).toHaveBeenCalledWith(expect.stringContaining('已生效'));
+    expect(h.toast.error).not.toHaveBeenCalled();
+    // 「当前」标记跟着走，行摘要同步
+    expect(activeOf()).toContain('10 组');
+    expect(openSheet(wrapper).get('.sheet-desc').text()).toContain('聚合翻页 8/20 组');
+    expect(openSheet(wrapper).get('.sheet-desc').text()).toContain('本次会话已淘汰 148 条');
+    expect(capsRow(wrapper)?.props('value')).toBe('10 组 · 50 候选 · 200 地址');
+  });
+
+  it('写设置失败时不谎报已生效', async () => {
+    const settings = useSettingsStore();
+    vi.mocked(settings.update).mockRejectedValueOnce(
+      new AppError('E_STORAGE_QUOTA', '存储空间不足，设置未能保存'),
+    );
+    const wrapper = mountSettings();
+    await flushPromises();
+    capsRow(wrapper)?.trigger('click');
+    await flushPromises();
+
+    const firstGroup = openSheet(wrapper).findAll('.sheet-group')[0];
+    firstGroup
+      .findAll('.sheet-list__item')
+      .find((b) => b.text().includes('10 组'))
+      ?.trigger('click');
+    await flushPromises();
+
+    expect(h.toast.success).not.toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('存储空间不足，设置未能保存');
   });
 });

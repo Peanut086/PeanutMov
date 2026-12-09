@@ -21,6 +21,11 @@ const h = vi.hoisted(() => ({
     ttlOf: vi.fn<(url: string) => number | null>(),
     addressAgeMs: vi.fn<(url: string) => number | null>(),
   },
+  cacheStats: {
+    aggregate: { entries: 7, entryCap: 20, bytes: 3 * 1024 * 1024, byteCap: 8 * 1024 * 1024, evictions: 31 },
+    candidate: { entries: 50, entryCap: 50, bytes: 12_345, inflight: 0, evictions: 120 },
+    resolvedPlay: { entries: 200, entryCap: 200, bytes: 999, evictions: 480 },
+  } as Record<string, Record<string, number>>,
 }));
 
 vi.mock('@/composables/useToast', () => ({ useToast: () => h.toast }));
@@ -39,6 +44,11 @@ vi.mock('@/services/playTraceService', () => ({
 }));
 vi.mock('@/services/playUrlLifetimeService', () => ({
   playUrlLifetimeService: h.lifetime,
+}));
+// HM-03 批次 1 的读数来自媒体库模块态：这里给一份定死的账，断言文案形状而不是现场数据
+vi.mock('@/services/libraryService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/libraryService')>()),
+  sessionCacheStats: () => h.cacheStats,
 }));
 
 import { hostOf, secondsOf, usePlayerDiagnostics } from '@/composables/usePlayerDiagnostics';
@@ -77,6 +87,11 @@ beforeEach(() => {
   h.lifetime.entryOf.mockReset().mockReturnValue(null);
   h.lifetime.ttlOf.mockReset().mockReturnValue(null);
   h.lifetime.addressAgeMs.mockReset().mockReturnValue(null);
+  h.cacheStats = {
+    aggregate: { entries: 7, entryCap: 20, bytes: 3 * 1024 * 1024, byteCap: 8 * 1024 * 1024, evictions: 31 },
+    candidate: { entries: 50, entryCap: 50, bytes: 12_345, inflight: 0, evictions: 120 },
+    resolvedPlay: { entries: 200, entryCap: 200, bytes: 999, evictions: 480 },
+  };
 });
 
 describe('hostOf / secondsOf', () => {
@@ -117,6 +132,36 @@ describe('exportPlayTrace', () => {
     // 反证口径：整份读数序列化后仍然搜不到 token 和路径
     expect(JSON.stringify(readings)).not.toContain('SECRET-ABC');
     expect(JSON.stringify(readings)).not.toContain('main.m3u8');
+  });
+
+  it('会话缓存读数带「条数/上限 · 字节 · 淘汰数」，但不带缓存键', async () => {
+    h.share.mockResolvedValue('shared');
+    const { diag } = setup();
+
+    await diag.exportPlayTrace();
+
+    const reading = h.readings[0]['会话缓存'];
+    // 顶到上限的三份缓存要在诊断包里一眼看得出来——HM-03 的验收判据靠这几个数
+    expect(reading).toBe('聚合 7/20 键 · 3.0MB/8.0MB · 淘汰 31｜候选 50/50 · 淘汰 120｜地址 200/200 · 淘汰 480');
+    // 隐私口径：三份缓存的键都是 ASCII `|` 拼出来的（mediaId|lineId|episodeId、片名+年份+季），
+    // 读数里出现竖线就说明把键带出了诊断包（文案自己的分隔符是全角｜，不在此列）
+    expect(String(reading)).not.toMatch(/\|/);
+    expect(String(reading)).not.toContain('demo:');
+  });
+
+  it('冷启动没缓存时读数是一串 0，而不是「未取到」', async () => {
+    h.share.mockResolvedValue('shared');
+    h.cacheStats = {
+      aggregate: { entries: 0, entryCap: 20, bytes: 0, byteCap: 8 * 1024 * 1024, evictions: 0 },
+      candidate: { entries: 0, entryCap: 50, bytes: 0, inflight: 0, evictions: 0 },
+      resolvedPlay: { entries: 0, entryCap: 200, bytes: 0, evictions: 0 },
+    };
+    const { diag } = setup();
+
+    await diag.exportPlayTrace();
+
+    // 「0 条」与「读不到」是两回事：前者说明上限没咬过，后者说明链路断了
+    expect(h.readings[0]['会话缓存']).toBe('聚合 0/20 键 · 0.0MB/8.0MB · 淘汰 0｜候选 0/50 · 淘汰 0｜地址 0/200 · 淘汰 0');
   });
 
   it('还没起播时读数降级为中文占位，而不是把 null 印给用户', async () => {

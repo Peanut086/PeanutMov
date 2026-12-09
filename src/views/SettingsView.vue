@@ -8,8 +8,17 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import type { GestureSettings, PlayerSettings, PlaybackRate, ResizeMode, Sensitivity, ThemeMode } from '@/types';
-import { APP_VERSION, PLAYBACK_RATES, TIMEOUT_SEARCH_SITE_MS, TIMEOUT_SEARCH_SPIDER_MS } from '@/shared/constants';
+import type { GestureSettings, PlayerSettings, PlaybackRate, ResizeMode, Sensitivity, SessionCacheCaps, ThemeMode } from '@/types';
+import {
+  APP_VERSION,
+  LIBRARY_AGGREGATE_BYTES_PRESETS,
+  LIBRARY_AGGREGATE_KEYS_PRESETS,
+  LIBRARY_CANDIDATE_ENTRIES_PRESETS,
+  LIBRARY_RESOLVED_PLAY_ENTRIES_PRESETS,
+  PLAYBACK_RATES,
+  TIMEOUT_SEARCH_SITE_MS,
+  TIMEOUT_SEARCH_SPIDER_MS,
+} from '@/shared/constants';
 import {
   SEARCH_BUDGET_DEFAULT,
   SEARCH_BUDGET_LABELS,
@@ -46,6 +55,8 @@ import {
   type PersistenceStatus,
 } from '@/services/storagePersistence';
 import { localRootService } from '@/services/localRootService';
+import { sessionCacheStats } from '@/services/libraryService';
+import { defaultSessionCacheCaps } from '@/services/settingsService';
 import { toErrorShape } from '@/shared/errors';
 import { logApi, type DebugLogStatus } from '@/native/logs';
 import { Share } from '@capacitor/share';
@@ -473,6 +484,83 @@ const preloadLimitLabel = computed(() => {
   return mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`;
 });
 
+/* ---------- HM-03 批次 2/3：媒体库会话缓存（水位读数 + 上限档位） ---------- */
+
+const sessionCacheOpen = ref(false);
+const sessionCacheReading = ref<ReturnType<typeof sessionCacheStats> | null>(null);
+
+/**
+ * 档位集中在这里定义，界面只做一层渲染：默认档必须是 Y1 确认过的那组常量，
+ * 而每档都提供「比默认更小」的选择、不提供 0——上限一旦可关，HM-03 第 1 条就白做了。
+ */
+const sessionCacheCapGroups: {
+  field: keyof SessionCacheCaps;
+  title: string;
+  presets: readonly number[];
+  label: (value: number) => string;
+}[] = [
+  {
+    field: 'aggregateKeys',
+    title: '聚合翻页保留的筛选组合数',
+    presets: LIBRARY_AGGREGATE_KEYS_PRESETS,
+    label: (v) => `${v} 组`,
+  },
+  {
+    field: 'aggregateBytes',
+    title: '聚合缓冲的内存上限',
+    presets: LIBRARY_AGGREGATE_BYTES_PRESETS,
+    label: (v) => `${Math.round(v / 1024 / 1024)} MB`,
+  },
+  {
+    field: 'candidateEntries',
+    title: '换源候选保留的组合数',
+    presets: LIBRARY_CANDIDATE_ENTRIES_PRESETS,
+    label: (v) => `${v} 组`,
+  },
+  {
+    field: 'resolvedPlayEntries',
+    title: '播放地址保留的条数',
+    presets: LIBRARY_RESOLVED_PLAY_ENTRIES_PRESETS,
+    label: (v) => `${v} 条`,
+  },
+];
+
+/** 打开时才取数：这是「此刻」的一次读数，不值得让设置页为它挂一条常驻订阅 */
+function openSessionCache(): void {
+  sessionCacheReading.value = sessionCacheStats();
+  sessionCacheOpen.value = true;
+}
+
+const sessionCacheCaps = computed<SessionCacheCaps>(
+  () => settings.settings?.sessionCacheCaps ?? defaultSessionCacheCaps(),
+);
+
+const sessionCacheCapsLabel = computed(() => {
+  const caps = sessionCacheCaps.value;
+  return `${caps.aggregateKeys} 组 · ${caps.candidateEntries} 候选 · ${caps.resolvedPlayEntries} 地址`;
+});
+
+/** 淘汰总数是给「上限有没有咬住」一个可念的结论：只有条数时看不出「没到上限」与「没读数」 */
+const sessionCacheEvictions = computed(() => {
+  const r = sessionCacheReading.value;
+  return r ? r.aggregate.evictions + r.candidate.evictions + r.resolvedPlay.evictions : 0;
+});
+
+function capLabelOf(field: keyof SessionCacheCaps, value: number): string {
+  const group = sessionCacheCapGroups.find((g) => g.field === field);
+  return group ? group.label(value) : String(value);
+}
+
+async function setSessionCacheCap(field: keyof SessionCacheCaps, value: number): Promise<void> {
+  await update(
+    { sessionCacheCaps: { ...sessionCacheCaps.value, [field]: value } },
+    `${capLabelOf(field, value)}（${sessionCacheCapGroups.find((g) => g.field === field)?.title ?? ''}）已生效`,
+  );
+  // 下发走 `settings:changed` → `applySessionCacheCaps`，是异步的一跳；读数延到下一拍再拍
+  await nextTick();
+  sessionCacheReading.value = sessionCacheStats();
+}
+
 async function setHideDemo(value: boolean): Promise<void> {
   await update({ hideDemoContent: value });
 }
@@ -892,6 +980,15 @@ async function exportLogs(): Promise<void> {
             chevron
             @click="clearCache"
           />
+          <!-- HM-03 批次 2/3（BK-01 要求缓存策略可查看、修改立即生效）：贴在「清理缓存」旁边，
+               一个管已经落盘的缓存，一个管此刻占着的内存 -->
+          <SettingsRow
+            label="会话缓存上限"
+            description="媒体库翻页、换源候选与播放地址的内存水位"
+            :value="sessionCacheCapsLabel"
+            chevron
+            @click="openSessionCache"
+          />
           <!-- IM-01：本地目录授权（面板内做核验 / 重新授权 / 移除） -->
           <SettingsRow
             label="本地目录"
@@ -1138,6 +1235,38 @@ async function exportLogs(): Promise<void> {
 
     <!-- IM-01：本地目录管理。面板自己读 localRootService 缓存，这里只负责开合 -->
     <LocalRootSheet v-model="localRootsOpen" />
+
+    <!-- HM-03 批次 2/3：会话缓存的水位读数与上限档位（BK-01 验收标准「缓存策略可查看；修改立即生效」） -->
+    <BottomSheet v-model="sessionCacheOpen" title="会话缓存上限">
+      <p v-if="sessionCacheReading" class="sheet-desc">
+        此刻占用：聚合翻页 {{ sessionCacheReading.aggregate.entries }}/{{ sessionCacheReading.aggregate.entryCap }} 组 ·
+        {{ formatBytes(sessionCacheReading.aggregate.bytes) }}/{{ formatBytes(sessionCacheReading.aggregate.byteCap) }}；
+        换源候选 {{ sessionCacheReading.candidate.entries }}/{{ sessionCacheReading.candidate.entryCap }}；
+        播放地址 {{ sessionCacheReading.resolvedPlay.entries }}/{{ sessionCacheReading.resolvedPlay.entryCap }}。
+        本次会话已淘汰 {{ sessionCacheEvictions }} 条。
+      </p>
+      <div v-for="group in sessionCacheCapGroups" :key="group.field" class="sheet-group">
+        <p class="sheet-group-title">{{ group.title }}</p>
+        <ul class="sheet-list">
+          <li v-for="value in group.presets" :key="value">
+            <button
+              class="sheet-list__item"
+              :class="{ 'sheet-list__item--active': sessionCacheCaps[group.field] === value }"
+              type="button"
+              @click="setSessionCacheCap(group.field, value)"
+            >
+              {{ group.label(value) }}
+              <span v-if="sessionCacheCaps[group.field] === value" class="sheet-list__check">当前</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+      <p class="sheet-hint">
+        这里管的是「浏览片库时暂存在内存里的翻页进度、换源候选与播放地址」，不是已下载的影片与图片缓存。
+        调小会更早淘汰：被淘汰的筛选组合翻下一页时要多回几页源，列表按条目去重，不会出现重复行。
+        没有「关闭」档——上限一旦被关掉，越翻越卡就回来了。
+      </p>
+    </BottomSheet>
 
     <!-- OPT-15：预加载存储上限选择 -->
     <BottomSheet v-model="preloadLimitOpen" title="预加载存储上限">
@@ -1434,6 +1563,19 @@ async function exportLogs(): Promise<void> {
 .sheet-list {
   display: flex;
   flex-direction: column;
+}
+
+/* HM-03 批次 3：会话缓存面板里四组档位共用一份分组间距与分隔线 */
+.sheet-group + .sheet-group {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.sheet-group-title {
+  padding-bottom: var(--space-1);
+  font: var(--text-label);
+  color: var(--color-text-secondary);
 }
 
 .sheet-list__item {

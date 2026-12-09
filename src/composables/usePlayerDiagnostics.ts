@@ -21,6 +21,7 @@ import {
   type TraceValue,
 } from '@/services/playTraceService';
 import { playUrlLifetimeService } from '@/services/playUrlLifetimeService';
+import { sessionCacheStats } from '@/services/libraryService';
 
 /** 地址在诊断包里只留 host：换 CDN 与换源一样是常见成因，token 不能跟着包走出去 */
 export function hostOf(url: string): string {
@@ -39,6 +40,27 @@ export function secondsOf(ms: number | null): number | null {
 function formatEngineChain(chain: readonly string[] | null): string {
   if (!chain || chain.length === 0) return '未创建引擎（预检拦下或尚未走到）';
   return chain.join('→');
+}
+
+/** 字节估值只到 MB 一档：诊断包要的是「有没有顶到上限」，不是精确体积 */
+function mbOf(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
+/**
+ * HM-03 批次 1：会话缓存的现场读数（条数/上限 · 淘汰数）。
+ *
+ * 换源候选与播放地址这两份缓存就服务这条链路，「越用越卡」「换源不再重试」这类现象需要
+ * 一眼看清它们有没有顶到上限。只出计数——缓存键与片名一概不带出诊断包。
+ */
+export function formatSessionCacheReading(): string {
+  const s = sessionCacheStats();
+  return (
+    `聚合 ${s.aggregate.entries}/${s.aggregate.entryCap} 键 · ${mbOf(s.aggregate.bytes)}/${mbOf(s.aggregate.byteCap)}` +
+    ` · 淘汰 ${s.aggregate.evictions}` +
+    `｜候选 ${s.candidate.entries}/${s.candidate.entryCap} · 淘汰 ${s.candidate.evictions}` +
+    `｜地址 ${s.resolvedPlay.entries}/${s.resolvedPlay.entryCap} · 淘汰 ${s.resolvedPlay.evictions}`
+  );
 }
 
 function formatCapabilityReading(capability: PlaybackCapabilityAssessment | null | undefined): string {
@@ -130,6 +152,7 @@ export function usePlayerDiagnostics(deps: PlayerDiagnosticsDeps): PlayerDiagnos
             : '样本不足，未参与判定',
           学到的缓存下界: secondsOf(playback ? playUrlLifetimeService.ttlOf(playback.url) : null),
           弹幕: deps.danmakuReading(),
+          会话缓存: formatSessionCacheReading(),
         },
       });
       const result = await sharePlayTraceText(formatPlayTraceText(report));

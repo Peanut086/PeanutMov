@@ -22,10 +22,31 @@ import { KV_KEY_HI_WORK_HISTORY_REBUILT } from '@/db/kvKeys';
 import { withTx } from '@/db/index';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
 import { appEvents } from '@/services/events';
-import { COMPLIANCE_VERSION, KV_KEY_SETTINGS, SEARCH_HISTORY_MAX } from '@/shared/constants';
+import {
+  COMPLIANCE_VERSION,
+  KV_KEY_SETTINGS,
+  LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+  LIBRARY_AGGREGATE_BYTES_PRESETS,
+  LIBRARY_AGGREGATE_KEYS_MAX,
+  LIBRARY_AGGREGATE_KEYS_PRESETS,
+  LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
+  LIBRARY_CANDIDATE_ENTRIES_PRESETS,
+  LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
+  LIBRARY_RESOLVED_PLAY_ENTRIES_PRESETS,
+  SEARCH_HISTORY_MAX,
+} from '@/shared/constants';
 import { SEARCH_BUDGET_DEFAULT, isSearchBudgetPreset } from '@/shared/searchBudget';
 import { AppError } from '@/shared/errors';
-import type { AppSettings, BackupSettings, DanmakuSettings, DeepPartial, DownloadSettings, GestureSettings, PlayerSettings } from '@/types';
+import type {
+  AppSettings,
+  BackupSettings,
+  DanmakuSettings,
+  DeepPartial,
+  DownloadSettings,
+  GestureSettings,
+  PlayerSettings,
+  SessionCacheCaps,
+} from '@/types';
 
 /**
  * v3：剔除废弃字段（见 `DROPPED_KEYS`）。
@@ -92,6 +113,35 @@ function sanitizeBackup(input: unknown): BackupSettings {
   base.lastBackupAt = Number.isFinite(lastBackupAt) && lastBackupAt > 0 ? lastBackupAt : null;
   base.lastError = typeof input['lastError'] === 'string' && input['lastError'].length > 0 ? input['lastError'] : null;
   return base;
+}
+
+/**
+ * HM-03 批次 3：会话缓存上限的默认档 = Y1 确认过的那组常量。
+ * 设置面、sanitize 回落、启动装配共用一份，免得「默认值」在三个地方各写一遍数字。
+ */
+export function defaultSessionCacheCaps(): SessionCacheCaps {
+  return {
+    aggregateKeys: LIBRARY_AGGREGATE_KEYS_MAX,
+    aggregateBytes: LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
+    candidateEntries: LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
+    resolvedPlayEntries: LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
+  };
+}
+
+/**
+ * 档位校验：不在档位里的值（含手改备份塞进来的 0 / 负数 / 小数 / `Infinity`）一律回落到默认档。
+ * 刻意不给「关掉上限」的档位——HM-03 第 1 条要的就是「有上限」这件事不可关。
+ */
+function sanitizeSessionCacheCaps(input: Partial<SessionCacheCaps> | undefined): SessionCacheCaps {
+  const defaults = defaultSessionCacheCaps();
+  const pick = (value: unknown, presets: readonly number[], fallback: number): number =>
+    (presets as readonly number[]).includes(Number(value)) ? Number(value) : fallback;
+  return {
+    aggregateKeys: pick(input?.aggregateKeys, LIBRARY_AGGREGATE_KEYS_PRESETS, defaults.aggregateKeys),
+    aggregateBytes: pick(input?.aggregateBytes, LIBRARY_AGGREGATE_BYTES_PRESETS, defaults.aggregateBytes),
+    candidateEntries: pick(input?.candidateEntries, LIBRARY_CANDIDATE_ENTRIES_PRESETS, defaults.candidateEntries),
+    resolvedPlayEntries: pick(input?.resolvedPlayEntries, LIBRARY_RESOLVED_PLAY_ENTRIES_PRESETS, defaults.resolvedPlayEntries),
+  };
 }
 
 export function defaultSettings(now: number = Date.now()): AppSettings {
@@ -183,6 +233,8 @@ export function defaultSettings(now: number = Date.now()): AppSettings {
     backgroundLineProbeEnabled: true,
     /* EXT-05 phase1：定时备份 / 版本保留 / 加密 */
     backup: { ...BACKUP_DEFAULTS },
+    /* HM-03 批次 3：媒体库会话缓存上限（默认即 Y1 那组常量） */
+    sessionCacheCaps: defaultSessionCacheCaps(),
     updatedAt: now,
   };
 }
@@ -350,6 +402,8 @@ function sanitize(input: AppSettings): AppSettings {
     smartPreloadEnabled: input.smartPreloadEnabled === undefined ? false : Boolean(input.smartPreloadEnabled),
     preloadStorageLimitMb: validatePreloadLimit(input.preloadStorageLimitMb, defaults.preloadStorageLimitMb!),
     backgroundLineProbeEnabled: input.backgroundLineProbeEnabled === undefined ? true : Boolean(input.backgroundLineProbeEnabled),
+    // HM-03 批次 3：旧设置里没有这一格，缺省即默认档；档位外的脏值同样退回默认而不是原样落盘
+    sessionCacheCaps: sanitizeSessionCacheCaps(input.sessionCacheCaps),
     backup: sanitizeBackup(input.backup),
     danmaku,
     searchHistory: Array.isArray(input.searchHistory)

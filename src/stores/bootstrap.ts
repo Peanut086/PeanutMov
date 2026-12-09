@@ -26,7 +26,7 @@ import { appEvents } from '@/services/events';
 import { lineHealthService } from '@/services/lineHealthService';
 import { mediaMergeService } from '@/services/mediaMerge';
 import { mediaOverlayService } from '@/services/mediaOverlay';
-import { libraryService } from '@/services/libraryService';
+import { applySessionCacheCaps, libraryService } from '@/services/libraryService';
 import { skipMarkService } from '@/services/skipMarkService';
 import { projectFromHistory } from '@/services/playbackProgressService';
 import { rebuild as rebuildWorkHistory } from '@/services/workHistoryService';
@@ -49,6 +49,45 @@ export async function initSettings(): Promise<void> {
   } catch (e) {
     logger.error('设置初始化失败（不阻塞启动）', toAppError(e, 'E_DB'));
   }
+}
+
+let sessionCacheCapsBound = false;
+let sessionCacheCapsUnsubscribe: (() => void) | null = null;
+
+async function applyPersistedSessionCacheCaps(): Promise<void> {
+  const settings = await settingsService.get();
+  applySessionCacheCaps(settings.sessionCacheCaps);
+}
+
+/**
+ * HM-03 批次 3：媒体库会话缓存上限的装配（冷启动下发 + 设置变更跟随）。
+ *
+ * 上限活在 `LruMap` 实例里（模块作用域），构造时只读一次常量——不接这一趟，用户改完设置
+ * 要等下次冷启动才生效，BK-01 那句「修改立即生效」就只是文案。
+ *
+ * 为什么订阅 `settings:changed` 而不是让设置页直接调下发：备份恢复与「恢复默认」也改这一格，
+ * 走同一个出口才不会出现「一处生效一处不生效」；失败只记日志——水位退回默认档不影响功能。
+ */
+export async function initSessionCacheCaps(): Promise<void> {
+  if (sessionCacheCapsBound) return;
+  sessionCacheCapsBound = true;
+  sessionCacheCapsUnsubscribe = appEvents.on('settings:changed', () => {
+    void applyPersistedSessionCacheCaps().catch((e: unknown) => {
+      logger.debug('会话缓存水位跟随设置失败（按当前水位继续）', toAppError(e, 'E_DB'));
+    });
+  });
+  try {
+    await applyPersistedSessionCacheCaps();
+  } catch (e) {
+    logger.error('会话缓存上限下发失败（按默认水位运行）', toAppError(e, 'E_DB'));
+  }
+}
+
+/** 测试用：清掉装配标记并摘掉监听 */
+export function __resetSessionCacheCapsBinding(): void {
+  sessionCacheCapsUnsubscribe?.();
+  sessionCacheCapsUnsubscribe = null;
+  sessionCacheCapsBound = false;
 }
 
 /** 批次1：线路健康记忆初始化（加载持久化数据）；失败只记日志，不阻塞启动 */
