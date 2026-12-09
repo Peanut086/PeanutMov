@@ -164,21 +164,28 @@ describe('下一集预载的资源代价（D3）', () => {
     expect(resolveEpisode).not.toHaveBeenCalled();
   });
 
-  it('预载装配抛错时静默清账，不留半个下一集状态', async () => {
+  it('预载装配抛错时静默清账：不留下一集状态，去重放开可再试', async () => {
     const ctl = new PlayerController({ onProgress: () => {} });
     const el = document.createElement('div');
     document.body.appendChild(el);
     ctl.mount(el);
+    let calls = 0;
     (ctl as unknown as { options: PlayerLoadOptions }).options = makeOptions({
       resolveEpisode: async () => {
+        calls += 1;
         throw new Error('装配失败');
       },
     });
     ctl.preloadNext();
     await Promise.resolve();
     await Promise.resolve();
-    const internals = ctl as unknown as { preloadOpts: unknown; preloadEpisodeId: string | null };
-    expect(internals.preloadOpts).toBeNull();
+    const internals = ctl as unknown as { preloadOpts?: unknown; preloadEpisodeId: string | null };
+    // 曾经这里留着整份 `PlayerLoadOptions`（切集改走路由后再无人读），现在连字段都不存在
+    expect(internals.preloadOpts).toBeUndefined();
     expect(internals.preloadEpisodeId).toBeNull();
+    // 去重已放开：同一集还能再预载一次（失败不该把这轮的预热机会一起烧掉）
+    ctl.preloadNext();
+    await Promise.resolve();
+    expect(calls).toBe(2);
   });
 });

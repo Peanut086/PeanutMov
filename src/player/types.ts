@@ -169,14 +169,14 @@ export interface PlayerLoadOptions {
    * 不再回看页面当前的「正在播第几集」。缺省（未绑）时版本表不写，`history` 仍按原口径写。
    */
   progressIdentity?: PlayerProgressIdentity | null;
-  /** 切集时由 View 提供，返回新一集的完整加载参数 */
+  /** 预载下一集时由 View 提供，返回新一集的完整加载参数（切集本身已改走路由，见 `disablePreload`） */
   resolveEpisode?: (episodeId: string) => Promise<PlayerLoadOptions>;
   /**
    * PL-04 批次 D3：关闭「下一集预载」。
    *
-   * 预载的产物只对 `switchTo` 有用，而装配本身可能有代价——本地 Web handle 那一支会提前
-   * 把整片读成 `Blob` 造一个 `blob:` 地址。这种「没有可复用形态的预载」由 View 明确关掉，
-   * 控制器不猜业务。
+   * 预载的产物只落在 `libraryService` 的播放地址缓存上（真切集时那条命中，起播少一次取址），
+   * 而装配本身可能有代价——本地 Web handle 那一支会提前把整片读成 `Blob` 造一个 `blob:` 地址。
+   * 这种「没有可复用形态的预载」由 View 明确关掉，控制器不猜业务。
    */
   disablePreload?: boolean;
   /**

@@ -8,7 +8,7 @@
  * - 进度上报（ProgressReporter）、字幕（SubtitleManager）、全屏（FullscreenController）
  *
  * 明确边界：**不调用任何 Service**。播放源由 Store 解析后传入；
- * 切集通过 `resolveEpisode` 回调由 View 提供新参数。
+ * 切集由 View 走路由重建参数，控制器自己只保留 `resolveEpisode` 给「下一集预载」取址。
  */
 import type {
   AppErrorShape,
@@ -468,8 +468,8 @@ export class PlayerController {
     this.progress.bind(opts.progressIdentity ?? null);
     // 切集/切线路：取消上一轮尚未触发的网络重试，避免旧重试把新加载顶掉（REV-06）
     this.clearRetryTimer();
-    // 上一集的预载参数对新集已过期（CHG-21）
-    this.clearPreload();
+    // 上一集的预载对新集已过期（CHG-21）：放开去重，让本轮重新为下一集取一次址
+    this.preloadEpisodeId = null;
     // 黑屏检测按「每次加载」重置
     this.clearNoVideoCheck();
     this.clearFirstFrameWait();
@@ -2085,12 +2085,13 @@ export class PlayerController {
 
   /* ================= 切集 ================= */
 
+  /**
+   * 还有下一集吗。注意这里只有「往后看」的判定有消费者——上一集的可点性由
+   * `usePlayerController.canPrev` 按响应式 episodeIndex 派生（控制器内部 `this.options`
+   * 非响应式，切集后命令式取值会把按钮态冻在旧集）。
+   */
   canNext(): boolean {
     return this.nextEpisodeRef() !== null;
-  }
-
-  canPrev(): boolean {
-    return this.prevEpisodeRef() !== null;
   }
 
   private nextEpisodeRef(): EpisodeRef | null {
@@ -2101,61 +2102,32 @@ export class PlayerController {
     return opts.episodes[idx + 1] ?? null;
   }
 
-  private prevEpisodeRef(): EpisodeRef | null {
-    const opts = this.options;
-    if (!opts) return null;
-    const idx = opts.episodes.findIndex((e) => e.episodeId === opts.episodeId);
-    if (idx <= 0) return null;
-    return opts.episodes[idx - 1] ?? null;
-  }
-
-  async nextEpisode(): Promise<void> {
-    const next = this.nextEpisodeRef();
-    if (!next) throw new AppError('E_INVALID_STATE', '已经是最后一集');
-    await this.switchTo(next.episodeId);
-  }
-
-  async prevEpisode(): Promise<void> {
-    const prev = this.prevEpisodeRef();
-    if (!prev) throw new AppError('E_INVALID_STATE', '已经是第一集');
-    await this.switchTo(prev.episodeId);
-  }
-
-  private async switchTo(episodeId: string): Promise<void> {
-    const opts = this.options;
-    if (!opts?.resolveEpisode) throw new AppError('E_INVALID_STATE', '当前不支持切集');
-    await this.progress.flush();
-    // v1.7/CHG-21：命中预载时直接复用已解析好的下一集参数（<1s 起播）
-    const preloaded = this.preloadEpisodeId === episodeId ? this.preloadOpts : null;
-    this.clearPreload();
-    const nextOpts = await (preloaded ?? opts.resolveEpisode(episodeId));
-    await this.load({ ...nextOpts, resolveEpisode: opts.resolveEpisode });
-    await this.play();
-  }
-
   /* ---------- v1.7/CHG-21：下一集预载 ---------- */
 
-  private preloadOpts: Promise<PlayerLoadOptions> | null = null;
+  /** 已为哪一集发过预载请求（同一集不重复发） */
   private preloadEpisodeId: string | null = null;
 
-  private clearPreload(): void {
-    this.preloadOpts = null;
-    this.preloadEpisodeId = null;
-  }
-
   /**
-   * 预载下一集：仅预取播放地址与 m3u8 清单（resolvePlay + manifest 预检），
-   * 不拉分片、不触碰当前播放。幂等——同集已预载则跳过；失败静默清空。
+   * 预载下一集：把下一集的播放地址提前解析出来，落点只有 `libraryService` 的播放地址缓存
+   * （`resolvedPlayCache`，按 媒体+线路+集 命中）——真切集时那条缓存命中，起播少一次取址。
+   *
+   * 曾经这里还把解析出来的 `PlayerLoadOptions` 留在字段上，供 `switchTo` 直接复用；
+   * 切集改走路由后（`usePlayerController` 的注释记了原因：绕路由会让历史与弹幕锚在旧集），
+   * 那份参数再没有读者，留着一个完整 `PlayerLoadOptions`（含 playback/headers/episodes）
+   * 只是让每次加载都长按住一集的对象不放。现在只留「为哪集发过」这个字符串做去重。
+   *
+   * 幂等——同集已预载则跳过；失败静默。
    */
   preloadNext(): void {
     const next = this.nextEpisodeRef();
     const opts = this.options;
     if (!next || !opts?.resolveEpisode || opts.disablePreload) return;
-    if (this.preloadEpisodeId === next.episodeId && this.preloadOpts) return;
-    this.preloadEpisodeId = next.episodeId;
-    this.preloadOpts = opts.resolveEpisode(next.episodeId).catch(() => {
-      this.clearPreload();
-      return null as unknown as PlayerLoadOptions;
+    if (this.preloadEpisodeId === next.episodeId) return;
+    const episodeId = next.episodeId;
+    this.preloadEpisodeId = episodeId;
+    // 失败就放开去重：本轮还剩一次机会（比如 `playing` 事件那趟再试），不留半个状态
+    void opts.resolveEpisode(episodeId).catch(() => {
+      if (this.preloadEpisodeId === episodeId) this.preloadEpisodeId = null;
     });
   }
 
