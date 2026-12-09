@@ -20,6 +20,9 @@
 - [android/app/build.gradle](file://android/app/build.gradle)
 - [src/native/exoPlayerPlugin.ts](file://src/native/exoPlayerPlugin.ts)
 - [src/player/NativeEngine.ts](file://src/player/NativeEngine.ts)
+- [android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java)
+- [src/native/localFs.ts](file://src/native/localFs.ts)
+- [src/services/playbackLocatorService.ts](file://src/services/playbackLocatorService.ts)
 </cite>
 
 ## 目录
@@ -33,19 +36,21 @@
 8. [MediaTool 媒体工具插件 API 参考](#mediatool-媒体工具-plugin-api-参考)
 9. [网盘账号插件 API 参考](#网盘账号插件-api-参考)
 10. [ExoPlayer 播放器插件 API 参考](#exoplayer-播放器插件-api-参考)
-11. [爬虫崩溃归因与隔离契约](#爬虫崩溃归因与隔离契约)
-12. [依赖关系分析](#依赖关系分析)
-13. [性能考虑](#性能考虑)
-14. [故障排查](#故障排查)
-15. [结论](#结论)
+11. [本地目录根 SAF 桥：LocalRootsPlugin.resolvePlayableUri](#本地目录根-saf-桥localrootspluginresolveplayableuri)
+12. [播放定位服务契约 PL-01](#播放定位服务契约-pl-01)
+13. [爬虫崩溃归因与隔离契约](#爬虫崩溃归因与隔离契约)
+14. [依赖关系分析](#依赖关系分析)
+15. [性能考虑](#性能考虑)
+16. [故障排查](#故障排查)
+17. [结论](#结论)
 
 ## 简介
-本文面向前端开发者与 Android 插件实现者，以“前端 JS 封装 → Capacitor 插件调用 → Android 原生实现”的契约为统一视角，文档化以下六个原生插件方法：`downloadPlugin`、`drpyPlugin`、`snifferPlugin`、`mediaToolPlugin`、`netdiskPlugin`、`exoPlayerPlugin`。
+本文面向前端开发者与 Android 插件实现者，以“前端 JS 封装 → Capacitor 插件调用 → Android 原生实现”的契约为统一视角，文档化以下八个原生插件方法：`downloadPlugin`、`drpyPlugin`、`snifferPlugin`、`mediaToolPlugin`、`netdiskPlugin`、`exoPlayerPlugin`，以及本次新增的本地目录根 SAF 桥方法 `LocalRootsPlugin.resolvePlayableUri`。
 
 由于项目没有服务端 HTTP API，消息边界不再是传统前后端接口，而是：
 - 前端服务层负责参数校验、降级策略、重试和用户体验；
 - `native/*` 封装通过 `@capacitor/core.registerPlugin` 向 Android 注册插件名称；
-- Android 原生实现承担 IO、网络、媒体编解码、WebView 登录态和 QuickJS 执行环境；
+- Android 原生实现承担 IO、网络、媒体编解码、WebView 登录态、QuickJS 执行环境与 SAF 文档 URI 拼装；
 - WebView console 和 Android logcat 是主要调试通道，而 unit tests / test suites 应验证前端代理的行为而非真实原生结果。
 
 ## 项目结构
@@ -58,6 +63,7 @@ graph TB
     Spider["SpiderAdapter<br/>爬虫适配器"]
     PlayerEng["NativeEngine<br/>ExoPlayer 前端桥"]
     NetCfg["netdiskConfig<br/>网盘配置"]
+    Locator["playbackLocatorService<br/>PL-01 播放定位"]
   end
 
   subgraph "Capacitor JS 插件封装"
@@ -67,6 +73,7 @@ graph TB
     Med["mediaToolPlugin"]
     Ndk["netdiskPlugin"]
     Exo["exoPlayerPlugin"]
+    Lfs["localFs.LocalRootsBridge"]
   end
 
   subgraph "Android 原生"
@@ -77,6 +84,7 @@ graph TB
     AndNdk["NetdiskPlatform<br/>NetdiskAuthService<br/>NetdiskCredentials"]
     AndExo["ExoPlayer"]
     SpiderRt["SpiderPlugin<br/>TVBox jar 运行时"]
+    Lrp["LocalRootsPlugin"]
   end
 
   DownSvc --> Dlp
@@ -86,6 +94,7 @@ graph TB
   DownSvc --> Med
   NetCfg --> Ndk
   PlayerEng --> Exo
+  Locator --> Lfs
 
   Dlp --> AndDlp
   Drp --> AndDrp
@@ -93,6 +102,7 @@ graph TB
   Med --> AndMed
   Ndk --> AndNdk
   Exo --> AndExo
+  Lfs --> Lrp
   SpiderRt --> Spider
 ```
 
@@ -104,6 +114,7 @@ graph TB
 - [src/native/mediaToolPlugin.ts:1-25](file://src/native/mediaToolPlugin.ts#L1-L25)
 - [src/native/netdiskPlugin.ts:1-18](file://src/native/netdiskPlugin.ts#L1-L18)
 - [src/native/exoPlayerPlugin.ts:1-25](file://src/native/exoPlayerPlugin.ts#L1-L25)
+- [src/native/localFs.ts:126-135](file://src/native/localFs.ts#L126-L135)
 - [src/player/NativeEngine.ts:1-17](file://src/player/NativeEngine.ts#L1-L17)
 
 ## 核心插件概览
@@ -117,6 +128,7 @@ graph TB
 | MediaTool 插件 | `src/native/mediaToolPlugin.ts` | `MediaTool` | 转封装、限速、探针检测、TS 扫描、预览帧抽取 | Android/Web 降级 | `src/services/downloadSink.ts`、播放与诊断链路 |
 | 网盘插件 | `src/native/netdiskPlugin.ts` | `Netdisk` | 全屏登录、Cookie 读写、备份恢复、所有文件权限、八平台登录态处理 | Android/Web Web 替代实现 | `src/stores/**` 与网盘功能视图 |
 | ExoPlayer 插件 | `src/native/exoPlayerPlugin.ts` | `ExoPlayer` | Surface 模式播放、清晰度/字幕/音轨切换、画中画、状态事件 | Android（默认需开启实验开关） | `src/player/NativeEngine.ts` |
+| LocalRoots SAF 桥 | `src/native/localFs.ts` | `LocalRoots` | SAF document URI 拼接、MIME 与 size 可播性判断、目录授权探针 | Android（Web 不可用，调用方抛出桥缺失错误） | `src/services/playbackLocatorService.ts` |
 
 **章节来源**   
 - [src/native/downloadPlugin.ts:1-30](file://src/native/downloadPlugin.ts#L1-L30)
@@ -125,37 +137,44 @@ graph TB
 - [src/native/mediaToolPlugin.ts:1-30](file://src/native/mediaToolPlugin.ts#L1-L30)
 - [src/native/netdiskPlugin.ts:1-20](file://src/native/netdiskPlugin.ts#L1-L20)
 - [src/native/exoPlayerPlugin.ts:1-30](file://src/native/exoPlayerPlugin.ts#L1-L30)
+- [src/native/localFs.ts:126-135](file://src/native/localFs.ts#L126-L135)
 
 ## 架构总览
-下图说明三类关键消息流：任务提交、规则调用与播放器控制；Spider 插件还承担构建期无 zxing 时的 FATAL 归因。
+下图说明三类关键消息流：任务提交、规则调用与播放器控制；Spider 插件还承担构建期无 zxing 时的 FATAL 归因；播放定位链路则把本地作品降维为 SAF、app_file 或 blob URL。
 
 ```mermaid
 sequenceDiagram
-    participant FE as "前端服务/页面"
-    participant DL as "DownloadEngine"
-    participant NP as "native.downloadPlugin"
-    participant AND as "Android Download"
-    participant SA as "SpiderAdapter"
-    participant SP as "SpiderPlugin (TVBox jar)"
-    participant ND as "native.drpyPlugin"
-    participant QJ as "Android QuickJS"
-    participant NE as "NativeEngine"
-    participant EX as "native.exoPlayerPlugin"
+  participant FE as "前端服务/页面"
+  participant DL as "DownloadEngine"
+  participant NP as "native.downloadPlugin"
+  participant AND as "Android Download"
+  participant SA as "SpiderAdapter"
+  participant SP as "SpiderPlugin (TVBox jar)"
+  participant ND as "native.drpyPlugin"
+  participant QJ as "Android QuickJS"
+  participant NE as "NativeEngine"
+  participant EX as "native.exoPlayerPlugin"
+  participant LOC as "playbackLocatorService"
+  participant LFS as "native.localFs → LocalRootsPlugin"
 
-    FE->>DL: run(任务)
-    DL->>NP: start(taskId,url,filePath,startBytes,totalBytes)
-    NP-->>DL: 进度事件 completed/error
-    DL->>FE: 更新 UI / 落库
+  FE->>DL: run(任务)
+  DL->>NP: start(taskId,url,filePath,startBytes,totalBytes)
+  NP-->>DL: 进度事件 completed/error
+  DL->>FE: 更新 UI / 落库
 
-    SA->>SP: load/invoke Spider jar
-    SP-->>SA: JSON / 失败 + CrashSentinel 现场章
-    SA->>ND: load(ruleUrl/ruleText), invoke(method,arg)
-    ND-->>SA: json(JSON 字符串)+logs
-    SA->>NE: 拿到播放地址后发起播放流程
+  SA->>SP: load/invoke Spider jar
+  SP-->>SA: JSON / 失败 + CrashSentinel 现场章
+  SA->>ND: load(ruleUrl/ruleText), invoke(method,arg)
+  ND-->>SA: json(JSON 字符串)+logs
 
-    NE->>EX: prepare(url,mime,headers,rect,sessionId)
-    NE->>EX: play()/pause()/seek()
-    EX-->>NE: exostate ready/buffering/ended/error
+  LOC->>LFS: resolvePlayableUri(root,file)
+  LFS->>Lrp: DocumentsContract.buildDocumentUriUsingTree(tree,documentId)
+  Lrp-->>LFS: { uri,mimeType,size }
+  LFS-->>LOC: LocalPlayableUri(content/blob/file)
+
+  NE->>EX: prepare(url,mime,headers,rect,sessionId)
+  NE->>EX: play()/pause()/seek()
+  EX-->>NE: exostate ready/buffering/ended/error
 ```
 
 **图表来源**   
@@ -165,6 +184,8 @@ sequenceDiagram
 - [src/native/drpyPlugin.ts:41-48](file://src/native/drpyPlugin.ts#L41-L48)
 - [src/player/NativeEngine.ts:329-380](file://src/player/NativeEngine.ts#L329-L380)
 - [src/native/exoPlayerPlugin.ts:1-30](file://src/native/exoPlayerPlugin.ts#L1-L30)
+- [src/services/playbackLocatorService.ts:237-249](file://src/services/playbackLocatorService.ts#L237-L249)
+- [src/native/localFs.ts:414-425](file://src/native/localFs.ts#L414-L425)
 
 ## 下载插件 API 参考
 
@@ -893,6 +914,190 @@ sequenceDiagram
 - [src/native/exoPlayerPlugin.ts:1-235](file://src/native/exoPlayerPlugin.ts#L1-L235)
 - [src/player/NativeEngine.ts:329-563](file://src/player/NativeEngine.ts#L329-L563)
 
+## 本地目录根 SAF 桥：LocalRootsPlugin.resolvePlayableUri
+
+`resolvePlayableUri` 是本次新增的原生方法，属于 `LocalRootsPlugin`（Capacitor 插件名 `LocalRoots`，见 `android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java`），由 `src/native/localFs.ts` 中的 `LocalRootsBridge.resolvePlayableUri` 调用，并由 `playbackLocatorService` 的 PL-01 播放定位契约配对使用。
+
+### 设计目标
+- 把“记录中的相对路径 + 目录 tree URI + documentId”转换成 Android `content://` 文档 URI；
+- 仅通过 `ContentResolver.getType` 查询 MIME 并通过文档列查询读取 size，不读取文件内容；
+- 用 MIME 与 size 表达“这条记录指向的资源是否可播”，把真正的解码工作留给后续播放器链路；
+- 把 SAF 的权限漂移、目录移除、URI 不成立三种原因区分成稳定的错误码，使前端能分别引导“重新授权”和“重新选择目录”。
+
+### 公开方法
+
+| 方法 | 目的 | 入参 | 成功返回值 | 错误/异常 | 平台 | 调用方 |
+|---|---|---|---|---|---|---|
+| `resolvePlayableUri(options)` | 用 SAF tree + documentId 拼接文件 URI，并返回 MIME/size | `options.uri, options.documentId?, options.relativePath, options.size?` | `{ uri:string, mimeType:string|null, size:number|null }` | `ERR_ROOT_UNAVAILABLE`、`ERR_PERMISSION_REQUIRED`、`ERR_TOO_LARGE` | Android（Web 不可用） | `src/native/localFs.ts` |
+
+#### 入参对象
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `uri` | `string` | SAF tree URI，即 `Intent.ACTION_OPEN_DOCUMENT_TREE` 选中的目录树，例如 `content://com.android.externalstorage.documents/tree/primary%3AMovies` |
+| `documentId` | `string\|null` 可选 | `DocumentsContract.Document.COLUMN_DOCUMENT_ID`，优先用它避免一次 `readdir` 枚举 |
+| `relativePath` | `string` 可选 | 文件相对于 tree 根的相对路径；`documentId` 缺省时由它推导 |
+| `size` | `number\|null` 可选 | 前端已从文件条目获知的 size；原生拿到后用更准确的一测覆盖 |
+
+#### 成功返回对象
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `uri` | `string` | 经 `DocumentsContract.buildDocumentUriUsingTree(tree, documentId)` 拼接的 `content://` 文件 URI |
+| `mimeType` | `string\|null` 可选 | `ContentResolver.getType(file)` 的结果，`null` 表示无法推断 |
+| `size` | `number\|null` 可选 | 若调用方传了 `size` 则原样返回；否则通过 `queryDocumentSize` 查询 `COLUMN_SIZE`，仍未取得时返回 `null` |
+
+### 错误分支
+
+| 条件 | 原生行为 | 错误码/日志 |
+|---|---|---|
+| `parseTree(uri)` 返回 null | 拒绝，`ERR_ROOT_UNAVAILABLE` | `记录里的目录标识在当前系统里不成立` |
+| `hasPersistedRead(tree)` 为 false | 拒绝，`ERR_PERMISSION_REQUIRED` | `系统已不再保留该目录的持久授权` |
+| `documentId` 为 null 且 `relativePath` 也推导不出文档 ID | 拒绝，`ERR_ROOT_UNAVAILABLE` | `既没有目录文档标识也无法由相对路径推出` |
+| `ContentResolver.getType(file)` 抛 `SecurityException` | 拒绝，`ERR_PERMISSION_REQUIRED` | 附带原始 message |
+| 其他 `Throwable` | 拒绝，`ERR_ROOT_UNAVAILABLE` | 附带原始 message |
+
+注意：`SecurityException` 被显式放在前面单独处理，因为它代表“记录仍在、只是权限丢失”，应当给前端指引「重新授权」；其余 `Throwable` 统一落到 `ERR_ROOT_UNAVAILABLE`，由前端走「目录不可用 → 重新授权/换目录」的流程。
+
+### JS 层封装与降级
+
+`src/native/localFs.ts` 的 `LocalRootsBridge.resolvePlayableUri` 先把入参归一化，再把结果映射为 `LocalPlayableUri`：
+
+| 步骤 | 行为 |
+|---|---|
+| 桥检查 | `bridgeAvailable()` 失败抛出 `E_PERMISSION_REQUIRED:native_bridge_missing`，不会报 `UNIMPLEMENTED_METHOD` |
+| 调用原生 | `LocalRootsBridge.resolvePlayableUri({ uri, documentId, relativePath, size })` |
+| 结果校验 | `result.uri` 为空时抛出 `E_ROOT_UNAVAILABLE:empty_playable_uri` |
+| 输出 | 固定 `scheme='content'`，并带上原生返回的 `uri`、`mimeType` |
+
+这一层的作用是把“SAF 文件 URI 不可播”的判断收敛为单一 `E_` 错误码，避免上层同时面对 `E_PERMISSION_REQUIRED`、`E_ROOT_UNAVAILABLE` 与裸错误字符串。
+
+### 时序图
+
+```mermaid
+sequenceDiagram
+  participant Loc as "playbackLocatorService"
+  participant LFS as "localFs.resolvePlayableUri"
+  participant Cap as "LocalRootsBridge(Capacitor)"
+  participant Root as "LocalRootsPlugin"
+  participant DC as "DocumentsContract"
+  participant CR as "ContentResolver"
+
+  Loc->>LFS: resolvePlayableUri(target, file)
+  LFS->>Cap: resolvePlayableUri({ uri, documentId, relativePath, size })
+  Cap->>Root: @PluginMethod resolvePlayableUri
+  Root->>Root: parseTree(uri)
+  Root->>Root: hasPersistedRead(tree)
+  alt 无持久授权
+    Root-->>LFS: reject E_PERMISSION_REQUIRED
+  else 有授权
+    Root->>Root: sampleDocumentId(tree, documentId, relativePath)
+    Root->>DC: buildDocumentUriUsingTree(tree, documentId)
+    DC-->>Root: content:// 文件 URI
+    Root->>CR: getType(file)
+    CR-->>Root: mimeType or null
+    Root->>Root: queryDocumentSize(file)
+    Root-->>LFS: { uri, mimeType, size }
+    LFS-->>Loc: { scheme:'content', uri, mimeType }
+  end
+```
+
+**图表来源**   
+- [android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java:612-645](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L612-L645)
+- [src/native/localFs.ts:414-425](file://src/native/localFs.ts#L414-L425)
+- [src/services/playbackLocatorService.ts:237-249](file://src/services/playbackLocatorService.ts#L237-L249)
+
+### 与 playbackLocatorService 的 PL-01 契约关系
+
+PL-01 的职责是把“作品 + 集号”解析成具体文件并降维为 `PlaybackSource`。`resolveLocalWork` 在选择完版本后，通过 `getLocalFsProvider().resolvePlayableUri(root, file)` 取得 `LocalPlayableUri`，再按照 `scheme` 分支产出三种 `PlaybackLocator`：
+
+| 分支 | `locator.kind` | `url` 取值 | 用途 |
+|---|---|---|---|
+| SAF 产物 | `android_saf` | `locator.uri`（`content://`） | 直接进入 ExoPlayer / 系统播放器 |
+| 应用私有文件 | `app_file` | `relativePath` | 应用私有目录下的文件 |
+| Blob 句柄 | `web_handle` | `locator.uri`（blob URL），并暴露 `revoke()` | WebView 播放场景 |
+
+`toPlaybackSource(locator, { mimeType })` 会把 `android_saf` 的 `localScheme` 设为 `content`，`web_handle` 设为 `blob`，普通文件设为 `file`，从而把 SAF 的 `content://` 与后续 `downloadService.taskToPlayback` 的 `download_task`、在线 `http` 三种来源统一到同一个播放器接口上。
+
+### 可播性判断原则
+- **MIME 可推断 ≠ 可解码**：`ContentResolver.getType` 只能回答“这份内容看起来是什么格式”，不能保证 ExoPlayer、系统解码器或硬件加速都能播放；因此该方法声明为“返回可播线索”，而不是“一定能播”的预言。
+- **size 为零或 unknown**：0 字节文件和尚未查出 size 的文件都算“未知”，由调用方决定是否继续；`playbackLocatorService` 会在更早的 `availabilityOfEntry` 阶段用 `missing/permission_required` 过滤，而这里负责的是最后一条 URI 装配关。
+- **绝不读取正文**：该方法只读元信息和拼接 URI，避免为了“试播一下”而 OOM。真正的大视频采样由 `readSample` 的 `openInputStream + skip` 承担，并且受 `DEFAULT_SAMPLE_BYTES` 与 `MAX_SAMPLE_BYTES` 约束。
+
+### 安全注意事项
+- `uri` 来自已持久授权的 SAF tree，但 `documentId` + `relativePath` 组合必须通过 `sampleDocumentId` 才能拼出最终 URI，因此不允许直接把任意外部 `content://` 地址交给这个方法；
+- `SecurityException` 的 message 原样进入错误信息字段，不应作为用户提示，日志里也应打印 `AppLog.w` 而非完整堆栈；
+- 返回的 `mimeType` 只用于格式识别和日志归类，不应据此信任该 URI 的完整性；
+- 如果未来把此方法暴露给外部插件，需要再次确认 `relativePath` 的合法字符集合，避免出现 `../` 之类绕过 documentId 的情况。
+
+### 调试技巧
+- **logcat 过滤**：观察 `LocalRoots` 标签下的 `local root granted`、`resolvePlayableUri denied`、`resolvePlayableUri failed`；
+- **前端 Console**：检查 `LocalRootsBridge.resolvePlayableUri` 是否抛出 `E_PERMISSION_REQUIRED:native_bridge_missing`，说明桥还没接入；
+- **unit test / proxy**：在测试中对 `LocalRootsBridge` 做桩，验证 `scheme` 一定为 `content`、`uri` 不为空、`mimeType` 为 `null` 时也能被正常消费。
+
+**章节来源**   
+- [android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java:612-645](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L612-L645)
+- [android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java:1-200](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L1-L200)
+- [src/native/localFs.ts:126-135](file://src/native/localFs.ts#L126-L135)
+- [src/native/localFs.ts:414-425](file://src/native/localFs.ts#L414-L425)
+- [src/services/playbackLocatorService.ts:195-260](file://src/services/playbackLocatorService.ts#L195-L260)
+
+## 播放定位服务契约 PL-01
+
+PL-01 是“版本选择”与“播放源降维”两条职责的唯一入口：版本选择是播放前的业务决策，不进播放器也不进下载服务；本体只做纯函数式的 `available → preferredId → resolution → mtime → size` 排序，并在这里顺带列出侧车字幕。
+
+### 关键方法
+
+| 方法 | 目的 | 关键点 |
+|---|---|---|
+| `pickDefaultVersion(versions, preferredId)` | 用户指定 > 画质标记 > 最近可用 > 文件大小排序 | 画质只认文件名标记，读不到按未知参与排序 |
+| `resolve(target, options)` | 汇聚下载任务、在线源、本地作品三条链路 | 下载任务只产 `taskToPlayback` 的 PlaybackSource，不下发 URI |
+| `toPlaybackSource(locator, meta)` | 把 locator 降维成现有播放器能消费的 `PlaybackSource` | `localScheme` 在 SAF 时=`content`，`web_handle` 时=`blob`，其余=`file` |
+| `listWorkVersions(workId)` | 面向版本面板的数据面 | 每集列出全部版本及其 availability |
+| `rememberVersion/saveProgress/readProgress` | 轻量 KV 记忆 | 不走 history、不走备份 |
+
+### 本地作品的可播链路
+
+```mermaid
+flowchart TD
+  Input["workId + episodeKey"] --> Load["loadWorkGroups<br/>work + root + groups + overrides"]
+  Load --> Group{"该集有 video 条目？"}
+  Group -->|否| Corrupt["E_LOCAL_CORRUPT<br/>重新扫描目录"]
+  Group -->|是| Pick["pickDefaultVersion<br/>available > 画质 > mtime > size"]
+  Pick --> HasAny{"有无可用版本？"}
+  HasAny -->|否| Corrupt2["E_LOCAL_CORRUPT<br/>这一集没有可播的文件"]
+  HasAny -->|是| Avail{"所选版本可用？"}
+  Avail -->|permission_required| Perm["E_PERMISSION_REQUIRED<br/>重新授权"]
+  Avail -->|missing| CorrMiss["E_LOCAL_CORRUPT<br/>文件已不在索引"]
+  Avail -->|available| Resolve["getLocalFsProvider()<br/>resolvePlayableUri(root, file)"]
+  Resolve --> Scheme{"scheme"}
+  Scheme -->|content| Saf["locator.kind = android_saf"]
+  Scheme -->|file| AppFile["locator.kind = app_file"]
+  Scheme -->|blob| Blob["locator.kind = web_handle"]
+  Saf --> Source["toPlaybackSource<br/>localScheme = content"]
+  AppFile --> Source
+  Blob --> Source
+  Source --> Output["ResoledPlayback<br/>locator + playback + versions + sidecars"]
+```
+
+**图表来源**   
+- [src/services/playbackLocatorService.ts:97-260](file://src/services/playbackLocatorService.ts#L97-L260)
+
+### 错误分类与用户动作
+| 错误码 | 发生阶段 | 推荐用户动作 |
+|---|---|---|
+| `E_LOCAL_CORRUPT` | 作品或集号索引缺失 | 重新扫描目录 |
+| `E_ROOT_UNAVAILABLE` | root 已移除或 `resolvePlayableUri` 找不到 documentId | 重新授权或重新选择目录 |
+| `E_PERMISSION_REQUIRED` | 持久授权被系统撤销 | 打开设置页重新授权该目录 |
+| `E_INVALID_INPUT` | 用只有 taskId 的 locator 调 `toPlaybackSource` | 改调 `resolve()` |
+
+### 维护纪律
+- 新的“版本评分维度”应加进 `pickDefaultVersion` 的排序表达式，而不是新建另一套选择函数；
+- `toPlaybackSource` 是一个纯降维函数，不应引入磁盘访问或播放器调用；
+- `resolution` 只能来自 `readReleaseMarks`，不要根据体积推测分辨率；
+- `localStorage` 只写 KV，不复制任何媒体产物。
+
+**章节来源**   
+- [src/services/playbackLocatorService.ts:1-355](file://src/services/playbackLocatorService.ts#L1-L355)
+
 ## 爬虫崩溃归因与隔离契约
 
 本节针对 #89 的变更更新 Spider 插件的崩溃处理契约。
@@ -1000,6 +1205,7 @@ graph LR
   C["downloadSink / 诊断"] --> MT["native.mediaToolPlugin"]
   D["网盘相关 store/view"] --> ND["native.netdiskPlugin"]
   E["NativeEngine/PlayerController"] --> EX["native.exoPlayerPlugin"]
+  F["playbackLocatorService.PL-01"] --> LFS["native.localFs → LocalRootsPlugin"]
 
   DP -.->|"task.progress/completed/error"| A
   DR -.->|"json + logs"| B
@@ -1007,6 +1213,7 @@ graph LR
   SP -.->|"CRASH/FATAL 哨兵 + blockReason"| B
   ND -.->|"cookie、Token 与登录结果"| D
   EX -.->|"exostate events"| E
+  LFS -.->|"content:// SAF URI"| F
 ```
 
 **图表来源**   
@@ -1016,6 +1223,7 @@ graph LR
 - [src/native/mediaToolPlugin.ts:100-120](file://src/native/mediaToolPlugin.ts#L100-L120)
 - [src/native/netdiskPlugin.ts:21-96](file://src/native/netdiskPlugin.ts#L21-L96)
 - [src/player/NativeEngine.ts:329-380](file://src/player/NativeEngine.ts#L329-L380)
+- [src/native/localFs.ts:414-425](file://src/native/localFs.ts#L414-L425)
 
 **章节来源**   
 - [src/services/downloadEngine.ts:309-444](file://src/services/downloadEngine.ts#L309-L444)
@@ -1030,7 +1238,9 @@ graph LR
 - ExoPlayer 状态回调密集，应合并 UI 刷新，避免每帧更新造成重绘压力；
 - `sampleFrameLuma` 只取局部亮度矩阵，不传 base64 图片，但仍需限制行列数和采集频率；
 - 网盘 `storage` JSON 的凭据提取使用最大深度 6 层遍历，防止深嵌套 JSON 造成解析开销；
-- Spider 插件使用 core/max=8、队列 32 的线程池，排队等待上限 30s，最长加载/调用 75s/30s，避免桥线程被长阻塞爬虫任务拖死。
+- Spider 插件使用 core/max=8、队列 32 的线程池，排队等待上限 30s，最长加载/调用 75s/30s，避免桥线程被长阻塞爬虫任务拖死；
+- `LocalRootsPlugin` 单次桥调用列举上限 `MAX_CHILD_LIMIT = 5000`，`listChildren` 默认页大小 `DEFAULT_CHILD_LIMIT = 2000`，`LOCAL_ROOT_PROBE_LIMIT` 默认 200，都是为避免 WebView JSON 解析同步阻塞；
+- `resolvePlayableUri` 不读取文件内容，仅通过 `ContentResolver.getType` 与文档列读取 size，避免在定位阶段触达大文件 I/O。
 
 ## 故障排查
 
@@ -1038,7 +1248,8 @@ graph LR
 1. **观察插件初始化**：
    - 在开发构建的 WebView 控制台查看 logger 输出；
    - 对 `isNativeDownloadAvailable()`、`isDrpyAvailable()`、`isMediaToolAvailable()`、`getExoPlayerStatus()` 的结果进行检查；
-   - 对网盘登录，关注 `loginWebView` 返回的 `success`、`verified`、`nickname`、`memberType`、`note`。
+   - 对网盘登录，关注 `loginWebView` 返回的 `success`、`verified`、`nickname`、`memberType`、`note`；
+   - 对 `LocalRoots.resolvePlayableUri`，注意是否抛出 `E_PERMISSION_REQUIRED:native_bridge_missing`（桥缺失）或 `E_ROOT_UNAVAILABLE:empty_playable_uri`（原生返回空 URI）。
 2. **下载任务**：
    - 在 Console 中关注 `downloads:changed` 事件；
    - 确认 `tryNativeDownload` 最终 resolve true/false 的原因；
@@ -1052,6 +1263,10 @@ graph LR
 5. **ExoPlayer**：
    - 关注 `exostate` 事件中的 `surfaceValid`、`audioOnly`、`visible`、`reason`；
    - 若一直 buffering，比较 `positionMs`、`durationMs` 与丢帧数。
+6. **本地目录**：
+   - 关注 `LocalRoots` 日志中的 `local root granted`、`resolvePlayableUri denied`、`resolvePlayableUri failed`；
+   - 若一直报 `E_PERMISSION_REQUIRED`，确认系统侧仍存在该 tree 的 `READ_URI_PERMISSION`；
+   - 若报 `E_ROOT_UNAVAILABLE`，优先检查目录是否被用户从系统中移除，再检查 `relativePath` 能否被解析成 `documentId`。
 
 ### Android logcat 调试
 - 过滤器建议包含应用包名及标签，重点关注：
@@ -1063,6 +1278,7 @@ graph LR
   - Spider 的 `爬虫load 超时`、`爬虫invoke 超时`、`爬虫排队超时`、`爬虫失败`、`spider quarantine`；
   - `CrashExit` 中的 `fatal stamp: jarMd5=`、`jarFileHash=`、`missingClass=`；
   - 网盘相关的“未登录或登录已失效”“未检测到登录 Token”“不支持的网盘平台”等提示；
+  - `LocalRoots.resolvePlayableUri` 开头的 Permission/Unavailable 行；
 - 如果使用 gradle 测试，可在真机连接后用 `adb shell ps` 查找 app 进程，再用 `logcat -s <tag>` 过滤。
 
 ### Unit Tests 与 Mock
@@ -1079,6 +1295,11 @@ graph LR
   - 应验证 `platform` alias（`cloud123`、`cloud189`、`aliyun`、`alipan`）；
   - 应验证 `verified=false` 的平台不会显示成“登录成功”；
   - 应验证 `xunlei`/`guangya` 的 deviceid 回退行为与 `aliyun.txt`/`cloud123.txt` 的 TVBox 兼容字段。
+- LocalRoots SAF 桥方面：
+  - 应验证 `bridgeAvailable()` 为 false 时抛出 `E_PERMISSION_REQUIRED:native_bridge_missing`；
+  - 应验证 `result.uri` 为空时抛出 `E_ROOT_UNAVAILABLE:empty_playable_uri`；
+  - 应验证 `scheme` 恒为 `content`，即使 `mimeType` 为 null；
+  - 应在桩中覆盖 `PERMISSION_DENIED` 和 `OTHER` 两条 reject 分支。
 - Spider 崩溃归因：
   - 优先跑 `SpiderCrashAttributionTest`；
   - 新增异常链或判定分支时必须同步覆盖“误判为 32 位 hash”“基座 apk 路径”“不同 pid 残留”“同一死亡线程多个哨兵”四类边缘输入；
@@ -1090,7 +1311,9 @@ graph LR
 - 嗅探插件加载解析页前应限制协议；
 - 网盘 cookie 与 Token 仅在原生 WebView 中使用，不建议反射到 Web 页面；
 - `NetdiskAuthService` 直接调用各网盘开放 API，应视为后端服务暴露面的延伸，严格监控错误码和网络异常；
-- 本地代理和服务端口必须最小化暴露面，避免把用户数据暴露给其他应用。
+- 本地代理和服务端口必须最小化暴露面，避免把用户数据暴露给其他应用；
+- `LocalRootsPlugin` 的方法只接受已通过 SAF 授权验证的 tree，不要把它改成接受任意 `content://` 地址；
+- `resolvePlayableUri` 的 `relativePath` 不应允许 `..` 或绝对路径逃逸 tree。
 
 **章节来源**   
 - [src/services/downloadEngine.ts:86-143](file://src/services/downloadEngine.ts#L86-L143)
@@ -1099,15 +1322,17 @@ graph LR
 - [src/native/snifferPlugin.ts:33-51](file://src/native/snifferPlugin.ts#L33-L51)
 - [src/native/exoPlayerPlugin.ts:206-235](file://src/native/exoPlayerPlugin.ts#L206-L235)
 - [android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java:59-108](file://android/app/src/main/java/com/qoder/cinema/NetdiskAuthService.java#L59-L108)
+- [android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java:612-645](file://android/app/src/main/java/com/qoder/cinema/LocalRootsPlugin.java#L612-L645)
 
 ## 结论
-这七个 Capacitor 插件构成该项目的“前端可控、原生可靠”的执行底座：
+这八个 Capacitor 插件构成该项目的“前端可控、原生可靠”的执行底座：
 - 下载插件负责高性能 IO 与断点续传；
 - DRPY 插件把 JS 规则执行下沉到 Android QuickJS；
 - Spider 插件把 TVBox jar 爬虫运行时下沉到 `DexClassLoader`，并通过 `SpiderExitLedger`、`CrashSentinel` 与 `MainApplication.writeFatalStamp` + `SpiderCrashAttribution` 建立从 FATAL 现场到下次启动隔离的闭环；
 - 嗅探插件桥接复杂解析页到真实媒体地址；
 - MediaTool 插件提供转封装、检测与诊断；
 - 网盘插件统一管理夸克、UC、123、天翼、阿里、百度、迅雷、光雅八家网盘的登录态，并通过 `NetdiskPlatform`、`NetdiskAuthService`、`NetdiskCredentials` 形成清晰的注册、认证、凭据写入三层；
-- ExoPlayer 插件桥接 Media3 surface 播放状态。
+- ExoPlayer 插件桥接 Media3 surface 播放状态；
+- 本地目录 SAF 桥以 `LocalRootsPlugin.resolvePlayableUri` 完成 SAF tree → `content://` 文档 URI 的安全拼接，并只读 MIME 与 size 作为可播线索，由 PL-01 `playbackLocatorService` 把结果归并为 `android_saf`/`app_file`/`web_handle` 三种 `PlaybackLocator`。
 
-维护这些插件时最重要的原则是：**前端负责可观测性与降级，原生负责能力、资源与崩溃归因**。任何新增参数都应先定义 TypeScript 接口，再通过 unit test 验证错误分支和兼容行为，最后通过 logcat 与真机回放端到端确认；新增网盘平台时还应特别验证别名归一化、`matchesAutoSuccess`、`verified` 语义与 TVBox 兼容 Token 文件结构；新增 jar 依赖时应先在 `build.gradle` 声明，避免再次由 `NoClassDefFoundError` 在 main Looper 回调中打死进程。
+维护这些插件时最重要的原则是：**前端负责可观测性与降级，原生负责能力、资源与崩溃归因**。任何新增参数都应先定义 TypeScript 接口，再通过 unit test 验证错误分支和兼容行为，最后通过 logcat 与真机回放端到端确认；新增网盘平台时还应特别验证别名归一化、`matchesAutoSuccess`、`verified` 语义与 TVBox 兼容 Token 文件结构；新增 jar 依赖时应先在 `build.gradle` 声明，避免再次由 `NoClassDefFoundError` 在 main Looper 回调中打死进程；新增 SAF 桥方法时应坚持“只读元信息、不读正文、区分权限与目录不可用两类错误”的口径，并确保前端能分别给出“重新授权”和“重新选择目录”的用户动作。

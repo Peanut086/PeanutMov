@@ -9,6 +9,7 @@
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
 - [src/services/libraryService.ts](file://src/services/libraryService.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [src/services/downloadService.ts](file://src/services/downloadService.ts)
 - [src/views/SourceFormView.vue](file://src/views/SourceFormView.vue)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
 - [android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java](file://android/app/src/test/java/com/qoder/cinema/MediaToolPathTest.java)
@@ -24,39 +25,32 @@
 6. [Alist 源](#alist-源)
 7. [WebDAV 源](#webdav-源)
 8. [Jellyfin 源](#jellyfin-源)
-9. [媒体工具插件路径能力与安全约束](#媒体工具插件路径能力与安全约束)
-10. [v8 本地 NFO 元数据修正（B4）](#v8-本地-nfo-元数据修正b4)
-11. [设置页添加与连接测试流程](#设置页添加与连接测试流程)
-12. [HTTP 错误码与跨域问题](#http-错误码与跨域问题)
-13. [适用场景与性能影响](#适用场景与性能影响)
-14. [调试指南](#调试指南)
-15. [结论](#结论)
+9. [下载附件：字幕后置处理与 FR-64](#下载附件字幕后置处理与-fr-64)
+10. [媒体工具插件路径能力与安全约束](#媒体工具插件路径能力与安全约束)
+11. [v8 本地 NFO 元数据修正（B4）](#v8-本地-nfo-元数据修正b4)
+12. [设置页添加与连接测试流程](#设置页添加与连接测试流程)
+13. [HTTP 错误码与跨域问题](#http-错误码与跨域问题)
+14. [适用场景与性能影响](#适用场景与性能影响)
+15. [调试指南](#调试指南)
+16. [结论](#结论)
 
 ## 引言
 本文面向已经了解基础“媒体库来源”概念的用户和开发者，聚焦 Demo、Alist、WebDAV、Jellyfin 四个内置源的实现细节。每个源均从协议特点、配置键、认证方式、分类/列表/详情/播放解析逻辑出发，说明它们如何映射到 `BaseAdapter` 和 `SourceAdapter` 契约，并给出添加配置、常见问题排查、CORS 解决方案以及适用场景建议。
 
-自 v8 起，Alist 与 WebDAV 在列表阶段已支持读取本地 `tvshow.nfo` / `movie.nfo`，在命中候选名时补充片名、简介、年份、季集号和剧集标题，并对同名海报路径做绝对化修复。此外，原生 `MediaToolPlugin` 通过 `resolveInData` 提供对 Android `Directory.Data` 相对路径的安全解析能力，用于抽帧、TS 自检、续播帧和存量转封装等媒体后处理流程；本节新增第 9 节专门记录其能力、安全边界与被 `MediaToolPathTest` 锁住的行为。
-
-当前更新补充两个实现级超时会计细节：
-1. `WebDavAdapter` 已把 `searchTimeoutMs` 设为 `LIST_TIMEOUT_MS`（≈30s），因此 `libraryService` 中的 `baseMs` 会据此从默认的 `TIMEOUT_SEARCH_MS`（5s）切换到 30s 档；
-2. `withDetailBudget` 同样读取 `adapter.searchTimeoutMs`，所以详情侧那条同形链路也连带抬到列目录档，但全局硬截止仍是 `SEARCH_BUDGET_MAX_MS = 30_000`，且用户可通过 `source.ext.timeout` 优先收紧；
-3. `walk()` 递归调用 `propfind` 时必须显式传 `LIST_TIMEOUT_MS`，否则内部回落到 `httpClient` 的 10s 默认——外层预算抬高无效，真机实测会把慢 PROPFIND 提前 abort；
-4. Alist 适配器采用同形（`flatten` → `/api/fs/list` + B4 nfo + 详情页 `orderVideoEntries`），但本批未调整其搜索预算声明，属于“Alist 同源成立但未改”。
-
-证据路径集中在 `src/sources/webdav/WebDavAdapter.ts` 的类级注释、`searchTimeoutMs`、`LIST_TIMEOUT_MS`、`collectionPathOf`、`propfind(timeoutMs)` 与 `walk()` 调用。
+自 v8 起，Alist 与 WebDAV 在列表阶段已支持读取本地 `tvshow.nfo` / `movie.nfo`，在命中候选名时补充片名、简介、年份、季集号和剧集标题，并对同名海报路径做绝对化修复；WebDAV 还统一了目录 URL 结尾斜杠、把搜索/详情预算提升到 30s 档、并通过 `resourceHeaders` 让详情页鉴权图片走 blob URL 二次直链下载。与此同时，已完成视频下载后，字幕和封面由 `downloadAttachments` 作为独立的后置阶段写入任务记录，失败隔离不会把已完成视频任务改回失败。
 
 ```mermaid
 graph TB
     UI["设置页表单<br/>SourceFormView.vue"] --> Service["源服务<br/>sourceService.ts"]
-    Service --> Registry["源注册表<br/>sources/registry.ts"]
+    Service --> Registry["源注册表"]
     Registry --> Adapter["适配器实例<br/>Demo / Alist / WebDAV / Jellyfin"]
     Adapter --> HttpClient["底层 HTTP 客户端"]
-    Adapter --> Normalize["标题/类型格式化"]
     PosterSvc["鉴权海报服务<br/>authedPosterService.ts"] --> Headers["resourceHeaders"]
     Budget["libraryService 预算<br/>searchTimeoutMs"] --> Detail["withDetailBudget / baseMs"]
-    ListTimeout["WebDAV LIST_TIMEOUT_MS"] --> Search["searchTimeoutMs"]
-    ListTimeout --> Walk["walk() 递归 propfind"]
-    ListTimeout --> Propfind["propfind(timeoutMs)"]
+    Download["下载完成后的附件阶段"] --> Attach["downloadAttachments"]
+    Attach --> Subtitles["写 task.subtitlePaths"]
+    Attach --> Cover["写 task.coverPath"]
+    Subtitles --> Track["localSubtitlesOf → source='downloaded' 轨道"]
 ```
 
 ## 项目结构定位
@@ -385,7 +379,7 @@ flowchart TD
 **章节来源**
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 
-### 更新：`collectionPathOf` 修复空段路径 404
+### `collectionPathOf` 修复空段路径 404
 WebDAV 适配器原有一条注释指出，服务端要求目录路径带且只带一个结尾斜杠，且不含空段。当 `sourceItemId` 来自服务端并自带尾斜杠时，旧的无条件补 `/` 会拼出 `/TV//`，在 nginx 默认 `merge_slashes on` 下可能看不出来，但在严格 WebDAV/Nginx 组合下直接返回 404。该问题会导致详情阶段整个分集/nfo/poster 链路归零。
 
 修复后不再随意拼接尾斜杠，而是交给 `collectionPathOf(path)`：
@@ -417,10 +411,10 @@ flowchart LR
 ```
 
 **章节来源**
-- [src/sources/webdav/WebDavAdapter.ts:98-110](file://src/sources/webdav/WebDavAdapter.ts#L98-L110)
+- [src/sources/webdav/WebDatavAdapter.ts:98-110](file://src/sources/webdav/WebDavAdapter.ts#L98-L110)
 - [tests/sources/localMetadata.spec.ts:351-365](file://tests/sources/localMetadata.spec.ts#L351-L365)
 
-### 更新：搜索/详情/递归的 30s 超时会计（B8/#87）
+### 搜索/详情/递归的 30s 超时会计（B8/#87）
 WebDAV 的 `search` 实际上就是“列出整棵目录树再按文件名过滤”，因此它必须自报与 `LIST_TIMEOUT_MS`（30s）同档的搜索预算。此前若不报，`libraryService` 会取 `TIMEOUT_SEARCH_MS`（5s），经 `resolveSearchTimeoutMs(preset)` 量化后再被 `SEARCH_BUDGET_MAX_MS=30_000` 钳制，最终在慢目录上表现为 **4,982 / 4,999 ms** 就 abort，而服务端仍在写入 371 KB 的 `207 Multi-Status` 响应。
 
 适配器的三层补偿方式如下：
@@ -612,6 +606,136 @@ classDiagram
 - 重试次数设为 0，因为更上层的探测和健康检查已承担超时与重试；
 - 大型媒体库的分页加载比一次性扫描更快。
 
+## 下载附件：字幕后置处理与 FR-64
+
+这一节的重点不是列表与详情解析，而是“视频已经完成下载之后”的字幕与封面后置处理：它是 Demo、Alist、WebDAV、Jellyfin 四者都能复用的统一行为，也是 FR-64 字幕随片下载能力的执行中心。
+
+### 触发时机
+视频任务在 `downloading → completed` 状态迁移后，队列派发层调用 `downloadAttachments(task, input)`，随后才发出下载完成通知和片头/片尾校准。也就是说，**视频本体完成在前，附件在后**。`completedAt` 已由下载引擎落库，附件失败不会被捕获成任务级失败，只会留下日志和“未下载”的后续提示。
+
+附件参数中最重要的两串信息是：
+- `pendingSubtitleUrls`：下载前由上游计算出的待下载字幕 URL，每项含 `url`、`lang`、`format`；
+- `pendingCoverUrl`：待下载封面 URL。
+
+这两个字段创建任务时写在 `CreateDownloadInput` 上，落库后变为 `task.pendingSubtitleUrls` 和 `task.pendingCoverUrl`；附件完成后，实际写入磁盘的路径被汇总到 `task.subtitlePaths`，封面路径写入 `task.coverPath`。
+
+### `downloadAttachments` 的流程
+1. 初始化进程内 `subtitlePaths: Array<{ path, lang, format }>`；
+2. 若存在 `input.subtitleUrls`，先发射 `postprocess(stage:'subtitles', state:'start')`；
+3. 逐个调用 `downloadSubtitle(url, lang, format, task, headers)`，成功则加入 `subtitlePaths`，失败仅记警告日志；
+4. 若存在 `input.coverUrl`，调用 `downloadCover(url, task, headers)`，失败同样忽略；
+5. 可选预取弹幕（`danmakuService.prefetch(title, year, episodeNumber)`），失败忽略；
+6. 若至少有一个 subtitlePath 或 coverPath，则重新读入库并更新 `subtitlePaths`、`coverPath`、`updatedAt`；
+7. 如果期望下载过字幕，则用 `(expectedSubtitles - subtitlePaths.length)` 计算 `failedCount`，上报最终状态：
+   - `failedCount === 0` → `state: 'done'`；
+   - `failedCount > 0` → `state: 'progress'`，`reason: 'missing-N'`，`progress: 成功数 / 期望数`；
+   - 所有期望项都失败时返回 `state: 'failed'`。
+
+这个状态机是“视频保持 completed，字幕阶段失败隔离”的具体体现。字幕失败不会影响任务的 `status`、`integrity` 或回放可用性，只改变 `postprocess` 展示。
+
+```mermaid
+flowchart TD
+    Completed["任务 status=completed"] --> Start["downloadAttachments(task, input)"]
+    Start --> Expected{"期望字幕数 > 0？"}
+    Expected -->|是| EmitStart["postprocess subtitles start"]
+    Expected -->|否| MaybeCover["进入封面阶段"]
+    EmitStart --> ForEach["逐个 downloadSubtitle"]
+    ForEach --> EachOk{"单条成功？"}
+    EachOk -->|是| Collect["加入 subtitlePaths"]
+    EachOk -->|否| Warn["logger.warn，忽略"]
+    Collect --> Cover{"有封面？"}
+    Warn --> Cover
+    Cover -->|是| DownloadCover["downloadCover"]
+    Cover -->|否| Save{"有 subtitlePath 或 cover？"}
+    DownloadCover --> Save
+    Save --> UpdateRepo["更新 task.subtitlePaths / coverPath"]
+    UpdateRepo --> Final{"期望字幕 > 0？"}
+    Final -->|是| Report["report done / progress / failed，reason=missing-N"]
+    Final -->|否| Done(["完成"])
+    Report --> Done
+```
+
+**图示来源**
+- [src/services/downloadService.ts:2323-2389](file://src/services/downloadService.ts#L2323-L2389)
+
+### 任务重建时用 `localSubtitlesOf` 恢复轨
+`localSubtitlesOf(task)` 是 FR-64 的核心挂载函数，它的职责是**从持久化的 `task.subtitlePaths` 重建 `SubtitleTrack[]`**，而不是再次联网下载。
+
+关键行为：
+- 读取 `task.subtitlePaths ?? []`，无条目直接返回空数组；
+- 先处理“上一集遗留 ObjectURL”：若 `lastSubtitleTaskId !== task.id`，先回收上一任务的全部 ObjectURL，再设置新的活跃任务 ID；
+- 同一任务重新挂载（重进播放页或重试）也会先 `revokeLocalSubtitleUrls(task.id)`，防止 cache 里保留两组 URL；
+- sink 为 `filesystem` 时，使用 `toPlayableUrl(entry.path)`；
+- 其他 sink 时通过 `readBlob(entry.path)` 读 Blob；size 为 0 或无法读取则跳过该项；
+- 成功读取时调用 `URL.createObjectURL(blob)`，记录到进程内的 `subtitleUrlCache[taskId]`，并在切集或任务销毁后按 ID 释放；
+- 生成的轨道 `id` 固定为 `downloaded:${taskId}:${lang}`，`bindingKey` 与之相同；`label` 通过 `LANG_LABELS[lang.toLowerCase()] ?? lang.toUpperCase()` 加 `（已下载）` 后缀；
+- 所有失败走 `catch` 并用 `logger.warn` 记录 `taskId/lang/error`，不中断其余轨道；
+- 返回的每条轨道都有 `source: 'downloaded'`，因此播放器可按源区分已下载字幕与在线字幕。
+
+| 组件 | 行为 |
+|---|---|
+| `lastSubtitleTaskId` | 跟踪最近一次成功生成 ObjectURL 的任务，换集即回收 |
+| `subtitleUrlCache` | `taskId → string[]`，集中保存该任务的 blob URL，统一 `revokeObjectURL` |
+| `revokeLocalSubtitleUrls(taskId?)` | 按指定 taskId 或全部 key 撤销并删除缓存；taskId 为空时清空全部 |
+| `localSubtitlesOf` | 以 `source='downloaded'` 返回轨道，失败隔离，ObjectURL 随换集回收 |
+| 轨道 ID 设计 | `downloaded:${task.id}:${entry.lang}`，按任务与语言共同稳定 |
+
+```mermaid
+sequenceDiagram
+    participant Player as "播放器/SubtitleManager"
+    participant Loader as "localSubtitlesOf"
+    participant Repo as "downloadRepo"
+    participant Fs as "文件系统 / readBlob"
+    participant Cache as "subtitleUrlCache"
+
+    Player->>Loader: "根据 task.subtitlePaths 构建轨道"
+    Loader->>Loader: "若 lastSubtitleTaskId != task.id，revoke 旧地址"
+    Loader->>Repo: "task.subtitlePaths"
+    loop 每个 entry
+        Loader->>Fs: "toPlayableUrl 或 readBlob"
+        Fs-->>Loader: "path 或 Blob"
+        alt sink 不是 filesystem
+            Loader->>Cache: "URL.createObjectURL(blob) 并加入 taskId 缓存"
+        end
+        Loader-->>Player: "SubtitleTrack { source: 'downloaded' }"
+    end
+    Player->>Loader: "切换下一集"
+    Loader->>Cache: "revokeLocalSubtitleUrls(lastSubtitleTaskId)"
+```
+
+**图示来源**
+- [src/services/downloadService.ts:695-740](file://src/services/downloadService.ts#L695-L740)
+
+### 删除任务时同步清理字幕封面
+下载删除路径会遍历 `task.subtitlePaths ?? []`，逐项清理字幕文件；封面通过 `task.coverPath` 同步删除，失败时计入残留计数。Web 侧 Blob 路径走 `blobRepo`；原生侧走 `deleteFile`。由于 `localSubtitlesOf` 已经为 ObjectURL 建立了 `taskId → urls` 映射，清理时也确保不再悬垂引用。
+
+| 事件 | 清理对象 | 失败行为 |
+|---|---|---|
+| `remove(id)` | `task.filePath`、`task.blobKey`、`task.subtitlePaths[].path`、`task.coverPath` | 逐项 catch，不阻断删除主体 |
+| 换集挂载 | 上一任务的 ObjectURL | 静默 `revokeObjectURL` |
+| 任务重建 | 当前任务旧 ObjectURL | 先清再重建，避免一组 cache 挂两组 URL |
+
+**章节来源**
+- [src/services/downloadService.ts:677-740](file://src/services/downloadService.ts#L677-L740)
+- [src/services/downloadService.ts:1429-1451](file://src/services/downloadService.ts#L1429-L1451)
+- [src/types/index.ts:773](file://src/types/index.ts#L773)
+
+### 下载失败隔离与 watchDog 的配合
+由于附件阶段属于“视频已经 complete 之后的边车工作”，看门狗在收到 `postprocess` 阶段登记之前，仍可能认为一个长时间没有 byte 增长的 downloader 是停滞任务；因此真正的转封装/字幕阶段通过 `downloadPhaseRegistry` 登记 `postprocess`，让 `isInTrackedPostProcess` 排除普通停滞判定。字幕阶段的 `deadlineMs` 同样受后端超时报障约束，不会让卡死的 postprocess 长期占用队列槽位。
+
+| 环节 | 发生位置 | 失败影响 |
+|---|---|---|
+| `queue.onStatus` 触发附件 | 任务刚完成 | 附件失败不抛到任务状态 |
+| `downloadAttachments` | 逐个下载字幕、封面 | 单条失败仅 warn |
+| `subtitlePaths` 写库 | 附件完成后 | 缺失字幕不会清除已完成视频 |
+| `localSubtitlesOf` | 播放页重建轨道 | 单轨失败隔离，其余轨仍可用 |
+| ObjectURL 生命周期 | 换集/任务销毁 | 统一按 taskId 回收 |
+| watchDog | `isInTrackedPostProcess` | 不在 postprocess 登记时间内误判传输停滞 |
+
+**章节来源**
+- [src/services/downloadService.ts:520-545](file://src/services/downloadService.ts#L520-L545)
+- [src/services/downloadService.ts:2323-2540](file://src/services/downloadService.ts#L2323-L2540)
+
 ## 媒体工具插件路径能力与安全约束
 
 `MediaToolPlugin` 是 Android 侧的薄适配层，承担参数校验、路径安全、串行调度、取消注册与事件推送；真正的转封装、抽帧和 TS 自检扫描由 `MediaRemuxer`、抽帧器和检测线程完成。其中 `resolveInData(File root, String relativePath)` 是本页新增需要重点记录的路径解析能力。
@@ -623,7 +747,7 @@ classDiagram
 - TS 自检扫描；
 - 续播帧、选集胶片墙与存量转封装恢复。
 
-真实运行时，原生下载桥 `RangeDownloader.buildFilePath` 会把属于 `getFilesDir()` 的视频导出为 **绝对路径**，并把值填入 `task.filePath`；随后这些路径可能被前端回传给 `MediaToolPlugin`。旧实现只接受相对路径，于是这类真机直链任务会一律报 `absolute-path`。因此 `resolveInData` 不是纯正则白名单，而是“安全归一化”入口。
+真实运行时，原生下载桥会把属于 `getFilesDir()` 的视频导出为 **绝对路径**，并把值填入 `task.filePath`；随后这些路径可能被前端回传给 `MediaToolPlugin`。旧实现只接受相对路径，于是这类真机直链任务会一律报 `absolute-path`。因此 `resolveInData` 不是纯正则白名单，而是“安全归一化”入口。
 
 ### `resolveInData` 处理步骤
 
@@ -925,6 +1049,7 @@ flowchart TD
 - Alist：根目录越大，探测和搜索代价越高；token 缓存降低登录开销；B4 在详情阶段最多一次 `/api/fs/raw` 读 nfo，播放阶段不再重复读取；`resourceHeaders` 可能在海报加载时触发登录或换 token，因此服务会缓存 header flight；本批未调整 `searchTimeoutMs`，搜索与详情预算仍受 `TIMEOUT_SEARCH_MS=5s` 与 10s 默认.httpClient 限制，属于待对齐项；
 - WebDAV：每次目录遍历都需要一次 PROPFIND；递归搜索可能多个目录依次请求；`collectionPathOf` 已在 O(1) 层面对路径归一化，避免错误 404；B4 在详情阶段最多一次 GET 读 nfo，且对失败 404 或无权限进行静默降级；`searchTimeoutMs=LIST_TIMEOUT_MS≈30s` 已生效，但 `walk()` 递归也必须继续显式传 `LIST_TIMEOUT_MS` 才能真的脱离 httpClient 默认 10s，全局限额仍为 `SEARCH_BUDGET_MAX_MS=30_000`；
 - Jellyfin：详情可能需要两次网络请求；播放解析还可能触发流式回退逻辑；
+- 下载附件：附件阶段挂在 `completed → prior completed` 分支后执行，单条字幕失败不中断视频任务，`localSubtitlesOf` 在播放重建轨道时按 `source='downloaded'` 恢复 `downloaded:taskId:lang` 轨，ObjectURL 随换集统一回收；
 - MediaToolPlugin：路径校验为 O(n) 字符串处理加 canonical 检查；转封装串行 1 个任务，抽帧与 TS 自检独立低优先级线程。
 
 **章节来源**
@@ -933,6 +1058,7 @@ flowchart TD
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
+- [src/services/downloadService.ts](file://src/services/downloadService.ts)
 - [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
 
@@ -956,7 +1082,9 @@ flowchart TD
 - WebDAV 的 `collectionPathOf`、`propfind(timeoutMs)` 和 `playbackHeaders`；
 - WebDAV 的 `searchTimeoutMs=LIST_TIMEOUT_MS≈30s` 与 `walk()` 递归中的显式超时传播；
 - `libraryService.baseMs` 与 `withDetailBudget(budgetMs)` 的消费点；
-- `authedPosterService` 的 `trackSources` / `needsHeaders` / `objectUrlOf` / `cachedCount` / `clear`。
+- `authedPosterService` 的 `trackSources` / `needsHeaders` / `objectUrlOf` / `cachedCount` / `clear`；
+- `downloadAttachments` 的 `subtitles:start/progress/done/failed` 与 `reason=missing-N`；
+- `localSubtitlesOf` 的 `downloaded:taskId:lang` 轨道、ObjectURL 缓存与换集回收。
 
 ```mermaid
 flowchart TD
@@ -966,6 +1094,8 @@ flowchart TD
     Layer -->|协议| ProtoLayer["JSON/XML/API 结构不符"]
     Layer -->|业务| BizLayer["不存在/无播放地址/缺少配置"]
     Layer -->|B4| NfoLayer["nfo 未命中/超限/404/解析失败"]
+    Layer -->|下载附件| AttachLayer["downloadAttachments stage=subtitles"]
+    Layer -->|轨道重建| LocalLayer["localSubtitlesOf / ObjectURL 回收"]
     Layer -->|原生路径| PathLayer["resolveInData 安全校验"]
     Layer -->|静态资源鉴权| BlobLayer["resourceHeaders / authedPosterService"]
     Layer -->|预算| BudgetLayer["searchTimeoutMs / withDetailBudget / walk 超时传播"]
@@ -974,6 +1104,8 @@ flowchart TD
     ProtoLayer --> FixProto["抓包查看真实响应体"]
     BizLayer --> FixBiz["核对 itemId/url/剧集编号"]
     NfoLayer --> FixNfo["检查是否存在候选 nfo、size ≤ 256 KB、可读"]
+    AttachLayer --> FixAttach["检查 expected 字幕数、reason=missing-N、视频仍 completed"]
+    LocalLayer --> FixLocal["检查 taskId/lang 轨道是否重建、换集后 ObjectURL 是否回收"]
     PathLayer --> FixPath["确认 input/output 在 Directory.Data 内且不含 .."]
     BlobLayer --> FixBlob["检查 adapter.resourceHeaders 是否登记、URL 是否 blob 已失效"]
     BudgetLayer --> FixBudget["检查 searchTimeoutMs、withDetailBudget、walk 递归是否传 LIST_TIMEOUT_MS"]
@@ -982,6 +1114,7 @@ flowchart TD
 **章节来源**
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
 - [src/services/libraryService.ts](file://src/services/libraryService.ts)
+- [src/services/downloadService.ts](file://src/services/downloadService.ts)
 - [src/sources/webdav/WebDavAdapter.ts](file://src/sources/webdav/WebDavAdapter.ts)
 - [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
@@ -1013,7 +1146,8 @@ flowchart TD
 - 若 WebDAV 详情页标题、年份、简介为空，但目录仍可浏览，很可能 B4 的 nfo 未被命中，或被 256 KB 上限、404 或权限拒绝降级；
 - 若 WebDAV 详情页海报 401，重点看 `authedPosterService` 是否登记了该源、是否调用了 `resourceHeaders` 以及返回头是否为空；
 - 若 WebDAV 搜索在慢目录上约 5s 提前 abort，先确认 `adapter.searchTimeoutMs` 是否生效、`walk` 是否把 `LIST_TIMEOUT_MS` 传入每一层 `propfind`；
-- 若播放本地视频时前端报原生路径错误，重点检查 `filePath` 是否为直链任务产生的 `getFilesDir()` 绝对路径，而不是外部存储路径。
+- 若播放本地视频时前端报原生路径错误，重点检查 `filePath` 是否为直链任务产生的 `getFilesDir()` 绝对路径，而不是外部存储路径；
+- 若已完成下载的视频看不到“中文（已下载）”字幕，检查 `task.subtitlePaths` 是否为 null、`localSubtitlesOf` 对应的 `downloaded:taskId:lang` 是否重建成功，以及 ObjectURL 是否在被换集回收后仍被引用。
 
 ### 失败断言位置和恢复步骤
 
@@ -1034,9 +1168,14 @@ flowchart TD
 | WebDAV nfo 未生效 | `WebDavAdapter.readNfoMeta` | 无候选 nfo、size > 256 KB、404、权限拒绝 | 上传正确的 `tvshow.nfo`，大小小于 256 KB，并允许 GET |
 | Jellyfin 详情 | `JellyfinAdapter.getDetail` | `userId` 或 `apiKey` 错误 | 重新获取 api_key 与 userId |
 | Jellyfin 播放 | `JellyfinAdapter.resolvePlayUrl` | 无 `MediaSources` | 检查转码/直连配置和用户权限 |
+| 字幕未随片下载 | `downloadAttachments(stage:'subtitles')` | URL 为空、源 404、网络 CORS、期望数与实际数不一致 | 检查 `input.subtitleUrls`、`task.subtitlePaths`、日志 warn 与 `reason=missing-N` |
+| 下载完成仍报字幕失败 | `postprocess: { stage:'subtitles', reason:'missing-N' }` | 部分或全部字幕下载失败 | 对比 `expectedSubtitles` 与 `subtitlePaths.length`，失败隔离不会重置视频 `completed` |
+| 播放见不到已下载字幕 | `localSubtitlesOf` / `subtitleUrlCache` | `subtitlePaths=null`、Blob 为空、ObjectURL 已被换集回收 | 确认任务已落库 `subtitlePaths`，并检查 `downloaded:taskId:lang` 轨道 |
+| 切集后字幕串台 | `localSubtitlesOf` 首行换集回收 | 上一集 ObjectURL 未被回收 | 确认 `lastSubtitleTaskId !== task.id` 时调用了 `revokeLocalSubtitleUrls` |
 | B4 集序混乱 | `orderVideoEntries` / `episodeTitleFromMeta` | 文件名未携带 SxxExy，或未提供 nfo | 规范文件名或使用 nfo 指定季集号 |
-| MediaToolPlugin 路径失败 | `resolveInData` | 空路径、外部绝对路径、`..`、canonical 越界 | 确认 input/output 是 `Directory.Data` 下相对路径，且不越界；true 机上的 data 绝对路径应被削前缀后解析 |
+| MediaToolPlugin 路径失败 | `resolveInData` | 空路径、外部绝对路径、`..`、canonical 越界 | 确认 input/output 是 `Directory.Data` 下相对路径，且不越界；真机上 data 绝对路径应被削前缀后解析 |
 | MediaToolPlugin 探测路径 | `resolveProbeDir` | 探测参数非法或不存在的相对路径 | 确认 `getStorageInfo` 的 `path` 合理，或回退到 `getFilesDir()` |
+| 下载页一直显示“后处理中” | `downloadPhaseRegistry` + watchdog | `beginPhase('postprocess')` 超时仍未注销 | 检查原生超时 + 宽限是否触发、watchdog 是否回落普通停滞判定 |
 
 **章节来源**
 - [src/sources/alist/AlistAdapter.ts](file://src/sources/alist/AlistAdapter.ts)
@@ -1044,6 +1183,7 @@ flowchart TD
 - [src/sources/jellyfin/JellyfinAdapter.ts](file://src/sources/jellyfin/JellyfinAdapter.ts)
 - [src/services/sourceService.ts](file://src/services/sourceService.ts)
 - [src/services/libraryService.ts](file://src/services/libraryService.ts)
+- [src/services/downloadService.ts](file://src/services/downloadService.ts)
 - [src/services/authedPosterService.ts](file://src/services/authedPosterService.ts)
 - [src/sources/mapping/localMetadata.ts](file://src/sources/mapping/localMetadata.ts)
 - [android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java](file://android/app/src/main/java/com/qoder/cinema/MediaToolPlugin.java)
@@ -1058,11 +1198,10 @@ Demo、Alist、WebDAV、Jellyfin 四个内置源共同构建了从离线演示�
 
 它们的共性是统一适配器契约与错误表达，差异体现在认证方式、远端协议和对媒体结构的假设上。自 v8 起，Alist 与 WebDAV 通过 B4 把常见的本地 NFO 元数据纳入详情阶段：在列表里发现候选 `tvshow.nfo` / `movie.nfo` 时最多读取一次（≤ 256 KB、4 秒超时、失败降级），从而修正自然序、补全年份/简介、改善同名海报选择，并让 `0.预告` 之类的花絮不再挤占真实第 1 集的位置；Alist 的 `thumb` 也被统一绝对化，避免海报裂图。
 
-本次更新进一步修复并显化了三个实现细节：
-1. WebDAV 目录 URL 不再随机补 `/`，而是由 `collectionPathOf` 折叠重复段与尾部斜杠，避免严格服务端返回 404，从而恢复分集、NFO、海报整条链路；
-2. `WebDavAdapter.searchTimeoutMs` 已设为 `LIST_TIMEOUT_MS≈30s`，驱动 `libraryService.baseMs` 从 `TIMEOUT_SEARCH_MS=5s` 切换到 30s 档，并使 `withDetailBudget` 读取同一字段，把详情侧链路连带抬到列目录档；同时 `walk()` 递归调用 `propfind` 显式传 `LIST_TIMEOUT_MS`，避免外层预算抬高被 httpClient 默认 10s 截断，全局天花板仍为 `SEARCH_BUDGET_MAX_MS=30_000`，用户可通过 `source.ext.timeout` 优先收紧；
-3. WebDAV 新增 `resourceHeaders` 直接复用 `playbackHeaders`，并由 `authedPosterService` 在详情页对需要鉴权的静态图片进行 blob URL 重取；AList 也声明了 `resourceHeaders` 占位，体现异步 token 场景下由适配器决定是否返回鉴权头。
+本次更新在既有的源适配说明基础上，重点补充了下载完成后的字幕后置处理：`downloadAttachments` 在视频 `completed` 之后单独下载字幕与封面，失败仅记日志；完成或失败时通过 `postprocess(stage:'subtitles', state:'done'|'progress'|'failed', reason:'missing-N')` 上报结果，视频任务状态不受影响；`localSubtitlesOf` 用 `task.subtitlePaths` 重建 `source='downloaded'` 轨道，ObjectURL 按 `downloaded:taskId:lang` 建立并随换集由 `revokeLocalSubtitleUrls(taskId)` 回收；删除任务时同步清理字幕路径与封面路径，Web 侧由 blobRepo 释放。
+
+此外，WebDAV 目录 URL 不再随机补 `/`，而是由 `collectionPathOf` 折叠重复段与尾部斜杠，避免严格服务端返回 404，从而恢复分集、NFO、海报整条链路；`WebDavAdapter.searchTimeoutMs` 已设为 `LIST_TIMEOUT_MS≈30s`，驱动 `libraryService.baseMs` 从 `TIMEOUT_SEARCH_MS=5s` 切换到 30s 档，并使 `withDetailBudget` 读取同一字段，把详情侧链路连带抬到列目录档；同时 `walk()` 递归调用 `propfind` 显式传 `LIST_TIMEOUT_MS`，避免外层预算抬高被 httpClient 默认 10s 截断，全局天花板仍为 `SEARCH_BUDGET_MAX_MS=30_000`，用户可通过 `source.ext.timeout` 优先收紧；WebDAV 新增 `resourceHeaders` 直接复用 `playbackHeaders`，并由 `authedPosterService` 在详情页对需要鉴权的静态图片进行 blob URL 重取；AList 也声明了 `resourceHeaders` 占位，体现异步 token 场景下由适配器决定是否返回鉴权头。
 
 Android 原生侧的 `MediaToolPlugin.resolveInData` 提供了对应的路径安全能力：它既接受真机上由下载桥生成的 `getFilesDir()` 绝对路径，也接受相对路径，但会严格拒绝外部绝对路径、空串、`..` 和 canonical 越界路径。这使得前端媒体库与原生抽取、转封装、TS 自检之间既能共享真实本地文件，又不会因为浏览器或直链产生的不同路径写法而突破应用私有数据目录的安全边界。
 
-实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层、B4 nfo 层、静态资源鉴权层、搜索预算分配层与原生路径层逐一排查。对于 WebDAV，务必确认 `searchTimeoutMs` 生效、`walk()` 每层 `propfind` 都传了 `LIST_TIMEOUT_MS`、`collectionPathOf` 不再产生空段，并理解 30s 是全局限额而非无限放行。对于 Alist，由于本批未调整 `searchTimeoutMs`，若遇到搜索或详情在 5s/10s 档提前 abort，应按“同源成立但未改”的思路跟进：对齐 `searchTimeoutMs` 的同时，补齐 `flatten` 递归处的显式超时传播。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退、`collectionPathOf` 路径归一化、`resourceHeaders` 分派、搜索预算档位与 `MediaToolPlugin` 的安全路径校验，可以避免把慢服务器、可恢复失败或直链路径形态差异误判为源不可用。
+实践中应优先从“设置页测试连接”入手，观察分类是否能正确展开；若失败，再区分网络层、跨域层、认证层、协议层、业务层、B4 nfo 层、下载附件层、轨道重建层、静态资源鉴权层、搜索预算分配层与原生路径层逐一排查。对于 WebDAV，务必确认 `searchTimeoutMs` 生效、`walk()` 每层 `propfind` 都传了 `LIST_TIMEOUT_MS`、`collectionPathOf` 不再产生空段，并理解 30s 是全局限额而非无限放行。对于 Alist，由于本批未调整 `searchTimeoutMs`，若遇到搜索或详情在 5s/10s 档提前 abort，应按“同源成立但未改”的思路跟进：对齐 `searchTimeoutMs` 的同时，补齐 `flatten` 递归处的显式超时传播。对于已完成下载任务，应从 `postprocess` 的 `stage='subtitles'`、`reason='missing-N'`、`task.subtitlePaths`、`localSubtitlesOf` 的 `downloaded:taskId:lang` 与 ObjectURL 回收四条线诊断，而不是把字幕失败解释为任务级失败。对于大型媒体库，合理理解分页、递归搜索、NFO 降级、播放解析回退、`collectionPathOf` 路径归一化、`resourceHeaders` 分派、搜索预算档位、下载附件失败隔离与 `MediaToolPlugin` 的安全路径校验，可以避免把慢服务器、可恢复失败或直链路径形态差异误判为源不可用。
