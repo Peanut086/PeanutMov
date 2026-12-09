@@ -167,6 +167,79 @@ describe('toPlayError 结构化归因（FIX-PLAY-C1）', () => {
     });
     expect(e.code).toBe('E_DECODE');
   });
+
+  /*
+   * PL-03 批次 C：原生点名的「能力档」不再冒充一次普通解码失败。
+   *
+   * 旧口径下 `ERROR_CODE_DECODER_INIT_FAILED` 折进 E_DECODE + `retryable: true`，于是界面说
+   * 「请尝试切换线路」而线路换多少条都没用——本机根本没有那个解码组件。
+   */
+  it('解码器初始化失败 → 编码档结论，点名编码且不劝重试', () => {
+    const e = toPlayError({
+      state: 'error',
+      message: 'MediaCodecVideoRenderer error (index=0, reasons=decoder init failed)',
+      errorCodeName: 'ERROR_CODE_DECODER_INIT_FAILED',
+      causeChain: 'MediaCodec$CodecException: Decoder init failed: c2.android.hevc.decoder for video/hevc',
+      positionMs: 0,
+    });
+    expect(e.code).toBe('E_UNSUPPORTED_FORMAT');
+    expect(e.reason).toBe('codec_unsupported');
+    expect(e.retryable).toBe(false);
+    expect(e.message).toContain('HEVC');
+    expect(e.detail).toContain('code=ERROR_CODE_DECODER_INIT_FAILED');
+  });
+
+  it('音频轨初始化失败说「可能没声音」，认不出编码时不猜名字', () => {
+    const audio = toPlayError({
+      state: 'error',
+      message: '',
+      errorCodeName: 'ERROR_CODE_AUDIO_TRACK_INIT_FAILED',
+      causeChain: 'AudioTrack: unsupported audio format (audio/dts)',
+    });
+    expect(audio.reason).toBe('codec_unsupported');
+    expect(audio.message).toContain('音频');
+    expect(audio.message).toContain('没有声音');
+    expect(audio.message).toContain('DTS');
+
+    const unnamed = toPlayError({
+      state: 'error',
+      message: 'MediaCodec: MediaCodec codec implementation denied permission',
+      errorCodeName: 'ERROR_CODE_DECODER_INIT_FAILED',
+    });
+    expect(unnamed.message).toBe('本机不支持这路视频编码');
+  });
+
+  it('容器无解封装器 → 容器档结论（与编码档分家，动作不同）', () => {
+    const e = toPlayError({
+      state: 'error',
+      message: '',
+      errorCodeName: 'ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED',
+      causeChain: 'ParserException: Cannot find supported extractor',
+    });
+    expect(e.code).toBe('E_UNSUPPORTED_FORMAT');
+    expect(e.reason).toBe('container_unsupported');
+    expect(e.retryable).toBe(false);
+  });
+
+  /** 能力结论不许盖过更硬的事实：原生同时报出 HTTP 状态时，那是地址给不出来，不是本机不行 */
+  it('解码器失败原文里带 HTTP 状态时仍按状态归因', () => {
+    const e = toPlayError({
+      state: 'error',
+      message: 'Server returned HTTP 503',
+      errorCodeName: 'ERROR_CODE_DECODER_INIT_FAILED',
+      causeChain: 'InvalidResponseCodeException: Response code: 503',
+    });
+    expect(e.code).toBe('E_HTTP_5XX');
+    expect(e.reason).toBeUndefined();
+  });
+
+  /** 反向护栏：真的解码中断（可能是下坏了）不能被能力档接走，否则坏分片恢复链就断了 */
+  it('DECODING_FAILED 留在 E_DECODE：不把内容损坏说成设备能力', () => {
+    const e = toPlayError(DECODE_ERROR);
+    expect(e.code).toBe('E_DECODE');
+    expect(e.retryable).toBe(true);
+    expect(e.reason).toBeUndefined();
+  });
 });
 
 describe('本地解码错误一次性容错（FIX-PLAY-C2）', () => {

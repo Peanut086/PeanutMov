@@ -14,18 +14,31 @@ import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { localProgressKeyOf, localVersionPreferenceKeyOf } from '@/db/kvKeys';
-import { getLocalFsProvider } from '@/native/localFs';
+import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
 import { downloadService } from '@/services/downloadService';
 import { availabilityOf } from '@/services/localFingerprint';
 import { listSidecarsForVideo } from '@/services/localSubtitleService';
 import { mediaFormatOfName, mimeOfName } from '@/shared/mediaMime';
 import { dirOfPath, nameOfPath, stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
 import { AppError } from '@/shared/errors';
+import { isNative } from '@/shared/platform';
+import { logger } from '@/shared/logger';
+import {
+  CAPABILITY_SNIFF_BYTES,
+  assessLocalPlayback,
+  assessPlayback,
+  containerOf,
+  shouldSniffContainer,
+} from '@/player/playbackCapability';
 import { parseLocalFileName, readReleaseMarks } from '@/sources/mapping/localFileNameParser';
 import type {
   LocalFileEntry,
   LocalParseOverride,
   LocalPlayableUri,
+  LocalSampleFile,
+  PlaybackCapabilityAssessment,
+  PlaybackContainerGuess,
+  PlaybackPlatform,
   PlaybackSource,
 } from '@/types';
 import type {
@@ -93,6 +106,7 @@ function toVersion(
   entry: LocalFileEntry,
   subtitleStems: readonly string[],
   preferredId: string | null,
+  capability?: PlaybackCapabilityAssessment | null,
 ): PlaybackVersion {
   const marks = readReleaseMarks(entry.name);
   return {
@@ -106,7 +120,55 @@ function toVersion(
     availability: availabilityOfEntry(entry),
     hasSidecar: subtitleStems.some((stem) => subtitleStemMatchesVideo(stem, stemOfPath(entry.relativePath))),
     preferred: entry.id === preferredId,
+    ...(capability ? { capability } : {}),
   };
+}
+
+/* ---------- PL-03：容器嗅探 ---------- */
+
+/**
+ * 版本面板一次最多读多少个文件的头。
+ *
+ * 预算放在服务层、不放桥层（口径同 IM-03 的指纹采样）：`readSample` 一次就是一条
+ * `openInputStream`，比枚举贵一到两个数量级，而面板是「打开即算」的同步路径，
+ * 不能让一集 20 个版本的目录把开面板变成等 IO。超预算的版本只是「没判定」，
+ * 界面按无角标渲染（决策 V1 的「未判定不上角标」）。
+ */
+const CONTAINER_SNIFF_BUDGET = 8;
+
+/** 判定用的位置轴：原生壳里的本地文件按 P0-4 一律优先原生引擎，所以宿主即档位 */
+function hostPlatform(): PlaybackPlatform {
+  return isNative() ? 'android_native' : 'web';
+}
+
+function sampleOf(entry: LocalFileEntry): LocalSampleFile {
+  return { documentId: entry.documentId, relativePath: entry.relativePath, size: entry.size };
+}
+
+/**
+ * 读头部字节认容器。任何失败都回 `null`（= 未判定），**绝不影响起播**：
+ * 嗅探是为了把「确定播不了」提前说清楚，不是为了新增一道闸门。
+ * 授权失效也不在这里报——`resolvePlayableUri` 已经报过了，重复归因会把结论搞乱。
+ */
+async function guessLocalContainer(
+  provider: LocalFsProvider,
+  target: LocalRootTarget,
+  file: LocalSampleFile,
+  name: string,
+  mimeType: string | null,
+): Promise<PlaybackContainerGuess | null> {
+  try {
+    const sample = await provider.readSample(target, file, { headBytes: CAPABILITY_SNIFF_BYTES, tailBytes: 0 });
+    const head = sample.head && sample.head.length > 0 ? sample.head : null;
+    if (!head) return null;
+    return containerOf({ name, mimeType, head });
+  } catch (e) {
+    logger.debug('播放能力嗅探读头失败，按未判定处理', {
+      relativePath: file.relativePath,
+      message: String((e as Error)?.message ?? e ?? '').slice(0, 200),
+    });
+    return null;
+  }
 }
 
 interface WorkGroups {
@@ -179,13 +241,14 @@ async function resolveLocalWork(
   const selected = group.find((entry) => entry.id === selectedVersion.fileId)!;
   const episodeNumber = episodeInfoOf(selected, overrides.get(selected.id) ?? null).episodeNumber;
 
-  const playable: LocalPlayableUri = await getLocalFsProvider().then((provider) =>
-    provider.resolvePlayableUri(
-      { uri: root.uri, handle: root.handle ?? null },
-      { documentId: selected.documentId, relativePath: selected.relativePath, size: selected.size },
-    ),
-  );
+  const target: LocalRootTarget = { uri: root.uri, handle: root.handle ?? null };
+  const file = sampleOf(selected);
+  const provider = await getLocalFsProvider();
+  const playable: LocalPlayableUri = await provider.resolvePlayableUri(target, file);
   const mimeType = playable.mimeType ?? mimeOfName(selected.name);
+  // PL-03：只有本地库链路读头认容器。下载产物已有 verifyMedia/scanTs/指纹三道自检，
+  // 在线源的清单与 DRM 归 sourceGuard，这里再插一道只会让同一件事有两套结论。
+  const containerGuess = await guessLocalContainer(provider, target, file, selected.name, mimeType);
   const locator: PlaybackLocator = playable.scheme === 'blob'
     ? {
         kind: 'web_handle',
@@ -206,6 +269,7 @@ async function resolveLocalWork(
           mimeType,
         };
 
+  const playback = await toPlaybackSource(locator, { mimeType, containerGuess });
   const episodes = [...groups.keys()]
     .filter((key) => key !== 'movie')
     .map((key) => {
@@ -220,7 +284,7 @@ async function resolveLocalWork(
 
   return {
     locator,
-    playback: await toPlaybackSource(locator, { mimeType }),
+    playback: withCapability(playback),
     versions,
     sidecars: await listSidecarsForVideo(root.id, selected.id),
     workId,
@@ -234,10 +298,19 @@ async function resolveLocalWork(
   };
 }
 
+/** 把宿主档位的容器判定挂在源上；没有头部证据就原样返回（未判定 ≠ 不能播） */
+function withCapability(playback: PlaybackSource): PlaybackSource {
+  const capability = assessLocalPlayback(playback, {
+    platform: hostPlatform(),
+    nativeAvailable: isNative(),
+  });
+  return capability ? { ...playback, capability } : playback;
+}
+
 /** Locator → 现有播放源。纯降维，不碰播放器状态机 */
 export async function toPlaybackSource(
   locator: PlaybackLocator,
-  meta: { mimeType?: string | null; startPositionMs?: number } = {},
+  meta: { mimeType?: string | null; startPositionMs?: number; containerGuess?: PlaybackContainerGuess | null } = {},
 ): Promise<PlaybackSource> {
   if (locator.kind === 'download_task') {
     // 下载任务的播放源必须由 resolve() 用完整 task 产出；这里只有 id，拼不出可播地址
@@ -258,9 +331,12 @@ export async function toPlaybackSource(
   }
   const name = locator.displayName;
   const scheme = locator.kind === 'android_saf' ? 'content' : locator.kind === 'web_handle' ? 'blob' : 'file';
+  const guess = meta.containerGuess ?? null;
   return {
     url: locator.kind === 'android_saf' ? locator.uri : locator.kind === 'web_handle' ? locator.uri : locator.relativePath,
-    format: mediaFormatOfName(name),
+    // PL-03：头部字节证明是裸 TS 时按 `ts` 走——这个档位决定「只有原生解得开、禁止静默回退内置」
+    // 两条闸门（PlayerController 的 P1-5 / localOnly），名字骗人时以字节为准。其余容器保持 PL-01 口径。
+    format: guess?.container === 'ts' ? 'ts' : mediaFormatOfName(name),
     headers: {},
     subtitles: [],
     lineId: 'local',
@@ -268,6 +344,7 @@ export async function toPlaybackSource(
     expiresAt: null,
     isLocal: true,
     localScheme: scheme,
+    containerGuess: guess,
     ...(meta.startPositionMs !== undefined ? { startPositionMs: meta.startPositionMs } : {}),
   };
 }
@@ -275,16 +352,37 @@ export async function toPlaybackSource(
 export const playbackLocatorService = {
   /** 版本面板的取数面：按集号分组，每集列出全部文件版本（含不可用项） */
   async listWorkVersions(workId: string): Promise<WorkEpisodeVersions[]> {
-    const { work, groups, overrides, subtitleStems } = await loadWorkGroups(workId);
+    const { work, root, groups, overrides, subtitleStems } = await loadWorkGroups(workId);
+    // PL-03 决策 V1：角标只在「读了头并且判死」时出现，所以先按文件名筛掉不可能判死的候选，
+    // 再按预算嗅探。位置轴用宿主档位：本地文件优先原生，面板说的就是「这台设备」的结论。
+    const platform = hostPlatform();
+    let sniffBudget = CONTAINER_SNIFF_BUDGET;
+    const provider = sniffBudget > 0 ? await getLocalFsProvider() : null;
+    const capabilityByFile = new Map<string, PlaybackCapabilityAssessment>();
     const rows: WorkEpisodeVersions[] = [];
     for (const [episodeKey, entries] of groups) {
       const preferred = await kvRepo.get<string>(localVersionPreferenceKeyOf(workId, episodeKey));
       const number = episodeInfoOf(entries[0]!, overrides.get(entries[0]!.id) ?? null).episodeNumber;
+      for (const entry of entries) {
+        if (!provider || sniffBudget <= 0 || entry.kind !== 'video' || !shouldSniffContainer(entry.name)) continue;
+        sniffBudget -= 1;
+        const guess = await guessLocalContainer(
+          provider,
+          { uri: root.uri, handle: root.handle ?? null },
+          sampleOf(entry),
+          entry.name,
+          entry.mimeType ?? mimeOfName(entry.name),
+        );
+        const capability = guess
+          ? assessPlayback({ container: guess.container, evidence: guess.evidence, platform })
+          : null;
+        if (capability) capabilityByFile.set(entry.id, capability);
+      }
       rows.push({
         episodeKey,
         label: episodeKey === 'movie' ? (work.title || '正片') : `第 ${number ?? '?'} 集`,
         versions: entries
-          .map((entry) => toVersion(entry, subtitleStems, preferred))
+          .map((entry) => toVersion(entry, subtitleStems, preferred, capabilityByFile.get(entry.id) ?? null))
           .sort((a, b) => Number(b.preferred) - Number(a.preferred)
             || (RESOLUTION_RANK[b.resolution ?? ''] ?? 0) - (RESOLUTION_RANK[a.resolution ?? ''] ?? 0)
             || a.label.localeCompare(b.label)),

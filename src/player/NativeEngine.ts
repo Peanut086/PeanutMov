@@ -1015,6 +1015,55 @@ function toLoadError(e: unknown): AppError {
   });
 }
 
+/**
+ * PL-03 批次 C：原生给的解码器失败原文里能认出的编码。
+ *
+ * 只从 `causeChain` 里的解码器名（`c2.android.hevc.decoder`、`OMX.google.avc.decoder`）
+ * 与 `MediaCodec` 报错原文取，认不出就说「这路编码」而不猜——把 HEVC 说成 AV1 会让用户
+ * 去找一个根本不存在的版本。
+ */
+const NATIVE_CODEC_LABELS: Array<readonly [RegExp, string]> = [
+  [/hevc|h\.?265|x265/i, 'HEVC(H.265)'],
+  [/\bav1\b/i, 'AV1'],
+  [/vp9/i, 'VP9'],
+  [/vp8/i, 'VP8'],
+  [/\bavc\b|h\.?264|x264/i, 'H.264'],
+  [/mpeg2|mp2v/i, 'MPEG-2'],
+  [/vc1|wmv3/i, 'VC-1'],
+  [/divx|xvid|mpeg4/i, 'MPEG-4 ASP'],
+  [/truehd|mlp/i, 'TrueHD'],
+  [/e-?ac-?3|ec3|dd\+?/i, 'E-AC3'],
+  [/\bac-?3\b|ac3/i, 'AC3'],
+  [/dts/i, 'DTS'],
+  [/flac/i, 'FLAC'],
+  [/opus/i, 'Opus'],
+  [/\baac\b/i, 'AAC'],
+];
+
+function nativeCodecLabel(text: string): string | null {
+  for (const [pattern, label] of NATIVE_CODEC_LABELS) if (pattern.test(text)) return label;
+  return null;
+}
+
+/**
+ * 解码器/音频轨创建失败 → 「本机没有这路解码器」（PL-03 批次 C）。
+ *
+ * 这一族此前和 `ERROR_CODE_DECODING_FAILED` 一起折进 `E_DECODE`（「视频播放失败，请尝试切换
+ * 线路」+ `retryable: true`），三件事都不对：**解码器压根没建起来**是设备能力档，不是码流
+ * 中途解坏（后者才可能是「下坏了」）；重试与换线路都改变不了本机有没有这个组件；而文案让用户
+ * 以为换条线就行。
+ *
+ * 只认这几个「能力档」码（常量名与 Media3 1.3.1 `PlaybackException` 逐一对过）：
+ * `ERROR_CODE_DECODING_FAILED` 继续走 `E_DECODE` → 本地文件的坏分片恢复链（见
+ * `localDecodeRecovery.spec.ts`），那是内容嫌疑不是能力结论。
+ */
+const DECODER_INIT_CODES: Record<string, 'video' | 'audio'> = {
+  ERROR_CODE_DECODER_INIT_FAILED: 'video',
+  ERROR_CODE_DECODING_FORMAT_UNSUPPORTED: 'video',
+  ERROR_CODE_AUDIO_TRACK_INIT_FAILED: 'audio',
+  ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED: 'audio',
+};
+
 /** 播放中错误分类：先保留真实 HTTP 状态，再按 IO/超时/解码归类。 */
 export function toPlayError(data: ExoStateData): AppErrorShape {
   const text = data.message ?? '';
@@ -1042,6 +1091,35 @@ export function toPlayError(data: ExoStateData): AppErrorShape {
       detail,
       retryable: false,
       httpStatus: null,
+    };
+  }
+
+  const decoderTrack = DECODER_INIT_CODES[codeName];
+  if (decoderTrack) {
+    const label = nativeCodecLabel([text, data.causeChain ?? ''].filter(Boolean).join(' '));
+    // 标题只说结论，出路交给 `guidanceOf`（本地/在线的下一步不同，见 sourceFailure 的覆写档）
+    return {
+      code: 'E_UNSUPPORTED_FORMAT',
+      message: decoderTrack === 'audio'
+        ? label ? `本机不支持这路音频编码（${label}），画面可能没有声音` : '本机不支持这路音频编码，画面可能没有声音'
+        : label ? `本机不支持这路视频编码（${label}）` : '本机不支持这路视频编码',
+      detail,
+      retryable: false,
+      httpStatus: null,
+      reason: 'codec_unsupported',
+    };
+  }
+
+  // PL-03 批次 C：原生点名「这个容器我没有解封装器」。与上面的清单畸形是两件事——
+  // 那句说的是线路给错了东西，这句说的是这台机器的组件表里没有它，换线路无效。
+  if (codeName === 'ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED') {
+    return {
+      code: 'E_UNSUPPORTED_FORMAT',
+      message: '本机播放器解不开这个文件的封装',
+      detail,
+      retryable: false,
+      httpStatus: null,
+      reason: 'container_unsupported',
     };
   }
 

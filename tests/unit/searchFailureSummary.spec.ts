@@ -161,6 +161,9 @@ describe('SEARCH_FAILURE_LABELS（分类标签穷举）', () => {
     'magnet_link',
     'dash_manifest',
     'player_capability',
+    // PL-03 批次 C：本机能力再拆两层——封装解不开与缺解码器的出路不同
+    'container_unsupported',
+    'codec_unsupported',
     'protocol_unsupported',
     'rule_script',
     'source_internal',
@@ -176,15 +179,18 @@ describe('SEARCH_FAILURE_LABELS（分类标签穷举）', () => {
     'no_play_url',
     // A8②：地址取到了但正文不是清单——归因与「拿不到地址」「本机播不动」都不同
     'fake_content',
+    // PL-03 批次 C 真机补档：本地文件读不到是本机事实，标签不能落在「源」那一侧
+    'local_unavailable',
     'keyword_ignored',
     'unknown',
   ];
 
   // P1-3 加 source_busy 是 18 项，OPT-26 把「格式不支持」拆成四档后是 21 项，
   // A8② 的线路假内容再加一档，线程池饱和独立成 `native_saturated` 后是 23 项；
+  // PL-03 批次 C 把本机能力再拆封装/编码两档后是 25 项，真机补档再加本地一档 = 26 项；
   // `SEARCH_FAILURE_LABELS` 是 Record<SourceFailureKind, string>，
   // 少一类会先编译失败，本条只钉「每类都有非空标签」和「没有多余键」。
-  it('23 类失败原因都有非空标签', () => {
+  it('26 类失败原因都有非空标签', () => {
     for (const kind of KINDS) {
       expect(SEARCH_FAILURE_LABELS[kind].trim().length).toBeGreaterThan(0);
     }

@@ -9,7 +9,7 @@
  */
 import { ref, watch, type Ref } from 'vue';
 
-import type { PlaybackSource } from '@/types';
+import type { PlaybackCapabilityAssessment, PlaybackContainerGuess, PlaybackSource } from '@/types';
 import type { PlayerController } from '@/player/PlayerController';
 import { toErrorShape } from '@/shared/errors';
 import { usePlayerStore } from '@/stores/playerStore';
@@ -33,6 +33,26 @@ export function hostOf(url: string): string {
 
 export function secondsOf(ms: number | null): number | null {
   return ms === null ? null : Math.round(ms / 1000);
+}
+
+/** PL-03 批次 E：空链要说得出「一个引擎都没创建」，与「终点是哪个引擎」区分开 */
+function formatEngineChain(chain: readonly string[] | null): string {
+  if (!chain || chain.length === 0) return '未创建引擎（预检拦下或尚未走到）';
+  return chain.join('→');
+}
+
+function formatCapabilityReading(capability: PlaybackCapabilityAssessment | null | undefined): string {
+  if (!capability) return '未判定';
+  return `${capability.verdict}/${capability.reason}/${capability.platform}`;
+}
+
+/** 容器读数带上证据强度：只有 `head` 才撑得起判废，`extension` 那档界面上不该有结论 */
+function formatContainerReading(guess: PlaybackContainerGuess | null | undefined): string {
+  if (!guess) return '未嗅探';
+  return (
+    `${guess.container}/${guess.evidence}` +
+    (guess.mismatch ? `（名字侧是 ${guess.mismatch}）` : '')
+  );
 }
 
 export interface PlayerDiagnosticsDeps {
@@ -82,11 +102,22 @@ export function usePlayerDiagnostics(deps: PlayerDiagnosticsDeps): PlayerDiagnos
     exporting.value = true;
     try {
       const playback = deps.playbackOf();
+      const controller = deps.controllerOf();
       const lifetime = playback ? playUrlLifetimeService.entryOf(playback.url) : null;
       const report = playTraceService.buildReport({
         readings: {
           引擎: player.engineKind ?? '未起播',
-          控制器状态: deps.controllerOf()?.getPlayerState() ?? null,
+          /*
+           * PL-03 批次 E（方案 §5.5 具体修改⑤）：`引擎链` 记的是「本轮经过了谁」，`引擎` 记的是
+           * 「终点是谁」——只有后者时，「原生试过又回退内置」和「压根没碰过原生」在导出里长得一样。
+           * 容器与能力判定排在闸门之后，所以判死那一轮能同时给出「容器=avi/头字节」与「没创建引擎」。
+           */
+          引擎链: formatEngineChain(controller?.getEngineChain() ?? null),
+          容器: formatContainerReading(playback?.containerGuess ?? null),
+          能力判定: formatCapabilityReading(
+            controller?.getCapabilityAssessment() ?? playback?.capability ?? null,
+          ),
+          控制器状态: controller?.getPlayerState() ?? null,
           位置: `${Math.round(player.currentTime)}s / ${Math.round(player.duration)}s`,
           线路: deps.lineOf()?.name ?? null,
           原生引擎偏好: deps.nativePreferred() ? '开' : '关',

@@ -7,7 +7,7 @@
  */
 import type { LocalSubtitleCandidate } from '@/services/localSubtitleService';
 import type { EpisodeRef } from '@/player/types';
-import type { DownloadTask, PlaybackSource } from '@/types';
+import type { DownloadTask, PlaybackCapabilityAssessment, PlaybackSource } from '@/types';
 
 export type PlaybackLocator =
   | { kind: 'android_saf'; uri: string; documentId: string | null; displayName: string; mimeType: string | null }
@@ -29,6 +29,13 @@ export interface PlaybackVersion {
   availability: 'available' | 'missing' | 'permission_required';
   hasSidecar: boolean;
   preferred: boolean;
+  /**
+   * PL-03 决策 V1：版本行的「本机播不了」角标依据（读了头部字节才有值）。
+   *
+   * `undefined` / `null` 都表示**未判定**——界面必须按「没有角标」渲染，不许把它画成不可用：
+   * 嗅探是有预算的 IO，落在预算外的文件和「这个文件真播不了」在数据上必须是两回事。
+   */
+  capability?: PlaybackCapabilityAssessment | null;
 }
 
 export type LocatorTarget =

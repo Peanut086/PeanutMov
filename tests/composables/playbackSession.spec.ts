@@ -54,7 +54,13 @@ vi.mock('@/stores/playerStore', () => ({
     },
   }),
 }));
-vi.mock('@/services/playTraceService', () => ({
+/*
+ * 决策链服务只桩掉**有状态的那一半**（窗口与事件缓冲属于 `playTrace.spec.ts` 的口径），
+ * `locatorTraceFields` 用真实现——PL-03 批次 E 要断言的正是「报错那一行到底带出了哪些读数」，
+ * 桩掉它等于把被测的那段代码删掉。
+ */
+vi.mock('@/services/playTraceService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/playTraceService')>()),
   playTraceService: { note: vi.fn(), beginAttempt: vi.fn() },
 }));
 vi.mock('@/services/lineHealthService', () => ({
@@ -84,6 +90,7 @@ vi.mock('@/sources/mapping/TitleNormalizer', () => ({ parseSeasonNumber: vi.fn((
 import { PLAYER_FAILOVER_MAX_LINES } from '@/shared/constants';
 import type { AppErrorShape, Episode, MediaItem, PlayLine } from '@/types';
 import { __resetFailoverSession } from '@/player/failoverSession';
+import { playTraceService } from '@/services/playTraceService';
 import { usePlaybackSession, type PlaybackSessionDeps } from '@/composables/usePlaybackSession';
 
 const ITEM = {
@@ -155,6 +162,8 @@ function setup(
       seeked.push(sec);
     },
     getNativeAttemptedInLastChain: () => false,
+    // PL-03 批次 E：诊断链要读引擎链，桩件给一条「内置失败后降级原生」的真实形状
+    getEngineChain: () => ['video', 'native'],
   };
   const resolveAndLoad = vi.fn(opts.resolve ?? (async () => true));
 
@@ -457,5 +466,27 @@ describe('runFailover 的地址刷新（P0-2 401）', () => {
     expect(h.invalidatePlayCache).not.toHaveBeenCalled();
     expect(c.resolveAndLoad).not.toHaveBeenCalled();
     expect(switchToasts()).toEqual([]);
+  });
+});
+
+/**
+ * PL-03 批次 E：兜底链那一行也要带上「已经走过哪些引擎」。
+ *
+ * 换线/换源值不值得再试，取决于失败发生在哪个内核上——原先这行只有 `plan` 与线路名，
+ * 事后看导出会把「原生试过又回退」和「压根没碰过原生」读成同一件事。
+ */
+describe('兜底链事件的引擎链读数', () => {
+  it('note 里给出按顺序拼好的 engineChain，供诊断包复盘', async () => {
+    const c = setup({ resolve: async () => false });
+    const session = usePlaybackSession(c.deps);
+    const note = vi.mocked(playTraceService.note);
+    note.mockClear();
+    h.player.error = err('E_NETWORK');
+    session.noteFailoverLoad('S1|L1|L1-e3', 'resolveAndLoad');
+
+    await session.runFailover(err('E_NETWORK'), 'player');
+
+    const failover = note.mock.calls.find((call) => call[0] === 'failover');
+    expect(failover?.[2]).toMatchObject({ engineChain: 'video→native' });
   });
 });

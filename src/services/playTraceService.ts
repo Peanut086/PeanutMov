@@ -17,6 +17,8 @@
  */
 import { getBuffer } from '@/shared/logBus';
 import { redactUrl } from '@/shared/url';
+import type { PlaybackSource } from '@/types';
+import type { PlaybackLocator } from '@/types/playbackLocator';
 
 export const PLAY_TRACE_VERSION = 1;
 
@@ -79,6 +81,35 @@ function clip(value: TraceValue): TraceValue {
 
 function pad(n: number, width = 3): string {
   return String(n).padStart(width, '0');
+}
+
+/**
+ * PL-03 批次 E：一次定位结果的诊断字段（方案 §5.5 PL-03 具体修改⑤）。
+ *
+ * 只收**不含位置信息**的读数：Locator 种类、容器与证据强度、能力结论、引擎链。写进结果的键
+ * 由本函数逐个点名（`locator` / `container` / `containerEvidence` / `containerMismatch` /
+ * `capability` / `engineChain`），入参里根本没有 URL 或路径的位置——想「顺手把地址传进来」在
+ * 类型上就不成立，调用方要记 host 得按现有口径自己给。缺项一律不写键
+ * （读诊断的人看到键缺席就是「没这条信息」，与「值为 null」同义但更省事）。
+ */
+export function locatorTraceFields(input: {
+  locatorKind?: PlaybackLocator['kind'] | null;
+  playback?: Pick<PlaybackSource, 'containerGuess' | 'capability'> | null;
+  engineChain?: readonly string[] | null;
+}): Record<string, TraceValue> {
+  const fields: Record<string, TraceValue> = {};
+  if (input.locatorKind) fields.locator = input.locatorKind;
+  const guess = input.playback?.containerGuess ?? null;
+  if (guess) {
+    fields.container = guess.container;
+    fields.containerEvidence = guess.evidence;
+    if (guess.mismatch) fields.containerMismatch = guess.mismatch;
+  }
+  const capability = input.playback?.capability ?? null;
+  if (capability) fields.capability = `${capability.verdict}/${capability.reason}/${capability.platform}`;
+  const chain = input.engineChain ?? [];
+  if (chain.length > 0) fields.engineChain = chain.join('→');
+  return fields;
 }
 
 /** `2026-11-23 14:22:31.500`，与原生落盘格式同口径 */

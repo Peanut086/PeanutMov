@@ -5,11 +5,15 @@
  * 目录不是可播通道，这里把投影中的目录降维成「哪一集的哪一个文件」。分辨率/编码只认文件名里
  * 明写的标记，读不到就写「未知」；缺失与需授权的文件照实列出但不可选——把不可播的东西做成
  * 一个能点的按钮，用户点开只会撞一个报错的播放器。
+ *
+ * PL-03 批次 D 另加一枚容器判死角标（`capabilityBadgeOf`）：它只在服务层真读了头部字节并给出
+ * `unplayable` 时出现，说的是「这台设备解不开这一层封装」，不是「这个文件有问题」。
  */
 import { ref, watch } from 'vue';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import { playbackLocatorService } from '@/services/playbackLocatorService';
+import { capabilityBadgeOf } from '@/shared/sourceFailure';
 import { toErrorShape } from '@/shared/errors';
 import type { WorkEpisodeVersions } from '@/types/playbackLocator';
 
@@ -104,6 +108,13 @@ function choose(episodeKey: string, versionId: string): void {
                 <span v-if="version.size !== null">{{ (version.size / 1024 / 1024).toFixed(0) }} MB</span>
                 <span v-if="version.hasSidecar">含字幕</span>
                 <span v-if="version.preferred" class="version-sheet__preferred">你上次选的</span>
+                <!-- PL-03 批次 D / 决策 V1：只有嗅到头部字节并且判死才挂角标，未判定留空。
+                     与下面「文件已缺失 / 需重新授权」不同，这一档**不禁用按钮**：缺失是确定性
+                     IO 失败，点了只会报错；容器判死只有 8 个文件的嗅探预算且可能误判，让人点一次
+                     拿到一句准确结论（起播前闸门，不创建引擎、不等元数据超时）比封死更诚实。 -->
+                <span v-if="capabilityBadgeOf(version.capability)" class="version-sheet__bad">
+                  {{ capabilityBadgeOf(version.capability) }}
+                </span>
                 <span v-if="version.availability === 'missing'" class="version-sheet__bad">文件已缺失</span>
                 <span v-else-if="version.availability === 'permission_required'" class="version-sheet__bad">需重新授权</span>
               </span>

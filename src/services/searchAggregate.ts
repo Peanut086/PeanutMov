@@ -640,6 +640,9 @@ export const SEARCH_FAILURE_LABELS: Record<SourceFailureKind, string> = {
   magnet_link: '种子地址',
   dash_manifest: 'DASH 不支持',
   player_capability: '本机播不了',
+  // PL-03 批次 C：容器层与编码层各自成档，汇总里都归到「本机」侧而不是源侧
+  container_unsupported: '封装不支持',
+  codec_unsupported: '编码不支持',
   protocol_unsupported: '格式不支持',
   rule_script: '规则脚本异常',
   source_internal: '源侧执行异常',
@@ -654,6 +657,8 @@ export const SEARCH_FAILURE_LABELS: Record<SourceFailureKind, string> = {
   quota_exhausted: '接口额度用尽',
   no_play_url: '线路无播放地址',
   fake_content: '线路返回假内容',
+  // PL-03 批次 C：搜索扇出不会产出这一档（它是本地文件的事实），登记只为让标签表保持全量
+  local_unavailable: '本地文件读不到',
   keyword_ignored: '源忽略关键词',
   unknown: '原因未知',
 };

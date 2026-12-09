@@ -11,7 +11,14 @@
  * 2. `guidanceOf` 给出对应文案与动作集合，UI 只按动作渲染按钮；
  * 3. `sanitizeSourceMessage` 把脚本内部异常收敛成一句人话（原文只进日志）。
  */
-import type { AppErrorShape, UnsupportedFormatReason } from '@/types';
+import type {
+  AppErrorShape,
+  ErrorCode,
+  PlaybackCapabilityAssessment,
+  PlaybackContainer,
+  PlaybackPlatform,
+  UnsupportedFormatReason,
+} from '@/types';
 
 /** 源失败原因（面向用户的可行动分类） */
 export type SourceFailureKind =
@@ -31,6 +38,19 @@ export type SourceFailureKind =
   | 'magnet_link'
   | 'dash_manifest'
   | 'player_capability'
+  /**
+   * PL-03 批次 B/C：容器这一层没有解封装器（起播前预检判死，见 `containerUnsupportedMessage`）。
+   *
+   * 单独一档而不是并进 `player_capability`，是因为「换个内核再试」这一句对它是错的：
+   * AVI/WMV 两个内核都没有解封装器，裸 TS 换到原生反而解得开——同一个动作在两档里含义相反。
+   */
+  | 'container_unsupported'
+  /**
+   * PL-03 批次 C：原生点名的解码器创建失败（容器解开了，里面那路编码本机没有解码器）。
+   *
+   * 只有原生给得出这个结论：内置那句 `MEDIA_ERR_SRC_NOT_SUPPORTED` 分不清封装、编码还是假内容。
+   */
+  | 'codec_unsupported'
   | 'protocol_unsupported'
   | 'rule_script'
   | 'source_internal'
@@ -51,6 +71,15 @@ export type SourceFailureKind =
    * 它**——所以既不能说"本机解不动"，也不能说"源站下线"。处置只有换线路 / 换源。
    */
   | 'fake_content'
+  /**
+   * PL-03 批次 C 真机补档：本机自己的文件读不到了（被移动、改名，或那次目录授权失效）。
+   *
+   * 与 `player_capability` / `container_unsupported` 的区别是**这台设备本来解得开它**——坏在
+   * 「文件还在不在」这一层，不是「格式认不认」。之前它借原生明细里的 Java 异常原文被
+   * `isSourceInternalMessage` 接走，于是本地片库的一句报错变成了「爬虫在源站侧执行出错，
+   * 建议换源」——让用户去换源，而源站毫发无损，真正要做的是重扫目录或重新授权。
+   */
+  | 'local_unavailable'
   | 'keyword_ignored'
   | 'unknown';
 
@@ -84,6 +113,13 @@ export interface SourceFailureGuidance {
 export const RULE_SCRIPT_MESSAGE = '规则脚本异常（源站问题）';
 /** 爬虫/插件内部异常（Java 侧 NPE、JSON 结构不符等）的统一文案 */
 export const SOURCE_INTERNAL_MESSAGE = '源侧执行异常（源站问题）';
+/**
+ * 本机文件读不到时技术线的统一文案（PL-03 批次 C 真机补档）。
+ *
+ * 不能沿用上面那句：本地片库的一条失败里带着 `java.io.FileNotFoundException`，被收敛成
+ * 「源侧执行异常（源站问题）」就等于指着没有参与的那一方。原文照旧只进日志，不进 UI。
+ */
+export const LOCAL_FILE_LOSS_MESSAGE = '本机文件读取失败：文件不存在或目录授权已失效';
 /** 磁力链接的统一文案（App 无种子下载链路，只能外部打开） */
 export const MAGNET_MESSAGE = '磁力链接需用外部下载器/播放器打开';
 /**
@@ -93,6 +129,74 @@ export const MAGNET_MESSAGE = '磁力链接需用外部下载器/播放器打开
  * （`player/sourceGuard.ts`）必须念同一句，而 shared 不能反向依赖 player。
  */
 export const DASH_UNSUPPORTED_MESSAGE = '暂不支持 DASH(.mpd) 格式';
+/**
+ * PL-03：容器层判死的起播前文案（决策 U5 的口径：说「这一层封装本机解不开」，不说「格式不支持」）。
+ *
+ * 与 DASH 那条同一规矩：抛错处（`player/PlayerController`）与分类文案（`GUIDANCE`）必须念同一句，
+ * 而 `shared` 不能反向依赖 `player`，所以常量留在本文件。
+ */
+const CONTAINER_LABELS: Record<PlaybackContainer, string> = {
+  mp4: 'MP4',
+  mkv: 'Matroska(.mkv)',
+  webm: 'WebM',
+  ts: '裸 TS 流',
+  flv: 'FLV',
+  avi: 'AVI',
+  wmv: 'WMV/ASF',
+  hls: 'HLS 清单',
+  html: '一段网页',
+  other: '未知封装',
+};
+
+/** 网页端确实没有解封装器的流式/老封装（Android 原生侧能解，所以措辞必须给出去路） */
+const STREAM_CONTAINERS: PlaybackContainer[] = ['ts', 'flv'];
+const LEGACY_CONTAINERS: PlaybackContainer[] = ['avi', 'wmv'];
+
+/**
+ * 按位置分档措辞：同一句「解不开」在网页端要给「换 Android 端或转封装」，在原生端要给
+ * 「换版本或用外部播放器」——把网页端的处置写成「换个播放器」等于给用户一条走不通的路。
+ */
+export function containerUnsupportedMessage(container: PlaybackContainer, platform: PlaybackPlatform): string {
+  if (container === 'html') return '这个文件不是视频内容（读到的是一段网页），请换一个版本或重新下载';
+  const label = CONTAINER_LABELS[container] ?? container;
+  if (platform === 'web') {
+    return STREAM_CONTAINERS.includes(container)
+      ? `${label}在网页端无法播放，可在 Android 端播放，或转封装为 MP4`
+      : `${label}在网页端无法播放，需先用工具转封装为 MP4`;
+  }
+  if (platform === 'android_webview') {
+    return LEGACY_CONTAINERS.includes(container)
+      ? `这个文件是 ${label}，本机播放器解不开这一层封装`
+      : `这个文件是 ${label}，网页内核解不开它，需用原生播放器`;
+  }
+  return `这个文件是 ${label}，本机播放器解不开这一层封装`;
+}
+
+/**
+ * 版本面板的判死角标（PL-03 批次 D / 决策 V1）：**只有 `unplayable` 才有角标**。
+ *
+ * `unknown` 与「没判定」一律留空——把「不知道」渲染成一枚红色徽章，等于在用户还没点之前
+ * 就把猜测说成结论，正是这批要消掉的那类误报。措辞只说结论不说出路（出路归 `guidanceOf`），
+ * 且这里不承诺应用内转封装（决策 U3：没有 remux 入口，只在报错里提工具）。
+ */
+export function capabilityBadgeOf(
+  capability: PlaybackCapabilityAssessment | null | undefined,
+): string | null {
+  if (capability?.verdict !== 'unplayable') return null;
+  switch (capability.reason) {
+    case 'not_video_content':
+      return '不是视频';
+    case 'drm_protected':
+      return 'DRM 保护';
+    case 'video_codec_unsupported':
+    case 'audio_codec_unsupported':
+      return '缺解码器';
+    case 'container_unsupported':
+      return capability.platform === 'web' ? '网页端播不了' : '本机解不开';
+    default:
+      return null;
+  }
+}
 /** 安全模式保护：爬虫源与原生播放器被暂停（近期连续崩溃触发） */
 export const SAFE_MODE_MESSAGE = '安全模式保护中：爬虫源已暂停';
 /** 爬虫隔离：同签名 24h 内崩溃 2 次，隔离 7 天 */
@@ -173,6 +277,37 @@ export function isSourceInternalMessage(raw: string | null | undefined): boolean
     /Attempt to invoke (virtual|interface) method|Expected BEGIN_(OBJECT|ARRAY)/.test(raw) ||
     /\bat\s+(com|java|android|kotlin)\./.test(raw)
   );
+}
+
+/**
+ * 从错误文本里读出「本机自己的文件/目录读不到了」，并给出对应错误码（PL-03 批次 C 真机补档）。
+ *
+ * HONOR NTH-AN00 真机实测（2026-12-08，把一个已索引的 SAF 文档改名后点播放）原生加载明细原文：
+ * `Source error code=ERROR_CODE_IO_UNSPECIFIED | cause=UnexpectedLoaderException: Unexpected
+ * IllegalArgumentException: Failed to determine if primary:Movies/PeanutIM/PL03/….mp4 is child
+ * of … java.io.FileNotFoundException: Missing file for …`
+ * ——`IllegalArgumentException` 让 `isSourceInternalMessage` 先命中，本地文件于是被说成
+ * 「爬虫在源站侧执行出错，建议换源」。这段话真正说的是文件不在了，所以按证据分三档给码：
+ * 授权被撤（`E_PERMISSION_REQUIRED`）> 文件没了（`E_FILE_MOVED`）> 整个根不可达
+ * （`E_ROOT_UNAVAILABLE`）。`localFs` 自己抛的前缀也认，保证两条链路口径一致。
+ *
+ * 泛化词只收到 `ENOENT` / `No such file or directory`，其余文件系统报错不认。
+ * `Failed to determine if` 单独成条而不要求句尾的 `is child of`：`NativeEngine` 把明细截到
+ * 200 字符，长文件名会把后半句连同 `FileNotFoundException` 一起削掉（真机那条 E08 实测如此），
+ * 非要整句就会在最常见的情形下失效。
+ */
+export function localFileLossCodeOf(raw: string | null | undefined): ErrorCode | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  if (/\bE_PERMISSION_REQUIRED\b|SecurityException|EACCES/.test(raw)) return 'E_PERMISSION_REQUIRED';
+  if (
+    /FileNotFoundException|Missing file for|Failed to determine if|\bENOENT\b|No such file or directory/i.test(
+      raw,
+    )
+  ) {
+    return 'E_FILE_MOVED';
+  }
+  if (/\bE_ROOT_UNAVAILABLE\b/.test(raw)) return 'E_ROOT_UNAVAILABLE';
+  return null;
 }
 
 /**
@@ -274,6 +409,18 @@ export function sanitizeSourceMessage(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (trimmed.length === 0) return '';
+  // PL-03 批次 C 真机补档：本地文件读不到的明细是**本机文件系统**的事实（SAF 那句
+  // `Failed to determine if … java.io.FileNotFoundException`），下面那条 Java 判定会把它
+  // 收敛成「源侧执行异常（源站问题）」——放错地方了，用户据此去查源站而源站根本没参与。
+  // 只收文件/目录两档：源侧明细里单独出现 `SecurityException` 时仍按源侧收敛，不冤枉成本机磁盘。
+  const loss = localFileLossCodeOf(trimmed);
+  if (
+    loss === 'E_FILE_MOVED'
+    || loss === 'E_ROOT_UNAVAILABLE'
+    || trimmed.includes('E_PERMISSION_REQUIRED')
+  ) {
+    return LOCAL_FILE_LOSS_MESSAGE;
+  }
   if (isRuleScriptMessage(trimmed)) return RULE_SCRIPT_MESSAGE;
   if (isJarLinkageMessage(trimmed)) return JAR_CONFLICT_MESSAGE;
   if (isSourceInternalMessage(trimmed)) return SOURCE_INTERNAL_MESSAGE;
@@ -309,6 +456,10 @@ export function classifyUnsupportedFormat(
       return 'dash_manifest';
     case 'player_capability':
       return 'player_capability';
+    case 'container_unsupported':
+      return 'container_unsupported';
+    case 'codec_unsupported':
+      return 'codec_unsupported';
     case 'protocol_unsupported':
     default:
       return 'protocol_unsupported';
@@ -320,6 +471,21 @@ export function classifySourceFailure(error: AppErrorShape | null | undefined): 
   if (!error) return 'unknown';
   const text = `${error.message ?? ''} ${error.detail ?? ''}`;
   if (isMagnetUrl(error.detail) || isMagnetUrl(error.message)) return 'magnet_link';
+  // PL-03 批次 C 真机补档：调用方点名了成因，就先按成因走，不能让 detail 里的 Java 原文
+  // 替它说话。原生加载失败必然带一句 Java 异常（`Unexpected IllegalArgumentException: …`），
+  // 走到下面的 `isSourceInternalMessage` 就把「本机播放器接不住这个文件」说成了「源站侧执行
+  // 出错，建议换源」——显式 `reason` 是抛错方的结论，文案猜测只是兜底，优先级必须反过来。
+  if (error.code === 'E_UNSUPPORTED_FORMAT' && error.reason) {
+    return classifyUnsupportedFormat(error.reason);
+  }
+  // 同一批次：本地文件读不到是设备侧事实，比任何源侧猜测都硬，先于保护态/脚本/内部异常判定
+  if (
+    error.code === 'E_PERMISSION_REQUIRED'
+    || error.code === 'E_ROOT_UNAVAILABLE'
+    || error.code === 'E_FILE_MOVED'
+  ) {
+    return 'local_unavailable';
+  }
   // 保护态/配置态优先于内部异常判定（detail 里带 IllegalStateException 等原文）
   if (error.message === SAFE_MODE_MESSAGE || text.includes('safe mode active')) return 'safe_mode';
   if (error.message === QUARANTINE_MESSAGE || /quarantined/i.test(text)) return 'quarantined';
@@ -441,6 +607,16 @@ const GUIDANCE: Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>> =
     hint: '播放器接不住这个地址：常见是编码/封装超出本机能力（如 HEVC 10bit、AV1 在旧机型），或地址响应回来的并不是媒体流。换线路最直接；原生引擎（ExoPlayer）解码能力比内置内核高，也可以只用它再试一次。',
     actions: ['switch-line', 'retry-native', 'retry', 'switch-source'],
   },
+  container_unsupported: {
+    title: '这一层封装本机解不开',
+    hint: '文件的封装格式（容器）本身就没有解封装器：AVI/WMV 这类老封装两个内核都不认，裸 TS/FLV 只有 Android 原生播放器认。这不是文件损坏也不是网络问题——换线路、重下都不会改变结论，出路是换一个封装或换设备端。',
+    actions: ['switch-line', 'switch-source'],
+  },
+  codec_unsupported: {
+    title: '本机没有这个编码的解码器',
+    hint: '封装已经解开了，卡在里面那路视频/音频编码上（原生引擎明确报了解码器初始化失败）：常见是 HEVC 10bit、AV1 在旧机型，或 DTS/TrueHD 没有系统解码器。同一部片另一条线路常常是 H.264/AAC，换线路最直接。',
+    actions: ['switch-line', 'switch-source', 'retry'],
+  },
   protocol_unsupported: {
     title: '播放地址格式不受支持',
     hint: '这条地址不是本机可以直接播的东西（协议不是 http(s)，或该格式本 App 没有实现）。换线路通常立刻有效——同一源的另一条线路常常就是直链。',
@@ -516,10 +692,43 @@ const GUIDANCE: Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>> =
     hint: '该源返回的内容与关键词无关（常见于关闭搜索的采集站，会把最新目录当结果）。已过滤，不影响其它源的结果。',
     actions: ['switch-source'],
   },
+  local_unavailable: {
+    title: '这个文件现在读不到了',
+    hint: '不是格式问题：App 按索引里的路径去找，文件本身已经拿不到——要么被移动或改名，要么那次目录授权失效了。回片库重新扫描这个目录，或在版本列表里换一个文件就能恢复；整个目录都打不开时去「本地目录」重新授权一次。',
+    actions: ['retry'],
+  },
   unknown: {
     title: '播放失败',
     hint: '解析过程中出现异常。可重试；持续失败请换源或换线路。',
     actions: ['retry', 'switch-source'],
+  },
+};
+
+/**
+ * 本地文件（含下载产物）的覆写文案（PL-03 批次 C）。
+ *
+ * 只覆写「动作不一样」的那几档：在线失败的第一出路是换线路，而本地文件根本没有线路可换——
+ * 把「请切换其他线路或清晰度」念给一个正在放本地片库的用户，等于让他找一个不存在的按钮。
+ * 本地这一族的有效出路是：换版本（版本面板）、用外部播放器、转封装成 MP4、重新下载。
+ *
+ * 刻意不做的事：不给 `retry-native`（本地文件一律先走原生，走到这里说明原生已经试过了），
+ * 也不承诺 App 内有转封装入口（决策 U3：本批不提供 remux 入口，话说满了就是骗人）。
+ */
+const LOCAL_GUIDANCE: Partial<Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>>> = {
+  container_unsupported: {
+    title: '这一层封装本机解不开',
+    hint: '文件的封装格式（容器）本身就没有解封装器：AVI/WMV 这类老封装两个内核都不认，裸 TS/FLV 只有 Android 原生播放器认。这不是文件损坏也不是网络问题——重新下载下来还是同一份字节，换一个版本或用外部播放器最直接，也可以先用工具转封装成 MP4。',
+    actions: ['retry'],
+  },
+  codec_unsupported: {
+    title: '本机没有这个编码的解码器',
+    hint: '封装已经解开了，卡在里面那路视频/音频编码上（原生引擎报的是解码器初始化失败）：常见是 HEVC 10bit、AV1 在旧机型，或 DTS/TrueHD 没有系统解码器。这一集如果有别的版本（H.264/AAC）换版本最直接；只有这一个文件时，用外部播放器或转封装成 MP4。',
+    actions: ['retry'],
+  },
+  player_capability: {
+    title: '本机播放器接不住这个文件',
+    hint: '内置内核说「不支持」但说不出具体是哪一层：可能是编码超出本机能力，也可能文件内容并不完整。本地文件一律优先用原生引擎，所以先试换一个版本；这一集是从下载来的话，重新下载能排掉「下坏了」这一种。',
+    actions: ['retry'],
   },
 };
 
@@ -546,10 +755,19 @@ export function isTransientFailure(kind: SourceFailureKind): boolean {
   );
 }
 
-/** 分类 → 文案与动作 */
-export function guidanceOf(error: AppErrorShape | null | undefined): SourceFailureGuidance {
+/**
+ * 分类 → 文案与动作。
+ *
+ * `ctx.local` 为真时按本地文件口径覆写（决策 U5：同一句「播不了」对在线说「换线路」、
+ * 对本地说「换版本」）。默认按在线走——绝大多数失败来自源侧，而只有播放面板知道自己
+ * 正在放本地文件，所以只有它需要显式传这个上下文。
+ */
+export function guidanceOf(
+  error: AppErrorShape | null | undefined,
+  ctx: { local?: boolean } = {},
+): SourceFailureGuidance {
   const kind = classifySourceFailure(error);
-  const base = GUIDANCE[kind];
+  const base = ctx.local ? LOCAL_GUIDANCE[kind] ?? GUIDANCE[kind] : GUIDANCE[kind];
   // 磁力/格式不支持时保留原始标题以外的场景文案（换行源），其余用分类标题
   return { kind, ...base };
 }

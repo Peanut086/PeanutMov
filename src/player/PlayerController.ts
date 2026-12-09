@@ -13,6 +13,7 @@
 import type {
   AppErrorShape,
   ErrorCode,
+  PlaybackCapabilityAssessment,
   PlaybackRate,
   PlaybackSource,
   ResizeMode,
@@ -78,6 +79,9 @@ import { ProgressReporter, type ProgressSampleMeta, type ProgressSnapshot } from
 import { FullscreenController } from '@/player/FullscreenController';
 import { OrientationController } from '@/player/OrientationController';
 import { assertSourceSupported, isWebPlayPageUrl, scanManifestForDrm } from '@/player/sourceGuard';
+import { assessLocalPlayback, playbackPlatformOf } from '@/player/playbackCapability';
+import { containerUnsupportedMessage, localFileLossCodeOf } from '@/shared/sourceFailure';
+import { isAndroid } from '@/shared/platform';
 import { isBlackFrame } from '@/player/blackFrame';
 import { FrameLumaUnavailableError } from '@/player/frameLuma';
 
@@ -133,6 +137,9 @@ function nativeLoadNotice(error: AppErrorShape): string {
   if (error.code === 'E_TIMEOUT') return '原生加载超时，已切回内置引擎';
   if (error.code === 'E_NETWORK') return '原生加载网络失败，已切回内置引擎';
   if (error.code === 'E_DECODE') return '原生加载解码失败，已切回内置引擎';
+  // PL-03 批次 C：原生点名的能力档（本机没有这路解码器 / 没有这个容器的解封装器）。
+  // 回退照旧跑，但这一行不许念成一次普通的解码失败——它是「这台机器不行」的意思。
+  if (error.code === 'E_UNSUPPORTED_FORMAT') return '原生引擎判定本机不支持该编码或封装，已切回内置引擎';
   // A8②：这一族说的是线路给的东西，不是本机能力，文案不许串成「解不动」
   if (error.code === 'E_FAKE_SOURCE_CONTENT') return '原生加载内容异常（不是有效播放清单），已切回内置引擎';
   if (error.httpStatus !== null) return '原生加载地址失败，已切回内置引擎';
@@ -161,6 +168,10 @@ const DETERMINISTIC_NATIVE_CODES = new Set<ErrorCode>([
   'E_SOURCE_BUSY',
   // A8②：原生确认「清单正文解不开」= 这条线路给的内容本身不对，内置那句 code 4 是下游症状
   'E_FAKE_SOURCE_CONTENT',
+  // PL-03 批次 C：原生点名的能力档结论（解码器创建失败 / 没有该容器的解封装器）。
+  // 内置那句 `MEDIA_ERR_SRC_NOT_SUPPORTED` 只能说明「它接不住」，原生那句能说明为什么——
+  // 不列为确定性结论，两个引擎都失败时就会把「本机没有 HEVC 解码器」说成一次泛泛的格式不支持。
+  'E_UNSUPPORTED_FORMAT',
 ]);
 
 /**
@@ -366,6 +377,23 @@ export class PlayerController {
    * （两者结论都是 player_capability），把已经证伪的动作再摆一次只会让用户原地打转。
    */
   private nativeAttemptedInLastChain = false;
+
+  /**
+   * PL-03 批次 B：本轮起播前的容器能力判定（`null` = 未判定，不是「能播」也不是「不能播」）。
+   *
+   * 留在实例上而不是只用于闸门：播放诊断（批次 E）与失败面板都要读它，而判定本身依赖
+   * 当时的引擎选择（原生 / WebView / 浏览器），事后重算会得到不同结论。
+   */
+  private capabilityAssessment: PlaybackCapabilityAssessment | null = null;
+
+  /**
+   * PL-03 批次 E：本轮实际走过的引擎链（`['native','video']` 读作「原生试过又交回内置」）。
+   *
+   * 闸门拦下时它是空的——「一个引擎都没创建」正是批次 B 要在诊断里看见的那件事，事后从
+   * `engineKind` 反推不出来（那个字段只说终点，不说经过了谁）。首帧重备、网络重试、本地停滞
+   * 复位都会重开一条链：报错读数要说的是「刚失败的这次尝试」怎么走的，历史在决策链事件里。
+   */
+  private engineChain: string[] = [];
 
   /** 加载代次：load() 入口递增，await 后校验，过期则中止（防止卸载后僵尸播放） */
   private loadSeq = 0;
@@ -663,6 +691,7 @@ export class PlayerController {
     // P1-②-3：原生这一跳的失败要留到链尾——两个引擎都没播起来时，结论按原生原因归类
     let nativeAttemptError: unknown = null;
     this.nativeAttemptedInLastChain = false;
+    this.engineChain = [];
     if (isWebPlayPageUrl(playback.url)) {
       throw new AppError('E_NO_PLAY_URL', '播放地址仍是网页播放页，未解析到视频直链');
     }
@@ -692,6 +721,9 @@ export class PlayerController {
       });
     }
 
+    // 位置轴先算：P1-5 的措辞与批次 B 的闸门都要按它分档（原生在跑 / 原生壳里的 WebView / 纯网页端）。
+    const capabilityPlatform = playbackPlatformOf(useNativeEngine, isAndroid());
+
     // P1-5：离线裸 .ts 只有原生引擎能解。原生不可用（安全模式 / 插件缺失 / 非 Android）
     // 时直接报错，不要让 WebView 的 <video> 对着必然失败的文件等满元数据超时。
     if (playback.isLocal && format === 'ts' && !useNativeEngine) {
@@ -701,9 +733,43 @@ export class PlayerController {
           retryable: false,
         });
       }
+      if (capabilityPlatform === 'web') {
+        // PL-03 批次 D：纯网页端没有「换原生播放器」这条路——那句建议在这台设备上根本走不通。
+        // 措辞与批次 B 的闸门共用 `containerUnsupportedMessage`，出路是换 Android 端或转封装。
+        throw new AppError('E_UNSUPPORTED_FORMAT', containerUnsupportedMessage('ts', 'web'), {
+          reason: 'container_unsupported',
+          detail: '浏览器 <video> 没有 MPEG-TS 解封装器',
+          retryable: false,
+        });
+      }
       // OPT-26（P0-②-1）：这是本机能力档位问题，带子原因才不会套上种子的文案与出口
       throw new AppError('E_UNSUPPORTED_FORMAT', '该离线文件需要原生播放器，当前不可用', {
         reason: 'player_capability',
+      });
+    }
+
+    // PL-03 批次 B：容器这一层确定解不开时，不创建任何引擎、不等元数据超时。
+    // 闸门只吃 `unplayable`——`unknown` 与「未判定」一律照常走链（三态纪律：判错的代价
+    // 由批次 C 的失败归因承担，而不是由预检承担）。放在 P1-5 之后，是因为那一档还有
+    // 「安全模式关了原生播放器」这种更准的结论要保住。
+    const capability = assessLocalPlayback(playback, {
+      platform: capabilityPlatform,
+      nativeAvailable: nativeStatus?.available === true,
+    });
+    this.capabilityAssessment = capability;
+    if (capability?.verdict === 'unplayable') {
+      logger.warn('播放能力预检：容器层判死，未创建引擎', {
+        container: capability.container,
+        evidence: capability.evidence,
+        reason: capability.reason,
+        platform: capabilityPlatform,
+        isLocal: playback.isLocal === true,
+        url: playback.url,
+      });
+      throw new AppError('E_UNSUPPORTED_FORMAT', containerUnsupportedMessage(capability.container, capabilityPlatform), {
+        reason: 'container_unsupported',
+        detail: `容器=${capability.container}，证据=${capability.evidence}，成因=${capability.reason}`,
+        retryable: false,
       });
     }
 
@@ -805,9 +871,9 @@ export class PlayerController {
           from: 'native',
           to: localOnly ? 'none' : 'webview',
         });
-        // P1-5：离线裸 .ts 只有原生引擎能解（WebView 的 <video> 不认 MPEG-TS）。
-        // 静默回退等于让 <video> 对着必然失败的文件白等 20s 元数据超时，
-        // 用户看到的就是"点了播放一直卡住"——这里直接给明确结论。
+        // P1-5：离线裸 .ts 与 content:// 只有原生引擎解得开（WebView 的 <video> 既不认 MPEG-TS，
+        // 也没有 content access 配置）。静默回退等于让 <video> 对着必然失败的文件白等 20s 元数据
+        // 超时，用户看到的就是"点了播放一直卡住"——这里直接给明确结论。
         if (localOnly) {
           if (isSafeModeError(nativeShape)) {
             throw nativeError instanceof AppError
@@ -818,8 +884,22 @@ export class PlayerController {
                   cause: nativeError,
                 });
           }
-          throw new AppError('E_UNSUPPORTED_FORMAT', '该离线文件需要原生播放器，当前不可用', {
-            detail: toErrorShape(nativeError, 'E_DECODE').message,
+          // PL-03 批次 D：能走到这里说明原生引擎**已经试过并失败了**，再说「需要原生播放器，
+          // 当前不可用」就是假结论（那台设备上原生播放器明明是可用的）。措辞改成陈述已发生的事实，
+          // detail 取原生那跳的桥接原文（`E_DECODE` 的 message 恒是「原生引擎加载失败」，没有信息量）。
+          //
+          // PL-03 批次 C 真机补档：先分掉「文件本身读不到」这一族。原生对失效的 SAF 文档抛的是
+          // `java.io.FileNotFoundException: Missing file for …`，那是「文件不在了」，不是「本机解不开」——
+          // 说成能力问题会把用户支去换版本、重下，而真正要做的是重扫目录或重新授权。
+          const lossCode = localFileLossCodeOf(`${nativeShape.detail ?? ''} ${nativeShape.message ?? ''}`);
+          if (lossCode) {
+            throw new AppError(lossCode, undefined, {
+              detail: nativeShape.detail || nativeShape.message,
+              cause: nativeError,
+            });
+          }
+          throw new AppError('E_UNSUPPORTED_FORMAT', '原生播放器没能打开这个文件，网页内核也读不到它', {
+            detail: nativeShape.detail || nativeShape.message,
             reason: 'player_capability',
           });
         }
@@ -870,6 +950,8 @@ export class PlayerController {
       });
       hlsEngine.attach(host);
       this.loadingEngine = hlsEngine;
+      // PL-03 批次 E：链上记的是「创建过谁」，不是「谁成功了」——失败的那一跳才是排查要的
+      this.noteEngineStep('hls');
       try {
         await this.withMetadataTimeout(hlsEngine.load(playback), HLS_METADATA_TIMEOUT_MS);
         this.assertEngineAttempt(attempt);
@@ -911,6 +993,7 @@ export class PlayerController {
       });
       videoEngine.attach(host);
       this.loadingEngine = videoEngine;
+      this.noteEngineStep('video');
       try {
         await this.withMetadataTimeout(videoEngine.load(playback));
         this.assertEngineAttempt(attempt);
@@ -2155,6 +2238,16 @@ export class PlayerController {
     return this.engineKind;
   }
 
+  /** PL-03 批次 B：本轮起播前的容器能力判定；`null` = 未判定（诊断与面板据此说「没判」而不是「不行」） */
+  getCapabilityAssessment(): PlaybackCapabilityAssessment | null {
+    return this.capabilityAssessment;
+  }
+
+  /** PL-03 批次 E：本轮引擎链（空数组 = 一个引擎都没创建，即预检判死） */
+  getEngineChain(): string[] {
+    return this.engineChain.slice();
+  }
+
   /** OPT-26（P1-②-3）：本轮引擎链是否碰过原生引擎（错误面板据此决定给不给「用原生引擎重试」） */
   getNativeAttemptedInLastChain(): boolean {
     return this.nativeAttemptedInLastChain;
@@ -2164,7 +2257,15 @@ export class PlayerController {
     if (attempt !== undefined && attempt !== this.engineAttempt) return;
     if (this.nativeAttemptActive === active) return;
     this.nativeAttemptActive = active;
+    // PL-03 批次 E：链上记的是「试过」，不是「现在还在试」——收回时不重复记账
+    if (active) this.noteEngineStep('native');
     this.emit('nativeattempt', { active });
+  }
+
+  /** PL-03 批次 E：引擎链只记连续重复里的一次（原生成功时先「试」后就绪，是同一步） */
+  private noteEngineStep(kind: string): void {
+    if (this.engineChain[this.engineChain.length - 1] === kind) return;
+    this.engineChain.push(kind);
   }
 
   private nativeSurfaceDiagnostic(): NativeSurfaceDiagnostic | null {
@@ -2176,6 +2277,7 @@ export class PlayerController {
     if (this.engineKind === kind) return;
     const from = this.engineKind;
     this.engineKind = kind;
+    this.noteEngineStep(kind);
     // OPT-26（P0-②-2）：每轮播放实际由哪个引擎服务——回退链的终点，日志里必须有
     logger.info('播放引擎就绪', {
       from,

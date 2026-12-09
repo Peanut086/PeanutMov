@@ -75,7 +75,7 @@ import { useSourceStore } from "@/stores/sourceStore";
 import { castService } from "@/services/castService";
 import { lineHealthService, lineKey } from "@/services/lineHealthService";
 import { rankLines } from "@/services/lineRanking";
-import { playTraceService } from "@/services/playTraceService";
+import { locatorTraceFields, playTraceService } from "@/services/playTraceService";
 import { playUrlLifetimeService } from "@/services/playUrlLifetimeService";
 import { skipMarkService, type SkipMarkTarget } from "@/services/skipMarkService";
 import { useBackButton } from "@/composables/useBackButton";
@@ -1481,6 +1481,21 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
   loadError.value = null;
   loadErrorShape.value = null;
   startLoadingProgress();
+  // PL-03 批次 E：本地链路原先连决策链窗口都没开（`beginAttempt` 只在常规在线链路里调），
+  // 「这一集今天播不了」在导出里是一片空白。窗口与常规链路同一归并口径：同集重算是同一次决策。
+  playTraceService.beginAttempt({
+    mediaId: mediaId.value ?? "local",
+    title: task.title,
+    episodeNumber: task.episodeNumber,
+    episodeId: task.episodeId,
+    lineId: lineIdParam.value ?? null,
+    lineName: null,
+  });
+  playTraceService.note("attempt", "本地优先起播本集", {
+    episode: task.episodeNumber,
+    preferNative: nativeEngineEnabled.value || forceNativeEngine.value,
+  });
+  const localResolveStart = Date.now();
   try {
     // 切集瞬间旧画面还在播：先按「旧身份」暂停并把进度落库，
     // 否则 ProgressReporter 会用翻转后的新身份把第 N 集的进度写成第 N+1 集
@@ -1489,10 +1504,17 @@ async function loadLocalPlay(task: DownloadTask): Promise<void> {
       ctl.pause();
       await ctl.flushProgress().catch(() => undefined);
     }
-    const playback = (await playbackLocatorService.resolve({ kind: "download_task", task })).playback;
+    const resolved = await playbackLocatorService.resolve({ kind: "download_task", task });
     if (!pageAlive || epoch !== loadEpoch) return;
-    const prepared = await preparePlayback(playback);
+    const prepared = await preparePlayback(resolved.playback);
     if (!pageAlive || epoch !== loadEpoch) return;
+    // PL-03 批次 E：下载产物同样只记 locator / 容器 / 能力，不记文件路径
+    playTraceService.note("resolve", "本地产物已交给播放器", {
+      elapsedMs: Date.now() - localResolveStart,
+      format: prepared.format,
+      isLocal: true,
+      ...locatorTraceFields({ locatorKind: resolved.locator.kind, playback: prepared }),
+    });
     // 当前源精确记录优先；换源后按同作品、同季、同集读取续播
     const progressMatch = await history.resolveProgress({
       sourceId: task.sourceId,
@@ -1655,6 +1677,24 @@ async function loadLocatorPlay(
     if (versionId) {
       void playbackLocatorService.rememberVersion(workId, episodeKey, versionId).catch(() => undefined);
     }
+    /*
+     * PL-03 批次 E：本地作品链路也要开决策链窗口——PL-03 判的就是本地文件，导出里不能只有
+     * 在线那一段。放在 resolve 之后是按真值开窗口（`episodeNumber` 参与归并，提前开会拿到 null，
+     * 换集就不清空窗口了）。locator 种类是这里最有用的一条：SAF / blob / 应用内文件。
+     */
+    playTraceService.beginAttempt({
+      mediaId: workId,
+      title: resolved.title,
+      episodeNumber: resolved.episodeNumber,
+      episodeId: resolved.episodeKey,
+      lineId: "local",
+      lineName: null,
+    });
+    playTraceService.note("resolve", "本地作品已定位到文件", {
+      locatorVersion: versionId ?? "自动挑选",
+      isLocal: true,
+      ...locatorTraceFields({ locatorKind: resolved.locator.kind, playback: resolved.playback }),
+    });
 
     const progress = await playbackLocatorService.readProgress(workId, episodeKey);
     let start = 0;
@@ -1825,13 +1865,12 @@ async function resolveAndLoad(): Promise<boolean> {
   });
   const resolveStartTime = Date.now();
   try {
-    const playback = (
-      await playbackLocatorService.resolve({
-        kind: "http",
-        playback: await library.resolvePlay(it.id, ep.id, currentLineId.value),
-      })
-    ).playback;
+    const resolved = await playbackLocatorService.resolve({
+      kind: "http",
+      playback: await library.resolvePlay(it.id, ep.id, currentLineId.value),
+    });
     if (!pageAlive || epoch !== loadEpoch) return false;
+    const playback = resolved.playback;
     setStage("preparing");
     const prepared = await preparePlayback(playback);
     if (!pageAlive || epoch !== loadEpoch) return false;
@@ -1844,6 +1883,8 @@ async function resolveAndLoad(): Promise<boolean> {
       host: hostOf(prepared.url),
       format: prepared.format,
       isLocal: prepared.isLocal,
+      // PL-03 批次 E：locator 与容器/能力/引擎链一起进诊断链（http 定位不会有容器结论，键缺席即「没判」）
+      ...locatorTraceFields({ locatorKind: resolved.locator.kind, playback: prepared }),
       expiresAt: prepared.expiresAt === null ? "源侧未报" : null,
       learnedTtlSec: secondsOf(playUrlLifetimeService.ttlOf(prepared.url)),
     });
@@ -3903,6 +3944,7 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
         :can-health-check="canHealthCheck"
         :can-redownload="localStallTaskId !== null"
         :can-retry-native="canRetryNative"
+        :local="currentPlayback?.isLocal === true"
         @retry="retryPanel"
         @retry-native="retryWithNativeEngine"
         @switch-line="onSwitchLine"

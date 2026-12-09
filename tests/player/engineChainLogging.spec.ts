@@ -464,4 +464,73 @@ describe('引擎链日志（P0-②-2）', () => {
     expect(loggedMessages('warn')).not.toContain('播放中引擎报错');
     await ctl.destroy();
   });
+
+  /*
+   * PL-03 批次 E：诊断包要读的是「这一轮经过了谁」，不是终点。`engineKind` 只说最后在用哪个
+   * 内核，`nativeAttemptedInLastChain` 只说碰没碰过原生——两个都答不了「内置先失败还是原生先失败」，
+   * 而那正是区分「本机接不住」和「原生先走了一步又回退」的关键。
+   */
+  describe('引擎链读数（PL-03 批次 E）', () => {
+    it('原生优先失败后回退内置：链是 native→video', async () => {
+      h.fakes.prepare.mockRejectedValueOnce(new Error('UnrecognizedInputFormatException'));
+      const ctl = new PlayerController({ onProgress: () => {} });
+      mount(ctl);
+      const loadPromise = ctl.load(makeOptions(true));
+      await waitForVideo();
+      settleVideo();
+      await loadPromise;
+
+      expect(ctl.getEngineChain()).toEqual(['native', 'video']);
+      expect(ctl.getEngineKind()).toBe('video');
+      await ctl.destroy();
+    });
+
+    it('内置先失败再降级原生：链是 video→native，且原生那一步只记一次', async () => {
+      const ctl = new PlayerController({ onProgress: () => {} });
+      mount(ctl);
+      const loadPromise = ctl.load(makeOptions());
+      await waitForVideo();
+      failVideo();
+      await vi.waitFor(() => expect(h.fakes.prepare).toHaveBeenCalled());
+      emitState({ state: 'ready', duration: 60000 });
+      emitState({ state: 'firstframe', positionMs: 0 });
+      await loadPromise;
+
+      // 「试过原生」（setNativeAttempt）与「原生就绪」（setEngineKind）是同一步，连续重复不重复记账
+      expect(ctl.getEngineChain()).toEqual(['video', 'native']);
+      await ctl.destroy();
+    });
+
+    it('新一轮 load 只属于新一轮：链不跨轮累积', async () => {
+      const ctl = new PlayerController({ onProgress: () => {} });
+      mount(ctl);
+      const first = ctl.load(makeOptions());
+      await waitForVideo();
+      settleVideo();
+      await first;
+      expect(ctl.getEngineChain()).toEqual(['video']);
+
+      h.fakes.prepare.mockRejectedValueOnce(new Error('UnrecognizedInputFormatException'));
+      const second = ctl.load(makeOptions(true));
+      await vi.waitFor(() => expect(h.fakes.prepare).toHaveBeenCalled());
+      settleVideo();
+      await second;
+      // 第二轮自己从 native 开始，第一轮的 video 不留在这里，否则顺序读不出因果
+      expect(ctl.getEngineChain()).toEqual(['native', 'video']);
+      await ctl.destroy();
+    });
+
+    it('返回的数组是副本：外部改写不能伪造诊断读数', async () => {
+      const ctl = new PlayerController({ onProgress: () => {} });
+      mount(ctl);
+      const loadPromise = ctl.load(makeOptions());
+      await waitForVideo();
+      settleVideo();
+      await loadPromise;
+
+      ctl.getEngineChain().push('tampered');
+      expect(ctl.getEngineChain()).toEqual(['video']);
+      await ctl.destroy();
+    });
+  });
 });

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AppErrorShape } from '@/types';
+import type { AppErrorShape, PlaybackCapabilityAssessment } from '@/types';
 import { AppError } from '@/shared/errors';
 import { healthOfError } from '@/sources/base/BaseAdapter';
 import {
   classifySourceFailure,
+  capabilityBadgeOf,
   guidanceOf,
   isJarLinkageMessage,
   isMagnetUrl,
@@ -14,7 +15,9 @@ import {
   isRuleScriptMessage,
   isSourceBusyMessage,
   isTransientFailure,
+  localFileLossCodeOf,
   JAR_CONFLICT_MESSAGE,
+  LOCAL_FILE_LOSS_MESSAGE,
   magnetUrlOf,
   NATIVE_SATURATED_MESSAGE,
   RULE_SCRIPT_MESSAGE,
@@ -170,6 +173,54 @@ describe('classifySourceFailure（P0-1）', () => {
     for (const kind of ['magnet_link', 'dash_manifest', 'player_capability', 'protocol_unsupported'] as const) {
       expect(isTransientFailure(kind)).toBe(false);
     }
+  });
+
+  /*
+   * PL-03 批次 C：能力档拆成「封装解不开」与「编码没有解码器」两档。
+   *
+   * 分成两档的理由是动作相反：前者换个内核也不一定有（AVI/WMV 两个内核都没有解封装器），
+   * 后者恰恰是「换个内核可能就有」（内置不认 HEVC，ExoPlayer 多数机型认）。
+   * 合成一档就会同时说错其中一半。
+   */
+  it('容器与编码各自成档，都不进瞬态档也不给外部出口', () => {
+    expect(classifySourceFailure(shape('E_UNSUPPORTED_FORMAT', '本机播放器解不开这一层封装', null, 'container_unsupported'))).toBe('container_unsupported');
+    expect(classifySourceFailure(shape('E_UNSUPPORTED_FORMAT', '本机不支持这路视频编码（HEVC）', null, 'codec_unsupported'))).toBe('codec_unsupported');
+    for (const kind of ['container_unsupported', 'codec_unsupported'] as const) {
+      expect(isTransientFailure(kind)).toBe(false);
+      const reason = kind as NonNullable<AppErrorShape['reason']>;
+      const g = guidanceOf(shape('E_UNSUPPORTED_FORMAT', 'x', null, reason));
+      expect(g.kind).toBe(kind);
+      expect(g.actions).not.toContain('external');
+      // 在线档的第一出路是换线路（同源另一条线常常是 H.264 直链）
+      expect(g.actions).toContain('switch-line');
+      expect(g.hint).toContain('线路');
+    }
+    // 「换个内核再试」只对编码档有意义：容器解不开时换内核是同一句废话
+    expect(guidanceOf(shape('E_UNSUPPORTED_FORMAT', 'x', null, 'codec_unsupported')).actions).not.toContain('retry-native');
+    expect(guidanceOf(shape('E_UNSUPPORTED_FORMAT', 'x', null, 'container_unsupported')).actions).not.toContain('retry-native');
+  });
+
+  it('本地文件按本地口径覆写：劝「换版本」而不是「换线路」，且不承诺 App 内有转封装入口', () => {
+    for (const kind of ['container_unsupported', 'codec_unsupported', 'player_capability'] as const) {
+      const err = shape('E_UNSUPPORTED_FORMAT', 'x', null, kind as NonNullable<AppErrorShape['reason']>);
+      const online = guidanceOf(err);
+      const local = guidanceOf(err, { local: true });
+      expect(local.kind).toBe(kind);
+      expect(local.hint).not.toBe(online.hint);
+      expect(local.hint).toContain('版本');
+      expect(local.hint).not.toContain('切换其他线路');
+      expect(local.actions).not.toContain('retry-native');
+      expect(local.actions).not.toContain('switch-line');
+    }
+    // 覆写不外溢到在线：不传 local 时结论还是「换线路最直接」
+    expect(guidanceOf(shape('E_UNSUPPORTED_FORMAT', 'x', null, 'codec_unsupported')).hint).toContain('换线路');
+  });
+
+  it('local 上下文只改文案，不动没有覆写的档位', () => {
+    const magnet = shape('E_UNSUPPORTED_FORMAT', '磁力链接需用外部下载器/播放器打开', null, 'magnet_link');
+    expect(guidanceOf(magnet, { local: true })).toEqual(guidanceOf(magnet));
+    const dead = shape('E_SOURCE_UNAVAILABLE', '源站已下线');
+    expect(guidanceOf(dead, { local: true })).toEqual(guidanceOf(dead));
   });
 
   it('空错误 → unknown', () => {
@@ -390,5 +441,119 @@ describe('限流 / 额度 / 无播放地址分档（P1-2）', () => {
   it('网盘登录文案没有独立错误码时不误伤分享类文案', () => {
     // 死链/封禁文案不含「登录」，仍按原档位走（detectNetdiskError 不会给出登录码）
     expect(classifySourceFailure(shape('E_NO_PLAY_URL', '分享者账号已被封禁'))).toBe('no_play_url');
+  });
+});
+
+/**
+ * PL-03 批次 D：版本面板的判死角标（决策 V1）。
+ *
+ * 角标是唯一会**在用户点之前**就把结论写在界面上的地方，所以它的门槛比报错文案更严：
+ * `unknown` 与「没判定」必须留空，否则矩阵的保守性在界面上又被败光了。
+ */
+describe('capabilityBadgeOf（判死角标只在 unplayable 时出现）', () => {
+  function assessment(
+    over: Partial<PlaybackCapabilityAssessment> = {},
+  ): PlaybackCapabilityAssessment {
+    return {
+      verdict: 'unplayable',
+      reason: 'container_unsupported',
+      action: 'remux',
+      container: 'avi',
+      evidence: 'head',
+      platform: 'web',
+      ...over,
+    };
+  }
+
+  it('未判定与「不知道」一律没有角标', () => {
+    expect(capabilityBadgeOf(null)).toBeNull();
+    expect(capabilityBadgeOf(undefined)).toBeNull();
+    expect(capabilityBadgeOf(assessment({ verdict: 'unknown', reason: 'container_unrecognized' }))).toBeNull();
+    expect(capabilityBadgeOf(assessment({ verdict: 'playable', reason: 'container_supported' }))).toBeNull();
+    // mkv 在网页端是「不知道」：这是本批最容易误标成一枚红徽章的组合
+    expect(capabilityBadgeOf(assessment({ verdict: 'unknown', reason: 'device_capability_unknown', container: 'mkv' })))
+      .toBeNull();
+  });
+
+  it('角标按位置分档，且只说结论不说出路', () => {
+    expect(capabilityBadgeOf(assessment({ platform: 'web' }))).toBe('网页端播不了');
+    expect(capabilityBadgeOf(assessment({ platform: 'android_native' }))).toBe('本机解不开');
+    expect(capabilityBadgeOf(assessment({ platform: 'android_webview' }))).toBe('本机解不开');
+    expect(capabilityBadgeOf(assessment({ reason: 'not_video_content', container: 'html' }))).toBe('不是视频');
+    expect(capabilityBadgeOf(assessment({ reason: 'drm_protected', action: 'switch_version' }))).toBe('DRM 保护');
+    expect(capabilityBadgeOf(assessment({ reason: 'video_codec_unsupported' }))).toBe('缺解码器');
+    expect(capabilityBadgeOf(assessment({ reason: 'audio_codec_unsupported' }))).toBe('缺解码器');
+    // 判死但成因不在表里（矩阵以后加档）⇒ 宁可不标，不要瞎说
+    expect(capabilityBadgeOf(assessment({ reason: 'name_hint_only' }))).toBeNull();
+  });
+});
+
+/*
+ * PL-03 批次 C 真机补档（2026-12-08，HONOR NTH-AN00）：
+ * 把一个已索引的 SAF 文档改名再点播放，原生给的是 `IllegalArgumentException` + `FileNotFoundException`
+ * 混在一句里。旧口径下 `isSourceInternalMessage` 先命中，本地片库的一条报错被说成
+ * 「爬虫在源站侧执行出错，本 App 无法修复。建议换源或换线路」——源站没有参与这一次播放。
+ * 两条修正：① 调用方给了显式 `reason` 就先按成因走；② 本地可用性错误码独立成档。
+ */
+describe('本地文件读不到的归因（PL-03 批次 C 真机补档）', () => {
+  /** 真机 logcat 原文（NativeEngine.error 的 detail，仅省略了重复的 cause 前缀） */
+  const DEVICE_LOSS_DETAIL =
+    'Source error\ncode=ERROR_CODE_IO_UNSPECIFIED | cause=UnexpectedLoaderException: Unexpected IllegalArgumentException: Failed to determine if primary:Movies/PeanutIM/PL03/PL03.S01E08.1080p.h264.aac.mp4 is child of primary:Movies/PeanutIM/PL03: java.io.FileNotFoundException: Missing file for primary:Movies/PeanutIM/PL03/PL03.S01E08.1080p.h264.aac.mp4';
+
+  it('显式 reason 优先于文案猜测：带 player_capability 的原生失败不再被说成源侧异常', () => {
+    const err = shape('E_UNSUPPORTED_FORMAT', '原生播放器没能打开这个文件，网页内核也读不到它', DEVICE_LOSS_DETAIL, 'player_capability');
+    expect(classifySourceFailure(err)).toBe('player_capability');
+    expect(guidanceOf(err, { local: true }).hint).not.toContain('换源');
+  });
+
+  it('没有 reason 时仍按文案猜测走（不改既有口径）', () => {
+    expect(
+      classifySourceFailure(shape('E_UNSUPPORTED_FORMAT', '暂不支持该格式', '爬虫调用失败: NullPointerException: Attempt to invoke virtual method')),
+    ).toBe('source_internal');
+  });
+
+  it('三个本地可用性码都归成本地档位，即使 detail 里满是 Java 异常原文', () => {
+    for (const code of ['E_PERMISSION_REQUIRED', 'E_ROOT_UNAVAILABLE', 'E_FILE_MOVED'] as const) {
+      const err = shape(code, '文件读不到', DEVICE_LOSS_DETAIL);
+      expect(classifySourceFailure(err)).toBe('local_unavailable');
+      // 这一档本来就是本机的事，本地/在线两套口径必须给同一句，别在覆写表里再抄一份
+      expect(guidanceOf(err, { local: true })).toEqual(guidanceOf(err));
+    }
+  });
+
+  it('本地档的说法是「重扫/重新授权」，不是换源换线路，也不进自动重投', () => {
+    const g = guidanceOf(shape('E_FILE_MOVED', '文件已移动或改名，请重新扫描该目录', DEVICE_LOSS_DETAIL));
+    expect(g.title).toBe('这个文件现在读不到了');
+    expect(g.hint).toContain('重新扫描');
+    expect(g.hint).toContain('重新授权');
+    expect(g.hint).not.toContain('换源');
+    expect(g.hint).not.toContain('线路');
+    expect(g.actions).not.toContain('switch-source');
+    expect(g.actions).not.toContain('switch-line');
+    expect(g.actions).not.toContain('retry-native');
+    expect(isTransientFailure('local_unavailable')).toBe(false);
+  });
+
+  it('localFileLossCodeOf 按证据分三档，认不出就留空', () => {
+    expect(localFileLossCodeOf(DEVICE_LOSS_DETAIL)).toBe('E_FILE_MOVED');
+    expect(localFileLossCodeOf('E_PERMISSION_REQUIRED:native_bridge_missing')).toBe('E_PERMISSION_REQUIRED');
+    expect(localFileLossCodeOf('open failed: EACCES (Permission denied)')).toBe('E_PERMISSION_REQUIRED');
+    expect(localFileLossCodeOf('E_ROOT_UNAVAILABLE:empty_playable_uri')).toBe('E_ROOT_UNAVAILABLE');
+    expect(localFileLossCodeOf('java.nio.file.NoSuchFileException: No such file or directory')).toBe('E_FILE_MOVED');
+    // NativeEngine 把明细截到 200 字符：真机那条 E08 恰好砍在 `FileNotFoundException` 之前
+    expect(localFileLossCodeOf(DEVICE_LOSS_DETAIL.slice(0, DEVICE_LOSS_DETAIL.indexOf('is child of') + ' is child of'.length)))
+      .toBe('E_FILE_MOVED');
+    // 授权失效优先于「文件没了」：ENOTSUP 那类含糊文本不许被成本地档
+    expect(localFileLossCodeOf('UnrecognizedInputFormatException: content://')).toBeNull();
+    expect(localFileLossCodeOf('')).toBeNull();
+    expect(localFileLossCodeOf(null)).toBeNull();
+  });
+
+  it('技术线也不再念「源侧执行异常」：文件/目录两档收敛成本机口径', () => {
+    expect(sanitizeSourceMessage(DEVICE_LOSS_DETAIL)).toBe(LOCAL_FILE_LOSS_MESSAGE);
+    expect(sanitizeSourceMessage('E_PERMISSION_REQUIRED:native_bridge_missing')).toBe(LOCAL_FILE_LOSS_MESSAGE);
+    expect(sanitizeSourceMessage('E_ROOT_UNAVAILABLE:empty_playable_uri')).toBe(LOCAL_FILE_LOSS_MESSAGE);
+    // 源侧的 Java 异常照旧归源侧：这一档不越界去认领别人的失败
+    expect(sanitizeSourceMessage('爬虫调用失败: IllegalArgumentException: 缺少字段')).toBe(SOURCE_INTERNAL_MESSAGE);
   });
 });

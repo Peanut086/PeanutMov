@@ -90,7 +90,27 @@ export type ErrorCode =
  * 真机那条「格式不支持 + 本 App 不做种子下载」（明细里根本没有 magnet:）就是这么来的。
  * 码不够用时必须补子原因，而不是再造一个码：文案、动作、外部出口三样都按成因分档。
  */
-export type UnsupportedFormatReason = 'magnet_link' | 'dash_manifest' | 'protocol_unsupported' | 'player_capability';
+export type UnsupportedFormatReason =
+  | 'magnet_link'
+  | 'dash_manifest'
+  | 'protocol_unsupported'
+  | 'player_capability'
+  /**
+   * PL-03 批次 C：容器解开了，里面那路编码本机没有解码器（原生 `ERROR_CODE_DECODER_INIT_FAILED`
+   * / `ERROR_CODE_AUDIO_TRACK_INIT_FAILED`）。
+   *
+   * 与 `player_capability` 的分工：那一档是内置内核泛泛一句 `MEDIA_ERR_SRC_NOT_SUPPORTED`，
+   * 成因可能是封装、编码，也可能地址回来的压根不是媒体流；这一档是原生点名的解码器创建失败，
+   * 结论更硬，处置也从「换个内核试试」变成「换一个编码版本」。
+   */
+  | 'codec_unsupported'
+  /**
+   * PL-03 批次 B：容器这一层就没有解封装器（本地库里的 AVI/WMV，或网页端拿到的裸 TS）。
+   *
+   * 与 `player_capability` 的区别是**换个内核也不一定有**：后者是「这台机器的播放器不行」，
+   * 前者是「这个封装格式此处根本解不开」，处置动作因此不同（换版本/转封装，而不是重试原生）。
+   */
+  | 'container_unsupported';
 
 export interface AppErrorShape {
   code: ErrorCode;
@@ -198,6 +218,103 @@ export interface HealthCheckResult {
 export type MediaType = 'movie' | 'series' | 'anime' | 'variety' | 'other';
 
 export type MediaFormat = 'mp4' | 'hls' | 'webm' | 'ts' | 'other';
+
+/* ---------- 播放能力矩阵（PL-03） ---------- */
+
+/**
+ * 封装/容器种类。比 {@link MediaFormat} 细：那个只有「播放器要选哪条分支」需要的粗粒度，
+ * 这一个要能分别回答 `.mkv` 与 `.avi` 在网页端是不是同一件事。
+ *
+ * `html` 不是容器，是「头部字节证明这不是视频」的哨兵值（本地库里的假片族，
+ * 与在线侧 `E_FAKE_SOURCE_CONTENT` 同源，见 `sourceGuard.detectUnsupportedSource`）。
+ */
+export type PlaybackContainer =
+  | 'mp4'
+  | 'mkv'
+  | 'webm'
+  | 'ts'
+  | 'flv'
+  | 'avi'
+  | 'wmv'
+  | 'hls'
+  | 'html'
+  | 'other';
+
+/** 容器结论的证据强度：字节 > MIME > 扩展名；`none` = 这一维压根没证据 */
+export type ContainerEvidence = 'head' | 'mime' | 'extension' | 'none';
+
+/** 运行位置：原生 ExoPlayer、原生壳里的 WebView `<video>`、纯浏览器 */
+export type PlaybackPlatform = 'android_native' | 'android_webview' | 'web';
+
+/**
+ * 三态判定（PL-03 的核心纪律）。
+ *
+ * `unknown` 不是「懒得判」，是**没有资格判**：证据不足或能力随设备浮动时只能交回引擎链，
+ * 界面对它的表现与 `playable` 相同（照常起播），差别只在失败后的归因更准。
+ */
+export type PlaybackCapabilityVerdict = 'playable' | 'unplayable' | 'unknown';
+
+/** 判定成因（机器码，不进文案；文案由 `shared/sourceFailure` 与错误面板按码渲染） */
+export type PlaybackCapabilityReason =
+  /** 该容器在这个位置本来就能播 */
+  | 'container_supported'
+  /** 清单本身不含容器信息，由 HLS 引擎与分片决定 */
+  | 'playlist_engine_decides'
+  /** 只认出是「某种受支持的容器」，编码维没有证据 */
+  | 'codec_unknown'
+  /** 容器种类认不出来（没有头部字节，扩展名/MIME 也不认识） */
+  | 'container_unrecognized'
+  /** 头部字节显示内容不是视频容器 */
+  | 'not_video_content'
+  /** 地址/清单带 DRM 证据 */
+  | 'drm_protected'
+  /** 该容器在此位置没有解封装器（如浏览器 `<video>` 面对裸 TS） */
+  | 'container_unsupported'
+  /** 视频编码在此位置没有解码器（仅探针证据可判） */
+  | 'video_codec_unsupported'
+  /** 音频编码在此位置没有解码器（仅探针证据可判） */
+  | 'audio_codec_unsupported'
+  /** HEVC / HDR / DTS / AC3 这类「装在这台机器上到底行不行」要试了才知道 */
+  | 'device_capability_unknown'
+  /** 编码线索只来自文件名标记，按纪律不作判废依据 */
+  | 'name_hint_only';
+
+/** 主建议动作（面板据此排按钮；同一集还有别的版本时 UI 会自己补「换版本」） */
+export type PlaybackCapabilityAction = 'play' | 'try' | 'switch_engine' | 'remux' | 'switch_version' | 'external_player';
+
+export type PlaybackVideoCodec =
+  | 'h264' | 'hevc' | 'av1' | 'vp8' | 'vp9' | 'mpeg2' | 'mpeg4asp' | 'vc1' | 'other';
+
+export type PlaybackAudioCodec =
+  | 'aac' | 'mp3' | 'flac' | 'opus' | 'vorbis' | 'pcm' | 'ac3' | 'eac3' | 'dts' | 'truehd' | 'atmos' | 'other';
+
+/** 只来自文件名的编码线索（PL-03 决策 U4 的载体，不参与判废） */
+export interface PlaybackCodecHints {
+  videoCodec: PlaybackVideoCodec | null;
+  audioCodec: PlaybackAudioCodec | null;
+  hdr: boolean;
+}
+
+export interface PlaybackContainerGuess {
+  container: PlaybackContainer;
+  evidence: ContainerEvidence;
+  /** 头部字节与名字/MIME 结论不一致（改名、假扩展名）时记名字侧的结论；一致或没有头部证据为 null */
+  mismatch: PlaybackContainer | null;
+}
+
+export interface PlaybackCapabilityAssessment {
+  verdict: PlaybackCapabilityVerdict;
+  reason: PlaybackCapabilityReason;
+  action: PlaybackCapabilityAction;
+  container: PlaybackContainer;
+  /** 容器结论的证据强度，随判定一起留痕，事后能分辨「判死」与「没判」 */
+  evidence: ContainerEvidence;
+  /**
+   * 批次 D：结论是**哪个位置**的结论。同一个容器在原生侧能播、在网页端判死，
+   * 角标与诊断措辞都得按这一列分档，不能让调用方再自己去猜宿主。
+   */
+  platform: PlaybackPlatform;
+}
 
 export interface MediaItem {
   /** 全局唯一：`${sourceId}:${sourceItemId}` 的 stableId */
@@ -387,6 +504,16 @@ export interface PlaybackSource {
    * 缺省的下载产物（`file://` 形态）保持原行为。
    */
   localScheme?: 'file' | 'content' | 'blob';
+  /**
+   * PL-03 批次 B：容器结论（头部字节 > MIME > 扩展名）。只有本地库链路会填——
+   * 下载产物已有 `verifyMedia`/`scanTs`/指纹三道自检，在线源的清单检查归 `sourceGuard`。
+   */
+  containerGuess?: PlaybackContainerGuess | null;
+  /**
+   * PL-03：按宿主算出的起播前判定。`null` / `undefined` 一律按「未判定」处理，
+   * 界面不许把它渲染成「不支持」（三态纪律，见 `player/playbackCapability`）。
+   */
+  capability?: PlaybackCapabilityAssessment | null;
   /** P0-7: 续播起始位置（毫秒），0 或 undefined 表示从头播放 */
   startPositionMs?: number;
 }

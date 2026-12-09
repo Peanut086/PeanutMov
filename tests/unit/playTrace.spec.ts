@@ -6,6 +6,9 @@
  *   的前半段被后一次 `resolveAndLoad` 抹掉）；
  * - 日志捞取口径：W/E 全收、决策链 info 行按前缀白名单收，窗口外一行都不要；
  * - 交出去的形态：地址只留 host，且分享不可用时要退到剪贴板而不是报错。
+ *
+ * PL-03 批次 E 追加 `locatorTraceFields` 的口径：本地/在线两条链共用的诊断读数（locator 种类、
+ * 容器与证据强度、能力结论、引擎链），缺项不写键、值里不含地址。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,6 +30,8 @@ import { isNative } from '@/shared/platform';
 import {
   collectTraceLogLines,
   formatPlayTraceText,
+  locatorTraceFields,
+  PLAY_TRACE_VERSION,
   playTraceService,
   sharePlayTraceText,
 } from '@/services/playTraceService';
@@ -137,6 +142,87 @@ describe('日志捞取', () => {
     expect(collectTraceLogLines(Date.now() - 1, 30)).toHaveLength(30);
     buffer.entries = [entry('W', 'spider', '取址 https://cdn.example.com/1.m3u8?sign=abcdef123456', Date.now())];
     expect(collectTraceLogLines(Date.now() - 1)[0]).toContain('sign=***');
+  });
+});
+
+describe('locatorTraceFields（PL-03 批次 E）', () => {
+  it('只写有值的键：没判过的项在诊断包里是缺席，不是 null', () => {
+    expect(locatorTraceFields({})).toEqual({});
+    expect(locatorTraceFields({ locatorKind: null, playback: null, engineChain: null })).toEqual({});
+    expect(locatorTraceFields({ locatorKind: 'app_file' })).toEqual({ locator: 'app_file' });
+    // 空引擎链不写键——「一个引擎都没创建」由键缺席表达，写 `engineChain=` 反而像丢了数据
+    expect(locatorTraceFields({ engineChain: [] })).toEqual({});
+  });
+
+  it('容器、证据强度、冲突与能力结论一起落地（判废依据能复盘）', () => {
+    const fields = locatorTraceFields({
+      locatorKind: 'android_saf',
+      playback: {
+        containerGuess: { container: 'mkv', evidence: 'head', mismatch: 'mp4' },
+        capability: {
+          verdict: 'unplayable',
+          reason: 'container_unsupported',
+          action: 'remux',
+          container: 'mkv',
+          evidence: 'head',
+          platform: 'web',
+        },
+      },
+      engineChain: ['native', 'video'],
+    });
+    expect(fields).toEqual({
+      locator: 'android_saf',
+      container: 'mkv',
+      containerEvidence: 'head',
+      containerMismatch: 'mp4',
+      capability: 'unplayable/container_unsupported/web',
+      engineChain: 'native→video',
+    });
+  });
+
+  it('没有头部证据时不冒充容器结论；能力缺 platform 也不会拼出 undefined', () => {
+    expect(locatorTraceFields({ playback: { containerGuess: null, capability: null } })).toEqual({});
+    const unknown = locatorTraceFields({
+      playback: {
+        containerGuess: { container: 'mkv', evidence: 'extension', mismatch: null },
+        capability: {
+          verdict: 'unknown',
+          reason: 'device_capability_unknown',
+          action: 'try',
+          container: 'mkv',
+          evidence: 'extension',
+          platform: 'android_native',
+        },
+      },
+    });
+    expect(unknown.containerEvidence).toBe('extension');
+    expect(unknown.containerMismatch).toBeUndefined();
+    expect(unknown.capability).toBe('unknown/device_capability_unknown/android_native');
+  });
+
+  it('输出的键由本函数点名：地址类信息在诊断链里不可能出现', () => {
+    const fields = locatorTraceFields({
+      locatorKind: 'http',
+      playback: {
+        containerGuess: { container: 'mp4', evidence: 'head', mismatch: null },
+        capability: null,
+      },
+      engineChain: ['hls'],
+    });
+    expect(Object.keys(fields).sort()).toEqual(['container', 'containerEvidence', 'engineChain', 'locator']);
+    const text = formatPlayTraceText({
+      version: PLAY_TRACE_VERSION,
+      generatedAt: Date.now(),
+      windowStartedAt: Date.now(),
+      windowMs: 0,
+      target: TARGET,
+      events: [{ at: Date.now(), stage: 'resolve', text: '本地产物已交给播放器', fields }],
+      readings: null,
+      logLines: [],
+    });
+    expect(text).not.toContain('blob:');
+    expect(text).not.toContain('content://');
+    expect(text).toContain('engineChain=hls');
   });
 });
 

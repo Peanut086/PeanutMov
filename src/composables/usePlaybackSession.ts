@@ -42,7 +42,7 @@ import { healthService } from '@/services/healthService';
 import { isSourceBlocked } from '@/services/sourceBlockState';
 import { libraryService } from '@/services/libraryService';
 import { lineHealthService, lineKey } from '@/services/lineHealthService';
-import { playTraceService } from '@/services/playTraceService';
+import { locatorTraceFields, playTraceService } from '@/services/playTraceService';
 import { playUrlLifetimeService } from '@/services/playUrlLifetimeService';
 import { rankLines } from '@/services/lineRanking';
 import { sourceService } from '@/services/sourceService';
@@ -604,6 +604,8 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
         plan,
         retryAfterMs: error.retryAfterMs ?? 0,
         line: d.currentLine.value?.name ?? null,
+        // PL-03 批次 E：换线前有没有试过原生内核，决定这条兜底该不该期待"再试一次就好"
+        engineChain: (d.controller()?.getEngineChain() ?? []).join('→') || null,
       });
       if (plan === 'wait') {
         publishFailoverError(error, origin);
@@ -786,6 +788,15 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
           positionSec: Math.round(player.currentTime),
           durationSec: Math.round(player.duration),
           url: hostOf(d.playback.value?.url ?? ''),
+          /*
+           * PL-03 批次 E：报错时最缺的是「这一条是怎么走到这个引擎的」。
+           * 引擎链给出创建顺序（`native→video` 与 `video` 是两种故事），容器与能力结论
+           * 给出预检当时看到什么、判了什么——没有这两项，「格式不支持」只能靠猜。
+           */
+          ...locatorTraceFields({
+            playback: d.playback.value ?? null,
+            engineChain: d.controller()?.getEngineChain() ?? null,
+          }),
         });
         void runFailover(error, 'player');
       } else {

@@ -54,7 +54,13 @@ function setup(overrides: Partial<Parameters<typeof usePlayerDiagnostics>[0]> = 
     lineOf: () => ({ name: '线路一' }),
     nativePreferred: () => false,
     danmakuReading: () => '命中 128 条',
-    controllerOf: () => ({ getPlayerState: () => 'playing' }) as never,
+    // PL-03 批次 E：默认桩给的是「在线一轮内置引擎跑通」的形状——未嗅探、无能力结论
+    controllerOf: () =>
+      ({
+        getPlayerState: () => 'playing',
+        getEngineChain: () => ['video'],
+        getCapabilityAssessment: () => null,
+      }) as never,
     ...overrides,
   };
   return { player, diag: usePlayerDiagnostics(deps) };
@@ -270,5 +276,85 @@ describe('引擎换轨留痕', () => {
     await nextTick();
 
     expect(h.notes[0].fields.host).toBeNull();
+  });
+});
+
+/**
+ * PL-03 批次 E（方案 §5.5 具体修改⑤）：诊断包的「此刻现场」要带上引擎链、容器与能力判定。
+ *
+ * 断言的是**读数的形状与隐私**：闸门拦下那一轮没有任何引擎，`引擎` 一行会是「未起播」，
+ * 只有 `引擎链` 说得出「没创建引擎」而不是「还没查到」；容器与能力同理，未嗅探/未判定必须
+ * 有自己的字面量——把它们印成 `null` 或空串，读的人无法区分「没判」与「判了个空」。
+ */
+describe('批次 E 新增读数（引擎链 / 容器 / 能力判定）', () => {
+  it('本地判死那一轮：链是空的，容器带证据强度与冲突，能力带位置', async () => {
+    h.share.mockResolvedValue('shared');
+    const { diag } = setup({
+      playbackOf: () =>
+        ({
+          url: 'blob:http%3A//localhost/8f31ab',
+          format: 'other',
+          isLocal: true,
+          containerGuess: { container: 'mkv', evidence: 'head', mismatch: 'mp4' },
+        }) as unknown as PlaybackSource,
+      controllerOf: () =>
+        ({
+          getPlayerState: () => 'error',
+          getEngineChain: () => [],
+          getCapabilityAssessment: () => ({
+            verdict: 'unplayable',
+            reason: 'container_unsupported',
+            action: 'remux',
+            container: 'mkv',
+            evidence: 'head',
+            platform: 'web',
+          }),
+        }) as never,
+    });
+
+    await diag.exportPlayTrace();
+
+    const readings = h.readings[0];
+    expect(readings['引擎']).toBe('未起播');
+    expect(String(readings['引擎链'])).toContain('未创建引擎');
+    expect(readings['容器']).toBe('mkv/head（名字侧是 mp4）');
+    expect(readings['能力判定']).toBe('unplayable/container_unsupported/web');
+    // 隐私口径不变：本地 blob / content 地址与文件名都不许进读数
+    expect(JSON.stringify(readings)).not.toContain('blob:');
+    expect(JSON.stringify(readings)).not.toContain('content://');
+  });
+
+  it('回退过原生再落内置：链按顺序拼出 native→video，与「终点是 video」同时给出', async () => {
+    h.share.mockResolvedValue('shared');
+    const { player, diag } = setup({
+      controllerOf: () =>
+        ({
+          getPlayerState: () => 'playing',
+          getEngineChain: () => ['native', 'video'],
+          getCapabilityAssessment: () => null,
+        }) as never,
+    });
+    player.engineKind = 'video';
+
+    await diag.exportPlayTrace();
+
+    const readings = h.readings[0];
+    expect(readings['引擎']).toBe('video');
+    expect(readings['引擎链']).toBe('native→video');
+    // 在线源没有容器结论：这一档说的是「没判」，不是「判成能播」
+    expect(readings['容器']).toBe('未嗅探');
+    expect(readings['能力判定']).toBe('未判定');
+  });
+
+  it('控制器还没创建：三项读数各就各位，不抛也不印 null', async () => {
+    h.share.mockResolvedValue('shared');
+    const { diag } = setup({ playbackOf: () => null, controllerOf: () => null });
+
+    await diag.exportPlayTrace();
+
+    const readings = h.readings[0];
+    expect(String(readings['引擎链'])).toContain('未创建引擎');
+    expect(readings['容器']).toBe('未嗅探');
+    expect(readings['能力判定']).toBe('未判定');
   });
 });
