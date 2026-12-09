@@ -6,7 +6,7 @@
  * 1. **`isNative()` 不许再涨**。批次前全仓 98 处（44 文件）「是不是原生」的判定，绝大多数
  *    把它当成了「有没有某能力」——旧 APK 缺桥时它仍为真，浏览器里 `Notification` /
  *    `navigator.storage.estimate()` / File System Access 又确实存在。
- *    一次迁完 33 个管辖文件不现实（会打穿并行会话），所以走仓内既有口径：
+ *    一次迁完批次前那 33 个管辖文件不现实（会打穿并行会话），所以走仓内既有口径：
  *    **基线只减不增**，涨一条即红，少一条也红（逼着把清单同步缩回去）。
  *    桥层 27 处不在管辖范围：`src/native/**` 按端选通道是正当用法；`src/shared/platform.ts`
  *    是定义处本身。`src/services/capabilityService.ts` 的读数 = 注册表自己的探针分支，
@@ -29,7 +29,7 @@ const ROOT = process.cwd();
 const SRC = join(ROOT, 'src');
 
 /**
- * 表现层/服务层/源适配层的 `isNative(` 存量基线（2026-12-09 实测：31 文件 / 66 处）。
+ * 表现层/服务层/源适配层的 `isNative(` 存量基线（合并树实测：32 文件 / 68 处）。
  * MX-01 批次 B/C 迁掉 4 个文件 8 处（`castService` 3 / `SourceCard` 1 / `backupScheduler` 1
  * 清零，`downloadService` 18→15），注册表自己占 5 处探针分支。迁移一批就删一行；
  * 想加一行，先想清楚它是不是该写成能力判定。
@@ -52,6 +52,9 @@ const IS_NATIVE_BASELINE: Record<string, number> = {
   'src/services/jarProbe.ts': 1,
   'src/services/localRootService.ts': 2,
   'src/services/offlineRemuxMigration.ts': 1,
+  // PL-03 随批登记：`hostPlatform()` 是档位标识（正当），`nativeAvailable` 读的是平台判定
+  // 而不是 `nativePlayback` 能力——判定是同步路径、探针是异步，收口要另开一轮决策（MX-03 接续）
+  'src/services/playbackLocatorService.ts': 2,
   'src/services/playTraceService.ts': 1,
   'src/services/prewarmState.ts': 1,
   'src/services/replayService.ts': 1,
