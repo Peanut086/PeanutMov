@@ -3,7 +3,8 @@
  *
  * 一行 = 「这一份文件（这个版本）看到哪」。能力面刻意窄，四条规矩：
  *
- * 1. **写只有 `putGuarded`**（除备份导入的 `saveMany`）。它在同一个读写事务里完成
+ * 1. **写只有 `putGuarded`**（除备份导入的 `saveMany` / `saveManyGuarded`，以及标记可用性
+ *    的 `markAvailabilityByRoot`）。条件写都在同一个读写事务里完成
  *    「读当前行 → 判陈旧 → 落新行」，不允许调用方先 `get` 再另开事务 `put`——那样
  *    两次写会交叉，正好丢掉本表要防的那件事（旧值覆盖新值）。
  * 2. **读只有三种**：按版本键点查、按 `[showKey, episodeNumber]` 取同集候选、按 `showKey` 前缀
@@ -16,7 +17,7 @@
 import { withTx } from '@/db/index';
 import { STORE_NAMES, type CinemaReadTx, type CinemaTx } from '@/db/schema';
 import { PLAYBACK_PROGRESS_MAX, PROGRESS_SIBLING_LIMIT } from '@/shared/constants';
-import type { PlaybackProgressRecord } from '@/types';
+import type { PlaybackProgressAvailability, PlaybackProgressRecord } from '@/types';
 
 /** 写前还原成纯值：服务层拿到的行可能带响应式代理，直接 put 会 DataCloneError */
 function toStorable(row: PlaybackProgressRecord): PlaybackProgressRecord {
@@ -137,7 +138,12 @@ export const playbackProgressRepo = {
     });
   },
 
-  /** 备份导入（覆盖同键，不做陈旧判定：导入是用户明确动作，以文件为准） */
+  /**
+   * 备份导入（覆盖模式，备份即事实；不做陈旧判定）。
+   *
+   * HI-03 批次 B：合并模式**不许**走这里——那会拿另一台机器上的旧位置盖掉本机更新的进度。
+   * 合并侧走 `saveManyGuarded`。
+   */
   async saveMany(rows: PlaybackProgressRecord[], tx?: CinemaTx): Promise<void> {
     if (rows.length === 0) return;
     if (tx) {
@@ -147,6 +153,58 @@ export const playbackProgressRepo = {
     await withTx(['playbackProgress'], 'readwrite', async (inner) => {
       for (const row of rows) await putVia(inner, row);
     });
+  },
+
+  /**
+   * 合并导入用（HI-03 批次 B，决策 V2）：逐行「新者胜」——备份行不比库内行新就整行丢弃。
+   *
+   * 判定只看 `updatedAt`：`rev` 是**源设备**的写入代次，两台机器各自从 1 数起，跨设备比它
+   * 没有意义。`updatedAt` 相等按「备份胜」写——同一时刻的两行本就等价，写成这样能少一次
+   * 「导入后什么都没变」的困惑。
+   *
+   * 读判写同样必须在调用方给的外层事务里完成（备份导入跨 11 张表，REV-01 口径），
+   * 因此这里只收 `tx`，不自开事务。返回被保留（没覆盖）的行数，供导入报告如实写。
+   */
+  async saveManyGuarded(rows: PlaybackProgressRecord[], tx: CinemaTx): Promise<number> {
+    const store = tx.objectStore(STORE_NAMES.playbackProgress);
+    let kept = 0;
+    for (const row of rows) {
+      const existing = await store.get(row.id);
+      if (existing && existing.updatedAt > row.updatedAt) {
+        kept += 1;
+        continue;
+      }
+      await putVia(tx, row);
+    }
+    return kept;
+  },
+
+  /**
+   * 按根标记本机文件可用性（HI-03 批次 C，决策 U4/V1）：整根被移除时**不删行**，只标状态。
+   *
+   * `by-root` 命中的必是本地那族——`rootId` 只在 `origin === 'local'` 时有值，其余行恒为 `''`
+   * （`buildRow` 保证），因此不必再按 `origin` 过一遍。
+   *
+   * **不动 `rev` 与 `updatedAt`**：这不是一次播放写，位置这个事实没变。若把标记算作一次更新，
+   * 「整根移除」就会让陈旧闸门以为这台机器刚看到了最新位置，把另一台真机稍晚的进度判成迟到写拒掉。
+   * 已是目标态的行跳过，重复调用不产生写放大。
+   *
+   * 只在外层事务内跑（`purgeRoot` 那条链路已经开着跨表事务，REV-01 口径），故不收自开事务的分支。
+   */
+  async markAvailabilityByRoot(
+    rootId: string,
+    availability: PlaybackProgressAvailability,
+    tx: CinemaTx,
+  ): Promise<number> {
+    const store = tx.objectStore(STORE_NAMES.playbackProgress);
+    const rows = await store.index('by-root').getAll(rootId, PLAYBACK_PROGRESS_MAX);
+    let marked = 0;
+    for (const row of rows) {
+      if ((row.availability ?? 'available') === availability) continue;
+      await store.put(toStorable({ ...row, availability }));
+      marked += 1;
+    }
+    return marked;
   },
 
   async deleteByRoot(rootId: string, tx?: CinemaTx): Promise<number> {

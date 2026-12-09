@@ -39,7 +39,7 @@ import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
-import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
+import { markAvailability } from '@/services/playbackProgressService';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
@@ -1237,9 +1237,14 @@ export const localScanService = {
         await localPosterOverrideRepo.deleteByRoot(rootId, tx);
         // MD-02：元数据行按同一个 `workId` 口径挂在这个根上，漏删就是 join 不上的死行
         await workMetadataRepo.deleteByRoot(rootId, tx);
-        // PL-02 决策 V1：本地那族进度按 `rootId` 挂在这个根上。目录都删了还留着「看到第 40 分钟」，
-        // 将来重挂同名目录撞上随机 fileId 的概率极低，但真撞上就是把旧位置续到一部新片上
-        await playbackProgressRepo.deleteByRoot(rootId, tx);
+        // HI-03 批次 C（决策 U4，推翻 PL-02 决策 V1 的「连进度一起删」）：整根移除只把本地那族
+        // 进度标成 `missing`，不删行。原注担心「重挂同名目录撞上随机 fileId，把旧位置续到新片上」，
+        // 这条担心站不住：本方法上面那条 `clearByRoot` 已经把文件行删净，重挂时同路径查不到 hit，
+        // `mergeSeen` 走的是 `newId()` 那一支（:335），拿到的是全新随机 id，认不到旧进度行；
+        // 反过来只要根记录还在（没走到这里），重扫就沿用 fileId，位置照常续。
+        // 而删了行就把「看到第 40 分钟」这个唯一事实一起销毁，重挂后连借位的对象都不剩；
+        // 标 `missing` 既保住位置，又给 BK-02 的重关联留了筛选依据。
+        await markAvailability(rootId, 'missing', tx);
       },
     );
     // 批次 D：封面缓存也跟着清账——落盘文件不删就是「根已移除但仍占着空间」的孤儿，

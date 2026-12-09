@@ -736,10 +736,27 @@ export interface SaveProgressInput {
   totalEpisodes: number | null;
   /** REV-24：媒体快照 */
   mediaSnapshot?: MediaSnapshot;
+  /**
+   * 采样时刻（HI-03 决策 U1）。传了它，本次写才参与「陈旧拒写」判定：库内行的
+   * `updatedAt` 比它新 → 整笔拒掉，旧采样覆盖不掉新进度。
+   *
+   * **缺省即不判**（落库时刻 = 采样时刻）：`PlayerView` 那批「完播/退页/拖动」直写点手里
+   * 没有采样令牌，强行给个 `Date.now()` 等于没闸门，保持原行为不动它们。
+   */
+  takenAt?: number;
 }
 
 /** 进度落在哪条链路上（PL-02 决策 U1）：决定版本键怎么算，也决定能不能跨机重放 */
 export type PlaybackProgressOrigin = 'local' | 'download' | 'web';
+
+/**
+ * 这一版进度对应的本机文件还在不在（HI-03 批次 C，决策 V1）。
+ *
+ * 只有两档，且**缺档即「可用」**：整根移除时只把「确认找不到」的行标成 `missing`，
+ * 从未有过可用性结论的行一律读作可用。反向用 `unavailable` 标记就得给每个存量行回填，
+ * 而那需要一次迁移——本格不进索引、不占 DB 版位，正为了不必升版本。
+ */
+export type PlaybackProgressAvailability = 'available' | 'missing';
 
 /**
  * 逐集、逐文件版本的播放进度（PL-02，`playbackProgress` store，DB v15）。
@@ -786,13 +803,20 @@ export interface PlaybackProgressRecord {
    * 「看到哪」是对这个文件的判断，内容变了不该把人看到的 position 清空重来。
    */
   fileRevision: number | null;
-  /** 本地行所属的根，供 `purgeRoot` 清账；非本地行写 `''` */
+  /** 本地行所属的根，供 `markAvailabilityByRoot` 定位；非本地行写 `''` */
   rootId: string;
   positionSec: number;
   durationSec: number;
   /** 完播：与 `history` 同口径，为真时 `positionSec` 归零（下次从头播） */
   finished: boolean;
-  /** 写入代次，每次 +1；`putIfNewer` 靠它拒绝「旧值覆盖新值」 */
+  /**
+   * 本机文件可用性（HI-03 批次 C，决策 V1）：缺省即「可用」，整根移除时只标 `missing` 不删行。
+   *
+   * 不进索引——低基数标记建索引的收益配不上「建了删不掉」的永久债（同 `deleteByOrigin` 的口径）。
+   * 读取侧一律用 `row.availability === 'missing'` 判定，绝不写 `!row.availability` 当「不可用」。
+   */
+  availability?: PlaybackProgressAvailability;
+  /** 写入代次，每次 +1；`putGuarded` 与陈旧判定一起构成「旧值覆盖新值」的闸门 */
   rev: number;
   /** 播放会话 id：区分「同一版本被两个播放器实例交替写」与「同一会话的正常续写」 */
   sessionId: string;
@@ -2504,6 +2528,14 @@ export interface BackupImportReport {
   /** v6：随备份恢复的逐版本播放进度条数（只含在线那族，PL-02 决策 V4） */
   playbackProgress: number;
   /**
+   * 合并模式里「本机比备份新，因而没被覆盖」的进度行数（HI-03 批次 B，决策 V2）。
+   *
+   * 合计观看历史与逐版本续播两张表；覆盖模式恒 0——那条链路的语义就是「备份即事实」，
+   * 不做新旧判定。界面上必须显示它，否则「合并导入只写进来 3 条」与「本机 200 条进度被盖掉」
+   * 看起来一模一样。
+   */
+  keptNewerRows: number;
+  /**
    * v5：本次导入前是否已自动留快照（`backup-pre-import` kv）。
    * 快照不含明文凭据，只是"误覆盖能回退到导入前的数据"，不是完整备份。
    */
@@ -2518,6 +2550,11 @@ export interface BackupDiffRow {
   added: number;
   overwritten: number;
   removed: number;
+  /**
+   * 仅合并模式的进度两族有值（HI-03 批次 B，决策 V2）：备份里的行比本机更旧，
+   * 因而**不会**被写进来——这些行从 `overwritten` 里挪到这里，预览才不会虚报「会覆盖」。
+   */
+  kept?: number;
 }
 
 /** 导入差异预览结果 */

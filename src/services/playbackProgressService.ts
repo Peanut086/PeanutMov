@@ -1,14 +1,17 @@
 /**
  * 逐集、逐文件版本续播服务（PL-02，DB v15）
  *
- * 本层负责四件事，且**只**负责这四件：
+ * 本层负责五件事，且**只**负责这五件：
  * 1. **算键**：把播放现场（源/条目/集/任务/文件）折成版本键与作品键（决策 U1/U2），
  *    并把不能进索引的两格补成哨兵（决策 U4）。仓储层拿到的一定是完整行。
- * 2. **双写**：`record()` 与 `historyService.saveProgress` 并行落库，各用各的事务，
- *    谁也不许挡谁（决策 U7）——版本表写失败顶多是这一版少记一次位置，绝不能变成播放报错。
+ * 2. **双写编排**：`savePlaybackProgress` 是播放上报的唯一入口，把 `recordProgress` 与
+ *    历史那一跳并行落库，各用各的事务，谁也不许挡谁（决策 U7）——版本表写失败顶多是这一版
+ *    少记一次位置，绝不能变成播放报错（HI-03 批次 A 把这段编排从 `usePlayerController` 收上来）。
  * 3. **读优先级**：`resolve()` 按「同版本 → 同集其他版本」两级给结论，跨源匹配与
  *    `history` 兜底仍由调用方按原口径续跑，本层不越级替它下结论。
  * 4. **界面标记**：`listEpisodeProgressMarks` 把整部作品的行合并成逐集结论（批次 F），只读不写。
+ * 5. **可用性标记**：`markAvailability`（HI-03 批次 C）——文件没了不把进度删掉，只标 `missing`，
+ *    重挂/重关联后还能把位置借回同一集的其他版本。
  *
  * 与 `crossSourceProgressMatch`（原 `playbackProgressService.ts`，决策 U6 已改名）的分工：
  * 那个文件做的是**标题层面的跨源认领**（A 源的《士兵突击》= B 源的《士兵突击 第四部》），
@@ -18,17 +21,23 @@
  * 规则 3），因为反推要读 `history` 全量，放在 versionchange 事务里会把升级时长变成网络无关的
  * 不可控项；而且补建需要「只补不覆盖」的闸门，那是写路径的语义，不是建表的语义。
  */
-import { historyRepo } from '@/db/repositories/historyRepo';
+import { historyRepo, type HistorySaveOutcome } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { playbackProgressRepo, type PlaybackGuardOutcome } from '@/db/repositories/playbackProgressRepo';
 import { KV_KEY_PL_PROGRESS_PROJECTED } from '@/db/kvKeys';
+import type { CinemaTx } from '@/db/schema';
+import { historyService } from '@/services/historyService';
 import { EPISODE_ANY, showRefOf } from '@/services/skipProjection';
 import { PROGRESS_FINISHED_THRESHOLD, PROGRESS_START_THRESHOLD } from '@/shared/constants';
+import { toErrorShape } from '@/shared/errors';
 import { newId, stableId } from '@/shared/id';
 import type {
+  AppErrorShape,
   HistoryRecord,
+  PlaybackProgressAvailability,
   PlaybackProgressOrigin,
   PlaybackProgressRecord,
+  SaveProgressInput,
 } from '@/types';
 
 /**
@@ -190,6 +199,11 @@ function buildRow(
     positionSec,
     durationSec,
     finished,
+    // HI-03 批次 C（决策 V1）：能走到这里说明这一版文件刚被成功读到并播放——写入即翻回可用。
+    // 整根移除只标 `missing` 不删行；只要重挂后拿到的还是同一个 `fileId`（根未被 purge 时的重扫
+    // 就沿用旧 id），第一次续写自动清掉标记。被 purge 过的根会拿到新 fileId，那一行留在库里当
+    // `missing`，等 BK-02 重关联或超限淘汰收掉。
+    availability: 'available',
     rev: 0,
     sessionId: SESSION_ID,
     title: identity.title ?? null,
@@ -232,6 +246,11 @@ export function lookupVersionProgress(
  *
  * 集号未知（`EPISODE_ANY`）时第 2 级跳过：同一作品下「不知道是第几集」的行互相之间
  * 没有任何可比性，借了就是把电影的位置安到另一部电影上。
+ *
+ * `availability === 'missing'` 的行**照旧可借**（HI-03 批次 C，决策 U4）：标记说的是
+ * 「那一版文件不在本机」，不是「那个位置不可信」。整根移除后重挂，新文件拿到的是全新的
+ * `fileId`（`newId()` 永不复用），第 1 级必然落空——旧行要是借不出位置，
+ * 「删除文件不删进度、重新关联后恢复」就没有实现路径。
  */
 export async function resolveVersionProgress(
   identity: PlaybackIdentity,
@@ -410,6 +429,27 @@ function rowFromHistory(record: HistoryRecord): PlaybackProgressRecord | null {
   return { ...row, createdAt: record.createdAt || record.updatedAt, updatedAt: record.updatedAt || row.updatedAt };
 }
 
+/* ---------- 可用性标记（HI-03 批次 C，决策 U4/V1） ---------- */
+
+/**
+ * 标记某个扫描根下全部本地进度的文件可用性，返回真正被改写的行数。
+ *
+ * 生产调用方只有 `localScanService.purgeRoot`（整根移除 → `'missing'`，**不删行**）。
+ * 反方向 `'available'` 由 `recordProgress` 自己完成（能写就是能用），不必调本函数。
+ *
+ * 契约留给 BK-02：重关联服务将来按 `'missing'` 找出「位置还在但文件对不上」的行、
+ * 按 `'available'` 排除已被认领的候选——那一批消费面属于 BK-02，本批次只提供写入钩子。
+ *
+ * `tx` 由调用方的跨表事务传入（REV-01 口径：本层绝不在事务里自开事务）。
+ */
+export async function markAvailability(
+  rootId: string,
+  availability: PlaybackProgressAvailability,
+  tx: CinemaTx,
+): Promise<number> {
+  return playbackProgressRepo.markAvailabilityByRoot(rootId, availability, tx);
+}
+
 /** 备份导出用（决策 V4）：只带在线那族——本地/下载的版本键在别的设备上指不到任何东西 */
 export async function listExportableProgress(): Promise<PlaybackProgressRecord[]> {
   const rows = await playbackProgressRepo.listExportable();
@@ -419,4 +459,85 @@ export async function listExportableProgress(): Promise<PlaybackProgressRecord[]
 /** 本会话 id（用例与日志用：判陈旧是否生效得先知道两行是不是同一会话写的） */
 export function currentProgressSession(): string {
   return SESSION_ID;
+}
+
+/* ---------- 统一编排入口（HI-03 批次 A，决策 V3） ---------- */
+
+/** 一次采样要落的位置事实（两跳共用） */
+export interface ProgressWriteSample {
+  positionSec: number;
+  durationSec: number;
+  finished: boolean;
+  /** 采样时刻：两跳的陈旧判定都拿它比，不用落库时刻 */
+  takenAt?: number;
+}
+
+/**
+ * 统一入口的一次输入。
+ *
+ * 两跳的**身份来源不同**是刻意的（PL-02 批次 C 定案）：版本表吃「采样那一刻绑定的令牌」，
+ * 历史吃「`describe()` 的现值」。第 8 集看到一半点第 9 集、旧定时器在切换窗口里又跑一次，
+ * 令牌那一跳仍写第 8 集，现值那一跳写第 9 集——本类型把两条来源分开建模，就是为了不许
+ * 后来的改动把它们并成一个「当前身份」。
+ */
+export interface ProgressWriteBundle {
+  /** 版本表那一跳：采样时绑定的身份 + 位置；null = 老入口没带令牌，这一跳不跑 */
+  version: (PlaybackIdentity & ProgressWriteSample) | null;
+  /** 历史那一跳：`describe()` 现值拼出的入参；null = 页面已卸载/切集途中，挡住死实例污染 */
+  history: SaveProgressInput | null;
+}
+
+/** 编排点能给出的历史结论（外部注入的落法给不出陈旧判定，见 `ProgressWriteOptions.historyHop`） */
+export type UnifiedHistoryOutcome = HistorySaveOutcome | 'skipped_privacy' | 'skipped_no_identity' | 'error';
+
+export interface ProgressWriteResult {
+  version: RecordProgressOutcome | 'skipped_no_identity' | 'error';
+  history: UnifiedHistoryOutcome;
+  /**
+   * 写库异常的形状。编排点**不外抛**：进度写失败不该变成播放报错（PL-02 决策 U7），
+   * 但也不能静默——由调用方决定这一跳的失败是记日志（版本表）还是 Toast（历史）。
+   */
+  versionError?: AppErrorShape;
+  historyError?: AppErrorShape;
+}
+
+export interface ProgressWriteOptions {
+  /**
+   * 历史那一跳的落法。缺省直接走 `historyService`（能报出 `rejected_stale` / `skipped_privacy`）；
+   * 播放页注入的是 View 侧策略——PL-01 决策 D4 让本地作品只记 kv 不记 history，
+   * 那种落法给不出陈旧结论，所以结论只会有 `written` / `error`。
+   */
+  historyHop?: (input: SaveProgressInput) => Promise<unknown>;
+}
+
+/**
+ * 播放上报的唯一编排点：两跳并行、各走各的事务、互不阻断。
+ *
+ * 并行而不是串行，是因为两跳写的是两张表、没有先后依赖；串行会把「历史写慢」直接变成
+ * 「版本进度晚 2s 落库」，而切集/退页时这两跳本来就在同一次 flush 里。
+ */
+export async function savePlaybackProgress(
+  bundle: ProgressWriteBundle,
+  opts: ProgressWriteOptions = {},
+): Promise<ProgressWriteResult> {
+  const versionTask = bundle.version
+    ? recordProgress(bundle.version)
+        .then((outcome): { outcome: RecordProgressOutcome } => ({ outcome }))
+        .catch((e: unknown) => ({ error: toErrorShape(e, 'E_DB') }))
+    : Promise.resolve({ outcome: 'skipped_no_identity' as const });
+  const historyTask = bundle.history
+    ? (opts.historyHop
+        ? Promise.resolve(opts.historyHop(bundle.history)).then(() => ({ outcome: 'written' as const }))
+        : historyService.saveProgressWithOutcome(bundle.history).then((r) => ({ outcome: r.outcome }))
+      ).catch((e: unknown) => ({ error: toErrorShape(e, 'E_DB') }))
+    : Promise.resolve({ outcome: 'skipped_no_identity' as const });
+
+  const [version, history] = await Promise.all([versionTask, historyTask]);
+  const result: ProgressWriteResult = {
+    version: 'outcome' in version ? version.outcome : 'error',
+    history: 'outcome' in history ? history.outcome : 'error',
+  };
+  if ('error' in version) result.versionError = version.error;
+  if ('error' in history) result.historyError = history.error;
+  return result;
 }

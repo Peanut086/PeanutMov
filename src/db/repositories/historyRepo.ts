@@ -28,6 +28,9 @@ async function saveVia(tx: CinemaTx, record: HistoryRecord): Promise<void> {
   }
 }
 
+/** `saveGuarded` 的结论：落库 / 因陈旧被拒（HI-03 批次 A） */
+export type HistorySaveOutcome = 'written' | 'rejected_stale';
+
 export const historyRepo = {
   async get(id: string): Promise<HistoryRecord | null> {
     return withTx(['history'], 'readonly', async (tx) => {
@@ -86,7 +89,12 @@ export const historyRepo = {
     await withTx(['history'], 'readwrite', (inner) => saveVia(inner, record));
   },
 
-  /** 批量写入（导入用；`tx` 缺省时同一事务内写完全部记录） */
+  /**
+   * 批量写入（导入用；`tx` 缺省时同一事务内写完全部记录）
+   *
+   * HI-03 批次 B：合并导入不许用这个口子——它会拿备份里的旧行覆盖本机更新的行。
+   * 合并侧走 `saveManyNewestWins`，覆盖侧才留这里（语义就是「备份即事实」）。
+   */
   async saveMany(records: HistoryRecord[], tx?: CinemaTx): Promise<void> {
     if (records.length === 0) return;
     if (tx) {
@@ -96,6 +104,59 @@ export const historyRepo = {
     await withTx(['history'], 'readwrite', async (inner) => {
       for (const record of records) await saveVia(inner, record);
     });
+  },
+
+  /**
+   * 陈旧闸门 + 落库（HI-03 批次 A）。与 `playbackProgressRepo.putGuarded` 同一形状：
+   * 「读当前行 → 判陈旧 → 落库」必须在一个读写事务里完成，先 `get` 再另开事务 `put`
+   * 会让两次写交叉，正好丢掉本方法要防的那件事。
+   *
+   * 判定只看 `takenAt` 与行内 `updatedAt`：本表没有会话格——历史行是「这个作品同源最后
+   * 看到哪」的聚合，不存在「同一会话两个播放器实例交替写」的形态，加一格 `sessionId`
+   * 只会让「同会话的迟到写」也能覆盖自己，反而漏防。
+   * `takenAt` 非有限值时按「不判」处理（调用方拿不到采样时刻就不该假装拿得到）。
+   */
+  async saveGuarded(
+    record: HistoryRecord,
+    takenAt?: number,
+    tx?: CinemaTx,
+  ): Promise<HistorySaveOutcome> {
+    const run = async (inner: CinemaTx): Promise<HistorySaveOutcome> => {
+      if (typeof takenAt === 'number' && Number.isFinite(takenAt)) {
+        const existing = await inner.objectStore(STORE_NAMES.history).get(record.id);
+        if (existing && existing.updatedAt > takenAt) return 'rejected_stale';
+      }
+      await saveVia(inner, record);
+      return 'written';
+    };
+    if (tx) return run(tx);
+    return withTx(['history'], 'readwrite', run);
+  },
+
+  /**
+   * 合并导入用（HI-03 决策 V2）：逐行「新者胜」——备份行不比库内行新就整行丢弃。
+   *
+   * 与 `saveGuarded` 同为单事务读判写；差别只在这里是批量且不做「相等」的特殊处理：
+   * 同一时刻的两行内容本就等价，备份胜（少一次「导入后什么都没变」的困惑）。
+   * 返回被丢弃的行数，供导入报告如实写「保留了多少本机更新的进度」。
+   */
+  async saveManyNewestWins(records: HistoryRecord[], tx?: CinemaTx): Promise<number> {
+    if (records.length === 0) return 0;
+    const run = async (inner: CinemaTx): Promise<number> => {
+      const store = inner.objectStore(STORE_NAMES.history);
+      let kept = 0;
+      for (const record of records) {
+        const existing = await store.get(record.id);
+        if (existing && existing.updatedAt > record.updatedAt) {
+          kept += 1;
+          continue;
+        }
+        await saveVia(inner, record);
+      }
+      return kept;
+    };
+    if (tx) return run(tx);
+    return withTx(['history'], 'readwrite', run);
   },
 
   async remove(id: string): Promise<void> {

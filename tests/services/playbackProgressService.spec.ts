@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { withTx } from '@/db/index';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
@@ -8,6 +9,8 @@ import {
   downloadProgressKeyOf,
   listEpisodeProgressMarks,
   localFileVersionKeyOf,
+  lookupVersionProgress,
+  markAvailability,
   projectFromHistory,
   recordProgress,
   resolveVersionProgress,
@@ -274,5 +277,64 @@ describe('逐集标记 listEpisodeProgressMarks（批次 F）', () => {
   it('别的作品的行不会串进来（showKey 是唯一的聚合口径）', async () => {
     await recordProgress({ ...DOWNLOAD, taskId: 't1', title: '别的剧', positionSec: 300, durationSec: 600, finished: false });
     expect(await listEpisodeProgressMarks({ origin: 'web', mediaId: 'x', title: '士兵突击' })).toEqual([]);
+  });
+});
+
+/**
+ * 可用性标记与读取口径（HI-03 批次 C，决策 V1）
+ *
+ * `missing` 只说明「这个文件目前不在」，不说明「这一集没看过」。所以标记**不许**改变读取结论：
+ * 借位、同版本命中、逐集标记全按原样跑——那才是「删文件不删进度、重挂后接着看」。
+ */
+describe('可用性标记不改读取口径（HI-03 批次 C，决策 V1）', () => {
+  const LOCAL: PlaybackIdentity = {
+    origin: 'local',
+    fileId: 'file-1',
+    rootId: 'root-1',
+    episodeNumber: 3,
+    title: '士兵突击',
+  };
+
+  /** 服务层的标记钩子只跑在外层事务内（`purgeRoot` 的跨表事务） */
+  const mark = (rootId: string, availability: 'missing' | 'available'): Promise<number> =>
+    withTx(['playbackProgress'], 'readwrite', (tx) => markAvailability(rootId, availability, tx));
+
+  beforeEach(async () => {
+    await resetAll();
+  });
+
+  it('写入即 available，标 missing 后行还在、位置没动', async () => {
+    await recordProgress({ ...LOCAL, positionSec: 300, durationSec: 600, finished: false });
+    expect(await mark('root-1', 'missing')).toBe(1);
+    expect(await playbackProgressRepo.count()).toBe(1);
+    expect(await lookupVersionProgress(LOCAL)).toMatchObject({
+      availability: 'missing',
+      positionSec: 300,
+      durationSec: 600,
+    });
+  });
+
+  it('标了 missing 的行仍被同集别的版本借到（位置这个事实还在）', async () => {
+    await recordProgress({ ...LOCAL, positionSec: 300, durationSec: 600, finished: false });
+    const before = await resolveVersionProgress({ ...DOWNLOAD, taskId: 'task-new' }, 600);
+    await mark('root-1', 'missing');
+    const after = await resolveVersionProgress({ ...DOWNLOAD, taskId: 'task-new' }, 600);
+
+    expect(before).toMatchObject({ matchedBy: 'sibling', positionSec: 300 });
+    expect(after).toMatchObject({ matchedBy: 'sibling', positionSec: 300 });
+  });
+
+  it('重挂后同 fileId 的下一次写自动翻回 available', async () => {
+    await recordProgress({ ...LOCAL, positionSec: 300, durationSec: 600, finished: false });
+    await mark('root-1', 'missing');
+    await recordProgress({ ...LOCAL, positionSec: 430, durationSec: 600, finished: false });
+    expect(await lookupVersionProgress(LOCAL)).toMatchObject({ availability: 'available', positionSec: 430 });
+  });
+
+  it('标回 available 也走同一个钩子（BK-02 重关联成功后据此清标记）', async () => {
+    await recordProgress({ ...LOCAL, positionSec: 300, durationSec: 600, finished: false });
+    await mark('root-1', 'missing');
+    expect(await mark('root-1', 'available')).toBe(1);
+    expect(await lookupVersionProgress(LOCAL)).toMatchObject({ availability: 'available' });
   });
 });

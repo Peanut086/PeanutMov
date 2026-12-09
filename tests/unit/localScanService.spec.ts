@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { appEvents } from '@/services/events';
@@ -17,6 +18,7 @@ import {
 } from '@/services/localScanService';
 import { localRootIdOf } from '@/services/localRootService';
 import { localWorkIdOf } from '@/services/localWorkProjectionService';
+import { downloadProgressKeyOf, localFileVersionKeyOf, recordProgress } from '@/services/playbackProgressService';
 import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
 import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanRun, LocalScanState } from '@/types';
 
@@ -596,12 +598,46 @@ describe('故障与闸门', () => {
       },
     ]);
 
+    // HI-03 批次 C（决策 U4）：整根移除前这个根有三族进度各一行。
+    // 本地那族只该被标 `missing`，别的根与不随根消失的下载行都不该被牵连。
+    const video = (await localFileRepo.listByRoot(rootId, 50)).find((e) => e.kind === 'video')!;
+    const localKey = localFileVersionKeyOf(video.id);
+    await recordProgress({ origin: 'local', fileId: video.id, rootId, episodeNumber: 1, title: 'a', positionSec: 400, durationSec: 600, finished: false });
+    await recordProgress({ origin: 'local', fileId: 'file-other-root', rootId: 'root-other', episodeNumber: 1, title: '别的根', positionSec: 100, durationSec: 600, finished: false });
+    await recordProgress({ origin: 'download', taskId: 'task-other', episodeNumber: 1, title: '下载的任务', positionSec: 200, durationSec: 600, finished: false });
+    expect(await playbackProgressRepo.count()).toBe(3);
+
     await localScanService.purgeRoot(rootId);
     expect(await localFileRepo.countByRoot(rootId)).toBe(0);
     expect(await scanRunRepo.listByRoot(rootId)).toEqual([]);
     expect(await localWorksRepo.countByRoot(rootId)).toBe(0);
     expect(await workMetadataRepo.countByRoot(rootId)).toBe(0);
     expect(localScanService.get(rootId)).toBeNull();
+
+    // 进度一条都没删（决策 U4）：删行等于把「看到第 40 分钟」这个唯一事实一起销毁
+    expect(await playbackProgressRepo.count()).toBe(3);
+    expect(await playbackProgressRepo.get(localKey)).toMatchObject({ availability: 'missing', positionSec: 400 });
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf('file-other-root'))).toMatchObject({ availability: 'available' });
+    expect(await playbackProgressRepo.get(downloadProgressKeyOf('task-other'))).toMatchObject({ availability: 'available' });
+  });
+
+  it('整根移除后同 fileId 再写一次即翻回可用（重挂自动清标记，不靠额外开关）', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const video = (await localFileRepo.listByRoot(rootId, 50)).find((e) => e.kind === 'video')!;
+
+    await recordProgress({ origin: 'local', fileId: video.id, rootId, episodeNumber: 1, title: 'a', positionSec: 400, durationSec: 600, finished: false });
+    await localScanService.purgeRoot(rootId);
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf(video.id))).toMatchObject({ availability: 'missing' });
+
+    // 根记录还在时重扫会沿用同一 `fileId`（IM-03），于是下一次续写自动把标记翻回来
+    await recordProgress({ origin: 'local', fileId: video.id, rootId, episodeNumber: 1, title: 'a', positionSec: 430, durationSec: 600, finished: false });
+    const row = await playbackProgressRepo.get(localFileVersionKeyOf(video.id));
+    expect(row).toMatchObject({ availability: 'available', positionSec: 430 });
+    // 只翻标记，不叠行：一行 = 一个版本是本表的不变量
+    expect(await playbackProgressRepo.count()).toBe(1);
   });
 });
 

@@ -162,3 +162,72 @@ describe('playbackProgressRepo 清账与备份写入', () => {
     expect(await playbackProgressRepo.count()).toBe(0);
   });
 });
+
+/**
+ * 可用性标记（HI-03 批次 C，决策 U4/V1）
+ *
+ * 整根移除从「删行」改成「标 `missing`」，前提是这条写路径**只做标记**：
+ * 一旦它顺手递增 `rev` 或刷新 `updatedAt`，跨设备回来续看就会被自己的闸门判成迟到写。
+ */
+describe('playbackProgressRepo.markAvailabilityByRoot（HI-03 批次 C）', () => {
+  beforeEach(async () => {
+    await resetAll();
+    await playbackProgressRepo.saveMany([
+      makeRow({ id: 'w1', origin: 'web', sessionId: 's1' }),
+      makeRow({ id: 'l1', origin: 'local', fileId: 'file-1', rootId: 'root-1', sessionId: 's1', rev: 4, updatedAt: T0 - 50_000 }),
+      makeRow({ id: 'l2', origin: 'local', fileId: 'file-2', rootId: 'root-1', sessionId: 's1', availability: 'missing' }),
+      makeRow({ id: 'l3', origin: 'local', fileId: 'file-3', rootId: 'root-2', sessionId: 's1' }),
+    ]);
+  });
+
+  /** 标记只跑在外层事务内（`purgeRoot` 的跨表事务，REV-01 口径），测试按同一形态自开一个事务 */
+  const mark = (rootId: string, availability: 'missing' | 'available'): Promise<number> =>
+    withTx(['playbackProgress'], 'readwrite', (tx) =>
+      playbackProgressRepo.markAvailabilityByRoot(rootId, availability, tx));
+
+  it('只标本根、一条不删，并如实报出真正改写的行数', async () => {
+    // l2 已是 missing：不重复写，所以「改了 1 行」而不是「碰到了 2 行」
+    expect(await mark('root-1', 'missing')).toBe(1);
+    expect(await playbackProgressRepo.count()).toBe(4);
+    expect(await playbackProgressRepo.get('l1')).toMatchObject({ availability: 'missing' });
+    expect((await playbackProgressRepo.get('l3'))?.availability).toBeUndefined();
+    expect((await playbackProgressRepo.get('w1'))?.availability).toBeUndefined();
+    // 重跑幂等：已经是目标态就一行都不动
+    expect(await mark('root-1', 'missing')).toBe(0);
+    expect(await mark('root-none', 'missing')).toBe(0);
+  });
+
+  it('标记只动 `availability` 一格：rev / updatedAt / 位置全部原样', async () => {
+    const before = await playbackProgressRepo.get('l1');
+    expect(await mark('root-1', 'missing')).toBe(1);
+    const after = await playbackProgressRepo.get('l1');
+    expect(after).toMatchObject({
+      rev: before?.rev,
+      updatedAt: before?.updatedAt,
+      createdAt: before?.createdAt,
+      positionSec: before?.positionSec,
+      durationSec: before?.durationSec,
+      sessionId: before?.sessionId,
+    });
+    expect(after?.availability).toBe('missing');
+  });
+
+  it('标 missing 之后别的设备拿更新的采样时刻来写：该收，且落库即翻回可用', async () => {
+    await mark('root-1', 'missing');
+    // 另一台设备拿着「比行内 updatedAt 新」的采样时刻来写：该收，并顺手把标记清掉
+    expect(await playbackProgressRepo.putGuarded(makeRow({ id: 'l1', origin: 'local', fileId: 'file-1', rootId: 'root-1', sessionId: 's2', availability: 'available', updatedAt: T0 + 1_000 }), T0 + 1_000)).toBe('updated');
+    expect(await playbackProgressRepo.get('l1')).toMatchObject({ availability: 'available' });
+  });
+
+  it('可在外层事务内调用（与整根清账共用一个事务）', async () => {
+    const marked = await withTx(['playbackProgress'], 'readwrite', (tx) =>
+      playbackProgressRepo.markAvailabilityByRoot('root-1', 'missing', tx));
+    expect(marked).toBe(1);
+    expect(await playbackProgressRepo.get('l1')).toMatchObject({ availability: 'missing' });
+  });
+
+  it('正向：标 available 能把 missing 翻回去（重挂后不必特殊处理）', async () => {
+    expect(await mark('root-1', 'available')).toBe(1);
+    expect(await playbackProgressRepo.get('l2')).toMatchObject({ availability: 'available' });
+  });
+});

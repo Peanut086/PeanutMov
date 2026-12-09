@@ -91,6 +91,8 @@ const diffLoading = ref(false);
 /** A6④：服务侧自动留的导入前快照 */
 const snapshot = ref<BackupSnapshotInfo | null>(null);
 const snapshotBusy = ref(false);
+/** HI-03 批次 B：合并预览里是否有「本机更新因而不会被覆盖」的进度行，没有就不开这列 */
+const diffHasKept = computed(() => (importDiff.value?.rows ?? []).some((row) => (row.kept ?? 0) > 0));
 
 /**
  * A4：本机源里「按键名剔不掉」的凭据形态处数。
@@ -217,6 +219,9 @@ function reportText(report: BackupImportReport, prefix: string): string {
     `${prefix} 源${report.sources}/收藏${report.favorites}/历史${report.history}` +
     (live.length > 0 ? `/${live.join('/')}` : '') +
     (report.settingsRestored ? '（含设置）' : '') +
+    // HI-03 批次 B：合并模式是「新者胜」，不说清被保留的行，用户无法区分
+    // 「只进来 3 条」与「本机 200 条进度被旧备份盖掉了」
+    (report.keptNewerRows > 0 ? `（本机更新的${report.keptNewerRows}条进度未覆盖）` : '') +
     (report.snapshotTaken ? '（已留导入前快照）' : '')
   );
 }
@@ -962,6 +967,8 @@ onUnmounted(() => {
                 <th scope="col">类别</th>
                 <th scope="col">新增</th>
                 <th scope="col">覆盖</th>
+                <!-- 合并模式的「本机更新未覆盖」只在真有值时占列，否则整列破折号是噪音 -->
+                <th v-if="diffHasKept" scope="col">本机保留</th>
                 <th v-if="importMode === 'overwrite'" scope="col">删除</th>
               </tr>
             </thead>
@@ -970,6 +977,7 @@ onUnmounted(() => {
                 <td>{{ row.label }}</td>
                 <td>{{ row.added || '—' }}</td>
                 <td>{{ row.overwritten || '—' }}</td>
+                <td v-if="diffHasKept">{{ row.kept || '—' }}</td>
                 <td v-if="importMode === 'overwrite'">{{ row.removed || '—' }}</td>
               </tr>
             </tbody>

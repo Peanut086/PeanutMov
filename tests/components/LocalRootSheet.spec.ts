@@ -261,9 +261,10 @@ describe('LocalRootSheet（IM-01）', () => {
     await wrapper.find('.local-root__add').trigger('click');
     await until(() => expect(wrapper.findAll('.local-root__row')).toHaveLength(1));
     expect(h.pickCalls).toBe(1);
+    // 行先画出来、徽章要等探针回来才翻绿：紧跟着断言徽章，全量串行套件里正好卡在这一拍
+    await until(() => expect(wrapper.findAll('.local-root__row')[0]?.find('.local-root__badge--ok').exists()).toBe(true));
     const rows = wrapper.findAll('.local-root__row');
     expect(rows[0]!.text()).toContain('片库');
-    expect(rows[0]!.find('.local-root__badge--ok').exists()).toBe(true);
     expect((await localRootRepo.get(localRootIdOf('local-fs:片库#pick-1')))?.state).toBe('granted');
   });
 

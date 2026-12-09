@@ -142,28 +142,38 @@ describe('REV-01 backupService.importData 事务原子性', () => {
       return Promise.resolve();
     });
 
-    await expect(original(makeBackup(), 'overwrite')).rejects.toBeInstanceOf(AppError);
+    try {
+      await expect(original(makeBackup(), 'overwrite')).rejects.toBeInstanceOf(AppError);
 
-    spy.mockRestore();
-
-    const after = await snapshot();
-    expect(after).toEqual(before);
-    expect(after.sources).toEqual(['keep-src']);
-    expect(after.favorites).toEqual(['keep-src:k1']);
-    expect(after.history).toEqual(['keep-src:k1']);
+      const after = await snapshot();
+      expect(after).toEqual(before);
+      expect(after.sources).toEqual(['keep-src']);
+      expect(after.favorites).toEqual(['keep-src:k1']);
+      expect(after.history).toEqual(['keep-src:k1']);
+    } finally {
+      // 失败也要摘桩：留着它，本文件后面的用例会拿到「模拟写历史失败」而连带变红
+      spy.mockRestore();
+    }
   });
 
   it('merge 模式中途失败同样整体回滚（不清空既有数据、不落新数据）', async () => {
     const before = await snapshot();
     // sources 已在事务内写入后，写历史时抛错 → 整体回滚
-    const spy = vi.spyOn(historyRepo, 'saveMany').mockImplementation(() => {
+    // 注在 merge 真正走的那一跳（新者胜）上：注错方法等于没测——这是 HI-03 批次 B 改的分支
+    const guarded = vi.spyOn(historyRepo, 'saveManyNewestWins').mockImplementation(() => {
       throw new AppError('E_DB', '模拟写历史失败');
     });
+    const bare = vi.spyOn(historyRepo, 'saveMany');
 
-    await expect(backupService.importData(makeBackup(), 'merge')).rejects.toBeInstanceOf(AppError);
-    spy.mockRestore();
-
-    expect(await snapshot()).toEqual(before);
+    try {
+      await expect(backupService.importData(makeBackup(), 'merge')).rejects.toBeInstanceOf(AppError);
+      expect(await snapshot()).toEqual(before);
+      // 决策 U2：merge 用条件写，裸覆盖只属于 overwrite（备份即事实）
+      expect(bare).not.toHaveBeenCalled();
+    } finally {
+      guarded.mockRestore();
+      bare.mockRestore();
+    }
   });
 
   it('正常导入写入一次事务：三表均为新数据，旧数据被 overwrite 清空', async () => {

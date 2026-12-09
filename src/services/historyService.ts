@@ -7,12 +7,14 @@
  * - B6：判完播的那一刻把「集号 → 时刻」写进 `finishedEpisodes` 逐集台账（整剧一条记录盖不住
  *   每集的完播状态，而「看完自动清理」要的是逐集判定）；
  * - 同一 `sourceId:mediaId` 只保留一条（主键覆盖，`createdAt` 保持不变）；
+ * - HI-03 决策 U1：调用方带 `takenAt`（采样时刻）时走条件写——库内行比它新即整笔拒掉，
+ *   迟到的旧采样覆盖不了新进度；不带则按落库时刻，行为与本条加入前一致；
  * - 上限 500 条，超出按 `updatedAt` 淘汰；
  * - 不节流（节流由 PlayerController 负责）。
  */
 import { toRaw } from 'vue';
 
-import { historyRepo } from '@/db/repositories/historyRepo';
+import { historyRepo, type HistorySaveOutcome } from '@/db/repositories/historyRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { appEvents } from '@/services/events';
 import { settingsService } from '@/services/settingsService';
@@ -21,8 +23,16 @@ import { AppError } from '@/shared/errors';
 import { historyIdOf } from '@/shared/id';
 import type { HistoryRecord, SaveProgressInput } from '@/types';
 
+/** 历史那一跳的结论（HI-03 决策 V3 的 `history` 侧，供统一编排点与用例断言） */
+export interface HistorySaveResult {
+  record: HistoryRecord;
+  outcome: HistorySaveOutcome | 'skipped_privacy';
+}
+
 export interface HistoryService {
   saveProgress(input: SaveProgressInput): Promise<HistoryRecord>;
+  /** 带陈旧结论的写：统一编排点用它区分「落了库」与「被库里更新的行挡住」 */
+  saveProgressWithOutcome(input: SaveProgressInput): Promise<HistorySaveResult>;
   get(sourceId: string, mediaId: string): Promise<HistoryRecord | null>;
   list(opts?: { limit?: number; offset?: number }): Promise<HistoryRecord[]>;
   listContinueWatching(limit?: number): Promise<HistoryRecord[]>;
@@ -88,6 +98,10 @@ async function pendingFrom(all: HistoryRecord[], limit: number): Promise<History
 
 export const historyService: HistoryService = {
   async saveProgress(input: SaveProgressInput): Promise<HistoryRecord> {
+    return (await this.saveProgressWithOutcome(input)).record;
+  },
+
+  async saveProgressWithOutcome(input: SaveProgressInput): Promise<HistorySaveResult> {
     // 功能扩展-9：隐私开关——暂停记录时不写入
     const settings = await settingsService.get();
     if (settings.pauseHistoryRecording) {
@@ -96,24 +110,27 @@ export const historyService: HistoryService = {
       const durationSec = Number(input.durationSec);
       const position = clamp(Number(input.positionSec) || 0, 0, durationSec);
       return {
-        id,
-        sourceId: input.sourceId,
-        mediaId: input.mediaId,
-        episodeId: input.episodeId,
-        episodeNumber: input.episodeNumber,
-        episodeTitle: input.episodeTitle ?? null,
-        lineId: input.lineId ?? null,
-        title: input.title,
-        posterUrl: input.posterUrl,
-        positionSec: position,
-        durationSec,
-        progress: durationSec > 0 ? position / durationSec : 0,
-        finished: false,
-        totalEpisodes: input.totalEpisodes,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        // REV-24：媒体快照
-        mediaSnapshot: input.mediaSnapshot,
+        outcome: 'skipped_privacy',
+        record: {
+          id,
+          sourceId: input.sourceId,
+          mediaId: input.mediaId,
+          episodeId: input.episodeId,
+          episodeNumber: input.episodeNumber,
+          episodeTitle: input.episodeTitle ?? null,
+          lineId: input.lineId ?? null,
+          title: input.title,
+          posterUrl: input.posterUrl,
+          positionSec: position,
+          durationSec,
+          progress: durationSec > 0 ? position / durationSec : 0,
+          finished: false,
+          totalEpisodes: input.totalEpisodes,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          // REV-24：媒体快照
+          mediaSnapshot: input.mediaSnapshot,
+        },
       };
     }
 
@@ -128,6 +145,12 @@ export const historyService: HistoryService = {
     const finished = input.finished === true || progress >= PROGRESS_FINISHED_THRESHOLD;
     const id = historyIdOf(input.sourceId, input.mediaId);
     const existing = await historyRepo.get(id);
+    /**
+     * 行上的时间戳用**采样时刻**而不是落库时刻（HI-03 决策 U1，与版本表 `stampOf(takenAt)` 同口径）：
+     * 两个播放器实例交错写时，落库先后是随机的，只有采样时刻能说明「哪份观察更新」。
+     * 没传采样时刻的调用点（`PlayerView` 的完播/退页直写）落回 `Date.now()`，行为与本条加入前一致。
+     */
+    const taken = typeof input.takenAt === 'number' && Number.isFinite(input.takenAt) ? input.takenAt : Date.now();
     const now = Date.now();
 
     const record: HistoryRecord = {
@@ -146,7 +169,7 @@ export const historyService: HistoryService = {
       finished,
       totalEpisodes: input.totalEpisodes,
       createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
+      updatedAt: taken,
       // REV-24：媒体快照
       mediaSnapshot: input.mediaSnapshot,
       // B6：逐集完播台账（未完播时原样带过旧值，不产生空对象）
@@ -154,13 +177,19 @@ export const historyService: HistoryService = {
         existing?.finishedEpisodes,
         input.episodeNumber,
         finished,
-        now,
+        taken,
       ),
     };
 
-    await historyRepo.save(record);
+    // 单事务「读判写」：上面那次 `get` 只为拼行（`createdAt` / `lineId` / 台账合并），
+    // 陈旧判定不看它——判定必须在写事务里重读，否则两次写照样会交叉。
+    const outcome = await historyRepo.saveGuarded(record, input.takenAt);
+    if (outcome === 'rejected_stale') {
+      // 拒写不发事件（库没变），把库里那份更新的行还给调用方
+      return { record: (await historyRepo.get(id)) ?? record, outcome };
+    }
     appEvents.emit('history:changed', { id });
-    return record;
+    return { record, outcome };
   },
 
   async get(sourceId: string, mediaId: string): Promise<HistoryRecord | null> {

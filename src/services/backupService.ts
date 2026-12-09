@@ -1036,7 +1036,7 @@ function validatePlaybackProgress(value: unknown): PlaybackProgressRecord | null
     sourceId,
     mediaId,
     lineId: typeof value['lineId'] === 'string' && value['lineId'] ? value['lineId'] : null,
-    // 另两族的键位在 web 行上恒为空：留着读也是空转，且手改进来会让 `purgeRoot` 误删别人的行
+    // 另两族的键位在 web 行上恒为空：留着读也是空转，且手改进来会让整根移除按别人的根标本机行
     taskId: null,
     fileId: null,
     fileRevision: null,
@@ -1344,6 +1344,37 @@ function diffRow(label: string, incomingKeys: string[], existingKeys: string[]):
   return { label, added, overwritten, removed };
 }
 
+/** 进度两族（观看历史 / 逐版本续播）专用的差异行 — HI-03 批次 B */
+function diffProgressRow(
+  label: string,
+  incoming: Array<{ id: string; updatedAt: number }>,
+  existing: Array<{ id: string; updatedAt: number }>,
+  merge: boolean,
+): BackupDiffRow {
+  const localStamp = new Map(existing.map((row) => [row.id, row.updatedAt]));
+  const incomingIds = new Set(incoming.map((row) => row.id));
+  let added = 0;
+  let overwritten = 0;
+  let kept = 0;
+  for (const row of incoming) {
+    const local = localStamp.get(row.id);
+    if (local === undefined) {
+      added += 1;
+      continue;
+    }
+    // 合并模式是新者胜：备份那行更旧就整行丢弃，预览必须说「保留」而不是「覆盖」
+    if (merge && local > row.updatedAt) kept += 1;
+    else overwritten += 1;
+  }
+  let removed = 0;
+  if (!merge) {
+    for (const row of existing) if (!incomingIds.has(row.id)) removed += 1;
+  }
+  const diff: BackupDiffRow = { label, added, overwritten, removed };
+  if (kept > 0) diff.kept = kept;
+  return diff;
+}
+
 export const backupService: BackupService = {
   async exportData(opts: { includeCredentials: boolean }): Promise<Blob> {    const payload = await collectBackup(opts.includeCredentials);
     return new Blob([await serializeBackup(payload)], { type: 'application/json' });
@@ -1429,7 +1460,7 @@ export const backupService: BackupService = {
     const rows: BackupDiffRow[] = [
       diffRow('媒体源', normalized.sources.map((s) => s.id), sources.map((s) => s.id)),
       diffRow('收藏', normalized.favorites.map((f) => f.id), favorites.map((f) => f.id)),
-      diffRow('观看历史', normalized.history.map((h) => h.id), history.map((h) => h.id)),
+      diffProgressRow('观看历史', normalized.history, history, mode === 'merge'),
       diffRow('订阅', normalized.subscriptions.map((s) => s.id), subscriptions.map((s) => s.id)),
       diffRow('直播源', normalized.lives.map((l) => l.id), lives.map((l) => l.id)),
       // 内置 EPG 源每台设备都有、覆盖模式下也不会被清掉：算进「删除」是虚报，
@@ -1446,9 +1477,10 @@ export const backupService: BackupService = {
       ),
       diffRow('节目提醒', normalized.reminders.map((r) => r.id), reminders.map((r) => r.id)),
       diffRow('片头/片尾标记', normalized.skipMarks.map((m) => m.id), skipMarks.map((m) => m.id)),
-      diffRow('逐版本续播', normalized.playbackProgress.map((p) => p.id), localProgress.map((p) => p.id)),
+      diffProgressRow('逐版本续播', normalized.playbackProgress, localProgress, mode === 'merge'),
     ];
-    // 合并模式一条都不删——这是两种模式在预览里唯一的区别，必须说清楚
+    // 合并模式一条都不删——覆盖是两种模式在预览里的主要区别；进度两族另有一格 `kept`
+    // （新者胜，见 `diffProgressRow`），所以这里只补其余集合。
     if (mode === 'merge') {
       for (const row of rows) row.removed = 0;
     }
@@ -1456,7 +1488,9 @@ export const backupService: BackupService = {
     const overwritten = rows.reduce((sum, row) => sum + row.overwritten, 0);
     const removed = rows.reduce((sum, row) => sum + row.removed, 0);
     return {
-      rows: rows.filter((row) => row.added + row.overwritten + row.removed > 0),
+      // `kept` 不参与「有没有变化」：那些行根本不会被写，但它们是本机更新的进度，
+      // 藏起来会让用户以为「这次导入把历史全盖了」——只在有值时让该行留在表里。
+      rows: rows.filter((row) => row.added + row.overwritten + row.removed + (row.kept ?? 0) > 0),
       added,
       overwritten,
       removed,
@@ -1490,6 +1524,11 @@ export const backupService: BackupService = {
       : await capturePreImportSnapshot(
           opts?.snapshotReason ?? (mode === 'overwrite' ? '覆盖导入' : '合并导入'),
         );
+
+    // HI-03 批次 B：合并模式下「本机更新、备份更旧」的行数，两张进度表各自累加。
+    //        声明必须在事务外——`withTx` 的回调只负责写，报告在下面组装，回调里的局部量传不出去。
+    let keptHistory = 0;
+    let keptProgress = 0;
 
     try {
       await withTx(
@@ -1540,7 +1579,11 @@ export const backupService: BackupService = {
           for (const source of sources) await sourceStore.put(source);
           await favoriteRepo.saveMany(favorites, tx);
           // 必须传 tx：historyRepo 自开事务会让外层事务在 await 期间自动提交（REV-01）
-          await historyRepo.saveMany(history, tx);
+          // HI-03 批次 B（决策 V2）：合并模式逐行「新者胜」，备份里更旧的那行丢进去不覆盖；
+          // 覆盖模式仍走 `saveMany`——那条链路的语义就是「备份即事实」（决策 U2），
+          // 导入前快照与回退（A6④）都依赖它「写进去的一定是备份那份」。
+          if (mode === 'merge') keptHistory = await historyRepo.saveManyNewestWins(history, tx);
+          else await historyRepo.saveMany(history, tx);
 
           // 直播域四表同样只走外层 tx，禁止调用会自开事务的 repo 方法
           const liveStore = tx.objectStore(STORE_NAMES.lives);
@@ -1557,8 +1600,9 @@ export const backupService: BackupService = {
           const subStore = tx.objectStore(STORE_NAMES.subscriptions);
           for (const record of normalized.subscriptions) await subStore.put(record);
           // 逐版本进度（v6）：键已在归一化时按 `sourceId + mediaId + episodeId` 重算，
-          // 不会与库内既有键打架；走 `saveMany` 同 skipMarks 的口径（含超限淘汰）
-          await playbackProgressRepo.saveMany(normalized.playbackProgress, tx);
+          // 不会与库内既有键打架；两条分支都含超限淘汰（同 skipMarks 的口径）
+          if (mode === 'merge') keptProgress = await playbackProgressRepo.saveManyGuarded(normalized.playbackProgress, tx);
+          else await playbackProgressRepo.saveMany(normalized.playbackProgress, tx);
           // 散装用户数据（订阅导入记录、弹幕点赞分桶）——键已在归一化时过白名单
           const kvStore = tx.objectStore(STORE_NAMES.kv);
           for (const entry of normalized.kvEntries) {
@@ -1630,6 +1674,8 @@ export const backupService: BackupService = {
       skipMarks: normalized.skipMarks.length,
       subscriptions: normalized.subscriptions.length,
       playbackProgress: normalized.playbackProgress.length,
+      // 合并模式的「本机更新未覆盖」计数；覆盖模式两个累加量恒为 0
+      keptNewerRows: keptHistory + keptProgress,
       snapshotTaken,
       settingsRestored,
     };

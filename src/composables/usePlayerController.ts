@@ -30,7 +30,7 @@ import {
   setSubtitleCharsetPref,
   setSubtitleOffsetPref,
 } from '@/services/subtitlePrefsService';
-import { recordProgress } from '@/services/playbackProgressService';
+import { savePlaybackProgress } from '@/services/playbackProgressService';
 
 /**
  * 亮度/音量的系统落点（由 View 注入 `deviceService` 能力——播放器层不直接 import Service，
@@ -412,28 +412,24 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     if (controller.value) return controller.value;
     const c = new PlayerController({
       onProgress: async (snapshot, _opts, meta) => {
-        // PL-02 批次 B/C：两笔写各自独立（决策 U7）。版本表用**采样那一刻绑定的身份令牌**，
-        // 历史表沿用 `describe()` 的现值口径不动——`describe()` 在切集途中与页面已卸载时会返回
-        // null 挡住「死实例污染」，那两条既有闸门（含大量既有用例）都依赖它，本批不碰。
-        const writes: Promise<unknown>[] = [];
+        // HI-03 批次 A：两笔写的编排收进 `playbackProgressService.savePlaybackProgress`，
+        // 「各走各的事务、互不阻断」（决策 U7）与「两跳身份来源不同」（批次 C 令牌）都在那里锁住。
+        // 失败的通知面仍留在本侧：版本表炸了只记日志，历史炸了 Toast——后者是用户会察觉的「进度没记上」。
         const identity = meta.identity as PlayerProgressIdentity | null;
-        if (identity) {
-          writes.push(
-            recordProgress({
-              ...identity,
-              positionSec: snapshot.positionSec,
-              durationSec: snapshot.durationSec,
-              finished: snapshot.finished,
-              // 陈旧判定拿采样时刻比现存行，不能用落库时刻：并发写谁先落盘不确定
-              takenAt: meta.takenAt,
-            }).catch((e) => logger.warn('版本进度写回失败', toErrorShape(e, 'E_DB').message)),
-          );
-        }
         const desc = options.describe();
-        if (desc) {
-          writes.push(
-            options
-              .saveProgress({
+        const result = await savePlaybackProgress({
+          version: identity
+            ? {
+                ...identity,
+                positionSec: snapshot.positionSec,
+                durationSec: snapshot.durationSec,
+                finished: snapshot.finished,
+                // 陈旧判定拿采样时刻比现存行，不能用落库时刻：并发写谁先落盘不确定
+                takenAt: meta.takenAt,
+              }
+            : null,
+          history: desc
+            ? {
                 sourceId: desc.sourceId,
                 mediaId: desc.mediaId,
                 episodeId: desc.episodeId,
@@ -450,14 +446,17 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
                 totalEpisodes: desc.totalEpisodes,
                 // REV-24：媒体快照，用于缓存清理后自愈
                 mediaSnapshot: desc.mediaSnapshot,
-              })
-              .catch((e) => {
-                // 写库失败只提示，不打断播放（下次采样会重试）
-                ui.toast(toErrorShape(e, 'E_DB').message, 'error');
-              }),
-          );
+                // HI-03 决策 U1：历史那一跳同样按采样时刻判陈旧，迟到的旧采样盖不掉新进度
+                takenAt: meta.takenAt,
+              }
+            : null,
+        }, { historyHop: options.saveProgress });
+        if (result.version === 'error') {
+          logger.warn('版本进度写回失败', result.versionError?.message);
         }
-        await Promise.all(writes);
+        if (result.history === 'error') {
+          ui.toast(result.historyError?.message ?? '进度写回失败', 'error');
+        }
       },
       fetchSubtitleText: options.fetchSubtitleText,
       // AC-52：全屏隐藏状态栏 / 退出恢复（Web 下 Service 自身 no-op）
