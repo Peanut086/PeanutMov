@@ -19,7 +19,8 @@ import { danmakuService } from '@/services/danmakuService';
 import { DownloadQueue, transition } from '@/services/downloadQueue';
 import { createDownloadEngine, setDownloadEngine } from '@/services/downloadEngine';
 import { artifactDirOf, isDownloadPhaseSettled, mayHavePartFile, nativeFilePathOf, nativePartPathOf, readBlob } from '@/services/downloadSink';
-import { deleteEmptyDir, deleteFile, readTextFile, stat, toPlayableUrl, toShareUrl } from '@/native/fs';
+import { deleteEmptyDir, deleteFile, isFsAvailable, readTextFile, stat, toPlayableUrl, toShareUrl } from '@/native/fs';
+import { notificationScheduler } from '@/native/notificationScheduler';
 import { currentNetworkType, isOnline, onNetworkChange, primeNetworkStatus } from '@/native/network';
 import { onAppStateChange, type AppLifecycleState } from '@/native/appLifecycle';
 import { applyNativeSpeedLimit } from '@/native/mediaToolPlugin';
@@ -205,8 +206,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
+/**
+ * 落盘通道问「文件桥在不在」，不问「是不是原生」（MX-01）。
+ *
+ * 桥没编进包里时按 `filesystem` 选只会让每条任务在第一次写盘处失败（`not implemented`），
+ * 而 IndexedDB blobs 这条路是真能写的——降级比报错对用户有用。
+ */
 function sinkKindFor(): DownloadTask['sink'] {
-  return isNative() ? 'filesystem' : 'idb-blob';
+  return isFsAvailable() ? 'filesystem' : 'idb-blob';
 }
 
 function validateInput(input: CreateDownloadInput): void {
@@ -2647,43 +2654,19 @@ function syncKeepAliveIfBackground(): Promise<void> {
   });
 }
 
-/* ---------------- 下载完成通知（OPT-18：权限一次性请求、完成回调只静默检查） ---------------- */
-/** 通知权限决议缓存：每会话只在首次「发起下载」时弹框一次，之后复用结果。 */
-let notifPermission: 'unknown' | 'granted' | 'denied' = 'unknown';
+/* ---------------- 下载完成通知（MX-01：通道与权限统一由 notificationScheduler 作答） ---------------- */
 
 /**
  * 确保通知权限：应在用户发起下载（手势上下文）时调用一次，而非每次下载完成时反复请求。
- * 已拒绝时只静默 `checkPermissions` 复查（用户在系统设置里开启后能恢复），不再弹框。
+ *
+ * 「每会话只弹一次」「拒绝后只静默复查」这两条 OPT-18 规则连同原生/Web 两支判定一起
+ * 收进了 `notificationScheduler.ensureImmediatePermission()`。这里不再自己 `import
+ * '@capacitor/local-notifications'` 也不再看 `Notification`——旧写法让同一能力在两个文件里
+ * 各有一套答案（下载侧承认 Web 通知、提醒侧否认），是 MX-01 点名的三处通知栈之一。
  */
 export async function ensureNotificationPermission(): Promise<boolean> {
-  if (notifPermission === 'granted') return true;
-  try {
-    if (isNative()) {
-      const { LocalNotifications } = await import('@capacitor/local-notifications');
-      if (notifPermission === 'denied') {
-        const check = await LocalNotifications.checkPermissions();
-        notifPermission = check.display === 'granted' ? 'granted' : 'denied';
-      } else {
-        const permission = await LocalNotifications.requestPermissions();
-        notifPermission = permission.display === 'granted' ? 'granted' : 'denied';
-      }
-    } else {
-      if (typeof Notification === 'undefined') {
-        notifPermission = 'denied';
-        return false;
-      }
-      if (Notification.permission === 'default') {
-        const permission = await Notification.requestPermission();
-        notifPermission = permission === 'granted' ? 'granted' : 'denied';
-      } else {
-        notifPermission = Notification.permission === 'granted' ? 'granted' : 'denied';
-      }
-    }
-  } catch (e) {
-    logger.debug('请求通知权限失败', e);
-    notifPermission = 'denied';
-  }
-  return notifPermission === 'granted';
+  const decision = await notificationScheduler.ensureImmediatePermission();
+  return decision === 'granted';
 }
 
 /**
@@ -2728,51 +2711,23 @@ async function sendDownloadCompleteNotice(batch: DownloadTask[]): Promise<void> 
   const title = batch.length === 1 ? firstTitle : `${batch.length} 个下载完成`;
   const body = batch.length === 1 ? '下载完成' : `${firstTitle} 等 ${batch.length} 项`;
 
-  // 完成回调里绝不弹框请求权限：仅静默检查已授予状态（OPT-18）
-  if (isNative()) {
-    try {
-      const { LocalNotifications } = await import('@capacitor/local-notifications');
-      const check = await LocalNotifications.checkPermissions();
-      if (check.display !== 'granted') {
-        logger.debug('通知权限未授予，跳过完成通知');
-        return;
-      }
-      await LocalNotifications.schedule({
-        notifications: [
-          {
-            id: hashStringToInt(first.id),
-            title,
-            body,
-            sound: 'default',
-            // 品牌资产：旧值是插件示例名（工程里并不存在）+ 一套与产品无关的蓝
-            smallIcon: 'ic_stat_peanut',
-            iconColor: '#F0A82E',
-            // 与进度通知同一组（折叠成一叠），但用可发声的完成渠道；旧行为落插件自建 default 渠道
-            channelId: DOWNLOAD_DONE_CHANNEL_ID,
-            group: DOWNLOAD_NOTICE_GROUP,
-          },
-        ],
-      });
-      logger.debug('下载完成通知已发送', { count: batch.length, taskId: first.id });
-    } catch (e) {
-      logger.warn('发送通知失败', e);
-    }
-  } else {
-    if (typeof Notification === 'undefined') {
-      logger.debug('Notification API 不可用');
-      return;
-    }
-    try {
-      if (Notification.permission !== 'granted') {
-        logger.debug('通知权限未授予，跳过完成通知');
-        return;
-      }
-      new Notification(title, { body, silent: false });
-      logger.debug('Web 通知已发送', { count: batch.length, taskId: first.id });
-    } catch (e) {
-      logger.warn('发送 Web 通知失败', e);
-    }
+  // 完成回调里绝不弹框请求权限：只静默复查已授予状态（OPT-18）
+  if ((await notificationScheduler.peekImmediatePermission()) !== 'granted') {
+    logger.debug('通知权限未授予，跳过完成通知');
+    return;
   }
+  const sent = await notificationScheduler.notifyNow({
+    id: hashStringToInt(first.id),
+    title,
+    body,
+    // 品牌资产：旧值是插件示例名（工程里并不存在）+ 一套与产品无关的蓝
+    smallIcon: 'ic_stat_peanut',
+    iconColor: '#F0A82E',
+    // 与进度通知同一组（折叠成一叠），但用可发声的完成渠道；旧行为落插件自建 default 渠道
+    channelId: DOWNLOAD_DONE_CHANNEL_ID,
+    group: DOWNLOAD_NOTICE_GROUP,
+  });
+  if (sent) logger.debug('下载完成通知已发送', { count: batch.length, taskId: first.id });
 }
 
 /* ---------------- 下载进度通知（N-02） ---------------- */

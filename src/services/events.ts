@@ -8,7 +8,7 @@
  * - 不持有 DOM 引用，服务层可直接使用。
  */
 import { logger } from '@/shared/logger';
-import type { LocalRootState, LocalScanStats, LocalScanState } from '@/types';
+import type { CapabilityMode, CapabilityName, LocalRootState, LocalScanStats, LocalScanState } from '@/types';
 
 export type AppEventMap = {
   'sources:changed': { reason: 'create' | 'update' | 'remove' | 'enable' | 'reorder' | 'default' | 'import' | 'restore' };
@@ -43,6 +43,18 @@ export type AppEventMap = {
   };
   /** IM-02：扫描状态翻转或台账被清。`rootId = null` 沿用仓内 `*:changed` 口径 = 结构变了，订阅方重取整表 */
   'localScan:changed': { rootId: string | null; runId: string | null; state: LocalScanState | null };
+  /**
+   * MX-01：某项能力的探测结论发生变化（含首次探测完成）。
+   *
+   * 只在读数真的翻转时发，重复探测同一结果不广播——口径同 `localRoots:changed`，
+   * 否则能力面板会自己把自己刷爆。
+   */
+  'capabilities:changed': {
+    name: CapabilityName;
+    supported: boolean;
+    mode: CapabilityMode;
+    reason: string | null;
+  };
   /**
    * SE-01：作品投影整根重建成功。索引服务订它而不是订 `localScan:changed`——
    * 两者同时订扫描终态时索引会读到重建前的旧投影，这个竞态没有报错、只有搜不到新片。

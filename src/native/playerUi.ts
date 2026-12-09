@@ -8,7 +8,7 @@
  * 亮度/音量方法只搬运原生单位（背光 0~1、音量档位百分比），不做用户语义换算，
  * 也不决定失败后怎么降级——那部分在 `deviceService`（API-12）。
  */
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 import { logger } from '@/shared/logger';
 import { isNative } from '@/shared/platform';
@@ -32,8 +32,22 @@ interface PlayerUiPlugin {
 
 const PlayerUi = registerPlugin<PlayerUiPlugin>('PlayerUi');
 
+/**
+ * 桥在不在，问 `PlayerUi` 自己（MX-01）：`isNative()` 只看容器，老 APK 没编入该插件时
+ * 每个入口都会 reject——`setPlayerImmersive` 尤其糟，它没有 try/catch，
+ * 全屏切换会留一个未处理的拒绝。判定只此一处，下面的入口共用。
+ */
+function playerUiReady(): boolean {
+  if (!isNative()) return false;
+  try {
+    return Capacitor.isPluginAvailable('PlayerUi');
+  } catch {
+    return false;
+  }
+}
+
 export async function setPlayerImmersive(immersive: boolean): Promise<void> {
-  if (!isNative()) return;
+  if (!playerUiReady()) return;
   await PlayerUi.setImmersive({ immersive });
 }
 
@@ -44,7 +58,7 @@ export async function setPlayerImmersive(immersive: boolean): Promise<void> {
  * 由 `useHaptic` 决定是否退回 `navigator.vibrate`。
  */
 export async function fireNativeHaptic(mode: string): Promise<boolean> {
-  if (!isNative()) return false;
+  if (!playerUiReady()) return false;
   try {
     await PlayerUi.haptic({ mode });
     return true;
@@ -56,7 +70,7 @@ export async function fireNativeHaptic(mode: string): Promise<boolean> {
 
 /** 进入播放页时一次性取系统亮度和音量；Web / 插件缺失返回 null */
 export async function readRawSystemLevels(): Promise<SystemLevelsRaw | null> {
-  if (!isNative()) return null;
+  if (!playerUiReady()) return null;
   try {
     return await PlayerUi.getSystemLevels();
   } catch (e) {
@@ -67,7 +81,7 @@ export async function readRawSystemLevels(): Promise<SystemLevelsRaw | null> {
 
 /** 只读系统媒体音量，用于手势按下前校准基准 */
 export async function readRawSystemVolume(): Promise<number | null> {
-  if (!isNative()) return null;
+  if (!playerUiReady()) return null;
   try {
     const { volumePercent } = await PlayerUi.getSystemVolume();
     return Number.isFinite(volumePercent) && volumePercent >= 0 ? volumePercent : null;
@@ -79,7 +93,7 @@ export async function readRawSystemVolume(): Promise<number | null> {
 
 /** 写本窗口背光（0~1）；返回是否真的写进去了 */
 export async function writeWindowBrightness(ratio: number): Promise<boolean> {
-  if (!isNative()) return false;
+  if (!playerUiReady()) return false;
   try {
     await PlayerUi.setWindowBrightness({ ratio });
     return true;
@@ -91,7 +105,7 @@ export async function writeWindowBrightness(ratio: number): Promise<boolean> {
 
 /** 交还系统背光（非原生时天然 no-op） */
 export async function clearWindowBrightness(): Promise<void> {
-  if (!isNative()) return;
+  if (!playerUiReady()) return;
   try {
     await PlayerUi.clearWindowBrightness();
   } catch (e) {
@@ -101,7 +115,7 @@ export async function clearWindowBrightness(): Promise<void> {
 
 /** 写系统媒体音量，返回实际生效的百分比；null = 不可用 */
 export async function writeSystemVolume(percent: number): Promise<number | null> {
-  if (!isNative()) return null;
+  if (!playerUiReady()) return null;
   try {
     const { volumePercent } = await PlayerUi.setSystemVolume({ percent });
     return Number.isFinite(volumePercent) && volumePercent >= 0 ? volumePercent : null;

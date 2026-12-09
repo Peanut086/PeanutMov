@@ -412,6 +412,38 @@ export function __resetLocalSearchIndexBinding(): void {
   localSearchIndexBound = false;
 }
 
+let capabilitiesBound = false;
+
+/**
+ * MX-01 批次 A：能力探测的启动装配（冷启动探一遍 + 回前台重探）。
+ *
+ * 三条纪律与同组一致：动态 import（探针要摸 `@/native`，别压进首屏 chunk）、不 await
+ * （最贵的一次是 `ExoPlayer.isSupported()` 的桥往返，首屏不等它）、不挂定时器（触发靠生命周期）。
+ *
+ * 为什么必须重探而不是一次冻死：桥会随升级出现或消失（旧 APK 没有 `LocalRoots` 就是实例），
+ * 能力读数停在安装那一刻，就等于把「现在能不能用」重新变回一个猜。读数翻转走
+ * `capabilities:changed`，界面（MX-03 的能力提示面）订阅它。
+ */
+export function initCapabilities(): void {
+  if (capabilitiesBound) return;
+  capabilitiesBound = true;
+  void import('@/services/capabilityService').then(({ capabilityService }) => {
+    void capabilityService.init();
+    let lastState: AppLifecycleState | null = null;
+    onAppStateChange((state) => {
+      if (state === lastState) return;
+      lastState = state;
+      if (state !== 'active') return;
+      void capabilityService.refresh();
+    });
+  });
+}
+
+/** 测试用：清掉「已装配」标记 */
+export function __resetCapabilitiesBinding(): void {
+  capabilitiesBound = false;
+}
+
 /**
  * 数据层事件 → 全局 Toast 桥接。
  *

@@ -10,7 +10,7 @@ import { computed } from 'vue';
 import type { Source, SourceType } from '@/types';
 import type { HealthTier } from '@/shared/healthTier';
 import { formatRelativeTime } from '@/shared/time';
-import { isNative } from '@/shared/platform';
+import { useCapability } from '@/composables/useCapability';
 
 import HealthBadge from '@/components/source/HealthBadge.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
@@ -53,8 +53,15 @@ const TYPE_LABELS: Record<SourceType, string> = {
 
 const typeLabel = computed(() => TYPE_LABELS[props.source.type]);
 
-/** 爬虫源只在 App 内可用（dex 无法在浏览器执行） */
-const appOnly = computed(() => props.source.type === 'spider' && !isNative());
+/**
+ * 爬虫源只在 App 内可用（dex 无法在浏览器执行）——问能力表而不是平台判定（MX-01）：
+ * 原生容器里没编入 `Spider` 桥的老包同样跑不了爬虫，那时不标注才是谎报。
+ * 未探测（`null`）按「不标注」处理：宁可少一个角标，也不给还没问过能力扣上「不可用」。
+ */
+const spiderRuntime = useCapability('spiderRuntime');
+const appOnly = computed(
+  () => props.source.type === 'spider' && spiderRuntime.value?.supported === false,
+);
 
 const address = computed(() => {
   if (props.source.type === 'demo') return '内置公开版权样片，无需配置';

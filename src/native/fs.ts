@@ -8,6 +8,7 @@
  * 所有失败统一抛 `AppError`：文件不存在 → `E_FILE_MISSING`，配额 → `E_STORAGE_QUOTA`。
  */
 import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Capacitor } from '@capacitor/core';
 
 import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
@@ -88,9 +89,21 @@ function mapFsError(e: unknown): AppError {
   });
 }
 
-/** 是否可用原生文件系统 */
+/**
+ * 原生文件桥是否真的可用（MX-01：容器在不在是一回事，插件编没编进包是另一回事）。
+ *
+ * 旧口径只判 `isNative()`：老 APK 缺 `Filesystem` 时这里仍回 true，于是每条下载都在
+ * 第一次写盘处撞 `not implemented`，海报缓存与明信片同理——调用方拿到的是「失败」而不是
+ * 「换条能走的路」。Web 仍回 false：本模块所有读写都围着 `Directory.Data`，
+ * 浏览器侧该走 IndexedDB blobs（见 `downloadSink`）。
+ */
 export function isFsAvailable(): boolean {
-  return isNative();
+  if (!isNative()) return false;
+  try {
+    return Capacitor.isPluginAvailable('Filesystem');
+  } catch {
+    return false;
+  }
 }
 
 /**

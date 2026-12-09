@@ -16,8 +16,8 @@
 import { appEvents } from '@/services/events';
 import { settingsService } from '@/services/settingsService';
 import { backupService, defaultBackupSettings, type RunBackupResult } from '@/services/backupService';
+import { canScheduleNotifications } from '@/native/notificationScheduler';
 import { logger } from '@/shared/logger';
-import { isNative } from '@/shared/platform';
 import type { BackupScheduleMode, BackupSettings } from '@/types';
 
 /** 运行态检查间隔（毫秒） */
@@ -211,7 +211,11 @@ export async function runScheduledBackupIfDue(now: number = Date.now()): Promise
 
 /** 在原生侧安排"下次定时备份"提醒（App 被回收时的唯一可见信号） */
 export async function syncNativeReminder(): Promise<void> {
-  if (!isNative()) return;
+  // 问「系统托管排期能不能用」而不是「是不是原生」（MX-01）：插件没编进包里时平台判定
+  // 仍为真，这里会每次撞一个 not implemented 再被下面的 catch 咽掉——用户看到的是
+  // "定时备份从来不提醒"，日志里是一排假故障。
+  // 排期仍走本模块自己的调用：备份提醒不该落进「节目提醒」渠道（REMINDER_CHANNEL_ID）。
+  if (!canScheduleNotifications()) return;
   try {
     const settings = await settingsService.get();
     const backup = settings.backup ?? defaultBackupSettings();

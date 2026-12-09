@@ -8,6 +8,7 @@
 import { registerPlugin } from '@capacitor/core';
 
 import { logger } from '@/shared/logger';
+import { isNative } from '@/shared/platform';
 
 export interface ShareFileOptions {
   /** 应用私有目录相对路径，如 `downloads/{mediaId}/{episodeId}.mp4` */
@@ -34,8 +35,15 @@ export interface CastSharePlugin {
 
 export const CastShare = registerPlugin<CastSharePlugin>('CastShare');
 
-/** 插件是否可用（原生 + 方法存在） */
+/**
+ * 系统投屏/分享通道是否可用（MX-01：这条判定只有此处一个出处）。
+ *
+ * Web 直接 false，不等桥抛 `not implemented` 再捕获：AC-82/AC-84 的产品口径是「浏览器里的
+ * `navigator.share` 不等于系统投屏」。规则放在探针里，服务层（`castService` / 明信片 /
+ * 影票）就不必各自再判一次平台——那正是「把容器当成能力」的第二套真相。
+ */
 export async function isCastShareAvailable(): Promise<boolean> {
+  if (!isNative()) return false;
   try {
     const result = await CastShare.isSupported();
     return result.supported === true;

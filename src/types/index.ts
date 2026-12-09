@@ -1383,6 +1383,62 @@ export interface LocalFsCapability {
   reason: string | null;
 }
 
+/**
+ * MX-01：注册表登记的能力名。
+ *
+ * 每一项都必须回答「这件事在当前端能不能做」，且**判定来自某一条具体通道**（原生桥在不在、
+ * 浏览器 API 有没有），不来自「是不是原生」。加一项就要同时加一个探针，否则宁可不加。
+ */
+export type CapabilityName =
+  /** 能否拉起系统目录选择器（Android SAF / 浏览器 File System Access） */
+  | 'selectDirectory'
+  /** 授权能否跨会话保留：SAF `takePersistableUriPermission` / Web 句柄进 IndexedDB */
+  | 'persistPermission'
+  /** 浏览器 File System Access 这一条具体通道（原生端走 SAF，故为 false 且 mode 说明原因） */
+  | 'fileSystemAccess'
+  /** 扫描能否在应用退后台后继续跑（当前两端都是 false，见 `capabilityService` 注释） */
+  | 'scanInBackground'
+  /** 原生播放引擎（ExoPlayer）能否接管本次播放 */
+  | 'nativePlayback'
+  /** 能否把文件/链接交给系统分享面板（原生分享桥 / `navigator.share`） */
+  | 'shareFile'
+  /** 有没有系统通知通道。只说通道，**不代表已授权**（授权态在 `notificationScheduler`） */
+  | 'notifications'
+  /** 能否取到磁盘/配额余量（MediaTool 桥 / `navigator.storage.estimate()`） */
+  | 'quota'
+  /** 爬虫运行时（jar / drpy）是否在包里——`SourceCard` 的 appOnly 真语义 */
+  | 'spiderRuntime';
+
+/**
+ * 能力形态：同一件事在不同端走的不同通道。
+ *
+ * `mode` 在 `supported=true` 时指明用了哪条通道，在 `supported=false` 时也可能有值
+ * （如原生端 `fileSystemAccess` 的 mode 是 `saf-tree`：不是缺能力，是换了条路）。
+ */
+export type CapabilityMode =
+  | 'none'
+  | 'saf-tree'
+  | 'fs-access'
+  | 'native-bridge'
+  | 'local-notifications'
+  | 'web-notification'
+  | 'system-share'
+  | 'web-share'
+  | 'exo-player'
+  | 'storage-estimate';
+
+/**
+ * 一次能力探测的结论。形状与 {@link LocalFsCapability} 一致，便于两个界面共用转述逻辑。
+ *
+ * 约定：`supported=true` 时 `reason` 必为 `null`（能做的事不需要借口）；探测本身失败
+ * 一律落成 `supported=false` + `reason='probe_failed'`，调用方不得把它读成「该端不支持」。
+ */
+export interface CapabilityStatus {
+  supported: boolean;
+  mode: CapabilityMode;
+  reason: string | null;
+}
+
 /** 选择目录的结果（`null` = 用户取消，不是失败） */
 export interface LocalRootPickResult {
   uri: string;

@@ -15,6 +15,7 @@ import {
   ensureDemoData,
   initAutoCleanup,
   initCacheSweep,
+  initCapabilities,
   initDoubanRuntime,
   initDownloads,
   initLineHealth,
@@ -101,6 +102,10 @@ async function bootstrap(): Promise<void> {
   // F7：延迟一段时间后批量预热爬虫源，让「装完/重启后第一次搜索」不必现场加载 jar
   // （内部并发 ≤4，搜索一在途就自动让路）
   initSpiderWarmup();
+
+  // MX-01：端能力探测（冷启动一遍 + 回前台重探）。放在目录核验之前只是为了让读数先落表，
+  // 两者没有依赖：探针各自委托自己域内的判定源，谁先跑完都不改变对方的结论。
+  initCapabilities();
 
   // IM-01：本地目录根核验（冷启动一遍 + 回前台一遍，无常驻定时器）。不 await——
   // 探针要逐个查 ContentResolver，首屏不该为此等着；结果翻转由 localRoots:changed 驱动界面。

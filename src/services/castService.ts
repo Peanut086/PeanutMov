@@ -7,10 +7,10 @@
  *   `{ started:false, reason:'unsupported-platform' }` 且不抛异常）。
  *   AC-82/AC-84 明确要求 Web 环境按钮禁用并提示"当前环境不支持系统投屏（仅 Android App 可用）"，
  *   而 `navigator.share` 只是网页分享能力，不能当作系统投屏（REV-08）。
+ *   这条口径落在 `castPlugin.isCastShareAvailable()` 里，本服务只消费探针（MX-01）。
  */
 import { isCastShareAvailable, openExternal, shareFile, shareUrl } from '@/native/castPlugin';
 import { logger } from '@/shared/logger';
-import { isNative } from '@/shared/platform';
 import { toErrorShape } from '@/shared/errors';
 import type { AppErrorShape } from '@/types';
 
@@ -48,17 +48,14 @@ export const CAST_UNSUPPORTED_MESSAGE = '当前环境不支持系统投屏（仅
 
 export const castService: CastService = {
   async isSupported(): Promise<boolean> {
-    // Web 一律 false：Web Share 不等于系统投屏（AC-84 / REV-08）
-    if (!isNative()) return false;
-    return isCastShareAvailable();
+    // Web 恒 false：「浏览器 Web Share 不等于系统投屏」（AC-84 / REV-08）这条口径在桥探针里，
+    // 服务层不再判平台（MX-01：同一个能力只留一个答案处）
+    return await isCastShareAvailable();
   },
 
   async cast(req: CastRequest): Promise<CastResult> {
-    // Web：直接降级，不抛异常（AC-82）
-    if (!isNative()) {
-      return { started: false, reason: 'unsupported-platform', error: null };
-    }
-
+    // 先答「有没有内容」再答「能不能投」：原生环境空地址不该被说成平台不支持（测试钉过这条）。
+    // Web 且地址为空时因此回 no-target 而非 unsupported-platform——Web 入口本就禁用，两者都是降级不抛。
     if (!req.url) {
       return { started: false, reason: 'no-target', error: null };
     }
@@ -84,7 +81,6 @@ export const castService: CastService = {
   },
 
   async openExternal(url: string): Promise<CastResult> {
-    if (!isNative()) return { started: false, reason: 'unsupported-platform', error: null };
     if (!url) return { started: false, reason: 'no-target', error: null };
     if (!(await isCastShareAvailable())) {
       return { started: false, reason: 'unsupported-platform', error: null };
