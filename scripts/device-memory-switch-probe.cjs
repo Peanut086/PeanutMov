@@ -34,6 +34,12 @@ const PORT = Number(process.env.WV_PORT || 9333);
 const ROUNDS = Number(process.env.ROUNDS || 100);
 /** 每轮切集后留给引擎销毁/回收的时间。太短会把「还没回收」误读成「回收不掉」 */
 const SETTLE_MS = Number(process.env.SETTLE_MS || 1200);
+/**
+ * 每轮切集后最多等多久让它起播（轮询到 `playing === true` 就提前走）。
+ * 不给这一栏，探针只能按固定 settle 睡觉，采到的常是「还在装载就切走」的空轮——
+ * 那不是切集压力，只是 abort 路径的账（12-09 前三批就栽在这里）。
+ */
+const WAIT_PLAY_MS = Number(process.env.WAIT_PLAY_MS || 20000);
 const OUT_DIR =
   process.env.OUT_DIR ||
   path.join('docs', '05-测试报告', 'evidence', `real-device-${new Date().toISOString().slice(0, 10)}`);
@@ -56,6 +62,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * 写成字面量注入：这段是要塞进 `Runtime.evaluate` 的表达式里的，不能是 Node 侧对象。
  */
 const QUERY_EXPR = process.env.LOCAL === '1' ? '{ local: "1" }' : '{}';
+
+/** 「此刻是否在播」的页面侧判据：预检与每轮等起播共用，避免两处口径漂移 */
+const PLAYING_EXPR =
+  `!!(document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('player') || {}).playing`;
 
 function adb(args) {
   try {
@@ -189,7 +199,10 @@ function verdict(rounds, ctx = {}) {
   const head = rounds.slice(0, 10);
   const tail = rounds.slice(-10);
   const notes = [];
+  const observations = [];
   const fail = (msg) => notes.push(msg);
+  /** 只陈述读数、不判红的补充行——判据本身样本不足时用它把实况留在产物里 */
+  const observe = (msg) => observations.push(msg);
   if (ctx.processAlive === false) {
     fail(`跑测期间 App 进程已不在（切集把进程跑没了，见 summary.crashSignature）`);
   }
@@ -217,17 +230,39 @@ function verdict(rounds, ctx = {}) {
       fail(`Total PSS 增长超阈：${pssHead}KB → ${pssTail}KB（×${(pssTail / pssHead).toFixed(2)}）`);
     }
   }
-  const fdHead = median(head.map((r) => r.fd));
-  const fdTail = median(tail.map((r) => r.fd));
-  if (fdHead != null && fdTail != null && fdTail - fdHead > LIMITS.fdGrowth) {
-    fail(`进程 fd 句柄增长：${fdHead} → ${fdTail}`);
+  /**
+   * fd 必须**按起播态分档**比：原生引擎在解码时多占约 55 个句柄（解码器 / ashmem / socket），
+   * 混合模式的总体中位数只反映「末段恰好多几轮在播」——12-09 首轮 100 轮真起播就被这条误报过一次
+   * （261 → 292.5，而两档各自 20 轮窗口里是平的）。分档看趋势才是泄漏判据。
+   * 用 20 轮窗口（比 10 轮的其它判据稳），某档样本 < 8 条则只记录不判红。
+   */
+  const fdHead20 = rounds.slice(0, 20);
+  const fdTail20 = rounds.slice(-20);
+  for (const want of [true, false]) {
+    const label = want ? '播放态' : '非播放态';
+    const of = (rs) => rs.filter((r) => r.page.playing === want).map((r) => r.fd);
+    const h = median(of(fdHead20));
+    const t = median(of(fdTail20));
+    const samples = of(fdHead20).length + of(fdTail20).length;
+    observe(`fd ${label}档：${of(fdHead20).length}+${of(fdTail20).length} 样本，首 20 轮中位 ${h} → 末 20 轮中位 ${t}`);
+    if (samples < 8 || h == null || t == null) continue;
+    if (t - h > LIMITS.fdGrowth) fail(`进程 fd 句柄增长（${label}档）：${h} → ${t}`);
   }
   const viewHead = median(head.map((r) => r.native.views));
   const viewTail = median(tail.map((r) => r.native.views));
   if (viewHead != null && viewTail != null && viewTail - viewHead > 400) {
     fail(`View 计数增长：${viewHead} → ${viewTail}`);
   }
-  return { pass: notes.length === 0, notes };
+  /**
+   * 有效性的前置判据：轮次里必须真的起播过。半途切走（`engine=null` 且 `playing=false`）时
+   * 引擎根本没装全，节点/PSS 全平只说明「什么都没发生」，不能当资源压力证据放绿。
+   * 看的是每轮「等起播」的结论，不是采样瞬间的 `page.playing`——后者可能被一轮末尾的切走抹掉。
+   */
+  const played = rounds.filter((r) => r.played).length;
+  if (rounds.length >= 10 && played * 2 < rounds.length) {
+    fail(`${rounds.length} 轮里只有 ${played} 轮等到起播：多数轮次没起播，本轮读数不构成切集压力证据`);
+  }
+  return { pass: notes.length === 0, notes, observations };
 }
 
 async function main() {
@@ -277,6 +312,13 @@ async function main() {
     `window.__PROBE.router.push({ name: 'player', params: { mediaId: window.__PROBE.mediaId }, query: window.__PROBE.query }).then(() => 'ok')`,
   );
   await sleep(6000); // 首次起播
+  // 起播预检：没播起来就跑循环，采到的只是一串「什么都没发生」的平线（半途切走时引擎从未装配）
+  let warm = false;
+  for (let i = 0; i < 12 && !warm; i += 1) {
+    warm = await cdp.ev(PLAYING_EXPR);
+    if (!warm) await sleep(5000);
+  }
+  if (!warm) throw new Error('预检失败：进播放页 60s 内没起播——先确认这部作品当前能播，再跑本探针');
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const stamp = Date.now();
@@ -295,17 +337,34 @@ async function main() {
       await cdp.ev(
         `window.__PROBE.router.replace({ name: 'player', params: { mediaId: window.__PROBE.mediaId, episodeId: ${JSON.stringify(episodeId)} }, query: window.__PROBE.query }).then(() => 'ok')`,
       );
+      // 等这一轮真的起播再采样。只按固定 settle 睡觉会采到「还在装载就切走」的空轮——
+      // 那样整批读数是「半途 abort」的账，不是切集压力（12-09 前三批都栽在这里）。
+      const waitStart = Date.now();
+      let played = false;
+      while (Date.now() - waitStart < WAIT_PLAY_MS) {
+        played = await cdp.ev(PLAYING_EXPR);
+        if (played) break;
+        await sleep(600);
+      }
       await sleep(SETTLE_MS);
       const page = await samplePage(cdp);
       const native = nativeMemory();
       const fd = fdCount(cdp.pid);
-      const entry = { round: i + 1, episodeId, page, native, fd };
+      const entry = {
+        round: i + 1,
+        episodeId,
+        played,
+        waitPlayMs: Date.now() - waitStart,
+        page,
+        native,
+        fd,
+      };
       rounds.push(entry);
       // 每轮即时落盘：跑到一半进程没了（切集风暴踩过 PlaybackService 前台期限的坑），
       // 前面那几十轮读数仍然是证据，不必整批作废。
       fs.appendFileSync(jsonl, JSON.stringify(entry) + '\n');
       console.log(
-        `#${String(i + 1).padStart(3)} video=${page.video} dom=${page.nodes} eng=${page.engine} blob=${page.blobUrl} ` +
+        `#${String(i + 1).padStart(3)} video=${page.video} dom=${page.nodes} eng=${page.engine} play=${page.playing ? 1 : 0} blob=${page.blobUrl} ` +
           `heap=${page.heapUsedMB}MB pss=${native.totalPssKb}KB views=${native.views} fd=${fd}`,
       );
     } catch (e) {
@@ -334,10 +393,16 @@ async function main() {
     pid: cdp.pid,
     target,
     limits: LIMITS,
-    settings: { rounds: ROUNDS, settleMs: SETTLE_MS, local: process.env.LOCAL === '1' },
+    settings: {
+      rounds: ROUNDS,
+      settleMs: SETTLE_MS,
+      waitPlayMs: WAIT_PLAY_MS,
+      local: process.env.LOCAL === '1',
+    },
     rounds,
     summary: {
       rounds: rounds.length,
+      roundsPlaying: rounds.filter((r) => r.played).length,
       medianHeapMB: median(rounds.map((r) => r.page.heapUsedMB)),
       medianPssKb: median(rounds.map((r) => r.native.totalPssKb)),
       medianNodes: median(rounds.map((r) => r.page.nodes)),

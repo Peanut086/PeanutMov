@@ -30,7 +30,8 @@ import androidx.media3.session.MediaStyleNotificationHelper;
  *
  * 生命周期：起播时 start，release/用户点「关闭」时 stop。暂停期间**保持前台**：
  * Android 12+ 从后台重新 startForeground 会抛 ForegroundServiceStartNotAllowedException，
- * 退出前台再进前台的收益（省一点电）远小于这个风险。
+ * 退出前台再进前台的收益（省一点电）远小于这个风险。前台尚未坐实时的 stop 只置位延后
+ * 收回（见 {@link #stopWhenReady}）——切集是「上一代 stop + 下一代 start」连着发生的。
  *
  * Android 14+ 必须以 mediaPlayback 类型 startForeground，类型在 manifest 声明。
  */
@@ -66,12 +67,22 @@ public class PlaybackService extends Service {
     @Nullable private static MediaSession pendingSession;
     @Nullable private static CommandSink pendingSink;
 
+    /**
+     * FGS-GUARD：收回诉求落在 {@code startForeground()} 落地之前时置位，等 onStartCommand 兑现
+     * 期限后补做（同 {@code download.DownloadService} 的闸门）。
+     *
+     * 起活与坐实前台之间把服务停掉，AMS 会当场判 {@code ForegroundServiceDidNotStartInTimeException}
+     * 杀掉整个进程——切集风暴（一次换集 = 上一代 stop + 下一代 start）真机踩过一次。
+     */
+    private static volatile boolean stopWhenReady = false;
+
     @Nullable private MediaSession session;
     @Nullable private CommandSink sink;
     private boolean foreground = false;
 
     /** 起播/换集时调用：确保服务在前台并挂上当前会话 */
     public static void start(Context context, MediaSession session, CommandSink sink) {
+        stopWhenReady = false; // 新的保活诉求作废尚未落地的收回
         pendingSession = session;
         pendingSink = sink;
         Intent intent = new Intent(context, PlaybackService.class);
@@ -89,6 +100,14 @@ public class PlaybackService extends Service {
     public static void stop(Context context) {
         pendingSession = null;
         pendingSink = null;
+        PlaybackService self = instance;
+        if (self == null || !self.foreground) {
+            // 前台还没坐实：此刻 stopService 等于把进程交给 AMS 的超时判定，只能延后补做
+            stopWhenReady = true;
+            Log.d(TAG, "stop deferred: startForeground not landed yet");
+            return;
+        }
+        stopWhenReady = false;
         try {
             context.stopService(new Intent(context, PlaybackService.class));
         } catch (Exception e) {
@@ -120,14 +139,17 @@ public class PlaybackService extends Service {
             pendingSink = null;
         }
         String action = intent != null ? intent.getAction() : null;
-        if (ACTION_STOP.equals(action)) {
-            CommandSink target = sink;
-            if (target != null) target.onStop();
+        // 任何一次 onStartCommand 都先把前台坐实：startForegroundService 有 5s 硬期限，
+        // 收回必须排在期限之后，否则「先 stopSelf 再等 AMS 判超时」就是那个崩溃现场。
+        ensureForeground();
+        boolean deferred = stopWhenReady;
+        stopWhenReady = false;
+        if (ACTION_STOP.equals(action) || deferred) {
+            // 只有用户点「关闭」才回调 onStop；延后收回是释放路径，别再动一次播放状态
+            if (ACTION_STOP.equals(action) && sink != null) sink.onStop();
             stopSelf();
             return START_NOT_STICKY;
         }
-        // 任何一次 onStartCommand 都要保证已进前台：startForegroundService 有 5s 硬期限
-        ensureForeground();
         if (sink != null) {
             if (ACTION_PLAY_PAUSE.equals(action)) {
                 sink.onPlayPause();
@@ -153,6 +175,7 @@ public class PlaybackService extends Service {
         instance = null;
         session = null;
         sink = null;
+        stopWhenReady = false; // 服务已不存在，别把这次收回带进下一个实例
         if (foreground) {
             stopForeground(STOP_FOREGROUND_REMOVE);
             foreground = false;

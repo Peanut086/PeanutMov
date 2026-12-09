@@ -21,7 +21,7 @@ import { DisposableScope } from '@/shared/DisposableScope';
 export interface LocalPlayResources {
   /** 页面仍在（未 dispose）。装配回调用它判断「回来时这页还在不在」 */
   readonly alive: boolean;
-  /** 仍存活的句柄数：泄漏断言与「清理缓存」入口用 */
+  /** 仍存活的句柄数：泄漏断言在读。界面侧那个「清理缓存」出口没接，别当成已有消费者 */
   readonly live: number;
   /**
    * 记一笔撤销句柄。返回 `false` 表示页面已销毁、**已当场撤销**，

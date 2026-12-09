@@ -1,0 +1,627 @@
+{
+  "startedAt": "2026-12-09T04:49:00.290Z",
+  "pkg": "com.qoder.cinema",
+  "pid": "25965",
+  "mediaId": "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2",
+  "episodes": [
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:1~1qjoq2l",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:1~1ro1ysf",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:2~1qjoq2m",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:2~1ro1ysg",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:3~1qjoq2n",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:3~1ro1ysh",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:4~1qjoq2o",
+    "2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:4~1ro1ysi"
+  ],
+  "steps": [
+    {
+      "label": "baseline-library",
+      "at": "2026-12-09T04:45:50.407Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 214,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/library?sourceId=12c32acd-bab1-4a11-b711-e7355a355163",
+        "player": {
+          "playing": false,
+          "engine": null,
+          "position": 0,
+          "duration": 0,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 212622,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": false,
+        "foreground": false,
+        "startId": null,
+        "mediaSessionActive": false,
+        "playbackStateCode": null,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "enter-player-wait-1",
+      "at": "2026-12-09T04:45:54.835Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 427,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/player/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:1~1qjoq2l",
+        "player": {
+          "playing": true,
+          "engine": "native",
+          "position": 0,
+          "duration": 2730,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 207101,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": true,
+        "foreground": true,
+        "startId": null,
+        "mediaSessionActive": true,
+        "playbackStateCode": 3,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "switch-params-1",
+      "at": "2026-12-09T04:46:04.219Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 427,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/player/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:1~1ro1ysf",
+        "player": {
+          "playing": true,
+          "engine": "native",
+          "position": 0,
+          "duration": 2730,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 211246,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": true,
+        "foreground": true,
+        "startId": null,
+        "mediaSessionActive": true,
+        "playbackStateCode": 3,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "switch-params-2",
+      "at": "2026-12-09T04:46:13.573Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 427,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/player/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:2~1qjoq2m",
+        "player": {
+          "playing": true,
+          "engine": "native",
+          "position": 0,
+          "duration": 2730,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 210876,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": true,
+        "foreground": true,
+        "startId": null,
+        "mediaSessionActive": true,
+        "playbackStateCode": 3,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "switch-params-3",
+      "at": "2026-12-09T04:46:22.938Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 427,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/player/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:2~1ro1ysg",
+        "player": {
+          "playing": true,
+          "engine": "native",
+          "position": 0,
+          "duration": 2730,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 209740,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": true,
+        "foreground": true,
+        "startId": null,
+        "mediaSessionActive": true,
+        "playbackStateCode": 3,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "switch-query-remount-1",
+      "at": "2026-12-09T04:46:38.386Z",
+      "dom": {
+        "video": 1,
+        "audio": 0,
+        "track": 0,
+        "nodes": 422,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/player/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy:3~1qjoq2n?t=30",
+        "player": {
+          "playing": true,
+          "engine": "video",
+          "position": 0,
+          "duration": 2730,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 197345,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": false,
+        "foreground": false,
+        "startId": null,
+        "mediaSessionActive": false,
+        "playbackStateCode": null,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "switch-query-remount-2",
+      "at": "2026-12-09T04:46:53.872Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 427,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/player/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:90305~1ftseg2/2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-1-kbeldz:3~1ro1ysh?t=60",
+        "player": {
+          "playing": true,
+          "engine": "native",
+          "position": 0,
+          "duration": 2730,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 221388,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": true,
+        "foreground": true,
+        "startId": null,
+        "mediaSessionActive": true,
+        "playbackStateCode": 3,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    },
+    {
+      "label": "final-library",
+      "at": "2026-12-09T04:49:00.064Z",
+      "dom": {
+        "video": 0,
+        "audio": 0,
+        "track": 0,
+        "nodes": 197,
+        "heapMB": 10.7,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "route": "/library?sourceId=12c32acd-bab1-4a11-b711-e7355a355163",
+        "player": {
+          "playing": false,
+          "engine": null,
+          "position": 0,
+          "duration": 0,
+          "error": null
+        }
+      },
+      "native": {
+        "totalPssKb": 192637,
+        "views": 50,
+        "fdCount": null
+      },
+      "svc": {
+        "playbackServiceRecord": false,
+        "foreground": false,
+        "startId": null,
+        "mediaSessionActive": false,
+        "playbackStateCode": null,
+        "mediaSessionPackages": [],
+        "audioFocusStackEntries": 0
+      }
+    }
+  ],
+  "cycles": [
+    {
+      "c": 1,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 209329,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 191910,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 2,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 206446,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 192742,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 3,
+      "in": {
+        "nodes": 430,
+        "video": 0,
+        "pss": 211102,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 193300,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 4,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 219635,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 194946,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 5,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 218843,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 194289,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 6,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 218396,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 195760,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 7,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 219915,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 196193,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    },
+    {
+      "c": 8,
+      "in": {
+        "nodes": 427,
+        "video": 0,
+        "pss": 219065,
+        "svc": true,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": true
+      },
+      "out": {
+        "nodes": 197,
+        "video": 0,
+        "pss": 194900,
+        "svc": false,
+        "sess": false,
+        "st": null,
+        "focus": 0,
+        "blob": {
+          "created": 0,
+          "revoked": 0,
+          "live": 0,
+          "kinds": []
+        },
+        "playing": false
+      }
+    }
+  ],
+  "final": {
+    "label": "final-library",
+    "at": "2026-12-09T04:49:00.064Z",
+    "dom": {
+      "video": 0,
+      "audio": 0,
+      "track": 0,
+      "nodes": 197,
+      "heapMB": 10.7,
+      "blob": {
+        "created": 0,
+        "revoked": 0,
+        "live": 0,
+        "kinds": []
+      },
+      "route": "/library?sourceId=12c32acd-bab1-4a11-b711-e7355a355163",
+      "player": {
+        "playing": false,
+        "engine": null,
+        "position": 0,
+        "duration": 0,
+        "error": null
+      }
+    },
+    "native": {
+      "totalPssKb": 192637,
+      "views": 50,
+      "fdCount": null
+    },
+    "svc": {
+      "playbackServiceRecord": false,
+      "foreground": false,
+      "startId": null,
+      "mediaSessionActive": false,
+      "playbackStateCode": null,
+      "mediaSessionPackages": [],
+      "audioFocusStackEntries": 0
+    }
+  }
+}
