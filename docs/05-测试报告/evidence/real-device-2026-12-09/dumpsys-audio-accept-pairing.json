@@ -1,0 +1,17 @@
+{
+  "window_since": "12:25:47",
+  "requests": 11,
+  "abandons": 12,
+  "unique_client_ids_requested": 11,
+  "client_ids_never_abandoned": [],
+  "abandons_without_request": [
+    "android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@c6ebae8"
+  ],
+  "focus_stack_entries_at_end": [
+    "No external focus policy",
+    "Notify on duck:  true",
+    "In ring or call: false"
+  ],
+  "full_history_requests": 25,
+  "full_history_abandons": 25
+}

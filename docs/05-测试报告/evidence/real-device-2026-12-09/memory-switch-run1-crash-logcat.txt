@@ -1,0 +1,15 @@
+--------- beginning of crash
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: FATAL EXCEPTION: main
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: Process: com.qoder.cinema, PID: 7286
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: android.app.RemoteServiceException$ForegroundServiceDidNotStartInTimeException: Context.startForegroundService() did not then call Service.startForeground(): ServiceRecord{d21337c u0 com.qoder.cinema/.PlaybackService}
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.app.ActivityThread.generateForegroundServiceDidNotStartInTimeException(ActivityThread.java:2014)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.app.ActivityThread.throwRemoteServiceException(ActivityThread.java:1985)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.app.ActivityThread.access$2800(ActivityThread.java:260)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.app.ActivityThread$H.handleMessage(ActivityThread.java:2239)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:106)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.os.Looper.loopOnce(Looper.java:201)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:288)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:8085)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:571)
+12-09 12:12:39.246  7286  7286 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1091)

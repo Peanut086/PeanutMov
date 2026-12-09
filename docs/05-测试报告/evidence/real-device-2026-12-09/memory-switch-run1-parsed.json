@@ -1,0 +1,52 @@
+{
+  "run": 1,
+  "note": "本轮跑到第 83 轮时 App 进程因 PlaybackService 前台服务超期被系统杀掉，探针在写产物前断开（CDP_DISCONNECTED），本文件是从逐轮控制台输出回解出来的读数。",
+  "roundsCaptured": 83,
+  "engine": [
+    "native"
+  ],
+  "head": {
+    "rounds": "1-10",
+    "medianDom": 404.0,
+    "medianVideo": 0.0,
+    "medianHeapMB": 12.8,
+    "medianPssKb": 247699.5,
+    "medianViews": 50.0,
+    "medianFd": 326.0,
+    "maxPssKb": 371053.0,
+    "maxFd": 347.0
+  },
+  "tail": {
+    "rounds": "74-83",
+    "medianDom": 404.0,
+    "medianVideo": 0.0,
+    "medianHeapMB": 12.8,
+    "medianPssKb": 249017.0,
+    "medianViews": 50.0,
+    "medianFd": 307.0,
+    "maxPssKb": 302265.0,
+    "maxFd": 311.0
+  },
+  "growth": {
+    "dom": 0.0,
+    "pssKb": 1317.5,
+    "pssRatio": 1.005,
+    "fd": -19.0,
+    "heapMB": 0.0,
+    "video": 0.0
+  },
+  "limits": {
+    "videoNodes": 0,
+    "domNodes": 800,
+    "blobUrlGrowth": 4,
+    "pssGrowthRatio": 1.25,
+    "pssGrowthKB": 61440,
+    "fdGrowth": 24
+  },
+  "blobUrlCounter": "Memory.getBrowserCounters 在该 WebView 上不可用，逐轮 blob 读数恒为 null（这一栏本轮无覆盖）",
+  "verdictOnCapturedRounds": {
+    "pass": true,
+    "notes": [],
+    "scope": "仅覆盖已抓到的前 83 轮；进程被杀本身另计缺陷"
+  }
+}

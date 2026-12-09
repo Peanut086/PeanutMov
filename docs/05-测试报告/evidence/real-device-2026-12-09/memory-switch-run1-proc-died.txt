@@ -1,0 +1,10 @@
+12-09 11:46:41.098  1310  1339 I am_kill : [0,23248,com.qoder.cinema,0,stop com.qoder.cinema due to installPackageLI]
+12-09 11:46:41.115  1310  1339 I am_kill : [0,23299,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+12-09 11:55:57.728  1310  1339 I am_kill : [0,28093,com.qoder.cinema,0,stop com.qoder.cinema due to installPackageLI]
+12-09 11:55:57.731  1310  1339 I am_kill : [0,28145,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+12-09 12:12:39.572  1310  4102 I am_proc_died: [0,7286,com.qoder.cinema,0,2]
+12-09 12:12:39.577  1310  4102 I am_kill : [0,7337,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]
+    versionCode=113 minSdk=29 targetSdk=35
+    versionName=0.1.13
+    firstInstallTime=2026-10-24 19:04:28
+    lastUpdateTime=2026-12-09 11:55:57

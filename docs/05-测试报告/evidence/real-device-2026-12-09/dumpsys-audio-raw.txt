@@ -1,0 +1,524 @@
+Audio event log: audio services lifecycle
+12-09 08:56:37:292 AudioService()
+
+Message handler (watch for unhandled messages):
+  Handler (com.android.server.audio.AudioService$AudioHandler) {ee8baa9} @ 12181758
+    Looper (AudioService, tid 99) {9ad282e}
+      (Total messages: 0, polling=true, quitting=false)
+
+MediaFocusControl dump time: 下午12:19:47
+
+Audio Focus stack entries (last is top of stack):
+
+
+No external focus policy
+
+
+
+ Notify on duck:  true
+
+ In ring or call: false
+
+
+
+Audio event log: focus commands as seen by MediaFocusControl
+12-09 12:10:34:294 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@7f53346 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:10:35:286 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@7f53346
+12-09 12:10:41:404 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@455ac98 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:10:41:865 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@455ac98
+12-09 12:10:54:785 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@7fe3b1e callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:10:55:157 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@7fe3b1e
+12-09 12:11:01:712 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@145426b callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:11:02:166 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@145426b
+12-09 12:11:08:606 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@5801c9f callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:11:08:811 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@5801c9f
+12-09 12:11:12:191 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@55db9b callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:11:12:619 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@55db9b
+12-09 12:11:22:977 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@72dbbe callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:11:23:131 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@72dbbe
+12-09 12:11:30:046 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@2ff4f54 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:11:30:659 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@2ff4f54
+12-09 12:11:44:159 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@97ef199 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:11:44:326 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@97ef199
+12-09 12:11:59:813 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@fed05c6 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:12:00:843 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@fed05c6
+12-09 12:12:07:153 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@b319530 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:12:07:653 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@b319530
+12-09 12:12:10:098 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@358d1e4 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:12:11:202 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@358d1e4
+12-09 12:12:17:412 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@75acbf callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:12:18:100 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@75acbf
+12-09 12:12:35:255 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@660cf1a callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:12:35:586 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@660cf1a
+12-09 12:12:39:119 requestAudioFocus() from uid/pid 10050/7286 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@ca28338 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:12:39:184 abandonAudioFocus() from uid/pid 10050/7286 clientId=android.media.AudioManager@68c5241androidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@ca28338
+12-09 12:16:53:078 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@dc9978b callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:17:11:993 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@dc9978b
+12-09 12:17:19:191 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@aeff729 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:17:21:072 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@aeff729
+12-09 12:17:25:334 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@b6d3688 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:17:26:356 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@b6d3688
+12-09 12:17:52:189 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@cd4933b callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:17:52:640 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@cd4933b
+12-09 12:18:31:323 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@cc4ddc7 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:18:31:680 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@cc4ddc7
+12-09 12:18:41:332 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@cf0710d callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:18:41:850 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@cf0710d
+12-09 12:18:51:261 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@b1e6a94 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:18:51:545 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@b1e6a94
+12-09 12:18:58:082 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@c726a49 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:18:58:855 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@c726a49
+12-09 12:19:04:498 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@eca0cf6 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:19:04:652 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@eca0cf6
+12-09 12:19:24:313 requestAudioFocus() from uid/pid 10050/20021 AA=USAGE_MEDIA/CONTENT_TYPE_MOVIE clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@c6d7d99 callingPack=com.qoder.cinema req=1 flags=0x0 sdk=35
+12-09 12:19:24:935 abandonAudioFocus() from uid/pid 10050/20021 clientId=android.media.AudioManager@890095aandroidx.media3.exoplayer.AudioFocusManager$AudioFocusListener@c6d7d99
+Multi Audio Focus enabled :false
+
+Stream volumes (device: index)
+- STREAM_VOICE_CALL:
+   Muted: false
+   Muted Internally: false
+   Min: 1
+   Max: 5
+   streamVolume:5
+   Current: 2 (speaker): 5, 40000000 (default): 5
+   Devices: speaker
+- STREAM_SYSTEM:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 7
+   streamVolume:7
+   Current: 2 (speaker): 7, 40000000 (default): 5
+   Devices: speaker
+- STREAM_RING:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 7
+   streamVolume:7
+   Current: 2 (speaker): 7, 40000000 (default): 5
+   Devices: speaker
+- STREAM_MUSIC:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 100
+   streamVolume:50
+   Current: 2 (speaker): 50, 4 (headset): 10, 8 (headphone): 10, 40000000 (default): 15
+   Devices: speaker
+- STREAM_ALARM:
+   Muted: false
+   Muted Internally: false
+   Min: 1
+   Max: 7
+   streamVolume:7
+   Current: 2 (speaker): 7, 40000000 (default): 6
+   Devices: speaker
+- STREAM_NOTIFICATION:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 7
+   streamVolume:7
+   Current: 2 (speaker): 7, 40000000 (default): 5
+   Devices: speaker
+- STREAM_BLUETOOTH_SCO:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 15
+   streamVolume:7
+   Current: 2 (speaker): 7, 40000000 (default): 7
+   Devices: speaker
+- STREAM_SYSTEM_ENFORCED:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 7
+   streamVolume:7
+   Current: 2 (speaker): 7, 40000000 (default): 5
+   Devices: speaker
+- STREAM_DTMF:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 15
+   streamVolume:15
+   Current: 2 (speaker): 15, 40000000 (default): 11
+   Devices: speaker
+- STREAM_TTS:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 15
+   streamVolume:8
+   Current: 2 (speaker): 8, 4 (headset): 2, 8 (headphone): 2, 40000000 (default): 2
+   Devices: speaker
+- STREAM_ACCESSIBILITY:
+   Muted: false
+   Muted Internally: false
+   Min: 1
+   Max: 15
+   streamVolume:8
+   Current: 2 (speaker): 8, 4 (headset): 2, 8 (headphone): 2, 40000000 (default): 3
+   Devices: speaker
+- STREAM_ASSISTANT:
+   Muted: false
+   Muted Internally: false
+   Min: 0
+   Max: 15
+   streamVolume:8
+   Current: 2 (speaker): 8, 4 (headset): 2, 8 (headphone): 2, 40000000 (default): 2
+   Devices: speaker
+
+- mute affected streams = 0x6f
+
+Volume Groups (device: index)
+- VOLUME GROUP AUDIO_STREAM_ACCESSIBILITY:
+   Min: 1
+   Max: 15
+   Current: 40000000 (default): 3
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_ALARM:
+   Min: 1
+   Max: 7
+   Current: 40000000 (default): 6
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_ASSISTANT:
+   Min: 0
+   Max: 15
+   Current: 40000000 (default): 2
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_DTMF:
+   Min: 0
+   Max: 15
+   Current: 40000000 (default): 11
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_ENFORCED_AUDIBLE:
+   Min: 0
+   Max: 7
+   Current: 40000000 (default): 5
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_MUSIC:
+   Min: 0
+   Max: 100
+   Current: 40000000 (default): 15
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_NOTIFICATION:
+   Min: 0
+   Max: 7
+   Current: 40000000 (default): 5
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_REROUTING:
+   Min: 0
+   Max: 100
+   Current: 40000000 (default): 15
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_RING:
+   Min: 0
+   Max: 7
+   Current: 40000000 (default): 5
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_SYSTEM:
+   Min: 0
+   Max: 7
+   Current: 40000000 (default): 5
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_VOICE_CALL:
+   Min: 1
+   Max: 5
+   Current: 40000000 (default): 5
+   Devices: speaker
+- VOLUME GROUP AUDIO_STREAM_CALL_ASSISTANT:
+   Min: 0
+   Max: 100
+   Current: 40000000 (default): 15
+   Devices: speaker
+
+Ringer mode: 
+- mode (internal) = NORMAL
+- mode (external) = NORMAL
+- zen mode:ZEN_MODE_OFF
+- ringer mode affected streams = 0x1a6 (STREAM_SYSTEM,STREAM_RING,STREAM_NOTIFICATION,STREAM_SYSTEM_ENFORCED,STREAM_DTMF)
+- ringer mode muted streams = 0x0
+- delegate = ZenModeHelper
+
+Audio mode: 
+- Requested mode = MODE_NORMAL
+- Actual mode = MODE_NORMAL
+- Mode owner: 
+   None
+- Mode owner stack: 
+   Empty
+
+Audio routes:
+  mMainType=0x0
+  mBluetoothName=null
+
+Other state:
+  mVolumeController=VolumeController(android.os.BinderProxy@28c4fcf,mVisible=true)
+  mSafeMediaVolumeState=SAFE_MEDIA_VOLUME_ACTIVE
+  mSafeMediaVolumeIndex=100
+  mSafeUsbMediaVolumeIndex=250
+  mSafeUsbMediaVolumeDbfs=-37.0
+  sIndependentA11yVolume=false
+  mPendingVolumeCommand=null
+  mMusicActiveMs=0
+  mMcc=460
+  mCameraSoundForced=false
+  mHasVibrator=true
+  mVolumePolicy=VolumePolicy[volumeDownToEnterSilent=false,volumeUpToExitSilent=false,doNotDisturbWhenSilent=false,vibrateToSilentDebounce=400]
+  mAvrcpAbsVolSupported=false
+  mBtScoOnByApp=false
+  mIsSingleVolume=false
+  mUseFixedVolume=false
+  mFixedVolumeDevices=0x1000,0x800,0x200000,0x40000,0x40001
+  mFullVolumeDevices=
+  mExtVolumeController=null
+  mHdmiAudioSystemClient=null
+  mHdmiPlaybackClient=null
+  mHdmiTvClient=null
+  mHdmiSystemAudioSupported=false
+  mHdmiCecVolumeControlEnabled=false
+  mIsCallScreeningModeSupported=false
+  mic mute FromSwitch=false FromRestrictions=false FromApi=false from system=false
+  mAssistantUid=0
+  mCurrentImeUid=0
+  No accessibility service Uids.
+
+Audio policies:
+Audio event log: dynamic policy events (logged when command received by AudioService)
+
+PlaybackActivityMonitor dump time: 下午12:19:47
+
+  playback listeners:
+ (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@f293d5c (S)com.android.server.audio.PlaybackActivityMonitor$PlayMonitorClient@6695865
+
+
+  players:
+  AudioPlaybackConfiguration piid:39 deviceId:0 type:android.media.SoundPool u/pid:1000/1310 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:0
+  AudioPlaybackConfiguration piid:47 deviceId:0 type:android.media.SoundPool u/pid:10034/1498 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:0
+  AudioPlaybackConfiguration piid:927 deviceId:0 type:android.media.AudioTrack u/pid:10050/20021 state:idle attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null sessionId:1257
+
+  ducked players piids:
+
+  faded out players piids:
+
+  muted player piids:
+
+  banned uids:
+
+Audio event log: playback activity as reported through PlayerBase
+12-09 12:17:41:780 new player piid:719 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:953
+12-09 12:17:42:548 player piid:719 state:stopped DeviceId:0
+12-09 12:17:42:548 releasing player piid:719
+12-09 12:17:45:644 new player piid:727 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:961
+12-09 12:17:45:809 player piid:727 state:stopped DeviceId:0
+12-09 12:17:45:810 releasing player piid:727
+12-09 12:17:48:522 new player piid:735 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:969
+12-09 12:17:49:281 player piid:735 state:stopped DeviceId:0
+12-09 12:17:49:281 releasing player piid:735
+12-09 12:17:51:618 new player piid:743 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:977
+12-09 12:17:52:190 player piid:743 state:started DeviceId:0
+12-09 12:17:52:195 player piid:743 state:device DeviceId:2
+12-09 12:17:52:643 player piid:743 state:paused DeviceId:0
+12-09 12:17:52:644 player piid:743 state:stopped DeviceId:0
+12-09 12:17:52:644 releasing player piid:743
+12-09 12:17:58:291 new player piid:751 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:993
+12-09 12:17:58:546 player piid:751 state:stopped DeviceId:0
+12-09 12:17:58:546 releasing player piid:751
+12-09 12:18:00:830 new player piid:759 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1001
+12-09 12:18:02:002 player piid:759 state:stopped DeviceId:0
+12-09 12:18:02:002 releasing player piid:759
+12-09 12:18:04:138 new player piid:767 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1009
+12-09 12:18:05:279 player piid:767 state:stopped DeviceId:0
+12-09 12:18:05:279 releasing player piid:767
+12-09 12:18:08:170 new player piid:775 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1017
+12-09 12:18:08:532 player piid:775 state:stopped DeviceId:0
+12-09 12:18:08:533 releasing player piid:775
+12-09 12:18:11:110 new player piid:783 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1025
+12-09 12:18:11:788 player piid:783 state:stopped DeviceId:0
+12-09 12:18:11:788 releasing player piid:783
+12-09 12:18:23:911 new player piid:791 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1057
+12-09 12:18:24:801 player piid:791 state:stopped DeviceId:0
+12-09 12:18:24:802 releasing player piid:791
+12-09 12:18:30:552 new player piid:799 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1073
+12-09 12:18:31:325 player piid:799 state:started DeviceId:0
+12-09 12:18:31:334 player piid:799 state:device DeviceId:2
+12-09 12:18:31:684 player piid:799 state:paused DeviceId:0
+12-09 12:18:31:685 player piid:799 state:stopped DeviceId:0
+12-09 12:18:31:685 releasing player piid:799
+12-09 12:18:37:562 new player piid:807 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1089
+12-09 12:18:38:003 player piid:807 state:stopped DeviceId:0
+12-09 12:18:38:003 releasing player piid:807
+12-09 12:18:40:572 new player piid:815 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1097
+12-09 12:18:41:341 player piid:815 state:started DeviceId:0
+12-09 12:18:41:347 player piid:815 state:device DeviceId:2
+12-09 12:18:41:863 player piid:815 state:paused DeviceId:0
+12-09 12:18:41:864 player piid:815 state:stopped DeviceId:0
+12-09 12:18:41:865 releasing player piid:815
+12-09 12:18:50:045 new player piid:823 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1121
+12-09 12:18:51:263 player piid:823 state:started DeviceId:0
+12-09 12:18:51:290 player piid:823 state:device DeviceId:2
+12-09 12:18:51:550 player piid:823 state:paused DeviceId:0
+12-09 12:18:51:550 player piid:823 state:stopped DeviceId:0
+12-09 12:18:51:551 releasing player piid:823
+12-09 12:18:57:362 new player piid:831 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1137
+12-09 12:18:58:083 player piid:831 state:started DeviceId:0
+12-09 12:18:58:099 player piid:831 state:device DeviceId:2
+12-09 12:18:58:871 player piid:831 state:paused DeviceId:0
+12-09 12:18:58:872 player piid:831 state:stopped DeviceId:0
+12-09 12:18:58:873 releasing player piid:831
+12-09 12:19:03:468 new player piid:839 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1153
+12-09 12:19:04:500 player piid:839 state:started DeviceId:0
+12-09 12:19:04:514 player piid:839 state:device DeviceId:2
+12-09 12:19:04:661 player piid:839 state:paused DeviceId:0
+12-09 12:19:04:666 player piid:839 state:stopped DeviceId:0
+12-09 12:19:04:666 releasing player piid:839
+12-09 12:19:07:186 new player piid:847 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1161
+12-09 12:19:07:855 player piid:847 state:stopped DeviceId:0
+12-09 12:19:07:855 releasing player piid:847
+12-09 12:19:10:576 new player piid:855 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1169
+12-09 12:19:11:455 player piid:855 state:stopped DeviceId:0
+12-09 12:19:11:456 releasing player piid:855
+12-09 12:19:13:929 new player piid:863 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1177
+12-09 12:19:14:547 player piid:863 state:stopped DeviceId:0
+12-09 12:19:14:547 releasing player piid:863
+12-09 12:19:17:591 new player piid:871 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1185
+12-09 12:19:18:103 player piid:871 state:stopped DeviceId:0
+12-09 12:19:18:103 releasing player piid:871
+12-09 12:19:20:481 new player piid:879 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1193
+12-09 12:19:21:160 player piid:879 state:stopped DeviceId:0
+12-09 12:19:21:160 releasing player piid:879
+12-09 12:19:23:423 new player piid:887 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1201
+12-09 12:19:24:319 player piid:887 state:started DeviceId:0
+12-09 12:19:24:341 player piid:887 state:device DeviceId:2
+12-09 12:19:24:944 player piid:887 state:paused DeviceId:0
+12-09 12:19:24:945 player piid:887 state:stopped DeviceId:0
+12-09 12:19:24:946 releasing player piid:887
+12-09 12:19:27:419 new player piid:895 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1209
+12-09 12:19:27:795 player piid:895 state:stopped DeviceId:0
+12-09 12:19:27:795 releasing player piid:895
+12-09 12:19:30:839 new player piid:903 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1217
+12-09 12:19:31:305 player piid:903 state:stopped DeviceId:0
+12-09 12:19:31:305 releasing player piid:903
+12-09 12:19:40:862 new player piid:911 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1241
+12-09 12:19:41:215 player piid:911 state:stopped DeviceId:0
+12-09 12:19:41:215 releasing player piid:911
+12-09 12:19:43:839 new player piid:919 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1249
+12-09 12:19:44:395 player piid:919 state:stopped DeviceId:0
+12-09 12:19:44:395 releasing player piid:919
+12-09 12:19:47:301 new player piid:927 uid/pid:10050/20021 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MOVIE flags=0xA00 tags= bundle=null session:1257
+
+  allowed capture policies:
+
+RecordActivityMonitor dump time: 下午12:19:47
+
+
+Audio event log: recording activity received by AudioService
+
+AudioDeviceBroker:
+  Message handler (watch for unhandled messages):
+    Handler (com.android.server.audio.AudioDeviceBroker$BrokerHandler) {6e7993a} @ 12181763
+      Looper (AudioDeviceBroker, tid 100) {e2819eb}
+        (Total messages: 0, polling=true, quitting=false)
+
+  BECOMING_NOISY_INTENT_DEVICES_SET=
+ 0x400 0x800 0x1000 0x8000000 0x80 0x100 0x200 0x2000 0x4000 0x4000000 0x20000 0x4 0x8
+  Preferred devices for strategy:
+
+  Connected devices:
+
+  APM Connected device (A2DP sink only):
+
+  Communication route clients:
+
+  Computed Preferred communication device: null
+
+  Applied Preferred communication device: null
+  Active communication device: AudioDeviceAttributes: role:output type:speaker addr:
+  mCommunicationStrategyId: 15
+
+  mModeOwnerPid: 0
+
+  mBluetoothHeadset: null
+  mBluetoothHeadsetDevice: null
+  mScoAudioState: SCO_STATE_INACTIVE
+  mScoAudioMode: SCO_MODE_VIRTUAL_CALL
+
+  mHearingAid: null
+  mA2dp: null
+  mAvrcpAbsVolSupported: false
+
+SoundEffects:
+  Message handler (watch for unhandled messages):
+  Handler (com.android.server.audio.SoundEffectsHelper$SfxHandler) {5bad348} @ 12181763
+    Looper (AS.SfxWorker, tid 98) {e9c15e1}
+      (Total messages: 0, polling=true, quitting=false)
+  Default attenuation (dB): -6
+Audio event log: Sound Effects Loading
+12-09 08:56:37:557 effects loading started
+12-09 08:56:38:204 effect Effect_Tick.ogg loaded
+12-09 08:56:38:218 effect KeypressStandard.ogg loaded
+12-09 08:56:38:280 effect KeypressSpacebar.ogg loaded
+12-09 08:56:38:283 effect KeypressDelete.ogg loaded
+12-09 08:56:38:358 effect KeypressReturn.ogg loaded
+12-09 08:56:38:429 effect KeypressInvalid.ogg loaded
+12-09 08:56:38:430 effects loading completed
+
+
+
+Event logs:
+Audio event log: phone state (logged after successful call to AudioSystem.setPhoneState(int, int))
+
+
+Audio event log: wired/A2DP/hearing aid device connection
+12-09 08:56:37:553 onUpdateCommunicationRoute, preferredCommunicationDevice: null eventSource: resetBluetoothSco
+12-09 08:56:37:554 removePreferredDevicesForStrategySync, strategy: 15
+12-09 08:56:40:568 onUpdateCommunicationRoute, preferredCommunicationDevice: null eventSource: resetBluetoothSco
+12-09 08:56:40:570 removePreferredDevicesForStrategySync, strategy: 15
+
+
+Audio event log: force use (logged before setForceUse() is executed)
+12-09 08:56:37:303 setForceUse(FOR_SYSTEM, FORCE_NONE) due to AudioService ctor
+12-09 08:56:37:308 setForceUse(FOR_DOCK, FORCE_ANALOG_DOCK) due to readDockAudioSettings
+12-09 08:56:37:308 setForceUse(FOR_ENCODED_SURROUND, FORCE_NONE) due to readPersistedSettings
+12-09 08:56:37:358 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/1310
+12-09 08:56:37:556 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/1310
+12-09 08:56:38:011 setForceUse(FOR_DOCK, FORCE_ANALOG_DOCK) due to readDockAudioSettings
+12-09 08:56:38:012 setForceUse(FOR_ENCODED_SURROUND, FORCE_NONE) due to readPersistedSettings
+12-09 08:56:38:040 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/1310
+12-09 08:56:38:210 setForceUse(FOR_DOCK, FORCE_ANALOG_DOCK) due to readDockAudioSettings
+12-09 08:56:40:572 setForceUse(FOR_VIBRATE_RINGING, FORCE_NONE) due to muteRingerModeStreams() from u/pid:1000/1310
+
+
+Audio event log: volume changes (logged when command received by AudioService)
+12-09 08:56:41:421 setStreamVolume(stream:STREAM_VOICE_CALL index:5 flags:0x0) from com.android.server.media
+
+
+Supported System Usages:
+	USAGE_CALL_ASSISTANT
+
+
+
+Spatial audio:
+mHasSpatializerEffect:false
+isSpatializerEnabled:false
+isSpatialAudioEnabled:true
+
+AudioSystemAdapter:
+ mDevicesForStreamCache:
+	 stream:0 device:speaker
+	 stream:1 device:speaker
+	 stream:2 device:speaker
+	 stream:3 device:speaker
+	 stream:4 device:speaker
+	 stream:5 device:speaker
+	 stream:6 device:speaker
+	 stream:7 device:speaker
+	 stream:8 device:speaker
+	 stream:9 device:speaker
+	 stream:10 device:speaker
+	 stream:11 device:speaker
+ mDevicesForAttrCache:

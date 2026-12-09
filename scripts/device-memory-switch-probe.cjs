@@ -4,7 +4,8 @@
  * 自动化测试能证明「释放函数被调用」，证不了「释放之后进程真的回落」。本探针补的是后半段：
  * 在同一部多集作品里连续切集 N 次（默认 100），每轮记录四类外部可见的账：
  *
- * 1. **DOM 节点**：`<video>` / `<audio>` / 播放器宿主的数量——引擎销毁不彻底会线性增长；
+ * 1. **DOM 节点**：`<video>` / `<audio>` / 播放器宿主 / 全站元素总数——引擎销毁不彻底会线性增长。
+ *    Android 上原生引擎在场时 `<video>` 恒 0（画面是原生 surface），所以总数那一栏必须一起看；
  * 2. **Blob URL 计数**：CDP `Memory.getBrowserCounters` 的 `BlobURL`（字幕/本地句柄泄漏的直接读数）；
  * 3. **JS 堆**：`performance.memory.usedJSHeapSize`（Chromium 在场才有；只作趋势，不当绝对值）；
  * 4. **进程侧**：`dumpsys meminfo` 的 Total PSS 与 `View`/`WebView` 计数，外加 `/proc/<pid>/fd`
@@ -14,7 +15,12 @@
  *   adb shell am start -n com.qoder.cinema/.MainActivity
  *   node scripts/device-memory-switch-probe.cjs                 # 自动挑一部集数够多的作品
  *   ROUNDS=50 MEDIA_ID=demo:m1 node scripts/device-memory-switch-probe.cjs
+ *   LOCAL=1 node scripts/device-memory-switch-probe.cjs          # 切集固定带回 ?local=1（本地优先链）
  *   KEEP_OPEN=1 ...                                              # 结束后保留 WebView 便于接着手动看
+ *
+ * 选片顺序：`library.items`（浏览列表里已带 `episodes` 的条目）→ 当前播放页那部作品 →
+ * 本会话已有的搜索结果。后两条要 `loadDetail` 补集数：浏览/搜索回来的条目 `episodes` 恒空，
+ * 冷启动不进片库列表页时 `items` 直接是 0，只认 `items` 会让探针在真机上无从下手。
  *
  * 输出：docs/05-测试报告/evidence/real-device-<date>/memory-switch-<ts>.json
  * 判定口径写在 `verdict()`：末段中位相对首段中位的增长超过阈值即 FAIL（阈值见常量注释）。
@@ -35,6 +41,7 @@ const OUT_DIR =
 /** 判定阈值：按「末段中位 / 首段中位」算，允许的正常抖动都在此内 */
 const LIMITS = {
   videoNodes: 0,      // 视频节点数不许增长（切集前后都该是同一批）
+  domNodes: 800,      // 全站 DOM 元素总数：Android 走原生引擎时 `<video>` 恒 0，这一栏才看得见残留
   blobUrlGrowth: 4,   // 允许少量在飞字幕，但不许随轮次线性累积
   pssGrowthRatio: 1.25,
   pssGrowthKB: 60 * 1024,
@@ -42,6 +49,13 @@ const LIMITS = {
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 切集导航时固定带回的 query。`LOCAL=1` 时走「本地优先」那条链（已下载的集就地起播，
+ * 没下载的回落在线），用于观察离线文件那批句柄的回收；不带就是把 query 清空。
+ * 写成字面量注入：这段是要塞进 `Runtime.evaluate` 的表达式里的，不能是 Node 侧对象。
+ */
+const QUERY_EXPR = process.env.LOCAL === '1' ? '{ local: "1" }' : '{}';
 
 function adb(args) {
   try {
@@ -145,8 +159,11 @@ async function samplePage(cdp) {
     `JSON.stringify({
       video: document.querySelectorAll('video').length,
       audio: document.querySelectorAll('audio').length,
+      nodes: document.getElementsByTagName('*').length,
       playerHost: document.querySelectorAll('.player-video-host, .video-host, [data-player-host]').length,
       heapUsedMB: performance && performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null,
+      engine: (document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('player') || {}).engineKind,
+      playing: (document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('player') || {}).playing,
       route: (document.querySelector('#app').__vue_app__.config.globalProperties.$route || {}).fullPath,
     })`,
   );
@@ -168,16 +185,25 @@ function median(values) {
   return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
 }
 
-function verdict(rounds) {
+function verdict(rounds, ctx = {}) {
   const head = rounds.slice(0, 10);
   const tail = rounds.slice(-10);
   const notes = [];
   const fail = (msg) => notes.push(msg);
+  if (ctx.processAlive === false) {
+    fail(`跑测期间 App 进程已不在（切集把进程跑没了，见 summary.crashSignature）`);
+  }
 
   const videoHead = median(head.map((r) => r.page.video));
   const videoTail = median(tail.map((r) => r.page.video));
   if (videoHead != null && videoTail - videoHead > LIMITS.videoNodes) {
     fail(`<video> 节点随切集增长：${videoHead} → ${videoTail}`);
+  }
+  // 原生引擎在场时 `<video>` 恒 0，上面那道闸形同虚设——总量这一栏才是真读数
+  const domHead = median(head.map((r) => r.page.nodes));
+  const domTail = median(tail.map((r) => r.page.nodes));
+  if (domHead != null && domTail != null && domTail - domHead > LIMITS.domNodes) {
+    fail(`DOM 元素总数随切集增长：${domHead} → ${domTail}`);
   }
   const blobHead = median(head.map((r) => r.page.blobUrl));
   const blobTail = median(tail.map((r) => r.page.blobUrl));
@@ -206,69 +232,128 @@ function verdict(rounds) {
 
 async function main() {
   const cdp = await connect();
-  // 选片：显式 MEDIA_ID 优先，否则挑「集数最多」的那部（切集要的是同一作品的不同集）
+  // 选片：显式 MEDIA_ID 优先，否则挑「集数最多」的那部（切集要的是同一作品的不同集）。
+  // 冷启动 `library.items` 常是空的（片库列表页没进过），此时退回两条更可靠的路：
+  // 当前播放页那部作品、以及本会话已搜到的结果——三处都拿 `loadDetail` 补齐集数，
+  // 因为条目上的 `episodes` 只有进过详情才有值，浏览列表里恒为空。
   const plan = await cdp.ev(
-    `(() => {
-      const app = document.querySelector('#app').__vue_app__;
-      const router = app.config.globalProperties.$router;
-      const pinia = app.config.globalProperties.$pinia;
-      const lib = pinia._s.get('library');
+    `(async () => {
+      const gp = document.querySelector('#app').__vue_app__.config.globalProperties;
+      const router = gp.$router;
+      const route = gp.$route;
+      const lib = gp.$pinia._s.get('library');
       const wanted = ${JSON.stringify(process.env.MEDIA_ID || '')};
-      const pool = (lib && lib.items ? lib.items : []).filter((i) => (i.episodes || []).length >= 3);
-      const pick = wanted ? pool.find((i) => i.id === wanted) : pool.sort((a, b) => b.episodes.length - a.episodes.length)[0];
-      if (!pick) return JSON.stringify({ error: '没有可用的多集作品：先入库一个订阅源或改用 MEDIA_ID' });
-      window.__PROBE = { router, ids: pick.episodes.map((e) => e.id), mediaId: pick.id };
-      return JSON.stringify({ mediaId: pick.id, title: pick.title, episodes: window.__PROBE.ids.length });
+      const minEp = 3;
+      const fromItems = (lib.items || []).filter((i) => (i.episodes || []).length >= minEp);
+      const pick = wanted
+        ? fromItems.find((i) => i.id === wanted)
+        : [...fromItems].sort((a, b) => b.episodes.length - a.episodes.length)[0];
+      if (pick) {
+        window.__PROBE = { router, ids: pick.episodes.map((e) => e.id), mediaId: pick.id, query: ${QUERY_EXPR} };
+        return JSON.stringify({ mediaId: pick.id, title: pick.title, episodes: window.__PROBE.ids.length, poolFrom: 'library.items' });
+      }
+      const candidates = wanted
+        ? [wanted]
+        : [route.name === 'player' ? String(route.params.mediaId || '') : '', ...(lib.searchResultsAll || []).map((i) => i.id)].filter(Boolean);
+      for (const mediaId of candidates) {
+        if ((lib.items || []).every((i) => i.id !== mediaId)) {
+          try { await lib.loadDetail(mediaId); } catch { continue; }
+        }
+        const eps = (lib.detail && lib.detail.episodes) || [];
+        if (eps.length < minEp) continue;
+        window.__PROBE = { router, ids: eps.map((e) => e.id), mediaId, query: ${QUERY_EXPR} };
+        return JSON.stringify({
+          mediaId, title: lib.detail.title || null, episodes: eps.length,
+          poolFrom: mediaId === String(route.params.mediaId || '') ? 'route.detail' : 'search.detail',
+        });
+      }
+      return JSON.stringify({ error: '没有可用的多集作品：在 App 里打开一部 ≥3 集的剧集（或给 MEDIA_ID 传一个已入库/可搜到的作品 id）' });
     })()`,
   );
   const target = JSON.parse(plan);
   if (target.error) throw new Error(target.error);
 
   await cdp.ev(
-    `window.__PROBE.router.push({ name: 'player', params: { mediaId: window.__PROBE.mediaId } }).then(() => 'ok')`,
+    `window.__PROBE.router.push({ name: 'player', params: { mediaId: window.__PROBE.mediaId }, query: window.__PROBE.query }).then(() => 'ok')`,
   );
   await sleep(6000); // 首次起播
 
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const stamp = Date.now();
+  const file = path.join(OUT_DIR, `memory-switch-${stamp}.json`);
+  const jsonl = path.join(OUT_DIR, `memory-switch-${stamp}.jsonl`);
+  fs.writeFileSync(jsonl, '');
+  const startedAt = new Date().toISOString();
+
   const rounds = [];
+  let aborted = null;
   for (let i = 0; i < ROUNDS; i += 1) {
-    const ids = await cdp.ev('JSON.stringify(window.__PROBE.ids)');
-    const list = JSON.parse(ids);
-    const episodeId = list[(i + 1) % list.length];
-    await cdp.ev(
-      `window.__PROBE.router.replace({ name: 'player', params: { mediaId: window.__PROBE.mediaId, episodeId: ${JSON.stringify(episodeId)} } }).then(() => 'ok')`,
-    );
-    await sleep(SETTLE_MS);
-    const page = await samplePage(cdp);
-    const native = nativeMemory();
-    const fd = fdCount(cdp.pid);
-    rounds.push({ round: i + 1, episodeId, page, native, fd });
-    console.log(
-      `#${String(i + 1).padStart(3)} video=${page.video} blob=${page.blobUrl} heap=${page.heapUsedMB}MB ` +
-        `pss=${native.totalPssKb}KB views=${native.views} fd=${fd}`,
-    );
+    try {
+      const ids = await cdp.ev('JSON.stringify(window.__PROBE.ids)');
+      const list = JSON.parse(ids);
+      const episodeId = list[(i + 1) % list.length];
+      await cdp.ev(
+        `window.__PROBE.router.replace({ name: 'player', params: { mediaId: window.__PROBE.mediaId, episodeId: ${JSON.stringify(episodeId)} }, query: window.__PROBE.query }).then(() => 'ok')`,
+      );
+      await sleep(SETTLE_MS);
+      const page = await samplePage(cdp);
+      const native = nativeMemory();
+      const fd = fdCount(cdp.pid);
+      const entry = { round: i + 1, episodeId, page, native, fd };
+      rounds.push(entry);
+      // 每轮即时落盘：跑到一半进程没了（切集风暴踩过 PlaybackService 前台期限的坑），
+      // 前面那几十轮读数仍然是证据，不必整批作废。
+      fs.appendFileSync(jsonl, JSON.stringify(entry) + '\n');
+      console.log(
+        `#${String(i + 1).padStart(3)} video=${page.video} dom=${page.nodes} eng=${page.engine} blob=${page.blobUrl} ` +
+          `heap=${page.heapUsedMB}MB pss=${native.totalPssKb}KB views=${native.views} fd=${fd}`,
+      );
+    } catch (e) {
+      aborted = { round: i + 1, message: String(e && e.message ? e.message : e), at: new Date().toISOString() };
+      console.log(`#${String(i + 1).padStart(3)} 中断：${aborted.message}`);
+      break;
+    }
   }
 
+  // 进程还在不在：曲线之外的硬读数。中途没了就去 crash 缓冲区取签名
+  const alivePid = adb(['shell', 'pidof', PKG]).split(/\s+/)[0] || null;
+  const crashTail = alivePid
+    ? null
+    : (() => {
+        try {
+          return adb(['shell', 'logcat -d -b crash -t 80']).split('\n').filter((l) => /FATAL|Exception/.test(l)).slice(0, 6);
+        } catch {
+          return null;
+        }
+      })();
+
   const result = {
-    startedAt: new Date().toISOString(),
+    startedAt,
+    finishedAt: new Date().toISOString(),
     pkg: PKG,
     pid: cdp.pid,
     target,
     limits: LIMITS,
+    settings: { rounds: ROUNDS, settleMs: SETTLE_MS, local: process.env.LOCAL === '1' },
     rounds,
     summary: {
       rounds: rounds.length,
       medianHeapMB: median(rounds.map((r) => r.page.heapUsedMB)),
       medianPssKb: median(rounds.map((r) => r.native.totalPssKb)),
-      verdict: verdict(rounds),
+      medianNodes: median(rounds.map((r) => r.page.nodes)),
+      medianFds: median(rounds.map((r) => r.fd)),
+      aborted,
+      processAliveAtEnd: alivePid !== null,
+      crashSignature: crashTail,
+      verdict: verdict(rounds, { aborted, processAlive: alivePid !== null }),
     },
   };
-  fs.mkdirSync(OUT_DIR, { recursive: true });
-  const file = path.join(OUT_DIR, `memory-switch-${Date.now()}.json`);
   fs.writeFileSync(file, JSON.stringify(result, null, 2));
   console.log('\n产物：' + file);
+  console.log('逐轮：' + jsonl);
   console.log('判定：' + JSON.stringify(result.summary.verdict, null, 2));
   if (!process.env.KEEP_OPEN) cdp.ws.close();
-  process.exit(result.summary.verdict.pass ? 0 : 1);
+  process.exit(result.summary.verdict.pass && !aborted ? 0 : 1);
 }
 
 main().catch((e) => {
