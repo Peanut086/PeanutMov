@@ -1,0 +1,33 @@
+PL-03 播放失败归因矩阵 · 报错卡片原文（MuMu，包 0.1.13 / 基线 36f228c）
+入口统一：媒体库 → 本地片库 → 点作品名「坏文件」→ 版本弹层 → 播放该文件；末行为改名/移动场景。
+
+[1] 伪装成mp4的网页.mp4（2160 B，实为 HTML）
+    标题：这个文件不是视频内容（读到的是一段网页），请换一个版本或重新下载
+    可能原因段：文件的封装格式（容器）本身就没有解封装器：AVI/WMV 这类老封装两个内核都不认，裸 TS/FLV 只有 Android 原生播放器认。…也可以先用工具转封装成 MP4。
+    技术行：容器=html，证据=head，成因=not_video_content
+    ※ 标题与「可能原因」段落口径不一致（内容不是视频 ≠ 容器没有解封装器；转封装建议对假视频无意义）
+
+[2] 老影片.avi（416 B）
+    弹层已预先标注「本机解不开」
+    标题：这个文件是 AVI，本机播放器解不开这一层封装
+    技术行：容器=avi，证据=head，成因=container_unsupported
+
+[3] 截断的影片.mp4（120000 B，尾部截断）
+    标题：原生播放器没能打开这个文件，网页内核也读不到它
+    可能原因段：内置内核说「不支持」但说不出具体是哪一层…先试换一个版本；这一集是从下载来的话，重新下载能排掉「下坏了」这一种。
+    技术行：Source error code=ERROR_CODE_IO_UNSPECIFIED | cause=EOFException: | pos=0.0s
+
+[4] 网络视频.webm（224 B 伪 stub）
+    标题：原生播放器没能打开这个文件，网页内核也读不到它
+    技术行：Source error code=ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED | cause=UnrecognizedInputFormatException: None of the available extractors (MatroskaExtractor, FlvExtractor, FlacExtractor, WavExtractor, FragmentedMp4Extractor, Mp4Extractor, AmrExtractor, PsExtractor, O…（截屏见 11）
+
+[5] 文件被改名/移动（士兵突击 第10集 [1080P].mp4 → 搬走的第10集.mp4，adb shell mv；测毕已改回）
+    标题：文件已移动或改名，请重新扫描该目录
+    可能原因段：不是格式问题：App 按索引里的路径去找，文件本身已经拿不到——要么被移动或改名，要么那次目录授权失效了。回片库重新扫描这个目录，或在版本列表里换一个文件就能恢复；整个目录都打不开时去「本地目录」重新授权一次。
+    技术行：本机文件读取失败：文件不存在或目录授权已失效
+    ※ 该引导指向「重新扫描该目录」，而重扫在 HM-02 投影缺陷下不会重建作品，恢复路径当前失效
+    ※ 改回原名后不重扫即可正常起播（engine=native, dur=14.16s）
+
+失败态界面共性（四条均一致）
+    顶栏仍显示「总时长未知 · 缓冲 0%」「暂无线路」，控制条仍显示「进度每 5 秒自动保存」
+    起播失败时 video 元素为 null（本地一律原生引擎），错误卡有「返回 / 复制错误信息」两个动作

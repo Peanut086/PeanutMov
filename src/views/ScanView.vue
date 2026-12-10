@@ -86,7 +86,10 @@ function statsText(run: LocalScanRun | null): string {
   if (!run) return '';
   const s = run.stats;
   const parts = [`已扫目录 ${s.dirs}`];
-  if (run.state === 'completed') parts.push(`本次入库 ${s.written}`);
+  // MuMu 验收 D4：完成轮给「本轮增量」（added），不是累计写入数（written）——
+  // 重扫一遍没有任何新增时，「本次入库 88」会让人以为又入库了 88 个。
+  // 台账（ledgerDiff）的「新增」列用的就是 added，两处口径必须一致。
+  if (run.state === 'completed') parts.push(`本次入库 ${s.added ?? 0}`);
   else parts.push(`已入库 ${s.written}`);
   if (s.skippedByExt > 0) parts.push(`忽略格式 ${s.skippedByExt}`);
   if (s.failedDirs > 0) parts.push(`失败目录 ${s.failedDirs}`);

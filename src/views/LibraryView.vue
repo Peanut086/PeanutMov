@@ -163,7 +163,16 @@ const libraryModeChoice = computed({
 });
 const libraryModeOptions = computed(() => [
   { value: 'source', label: '在线源' },
-  { value: 'local', label: '本地片库', disabled: !library.localAvailable },
+  /*
+   * MuMu 验收 D1（界面侧）：标签不能拿「投影已就绪」当开关——投影失败 / 从没建过时，
+   * 恢复入口（重试建立索引那一屏）恰恰只在这个标签里，禁用等于把失败屏焊死。
+   * 有授权目录就放进来：就绪时是列表，没就绪时是带出路的 pending / failed / none 三屏。
+   */
+  {
+    value: 'local',
+    label: '本地片库',
+    disabled: !library.localAvailable && localRootService.roots.value.length === 0,
+  },
 ]);
 
 async function setLibraryMode(local: boolean): Promise<void> {

@@ -233,7 +233,11 @@ describe('ScanView（IM-02 批次 D）', () => {
       'lr:Movies': runOf('lr:Movies', 'interrupted', {
         cursor: { pendingDirs: [{ documentId: null, path: 'Season 3' }], offset: 200 },
       }),
-      'lr:Anime': runOf('lr:Anime', 'completed', { finishedAt: 1_700_000_002_000 }),
+      'lr:Anime': runOf('lr:Anime', 'completed', {
+        finishedAt: 1_700_000_002_000,
+        // written=88（累计写入）而 added=3（本轮增量）：卡片必须取 added
+        stats: { seen: 120, written: 88, added: 3, skippedByExt: 32, dirs: 6, failedDirs: 0, skippedByDepth: 0 },
+      }),
     });
     const wrapper = await mountView();
     const cards = wrapper.findAll('.scan-view__card');
@@ -247,7 +251,9 @@ describe('ScanView（IM-02 批次 D）', () => {
     expect(h.calls.scan).toEqual([]);
 
     expect(cards[1]!.text()).toContain('已完成');
-    expect(cards[1]!.text()).toContain('本次入库 88');
+    // MuMu 验收 D4：完成轮的「本次入库」报本轮增量（added），不是累计写入（written）
+    expect(cards[1]!.text()).toContain('本次入库 3');
+    expect(cards[1]!.text()).not.toContain('本次入库 88');
     expect(cards[1]!.text()).toContain('上次完成');
   });
 

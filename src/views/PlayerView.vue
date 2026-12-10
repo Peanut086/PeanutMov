@@ -1591,15 +1591,18 @@ function sidecarTracksOf(sidecars: LocalSubtitleCandidate[]) {
 }
 
 /**
- * 把一次 Locator 解析结果装成播放参数，并同步本页的侧车/身份/blob 句柄。
- * `resolveEpisode` 与首播共用这一处，避免「首播能挂字幕、切集挂不上」的分岔。
+ * 把一次 Locator 解析结果装成播放参数（**纯装配**：不写本页身份）。
+ *
+ * 首播与预载（`resolveEpisode` 只服务于「下一集预载取址」）共用这一处；侧车列表与播放身份
+ * 必须跟「真正 load」绑定，由 `bindLocatorIdentity` 在装配之后、`load()` 之前做——
+ * 若在装配里顺手覆写身份，播放中的第 N 集会在预载触发的那一刻被第 N+1 集顶掉：
+ * 5 秒节拍与离开 flush 全写进下一集的键，本集重进只能从头播（MuMu 验收 D2）。
  */
 function locatorOptionsOf(
   workId: string,
   resolved: Awaited<ReturnType<typeof playbackLocatorService.resolve>>,
   startPositionSec: number,
 ): PlayerLoadOptions {
-  localSidecars.value = resolved.sidecars;
   if (resolved.locator.kind === "web_handle") {
     /*
      * 只追加登记。预载（`preloadNext`）也会走到这里，那一集当时还在播：账本不会因为
@@ -1607,13 +1610,6 @@ function locatorOptionsOf(
      */
     localResources.adopt(resolved.locator.revoke);
   }
-  localWorkIdentity.value = {
-    workId,
-    episodeKey: resolved.episodeKey,
-    episodeNumber: resolved.episodeNumber,
-    fileId: resolved.fileId,
-    title: resolved.title,
-  };
   return {
     mediaId: workId,
     episodeId: resolved.episodeKey,
@@ -1628,10 +1624,11 @@ function locatorOptionsOf(
     preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
     /*
      * HI-01 决策 W3：本地片库这一族从此也写版本表（`origin: 'local'`，键 `lp:<fileId>`）。
-     * 令牌随这一次加载绑定，`resolveEpisode` 换集时重新装配会随之换新——与下载链路的
-     * `downloadProgressIdentity` 同一口径：读位置与写位置必须用同一个算子，否则「记在 A 键、
-     * 查 B 键」就是静默续播失败。起播位置仍然先看 kv 的轻量续播（决策 D4 不改），版本表是它
-     * 下面那层「这一份文件看到哪」的事实源，本批只要求它被写出来供作品级投影折算。
+     * 令牌随这一次加载绑定（`ProgressReporter.bind` 的快照），写入不回看页面当前的集——
+     * 与下载链路的 `downloadProgressIdentity` 同一口径：读位置与写位置必须用同一个算子，
+     * 否则「记在 A 键、查 B 键」就是静默续播失败。起播位置仍然先看 kv 的轻量续播
+     * （决策 D4 不改），版本表是它下面那层「这一份文件看到哪」的事实源，本批只要求
+     * 它被写出来供作品级投影折算。切集走路由重建（`loadLocatorPlay` 重新装配并重绑身份）。
      */
     progressIdentity: {
       origin: "local",
@@ -1650,6 +1647,21 @@ function locatorOptionsOf(
      * 真换集时页面走路由重建，那份预载结果也没有消费者。
      */
     disablePreload: resolved.locator.kind === "web_handle",
+  };
+}
+
+/** 播放身份与侧车只在真正起播前绑定（预载的纯装配不碰它们，见 `locatorOptionsOf` 注释） */
+function bindLocatorIdentity(
+  workId: string,
+  resolved: Awaited<ReturnType<typeof playbackLocatorService.resolve>>,
+): void {
+  localSidecars.value = resolved.sidecars;
+  localWorkIdentity.value = {
+    workId,
+    episodeKey: resolved.episodeKey,
+    episodeNumber: resolved.episodeNumber,
+    fileId: resolved.fileId,
+    title: resolved.title,
   };
 }
 
@@ -1728,7 +1740,8 @@ async function loadLocatorPlay(
 
     const opts: PlayerLoadOptions = {
       ...locatorOptionsOf(workId, resolved, start),
-      // 控制器切下一集时回调这里：与首播共用同一份装配，侧车/身份/blob 句柄跟着换
+      // 只服务于「下一集预载取址」（真切集走路由 → `loadLocatorPlay`）：装配是纯的，
+      // 侧车/播放身份不跟它换（D2），只有 blob 句柄照旧进账本等下一次起播统一收回
       resolveEpisode: async (nextEpisodeKey) => {
         const next = await playbackLocatorService.resolve({
           kind: "local_work",
@@ -1747,6 +1760,8 @@ async function loadLocatorPlay(
         return locatorOptionsOf(workId, next, 0);
       },
     };
+    // 身份与侧车贴着 load 翻转：预载走的纯装配不会到这里，播放中的集不被下一集顶掉（D2）
+    bindLocatorIdentity(workId, resolved);
     currentPlayback.value = opts.playback;
     await load(opts);
   } catch (e) {
@@ -3441,8 +3456,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
           <span
             >缓冲 <b>{{ foldBufferPercent }}%</b></span
           >
-          <span class="sep">·</span>
-          <span>进度每 5 秒自动保存</span>
+          <!-- PL-03 遗留：时长为 0 说明这条链路根本没起来（失败屏），此时没有任何进度可写，
+               别把「每 5 秒自动保存」许诺给一条落不了盘的链 -->
+          <template v-if="player.duration > 0">
+            <span class="sep">·</span>
+            <span>进度每 5 秒自动保存</span>
+          </template>
         </p>
 
         <!-- 常驻滑杆：手势之外的可见入口（画面上左半屏亮度 / 右半屏音量依旧可拖） -->

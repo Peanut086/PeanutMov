@@ -12,6 +12,7 @@
 import { ref, watch } from 'vue';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
+import { formatBytes } from '@/components/common/format';
 import { playbackLocatorService } from '@/services/playbackLocatorService';
 import { capabilityBadgeOf } from '@/shared/sourceFailure';
 import { toErrorShape } from '@/shared/errors';
@@ -105,7 +106,9 @@ function choose(episodeKey: string, versionId: string): void {
               <span class="version-sheet__facts">
                 <span>{{ version.resolution ?? '画质未知' }}</span>
                 <span v-if="version.codec">{{ version.codec }}</span>
-                <span v-if="version.size !== null">{{ (version.size / 1024 / 1024).toFixed(0) }} MB</span>
+                <!-- MuMu 验收 D5：小于 1 MB 的文件此前整除成「0 MB」；统一走 formatBytes
+                     （KB 档 + 一位小数），与下载列表的体积口径一致 -->
+                <span v-if="version.size !== null">{{ formatBytes(version.size) }}</span>
                 <span v-if="version.hasSidecar">含字幕</span>
                 <span v-if="version.preferred" class="version-sheet__preferred">你上次选的</span>
                 <!-- PL-03 批次 D / 决策 V1：只有嗅到头部字节并且判死才挂角标，未判定留空。

@@ -51,6 +51,13 @@ export type SourceFailureKind =
    * 只有原生给得出这个结论：内置那句 `MEDIA_ERR_SRC_NOT_SUPPORTED` 分不清封装、编码还是假内容。
    */
   | 'codec_unsupported'
+  /**
+   * MuMu 验收 D3：目标根本不是视频内容（HTML 错误页、纯文本），能力探测在预检阶段点名。
+   *
+   * 与 `container_unsupported` 分档的动机：后者的处置文案含「转封装成 MP4」，对一个
+   * 网页文件说转封装是答非所问——这一档唯一正确的动作是找回真实的视频文件/版本。
+   */
+  | 'not_video_content'
   | 'protocol_unsupported'
   | 'rule_script'
   | 'source_internal'
@@ -460,6 +467,8 @@ export function classifyUnsupportedFormat(
       return 'container_unsupported';
     case 'codec_unsupported':
       return 'codec_unsupported';
+    case 'not_video_content':
+      return 'not_video_content';
     case 'protocol_unsupported':
     default:
       return 'protocol_unsupported';
@@ -617,6 +626,11 @@ const GUIDANCE: Record<SourceFailureKind, Omit<SourceFailureGuidance, 'kind'>> =
     hint: '封装已经解开了，卡在里面那路视频/音频编码上（原生引擎明确报了解码器初始化失败）：常见是 HEVC 10bit、AV1 在旧机型，或 DTS/TrueHD 没有系统解码器。同一部片另一条线路常常是 H.264/AAC，换线路最直接。',
     actions: ['switch-line', 'switch-source', 'retry'],
   },
+  not_video_content: {
+    title: '拿到的不是视频内容',
+    hint: '地址能取到内容，但能力探测确认它根本不是视频（常见是 HTML 错误页或纯文本，本机已采样证实）。这不是解码或封装问题，任何播放侧的手段都改变不了它——找回真实视频的那一版（换线路/换源）才有用。',
+    actions: ['switch-line', 'switch-source'],
+  },
   protocol_unsupported: {
     title: '播放地址格式不受支持',
     hint: '这条地址不是本机可以直接播的东西（协议不是 http(s)，或该格式本 App 没有实现）。换线路通常立刻有效——同一源的另一条线路常常就是直链。',
@@ -728,6 +742,11 @@ const LOCAL_GUIDANCE: Partial<Record<SourceFailureKind, Omit<SourceFailureGuidan
   player_capability: {
     title: '本机播放器接不住这个文件',
     hint: '内置内核说「不支持」但说不出具体是哪一层：可能是编码超出本机能力，也可能文件内容并不完整。本地文件一律优先用原生引擎，所以先试换一个版本；这一集是从下载来的话，重新下载能排掉「下坏了」这一种。',
+    actions: ['retry'],
+  },
+  not_video_content: {
+    title: '拿到的不是视频内容',
+    hint: '能力探测采到的内容根本不是视频（常见是 HTML 网页或纯文本，比如下载中断存下来的错误页）。这不是格式问题，重新下载这一集（版本面板里换一个版本同样行）才是出路。',
     actions: ['retry'],
   },
 };

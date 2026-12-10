@@ -83,14 +83,16 @@ async function seedRoot(uri = URI_A, over: Partial<LocalRootRecord> = {}): Promi
     addedAt: 10,
     updatedAt: 100,
     handle: null,
-    activeScanId: runId,
+    // 生产语义：settleRun 在终态同事务里清掉 activeScanId，重建事件到达时它必是 null。
+    // 闸门判的是 scanGeneration 与台账代次一致（MuMu 验收 D1），不是 activeScanId。
+    activeScanId: null,
     scanGeneration: 1,
     ...over,
   });
   return id;
 }
 
-/** 写该根的台账。默认主键与根上 `activeScanId` 同源（闸门要比这两个值）；不调用它则该根没有合格轮 */
+/** 写该根的台账。默认 generation=1 与根上的 scanGeneration 同源（闸门要比这两个值）；不调用它则该根没有合格轮 */
 async function seedRun(rootId: string, over: Partial<LocalScanRun> = {}): Promise<string> {
   const id = over.id ?? runIdOf(rootId);
   await scanRunRepo.save({
@@ -628,12 +630,13 @@ describe('重建闸门（脏轮不动旧投影）', () => {
     expect(localWorkProjectionService.isAvailable()).toBe(false);
   });
 
-  it('代次闸门：根上的 activeScanId 与台账对不上时整批丢弃（旧行不动）', async () => {
+  it('代次闸门：根的 scanGeneration 已被新一轮推走时整批丢弃（旧行不动，归「本轮未重建」）', async () => {
     const rootId = await seedWithPriorProjection();
     await addLatestRun(rootId);
+    // 折叠期间来了新一轮扫描：startRun 已把根上的代次推到 2，而最新完成轮还停在 1
     await localRootRepo.save({
       ...(await localRootRepo.get(rootId))!,
-      activeScanId: 'run-stale',
+      scanGeneration: 2,
     });
 
     await localWorkProjectionService.requestRebuild(rootId);
@@ -641,8 +644,10 @@ describe('重建闸门（脏轮不动旧投影）', () => {
 
     expect(await dirsOf(rootId)).toEqual(['old']);
     const status = localWorkProjectionService.stateOf(rootId);
-    expect(status?.state).toBe('failed');
-    expect(status?.lastError).toBe('fenced');
+    // fenced 不是失败：新一轮跑完会再触发一次重建，状态回落到 ready / none 而不是 failed
+    expect(status?.state).toBe('ready');
+    expect(status?.lastSkipped).toBe('fenced');
+    expect(status?.lastError).toBeNull();
   });
 
   it('根记录已被删除时不动任何行，也不把状态说成可用', async () => {

@@ -200,6 +200,33 @@ describe('classifySourceFailure（P0-1）', () => {
     expect(guidanceOf(shape('E_UNSUPPORTED_FORMAT', 'x', null, 'container_unsupported')).actions).not.toContain('retry-native');
   });
 
+  /*
+   * MuMu 验收 D3：能力探测判出「根本不是视频」（HTML 错误页）时，此前一律套
+   * `container_unsupported` 的文案——对一个网页文件说「转封装成 MP4」是答非所问。
+   */
+  it('内容判定独立成档：不说封装、不给转封装与外部出口', () => {
+    const err = shape('E_UNSUPPORTED_FORMAT', '这个文件不是视频内容（读到的是一段网页），请换一个版本或重新下载', null, 'not_video_content');
+    expect(classifySourceFailure(err)).toBe('not_video_content');
+    const g = guidanceOf(err);
+    expect(g.kind).toBe('not_video_content');
+    expect(g.hint).toContain('不是视频');
+    expect(g.hint).not.toContain('转封装');
+    expect(g.actions).not.toContain('external');
+    expect(g.actions).not.toContain('retry-native');
+    // 也不进瞬态自动重试档
+    expect(isTransientFailure('not_video_content')).toBe(false);
+  });
+
+  it('本地文件的内容判定覆写：劝「重新下载」而不是「换线路」，仍不提转封装', () => {
+    const local = guidanceOf(shape('E_UNSUPPORTED_FORMAT', 'x', null, 'not_video_content'), { local: true });
+    expect(local.kind).toBe('not_video_content');
+    expect(local.hint).toContain('重新下载');
+    expect(local.hint).not.toContain('转封装');
+    expect(local.hint).not.toContain('切换其他线路');
+    expect(local.actions).not.toContain('retry-native');
+    expect(local.actions).not.toContain('switch-line');
+  });
+
   it('本地文件按本地口径覆写：劝「换版本」而不是「换线路」，且不承诺 App 内有转封装入口', () => {
     for (const kind of ['container_unsupported', 'codec_unsupported', 'player_capability'] as const) {
       const err = shape('E_UNSUPPORTED_FORMAT', 'x', null, kind as NonNullable<AppErrorShape['reason']>);

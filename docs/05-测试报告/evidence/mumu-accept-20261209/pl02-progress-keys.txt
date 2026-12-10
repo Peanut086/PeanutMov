@@ -1,0 +1,39 @@
+PL-02 逐集逐版本续播 · 原始读数（MuMu 192.168.3.3:5555，包 0.1.13 / 构建基线 36f228c）
+
+[1] 周期落盘（E11 播放中，kv 键 local-progress:<work ~siuhtl>|1|11）
+    put@1796808762938 positionSec=…  put@1796808767938 (+5.000s)  put@1796808772132 (+4.194s)
+    → 5 秒节拍成立（ProgressReporter tick=5s / minGap=4s / dedup=0.5s）
+
+[2] 离开-重进续播（同一集，键与身份一致时）
+    存 positionSec=9.831 → 重进后 player.t=12.384（≈9.83 + 载入 2.5s）→ 续播落点正确
+
+[3] 版本记忆
+    kv: local-preferred-version:<work ~siuhtl>|1|10 = 8127433d-3bb0-464a-9df0-284b9d4fef83
+    版本弹层该行标注「你上次选的」；起播读进度时要求 progress.fileId === resolved.fileId，换版本从 0 起播
+
+[4] 身份抢占复现 A（从选集弹层起播第 10 集 1080P，dur=14.16s）
+    click@1796809223070 → ep=1|10 t=0.703 playing=true engine=native
+    播放 ~8.5s 后离开 → 全表 7 行 local-progress：
+      ~siuhtl|1|11 pos=9.705 up=1796809231624   ← 第 10 集的位置写进了第 11 集的键
+      ~siuhtl|1|12 pos=0     up=1796808913690
+      ~zg8qvh|1|10 pos=0     up=1796786887048
+      ~zg8qvh|1|2  pos=0     ~zg8qvh|1|3 pos=0  ~zg8qvh|1|4 pos=0  ~zg8qvh|1|5 pos=0
+    → 不存在 ~siuhtl|1|10 这一行
+
+[5] 身份抢占复现 B（重开第 10 集）
+    reload@1796809313795 → 9s 后 player.t=7.735；再次重进 → 4s 后 t=2.809
+    → 起播位置 0（若键正确，9.794/14.16=0.69 落在 0.05~0.95 窗口内，本应续播）
+    期间 ~siuhtl|1|11 被反复改写：4.729@1796809320472 → 9.794@1796809346561
+
+[6] 收尾全表（离开播放页后）
+    ~siuhtl|1|11 pos=9.794 up=1796809346561（仍无 ~siuhtl|1|10）
+
+代码链（当前 main df6deb8）
+    src/player/PlayerController.ts:587        loaded → preloadNext()（无条件）
+    src/player/PlayerController.ts:1377-1379  duration-currentTime<=90 且 canNext() → preloadNext()
+    src/player/PlayerController.ts:2204-2214  preloadNext → options.resolveEpisode(nextEpisodeId)
+    src/views/PlayerView.vue:1732-1747        resolveEpisode → locatorOptionsOf(workId, next, 0)
+    src/views/PlayerView.vue:1597-1616        locatorOptionsOf 内 localWorkIdentity.value = {episodeKey: resolved.episodeKey, …}
+    src/views/PlayerView.vue:706-718          saveProgress 读实时 localWorkIdentity.value → 写到下一集的键
+    src/views/PlayerView.vue:1717-1725        续播读当前集键 + fileId 一致 + ratio∈(0.05,0.95)
+    src/db/kvKeys.ts:173,210                  键构造本身正确（排除键拼错）

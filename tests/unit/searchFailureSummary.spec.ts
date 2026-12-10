@@ -164,6 +164,8 @@ describe('SEARCH_FAILURE_LABELS（分类标签穷举）', () => {
     // PL-03 批次 C：本机能力再拆两层——封装解不开与缺解码器的出路不同
     'container_unsupported',
     'codec_unsupported',
+    // MuMu 验收 D3：内容判定档（HTML/纯文本）——「转封装」对它无效，标签独立成档
+    'not_video_content',
     'protocol_unsupported',
     'rule_script',
     'source_internal',
@@ -188,9 +190,10 @@ describe('SEARCH_FAILURE_LABELS（分类标签穷举）', () => {
   // P1-3 加 source_busy 是 18 项，OPT-26 把「格式不支持」拆成四档后是 21 项，
   // A8② 的线路假内容再加一档，线程池饱和独立成 `native_saturated` 后是 23 项；
   // PL-03 批次 C 把本机能力再拆封装/编码两档后是 25 项，真机补档再加本地一档 = 26 项；
+  // MuMu 验收 D3 拆出内容判定档（HTML/纯文本）后是 27 项；
   // `SEARCH_FAILURE_LABELS` 是 Record<SourceFailureKind, string>，
   // 少一类会先编译失败，本条只钉「每类都有非空标签」和「没有多余键」。
-  it('26 类失败原因都有非空标签', () => {
+  it('27 类失败原因都有非空标签', () => {
     for (const kind of KINDS) {
       expect(SEARCH_FAILURE_LABELS[kind].trim().length).toBeGreaterThan(0);
     }

@@ -767,7 +767,9 @@ export class PlayerController {
         url: playback.url,
       });
       throw new AppError('E_UNSUPPORTED_FORMAT', containerUnsupportedMessage(capability.container, capabilityPlatform), {
-        reason: 'container_unsupported',
+        // MuMu 验收 D3：容器判死分两档出口。能力探测点名「根本不是视频」（HTML 页等）时
+        // 必须带上这个子原因，否则失败面板会把「转封装成 MP4」的容器文案套到一个网页文件上。
+        reason: capability.reason === 'not_video_content' ? 'not_video_content' : 'container_unsupported',
         detail: `容器=${capability.container}，证据=${capability.evidence}，成因=${capability.reason}`,
         retryable: false,
       });

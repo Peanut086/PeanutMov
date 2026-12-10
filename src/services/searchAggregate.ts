@@ -643,6 +643,8 @@ export const SEARCH_FAILURE_LABELS: Record<SourceFailureKind, string> = {
   // PL-03 批次 C：容器层与编码层各自成档，汇总里都归到「本机」侧而不是源侧
   container_unsupported: '封装不支持',
   codec_unsupported: '编码不支持',
+  // MuMu 验收 D3：内容判定档（HTML/纯文本），与封装/编码分开——「转封装」对它无效
+  not_video_content: '不是视频内容',
   protocol_unsupported: '格式不支持',
   rule_script: '规则脚本异常',
   source_internal: '源侧执行异常',

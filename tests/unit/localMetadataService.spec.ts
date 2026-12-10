@@ -63,7 +63,7 @@ function cleanStats(over: Partial<LocalScanStats> = {}): LocalScanStats {
   };
 }
 
-/** 台账主键与根上 `activeScanId` 同源（闸门要比这两个值） */
+/** 台账主键按根派生（多根共用字面量会互相覆盖）；闸门比的是 scanGeneration 与台账代次 */
 const runIds = new Map<string, string>();
 const runIdOf = (rootId: string): string => runIds.get(rootId) ?? 'run-1';
 
@@ -83,7 +83,8 @@ async function seedRoot(uri = URI_A, over: Partial<LocalRootRecord> = {}): Promi
     addedAt: 10,
     updatedAt: 100,
     handle: null,
-    activeScanId: runId,
+    // 生产语义：终态时 activeScanId 已被 settleRun 清掉（MuMu 验收 D1 后闸门不再看它）
+    activeScanId: null,
     scanGeneration: 1,
     ...over,
   });

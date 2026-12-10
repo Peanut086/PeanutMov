@@ -31,6 +31,7 @@
 import { shallowRef } from 'vue';
 
 import { withTx } from '@/db/index';
+import type { CinemaReadTx } from '@/db/schema';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
@@ -360,6 +361,28 @@ export async function judgeCleanRun(rootId: string): Promise<Eligibility> {
   return { eligible: true, outcome: null, runId: run.id, generation: run.generation };
 }
 
+/**
+ * 写闸门的最终复校（MuMu 验收 D1）：一轮「completed」轮次现在还作数吗。
+ *
+ * `activeScanId` 当不了这道闸——`settleRun` 在**终态同一事务**里就把它清成 null，
+ * 而重建只会在 completed 事件之后跑，等我们走到写事务时它必然是空，
+ * 拿它比对 runId 的结果永远是「拒绝」，本地片库因此整库空转。
+ * 代次替代它是严格的：每次 `startRun` 都在同一事务里把 `scanGeneration` +1，
+ * 所以「根上的代次 === 轮次的代次」就足以证明这期间没有更新的扫描接管过。
+ */
+export async function cleanRunStillCurrent(
+  rootId: string,
+  runId: string,
+  generation: number,
+  tx: CinemaReadTx,
+): Promise<boolean> {
+  const run = await scanRunRepo.get(runId, tx);
+  if (!run || run.state !== 'completed') return false;
+  const root = await localRootRepo.get(rootId, tx);
+  if (!root) return false;
+  return (root.scanGeneration ?? 0) === generation;
+}
+
 /* ---------- 单根重建 ---------- */
 
 async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalWorkProjectionReport> {
@@ -409,14 +432,12 @@ async function rebuildOnce(rootId: string, signal?: AbortSignal): Promise<LocalW
   // 折叠没走完 = 这一轮的投影是半根，写进去就是把「还没数完」说成「就这些」，直接弃
   if (aborted) return report('skipped_not_clean_terminal', { reason: 'aborted', files });
 
-  // 写：一个事务，先复校代次闸门再整根替换（与 reconcileLocalFiles 同一道闸）
-  const written = await withTx(['localRoots', 'localWorks'], 'readwrite', async (tx) => {
+  // 写：一个事务，先复校代次闸门再整根替换（与 reconcileLocalFiles 同一道闸）。
+  // 闸门在事务里走 `cleanRunStillCurrent`（D1）：activeScanId 在轮次完成后恒为 null，
+  // 拿它比对必然拒绝；台账轮本身也要复查「还是 completed」。
+  const written = await withTx(['localRoots', 'scanRuns', 'localWorks'], 'readwrite', async (tx) => {
     const fresh = await localRootRepo.get(rootId, tx);
-    if (
-      !fresh ||
-      (fresh.activeScanId ?? null) !== verdict.runId ||
-      (fresh.scanGeneration ?? 0) !== verdict.generation
-    ) {
+    if (!fresh || !(await cleanRunStillCurrent(rootId, verdict.runId, verdict.generation, tx))) {
       return null;
     }
     await localWorksRepo.replaceRoot(rootId, rows, tx);
@@ -560,7 +581,15 @@ function applyReport(rootId: string, report: LocalWorkProjectionReport): void {
       });
       return;
     case 'fenced':
-      setStatus(rootId, { state: 'failed', lastError: 'fenced', durationMs: report.durationMs });
+      // 折叠期间来了新一轮扫描：旧结果被作废，但这不是失败——新一轮跑完会再触发一次重建。
+      // 归到「本轮未重建」而不是 `failed`（MuMu 验收 D6：`fenced` 字面量不该印到界面上），
+      // 人话由界面侧 `SKIPPED_LABEL.fenced` 出。
+      setStatus(rootId, {
+        state: (statuses.value[rootId]?.works ?? 0) > 0 ? 'ready' : 'none',
+        lastSkipped: 'fenced',
+        lastError: null,
+        durationMs: report.durationMs,
+      });
       return;
     default:
       setStatus(rootId, { state: 'failed', lastError: report.reason ?? 'unknown', durationMs: report.durationMs });

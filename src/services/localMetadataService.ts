@@ -30,7 +30,11 @@ import { getLocalFsProvider, type LocalRootTarget } from '@/native/localFs';
 import { findNfoFileName } from '@/sources/mapping/localMetadata';
 import { appEvents } from '@/services/events';
 import { readLocalNfo } from '@/services/localNfoReader';
-import { judgeCleanRun, localWorkIdOf } from '@/services/localWorkProjectionService';
+import {
+  cleanRunStillCurrent,
+  judgeCleanRun,
+  localWorkIdOf,
+} from '@/services/localWorkProjectionService';
 import { dirOfPath } from '@/shared/localPaths';
 import { LOCAL_NFO_BUDGET_PER_RUN } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
@@ -294,13 +298,11 @@ export async function collectOnce(
   }
 
   const cleared = [...prev.keys()].filter((id) => !kept.has(id)).length;
-  const written = await withTx(['localRoots', 'workMetadata'], 'readwrite', async (tx) => {
+  // 写闸门与投影侧共用 `cleanRunStillCurrent`（MuMu 验收 D1：activeScanId 在轮次完成后恒为空，
+  // 拿它当闸门等于永远拒绝——两处必须同答「这一轮还是不是当前事实」）
+  const written = await withTx(['localRoots', 'scanRuns', 'workMetadata'], 'readwrite', async (tx) => {
     const fresh = await localRootRepo.get(rootId, tx);
-    if (
-      !fresh ||
-      (fresh.activeScanId ?? null) !== verdict.runId ||
-      (fresh.scanGeneration ?? 0) !== verdict.generation
-    ) {
+    if (!fresh || !(await cleanRunStillCurrent(rootId, verdict.runId, verdict.generation, tx))) {
       return null;
     }
     await workMetadataRepo.replaceRoot(rootId, rows, tx);

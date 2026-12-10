@@ -110,7 +110,14 @@ export type UnsupportedFormatReason =
    * 与 `player_capability` 的区别是**换个内核也不一定有**：后者是「这台机器的播放器不行」，
    * 前者是「这个封装格式此处根本解不开」，处置动作因此不同（换版本/转封装，而不是重试原生）。
    */
-  | 'container_unsupported';
+  | 'container_unsupported'
+  /**
+   * MuMu 验收 D3：起播前能力探测发现目标根本不是视频（HTML 错误页、纯文本等）。
+   *
+   * 与 `container_unsupported` 必须分开：后者的处置里含「转封装成 MP4」，对一个网页文件
+   * 说转封装是答非所问——这一档的正确处置只有换回真实视频的版本/来源。
+   */
+  | 'not_video_content';
 
 export interface AppErrorShape {
   code: ErrorCode;
