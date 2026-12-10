@@ -684,6 +684,22 @@ export const LOCAL_REPORT_ITEM_LIMIT = 20;
  */
 export const LOCAL_SCAN_ISSUE_CAP = 2000;
 
+/* ---------- 本地片库命名视图（SE-02 批次 E） ---------- */
+/**
+ * 最多保存几个视图（决策 U4②）。
+ *
+ * 取 20 而不是更多：这一份是单键存整个数组（见 `KV_KEY_LOCAL_SAVED_VIEWS`），每次增删改都要
+ * 整表重写；更要紧的是工具栏那一行要能一眼看完——视图是「常用条件的快捷入口」，
+ * 多到要滚动挑选时它已经变成另一个需要管理的对象了。触顶时界面明说「已达上限，先删一个」，
+ * 不静默丢弃也不自动淘汰最早的（用户存视图是有意留的，替用户删等于丢他的东西）。
+ */
+export const LOCAL_SAVED_VIEWS_MAX = 20;
+/**
+ * 视图名长度上限。中文两三个字就够用（「在看」「4K 剧集」），24 已留出余量；
+ * 上限存在的理由是让工具栏那一行不必为超长名字做省略——超长的直接截断而不是拒绝保存。
+ */
+export const LOCAL_SAVED_VIEW_NAME_MAX_LEN = 24;
+
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
 export const SOURCE_NAME_MIN_LENGTH = 1;

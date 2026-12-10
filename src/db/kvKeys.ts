@@ -54,6 +54,7 @@ import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
 import type { AppSettings, BackupRecord, CleanupUndoEntry, LocalScanIgnoreRecord, MediaOverlay, RelinkApplyJournal, SkipCalibration } from '@/types';
 import type { MediaMergeRelation } from '@/services/mediaMerge';
 import type { LocalProgressRecord } from '@/types/playbackLocator';
+import type { LocalSavedView } from '@/services/localSavedViewService';
 
 /* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
 export {
@@ -143,6 +144,17 @@ export const KV_KEY_HI_WORK_HISTORY_REBUILT = 'hi01-work-history-rebuilt-at';
  * 而不必每次开机都全表数 `relinkItems`。本机一次性状态，不进备份白名单。
  */
 export const KV_KEY_RELINK_SESSION = 'relink-session';
+/**
+ * SE-02 批次 E：本地片库的命名视图（saved filters）。
+ *
+ * 刻意用**单键存数组**而不是前缀族 `local-view:<id>`（决策 U4①）：视图数量有硬上限 20，
+ * 一次读全表比按 id 逐条 `get()` 少 N 倍事务，也不需要新增前缀族登记与扫描上限。
+ *
+ * **不进备份白名单**——这不是判定结论而是流程：`BACKUP_KV_EXACT_KEYS` 由
+ * `tests/arch/layerBoundaries.spec.ts` 的字面快照锁住，加键属于安全评审（同一张 kv 表里躺着
+ * `backup-encryption-key`）。评审落地前视图只在本机生效，换机需重建，界面上不假装会同步。
+ */
+export const KV_KEY_LOCAL_SAVED_VIEWS = 'local-saved-views';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 
@@ -291,6 +303,7 @@ export interface KvSchema {
   'playback-crash-streak': PlaybackCrashStreak;
   'local-search-index-version': number;
   'hi01-work-history-rebuilt-at': number;
+  'local-saved-views': LocalSavedView[];
   [key: `danmakuLikes:${string}`]: LikeBook;
   [key: `palette:v1:${string}`]: CachedSeed;
   [key: `skipmark:${string}`]: LegacySkipMarks;
@@ -342,6 +355,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_PLAYBACK_CRASH_STREAK,
   KV_KEY_LOCAL_SEARCH_INDEX_VERSION,
   KV_KEY_RELINK_SESSION,
+  KV_KEY_LOCAL_SAVED_VIEWS,
 ];
 
 /** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */

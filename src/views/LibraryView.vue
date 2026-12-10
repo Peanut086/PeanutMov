@@ -46,6 +46,14 @@ import IconClose from '@/components/icons/IconClose.vue';
 import { localWorkProjectionService } from '@/services/localWorkProjectionService';
 import { searchDiagnostics } from '@/services/searchDiagnostics';
 import { localRootService } from '@/services/localRootService';
+import {
+  listLocalSavedViews,
+  removeLocalSavedView,
+  renameLocalSavedView,
+  sameSavedViewQuery,
+  saveLocalSavedView,
+  type LocalSavedView,
+} from '@/services/localSavedViewService';
 import type { PeekActive, PeekClip, PeekDismissReason, PeekRequest } from '@/services/peekPreviewService';
 import {
   buildLibraryQuery,
@@ -58,11 +66,13 @@ import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useLibraryStore } from '@/stores/libraryStore';
 import { useSourceStore } from '@/stores/sourceStore';
+import { useUiStore } from '@/stores/uiStore';
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll';
 import { useDebounce } from '@/composables/useDebounce';
 import { HUE_WINDOW_DEFAULT, HUE_WINDOWS, useHueWall } from '@/composables/useHueWall';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { useToast } from '@/composables/useToast';
+import { logger } from '@/shared/logger';
 import { toErrorShape } from '@/shared/errors';
 
 /* 详情页返回要缓存实例（App.vue 的 KeepAlive include），名字必须显式声明 */
@@ -74,6 +84,7 @@ const library = useLibraryStore();
 const sources = useSourceStore();
 const downloads = useDownloadStore();
 const favorites = useFavoriteStore();
+const ui = useUiStore();
 const toast = useToast();
 const { isOffline } = useOnlineStatus();
 
@@ -704,6 +715,106 @@ const localChips = computed(() => {
 
 const activeChips = computed(() => (library.localMode ? localChips.value : sourceChips.value));
 
+/* ---------- SE-02 批次 E：命名视图（把「筛选 + 排序」存成一键回得到的入口） ---------- */
+
+/** 已存的视图。`[]` 有两种来源（真没存过 / 读失败），靠那句提示说明这一行是干什么的，不留看不懂的空白 */
+const localViews = ref<LocalSavedView[]>([]);
+/**
+ * 正在应用哪一个。应用期间禁用整行 chip：`applyLocalLibraryState` 会中止上一轮请求，
+ * 连点两下等于让第一下白跑，而用户看到的是两下都没反应。
+ */
+const applyingViewId = ref<string | null>(null);
+/** 内联命名行的两种用途：`save` 存新视图、`rename` 只改名字。`null` = 收起 */
+const viewForm = ref<{ mode: 'save' | 'rename'; viewId?: string } | null>(null);
+const viewNameDraft = ref('');
+
+/**
+ * 命名输入行的默认文字：直接取屏上那几条已选 chip 的文案拼出来。
+ * 不再另写一套读法——同一个条件在弹层、chip、视图名里念成三个样子，用户会数出三个功能。
+ */
+const viewNameSuggestion = computed(() =>
+  localChips.value.length > 0 ? localChips.value.map((chip) => chip.label).join(' · ') : '全部作品',
+);
+
+async function reloadLocalViews(): Promise<void> {
+  try {
+    localViews.value = await listLocalSavedViews();
+  } catch (e) {
+    // 读不到视图只是少了几个快捷入口，不该把整个库页变成报错屏；但也不静默——留一行日志说明为什么是空的
+    logger.warn('命名视图读取失败，本轮按没有视图处理', { error: e });
+    localViews.value = [];
+  }
+}
+
+function isViewActive(view: LocalSavedView): boolean {
+  return sameSavedViewQuery(view.query, localQuery.value);
+}
+
+function openViewForm(mode: 'save' | 'rename', view?: LocalSavedView): void {
+  viewForm.value = view ? { mode, viewId: view.id } : { mode };
+  viewNameDraft.value = view ? view.name : viewNameSuggestion.value;
+}
+
+function closeViewForm(): void {
+  viewForm.value = null;
+  viewNameDraft.value = '';
+}
+
+async function commitViewForm(): Promise<void> {
+  const form = viewForm.value;
+  if (!form) return;
+  try {
+    if (form.mode === 'rename' && form.viewId) {
+      await renameLocalSavedView(form.viewId, viewNameDraft.value);
+      toast.success('已重命名视图');
+    } else {
+      const saved = await saveLocalSavedView(viewNameDraft.value, localQuery.value);
+      toast.success(`已保存视图「${saved.name}」`);
+    }
+    closeViewForm();
+  } catch (e) {
+    // 空名 / 撞名 / 触顶的话术都在服务层，界面只负责念——两处各写一份就会说出不一样的人数
+    toast.error(toErrorShape(e).message);
+    return;
+  }
+  await reloadLocalViews();
+}
+
+async function applyView(view: LocalSavedView): Promise<void> {
+  // 已经应用的视图再点一下 = 改名。应用它自己是可观察的无操作，那一下有空位；
+  // 给每个 chip 再塞两个按钮会把这一行挤到看不见名字
+  if (isViewActive(view)) {
+    openViewForm('rename', view);
+    return;
+  }
+  applyingViewId.value = view.id;
+  try {
+    // 归一化与回首页都在 store 里；地址回写走既有那条 `localQuery` 监视，这里不另拼一遍键
+    await library.applyLocalLibraryState(view.query);
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    applyingViewId.value = null;
+  }
+}
+
+async function removeView(view: LocalSavedView): Promise<void> {
+  const ok = await ui.confirm({
+    title: `删除视图「${view.name}」？`,
+    message: '只删这个快捷入口，片库内容和当前的筛选结果都不受影响。',
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    if (await removeLocalSavedView(view.id)) toast.success('已删除视图');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+    return;
+  }
+  await reloadLocalViews();
+}
+
 async function removeFilter(patch: Partial<LibraryFilters>): Promise<void> {
   try {
     await library.setFilters(patch);
@@ -812,7 +923,11 @@ onDeactivated(() => {
 onActivated(() => {
   resumeInfiniteScroll();
   void library.resumePendingBrowse();
-  if (library.localMode) void loadLocalRoots();
+  if (library.localMode) {
+    void loadLocalRoots();
+    // 视图行同理：从详情页回来时可能已经在别处存过/删过，一次 kv 读不值一提，跳过的代价是列表假死
+    void reloadLocalViews();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -825,7 +940,13 @@ onBeforeUnmount(() => {
 watch(
   () => library.localMode,
   (local) => {
-    if (local) void loadLocalRoots();
+    if (!local) {
+      // 离开本地模式把命名行收起：切回在线源再切回来，不该留着半截没提交的名字
+      closeViewForm();
+      return;
+    }
+    void loadLocalRoots();
+    void reloadLocalViews();
   },
   { immediate: true },
 );
@@ -1159,30 +1280,103 @@ function openSettings(): void {
       </div>
       </template>
 
-      <div v-else class="library-toolbar">
-        <input
-          class="library-toolbar__search"
-          type="search"
-          :value="localKeywordDraft"
-          placeholder="搜片名 / 目录 / 文件名"
-          aria-label="搜索本地片库"
-          @input="onLocalKeywordInput"
-        />
-        <button class="library-toolbar__btn" type="button" @click="localFilterOpen = true">
-          <span class="library-toolbar__label">筛选{{ activeLocalFilterCount > 0 ? `（${activeLocalFilterCount}）` : '' }}</span>
-          <IconChevron :size="14" direction="down" />
-        </button>
-        <p class="library-mode-row__local-summary truncate-1">{{ localSummaryText }}</p>
-        <button
-          class="library-toolbar__icon"
-          type="button"
-          aria-label="刷新"
-          :disabled="refreshing"
-          @click="refresh"
-        >
-          <IconRefresh :size="18" />
-        </button>
-      </div>
+      <template v-else>
+        <div class="library-toolbar">
+          <input
+            class="library-toolbar__search"
+            type="search"
+            :value="localKeywordDraft"
+            placeholder="搜片名 / 目录 / 文件名"
+            aria-label="搜索本地片库"
+            @input="onLocalKeywordInput"
+          />
+          <button class="library-toolbar__btn" type="button" @click="localFilterOpen = true">
+            <span class="library-toolbar__label">筛选{{ activeLocalFilterCount > 0 ? `（${activeLocalFilterCount}）` : '' }}</span>
+            <IconChevron :size="14" direction="down" />
+          </button>
+          <p class="library-mode-row__local-summary truncate-1">{{ localSummaryText }}</p>
+          <button
+            class="library-toolbar__icon"
+            type="button"
+            aria-label="刷新"
+            :disabled="refreshing"
+            @click="refresh"
+          >
+            <IconRefresh :size="18" />
+          </button>
+        </div>
+
+        <!--
+          SE-02 批次 E：命名视图。放在工具栏这一行而不是筛选弹层里——弹层编辑的是一份草稿，
+          「保存」要的是当前生效的条件，把入口做在草稿里等于让它去读别人的现场（也会被弹层自己挡住）。
+        -->
+        <div class="library-views">
+          <div class="library-views__row">
+            <span class="library-views__label">视图</span>
+            <ul v-if="localViews.length > 0" class="library-views__list">
+              <li
+                v-for="view in localViews"
+                :key="view.id"
+                class="library-view"
+                :class="{ 'library-view--active': isViewActive(view) }"
+              >
+                <button
+                  class="library-view__main"
+                  type="button"
+                  :title="view.name"
+                  :aria-label="isViewActive(view) ? `重命名视图 ${view.name}` : `应用视图 ${view.name}`"
+                  :disabled="applyingViewId !== null"
+                  :aria-pressed="isViewActive(view)"
+                  @click="applyView(view)"
+                >
+                  <span class="truncate-1">{{ view.name }}</span>
+                </button>
+                <button
+                  class="library-view__remove"
+                  type="button"
+                  :aria-label="`删除视图 ${view.name}`"
+                  :disabled="applyingViewId !== null"
+                  @click="removeView(view)"
+                >
+                  <IconClose :size="12" />
+                </button>
+              </li>
+            </ul>
+            <p v-else class="library-views__empty">还没有存过的条件</p>
+            <button
+              class="library-views__save"
+              type="button"
+              :aria-expanded="viewForm !== null"
+              @click="viewForm ? closeViewForm() : openViewForm('save')"
+            >
+              {{ viewForm ? '收起' : '保存当前' }}
+            </button>
+          </div>
+
+          <div v-if="viewForm" class="library-views__form">
+            <input
+              class="library-views__input"
+              type="text"
+              :value="viewNameDraft"
+              :placeholder="viewForm.mode === 'rename' ? '视图名称' : '给这套条件起个名'"
+              :aria-label="viewForm.mode === 'rename' ? '重命名视图' : '新视图名称'"
+              @input="viewNameDraft = ($event.target as HTMLInputElement).value"
+              @keyup.enter="commitViewForm"
+              @keyup.esc="closeViewForm"
+            />
+            <button class="library-views__submit" type="button" @click="commitViewForm">
+              {{ viewForm.mode === 'rename' ? '改名' : '保存' }}
+            </button>
+            <p class="library-views__hint">
+              {{
+                viewForm.mode === 'rename'
+                  ? '只改名字，条件不动。'
+                  : '存的是关键词、筛选与排序；翻到第几页不存，同名会覆盖成现在的条件。视图只在本机生效，不随备份换机。'
+              }}
+            </p>
+          </div>
+        </div>
+      </template>
     </div>
 
     <template v-if="!library.localMode && hueOn">
@@ -1684,6 +1878,190 @@ function openSettings(): void {
 
 .library-toolbar__icon:active {
   background-color: var(--color-overlay-press-strong);
+}
+
+/*
+ * SE-02 批次 E：命名视图行。
+ * 整行横向可滑而不是换行——这一行下面已经跟着条件 chip 与说明文字，
+ * 视图 chip 折成两三行会把「筛选结果」挤出首屏，而视图是低频操作。
+ */
+.library-views {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--layout-page-padding-x) var(--space-2);
+}
+
+.library-views__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.library-views__label {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font: var(--text-caption);
+  font-family: var(--font-family-base);
+}
+
+.library-views__list {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--space-2);
+  overflow-x: auto;
+  /* 上下各留 2px：chip 的 `::after` 触控扩展不能被 overflow 裁掉 */
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+
+.library-views__list::-webkit-scrollbar {
+  display: none;
+}
+
+.library-views__empty {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-12);
+}
+
+.library-views__save {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-full);
+  border: var(--border-default);
+  background-color: var(--color-bg-surface);
+  color: var(--color-brand-text);
+  font: var(--text-caption);
+  font-family: var(--font-family-base);
+}
+
+.library-views__save:active {
+  background-color: var(--color-overlay-press);
+}
+
+.library-view {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: 32px;
+  border-radius: var(--radius-full);
+  border: var(--border-default);
+  background-color: var(--color-bg-surface);
+}
+
+.library-view__main {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 190px;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  color: var(--color-text-primary);
+  font: var(--text-caption);
+  font-family: var(--font-family-base);
+}
+
+/* 名字可能长达 24 字，视觉上截断后完整名称要还能读到（标题悬浮 + 无障碍名都取全名） */
+.library-view__main span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-view__main::after {
+  content: '';
+  position: absolute;
+  inset: -2px 0;
+}
+
+/* 当前正对着这一屏的视图：整枚 chip 着色，而不是只把文字换色——半颗药丸变色像是坏了 */
+.library-view--active {
+  border-color: var(--color-brand);
+  background-color: var(--color-brand-soft);
+}
+
+.library-view--active .library-view__main {
+  color: var(--color-brand-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.library-view__main:disabled,
+.library-view__remove:disabled {
+  color: var(--color-text-disabled);
+}
+
+.library-view__remove {
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0 var(--radius-full) var(--radius-full) 0;
+  color: var(--color-text-tertiary);
+  transition: var(--transition-color);
+}
+
+.library-view__remove::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+}
+
+.library-view__remove:active {
+  color: var(--color-text-primary);
+  background-color: var(--color-overlay-press);
+}
+
+.library-views__form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.library-views__input {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-full);
+  border: var(--border-default);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-14);
+  outline: none;
+}
+
+.library-views__input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.library-views__input:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-accent);
+}
+
+.library-views__submit {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-full);
+  background-color: var(--color-brand);
+  color: var(--color-brand-ink);
+  font: var(--text-caption);
+  font-family: var(--font-family-base);
+}
+
+.library-views__hint {
+  flex: 1 1 100%;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-12);
 }
 
 /* G-B01：色相墙。入口常驻工具区（跟着 sticky 头部一起滚不丢），面板在头部下方展开。 */

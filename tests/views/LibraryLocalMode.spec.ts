@@ -78,6 +78,25 @@ vi.mock('@/services/localRootService', async () => {
   };
 });
 
+/**
+ * 命名视图的存储层（SE-02 批次 E）。视图这一层只钉接线：列表渲染、应用走 store、
+ * 保存/改名/删除各调对服务。上限、归一化、脏数据读回都在 `tests/unit/localSavedViewService.spec.ts`。
+ */
+const viewH = vi.hoisted(() => ({
+  list: vi.fn(async () => [] as Array<{ id: string; name: string; query: Record<string, unknown> }>),
+  save: vi.fn(async (name: string, _query?: Record<string, unknown>) => ({ id: 'v-new', name })),
+  rename: vi.fn(async () => undefined),
+  remove: vi.fn(async () => true),
+  same: vi.fn((_stored: Record<string, unknown>, _current: unknown) => false),
+}));
+vi.mock('@/services/localSavedViewService', () => ({
+  listLocalSavedViews: viewH.list,
+  saveLocalSavedView: viewH.save,
+  renameLocalSavedView: viewH.rename,
+  removeLocalSavedView: viewH.remove,
+  sameSavedViewQuery: viewH.same,
+}));
+
 vi.mock('@/services/sourceService', () => ({
   sourceService: {
     list: vi.fn(async () => [
@@ -160,6 +179,7 @@ import LocalPosterSheet from '@/components/library/LocalPosterSheet.vue';
 import { buildReviewItems, type LocalIdentityReviewItem } from '@/services/localIdentityService';
 import { localParseReviewService } from '@/services/localParseReviewService';
 import { useLibraryStore } from '@/stores/libraryStore';
+import { useUiStore } from '@/stores/uiStore';
 import type { LocalFileEntry, MediaItem } from '@/types';
 import type { LocalWorkListItem } from '@/types/libraryQuery';
 
@@ -1360,5 +1380,196 @@ describe('LibraryView SE-02 批次 D：三档新排序、版本数组位与两�
     expect(useLibraryStore().localQuery.keyword).toBe('士兵');
     expect(useLibraryStore().localQuery.sort.by).toBe('lastWatchedAt');
     expect(lastReplaceQuery()).toEqual({ mode: 'local', q: '士兵', sort: 'watched' });
+  });
+});
+
+describe('LibraryView SE-02 批次 E：命名视图行', () => {
+  /**
+   * 真 uiStore 的确认框要等全局 `ConfirmDialog` 来 resolve，页面级测试没挂它 —— 不接住这个
+   * Promise 用例就一直悬着。这里只换答复，确认框长什么样不归这一层测。
+   */
+  function stubConfirm(answer: boolean) {
+    return vi.spyOn(useUiStore(), 'confirm').mockResolvedValue(answer);
+  }
+
+  const blankQuery = {
+    rootId: null,
+    keyword: null,
+    mediaKind: null,
+    yearRange: { from: null, to: null },
+    hasSubtitle: null,
+    availability: null,
+    versionCount: null,
+    sort: { by: 'lastScannedAt', direction: 'desc' },
+  };
+
+  function makeView(over: Record<string, unknown> = {}) {
+    return { id: 'v-1', name: '电影按年代', createdAt: 1, updatedAt: 1, query: blankQuery, ...over };
+  }
+
+  it('存过条件就出 chip，一个都没存时那句提示说明这一行是干什么的', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    expect(wrapper.find('.library-views__empty').text()).toContain('还没有存过的条件');
+
+    viewH.list.mockResolvedValue([makeView(), makeView({ id: 'v-2', name: '追更' })]);
+    // 换出再换回本地模式触发重读：刷新按钮只管作品列表，视图行读的是 kv，一次进页一读就够
+    const library = useLibraryStore();
+    library.localMode = false;
+    await settle();
+    library.localMode = true;
+    await settle();
+    const chips = wrapper.findAll('.library-view__main');
+    expect(chips.map((node) => node.text())).toEqual(['电影按年代', '追更']);
+    expect(wrapper.find('.library-views__empty').exists()).toBe(false);
+    // 未应用的 chip 不该报「已按下」——那会让读屏以为这一屏就是它
+    expect(chips[0]?.attributes('aria-pressed')).toBe('false');
+  });
+
+  it('点 chip 走 store 的整份应用：条件、地址、首页游标一起回位', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    viewH.list.mockResolvedValue([makeView({ query: { ...blankQuery, mediaKind: 'movie', sort: { by: 'year', direction: 'asc' } } })]);
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await settle();
+
+    await wrapper.find('.library-view__main').trigger('click');
+    await settle();
+    expect(useLibraryStore().localQuery.mediaKind).toBe('movie');
+    expect(useLibraryStore().localQuery.sort).toEqual({ by: 'year', direction: 'asc' });
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', kind: 'movie', sort: 'year', order: 'asc' });
+    const last = queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0] as Record<string, unknown>;
+    // 应用视图必须回首页：存进去的不含游标，带着旧游标查询就是拿上一份条件的翻页位置
+    expect(last.cursor).toBeNull();
+  });
+
+  it('已应用的 chip 再点一下是改名，不是重跑一遍查询', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    viewH.list.mockResolvedValue([makeView({ query: { ...blankQuery, mediaKind: 'movie' } })]);
+    viewH.same.mockImplementation((query: Record<string, unknown>) => query.mediaKind === 'movie');
+    goLibrary({ mode: 'local', kind: 'movie' });
+    const wrapper = await mountView();
+    await settle();
+
+    const chip = wrapper.find('.library-view__main');
+    expect(chip.attributes('aria-pressed')).toBe('true');
+    expect(chip.attributes('aria-label')).toBe('重命名视图 电影按年代');
+    const before = queryMock.mock.calls.length;
+
+    await chip.trigger('click');
+    await settle();
+    expect(queryMock.mock.calls.length).toBe(before);
+    expect(wrapper.find('.library-views__input')?.attributes('aria-label')).toBe('重命名视图');
+    // 名字预填现名，不是让用户重打一遍
+    expect((wrapper.find('.library-views__input').element as HTMLInputElement).value).toBe('电影按年代');
+
+    await wrapper.find('.library-views__input').setValue('  新名字  ');
+    await wrapper.find('.library-views__submit').trigger('click');
+    await settle();
+    expect(viewH.rename).toHaveBeenCalledWith('v-1', '  新名字  ');
+    expect(viewH.save).not.toHaveBeenCalled();
+    expect(wrapper.find('.library-views__form').exists()).toBe(false);
+  });
+
+  it('保存当前：名字默认取屏上 chip 的文案，提交带的是当前条件', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local', kind: 'movie', subtitle: '1' });
+    const wrapper = await mountView();
+    await settle();
+
+    await wrapper.find('.library-views__save').trigger('click');
+    await settle();
+    const input = wrapper.find('.library-views__input');
+    expect((input.element as HTMLInputElement).value).toBe('类型：电影 · 字幕：有');
+
+    await input.setValue('我的片单');
+    await wrapper.find('.library-views__submit').trigger('click');
+    await settle();
+    expect(viewH.save).toHaveBeenCalledTimes(1);
+    expect(viewH.save.mock.calls[0]?.[0]).toBe('我的片单');
+    const savedQuery = viewH.save.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(savedQuery.mediaKind).toBe('movie');
+    expect(savedQuery.hasSubtitle).toBe(true);
+    expect(useLibraryStore().localQuery.mediaKind).toBe('movie');
+    expect(toastMocks.success).toHaveBeenCalledWith('已保存视图「我的片单」');
+    // 存完立刻重读：不重读的话新 chip 要等下次进页才出现
+    expect(viewH.list.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('服务层拒绝（超限 / 空名）时报错并留着输入行，不清用户刚打的字', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    viewH.save.mockRejectedValueOnce({ code: 'E_INVALID_INPUT', message: '视图最多保存 20 个，请先删除一个' });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await settle();
+
+    await wrapper.find('.library-views__save').trigger('click');
+    await wrapper.find('.library-views__input').setValue('装不下的名字');
+    await wrapper.find('.library-views__submit').trigger('click');
+    await settle();
+
+    expect(toastMocks.error).toHaveBeenCalledWith('视图最多保存 20 个，请先删除一个');
+    expect(wrapper.find('.library-views__form').exists()).toBe(true);
+    expect((wrapper.find('.library-views__input').element as HTMLInputElement).value).toBe('装不下的名字');
+    expect(viewH.list.mock.calls.length).toBe(1);
+  });
+
+  it('删除要先确认；确认才落服务并重装列表，取消就什么都不动', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    viewH.list.mockResolvedValue([makeView()]);
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await settle();
+
+    const confirm = stubConfirm(true);
+    confirm.mockResolvedValueOnce(false);
+    await wrapper.find('.library-view__remove').trigger('click');
+    await settle();
+    expect(viewH.remove).not.toHaveBeenCalled();
+    expect(wrapper.findAll('.library-view')).toHaveLength(1);
+
+    // 第二下真删：服务层删完再读就是空表，chip 该随之消失、留那句提示
+    viewH.list.mockResolvedValue([]);
+    await wrapper.find('.library-view__remove').trigger('click');
+    await settle();
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({ danger: true, confirmText: '删除' }));
+    expect(viewH.remove).toHaveBeenCalledWith('v-1');
+    expect(wrapper.findAll('.library-view')).toHaveLength(0);
+    expect(wrapper.find('.library-views__empty').exists()).toBe(true);
+  });
+
+  it('切回在线源时视图行整块消失，命名行也不会带着半截名字留下来', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    viewH.list.mockResolvedValue([makeView()]);
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await settle();
+
+    await wrapper.find('.library-views__save').trigger('click');
+    await wrapper.find('.library-views__input').setValue('没提交的名字');
+    expect(wrapper.find('.library-views__form').exists()).toBe(true);
+
+    const library = useLibraryStore();
+    library.localMode = false;
+    await settle();
+    expect(wrapper.find('.library-views').exists()).toBe(false);
+    expect(wrapper.find('.category-tabs-stub').exists()).toBe(true);
+
+    library.localMode = true;
+    await settle();
+    expect(wrapper.find('.library-views__form').exists()).toBe(false);
+  });
+
+  it('读视图列表失败不影响这一屏：列表照出，那一行退回空态', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    viewH.list.mockRejectedValueOnce(new Error('IndexedDB 被打断'));
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await settle();
+
+    expect(wrapper.findAll('.work-row')).toHaveLength(2);
+    expect(wrapper.find('.library-views__empty').exists()).toBe(true);
+    expect(toastMocks.error).not.toHaveBeenCalled();
   });
 });
