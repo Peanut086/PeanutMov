@@ -7,11 +7,13 @@
  * - 部分源失败：结果正常展示 + 底部黄字可点开明细
  * - 离线：只搜本地缓存并提示
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { MediaItem, SearchResultGroup, SearchScope } from '@/types';
 import type { PlayabilityStatus } from '@/services/playabilityService';
+// SE-02 批次 F：搜索页的「本地片库」分区直接走库页同一套查询模型
+import { normalizeLibraryQuery, type LocalLibraryQueryResult, type LocalWorkListItem } from '@/types/libraryQuery';
 
 import OfflineBanner from '@/components/common/OfflineBanner.vue';
 import SearchBar from '@/components/common/SearchBar.vue';
@@ -30,7 +32,12 @@ import { useSourceStore } from '@/stores/sourceStore';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { useUiStore } from '@/stores/uiStore';
 import { useToast } from '@/composables/useToast';
+import { useDebounce } from '@/composables/useDebounce';
 import { mediaSubtitle } from '@/components/common/format';
+import { MEDIA_TYPE_LABELS } from '@/components/common/format';
+import { libraryService } from '@/services/libraryService';
+import { buildLibraryQuery } from '@/services/libraryRouteQuery';
+import { logger } from '@/shared/logger';
 import { toErrorShape } from '@/shared/errors';
 import { playabilityService } from '@/services/playabilityService';
 import {
@@ -79,14 +86,113 @@ const showEmpty = computed(
   () => !showInitial.value && library.searchState === 'empty' && !isSearching.value,
 );
 
+/* ---------- SE-02 批次 F：本地片库分区 + 同源的建议 ---------- */
+
+/**
+ * 分区只给「一眼看得完」的量。要更多去库页——那里有分页、筛选、逐根明细和整套披露；
+ * 在搜索页复刻一份半成品只会多出第二套口径。
+ */
+const LOCAL_SECTION_LIMIT = 8;
+/** 命中的作品，以及它们属于哪一个关键词（对不上就不上屏：挂到别的词底下等于假结论） */
+const localWorks = ref<LocalWorkListItem[]>([]);
+const localWorksKeyword = ref('');
+const localWorksHasMore = ref(false);
+/** 覆盖缺口逐条独立成句——合成一句就说不清是哪一半不可信 */
+const localWorkNotes = ref<string[]>([]);
+let localLookupSeq = 0;
+let localLookupController: AbortController | null = null;
+
+/**
+ * 分区只在「这次查询确实属于当前这次搜索」时出现。
+ *
+ * 输入框里的草稿和已提交的关键词可以不一样（改了字没按搜索），拿草稿的结果挂在
+ * 已提交关键词那一屏，等于替用户说「你搜的那个词片库里有」——那是没说过的话。
+ */
+const showLocalSection = computed(() =>
+  !showInitial.value &&
+  localWorks.value.length > 0 &&
+  localWorksKeyword.value === library.searchKeyword.trim(),
+);
+
+async function runLocalLookup(raw: string): Promise<void> {
+  const kw = raw.trim();
+  const seq = ++localLookupSeq;
+  localLookupController?.abort();
+  localLookupController = null;
+  if (kw.length === 0 || !library.localAvailable) {
+    // 投影没建好就不查，也不说「片库里没有」：那是一次没有依据的查询替整个片库下结论
+    localWorks.value = [];
+    localWorksKeyword.value = '';
+    localWorksHasMore.value = false;
+    localWorkNotes.value = [];
+    return;
+  }
+  const controller = new AbortController();
+  localLookupController = controller;
+  try {
+    const result = await libraryService.queryLocalLibrary({
+      keyword: kw,
+      pageSize: LOCAL_SECTION_LIMIT,
+      signal: controller.signal,
+    });
+    if (seq !== localLookupSeq || controller.signal.aborted) return;
+    localWorks.value = result.items;
+    localWorksKeyword.value = kw;
+    localWorksHasMore.value = result.hasMore;
+    localWorkNotes.value = localDisclosureOf(result);
+  } catch (e) {
+    if (seq !== localLookupSeq) return;
+    // 这一区查不成只是少一栏，不该把远程结果一起判死；但也不静默——日志留一行说明为什么是空的
+    localWorks.value = [];
+    localWorksKeyword.value = '';
+    localWorksHasMore.value = false;
+    localWorkNotes.value = [];
+    logger.debug('搜索页本地片库分区查询失败（不影响远程结果）', { error: (e as Error)?.message });
+  } finally {
+    if (localLookupController === controller) localLookupController = null;
+  }
+}
+
+/** 五个披露位各说各话，一条一句，顺序固定：先「没翻完」再「没用上索引」，最后才是没参与的条件 */
+function localDisclosureOf(result: LocalLibraryQueryResult): string[] {
+  const notes: string[] = [];
+  if (result.scanTruncated) notes.push('本地片库这一轮没翻完，可能还有没列出来的作品。');
+  if (result.indexMissing) notes.push('本地片库的搜索索引还没建好，这次是按全表逐条找的，会慢一些。');
+  if (result.indexPartial) notes.push('索引命中太多，这一屏只取了前面一部分——把片名打全会收窄。');
+  if (result.metadataPartial) notes.push('年代与类型这次没读全（元数据没采完），所以这一区没有按它们筛。');
+  if (result.watchPartial) notes.push('看过与否没读全，所以这一区没有按「最近观看」排。');
+  return notes;
+}
+
+/**
+ * 打字时防抖查本地，提交时立刻查：建议要在停手后马上有内容（等一次远程扇出太晚），
+ * 而提交那一刻的结果必须对得上刚按下的那个词，不能被挂起的防抖延掉。
+ */
+const debouncedLocalLookup = useDebounce((value: string) => void runLocalLookup(value), 200);
+
 /* ---------- OPT-07：搜索建议与热门标签 ---------- */
 const suggestions = computed(() => getSearchSuggestions(
   keyword.value,
   8,
   settings.settings?.searchHistory ?? [],
-  library.items ?? [],
+  // 建议的片名来自本地片库投影，与上面那个分区同一次查询、同一套归一化
+  localWorks.value,
 ));
 const hotSearchTags = computed(() => getHotSearchTags(10));
+
+/** 点本地条目 = 去库页定位这一部（带关键词，回到片库时用户看到的仍是这次搜索的语境） */
+function openLocalWork(work: LocalWorkListItem): void {
+  void router.push({
+    name: 'library',
+    query: buildLibraryQuery({
+      mode: 'local',
+      sourceId: null,
+      categoryId: null,
+      filters: library.filters,
+      localQuery: normalizeLibraryQuery({ keyword: localWorksKeyword.value, workIds: [work.workId] }),
+    }),
+  });
+}
 
 /* ---------- 功能扩展-7：搜索组内换源 ---------- */
 const sourcePickerGroup = ref<SearchResultGroup | null>(null);
@@ -180,15 +286,24 @@ async function continueSkipped(): Promise<void> {
 }
 
 // SO-08：输入不再自动远程扇出，仅清空结果；远程搜索交给 submitSearch
+// SE-02 批次 F：本地片库不受这条约束——它没有扇出成本，且建议要在停手就能看到，所以照常防抖查
 watch(keyword, (value) => {
   if (value.trim().length === 0) {
     library.clearSearch();
+    debouncedLocalLookup.cancel();
+    void runLocalLookup('');
     return;
   }
+  debouncedLocalLookup(value);
   // 关键词变化时清空旧结果，避免展示与当前输入无关的内容
   if (library.searchKeyword !== value.trim()) {
     library.clearSearch();
   }
+});
+
+onBeforeUnmount(() => {
+  debouncedLocalLookup.cancel();
+  localLookupController?.abort();
 });
 
 onMounted(async () => {
@@ -199,7 +314,13 @@ onMounted(async () => {
     const keywordRestored = queryKeyword === '' && keyword.value.trim().length > 0;
     const hasSessionResults =
       keywordRestored && library.searchKeyword === keyword.value.trim() && library.searchResultsAll.length > 0;
-    if (keyword.value.trim().length > 0 && !hasSessionResults) await runSearch(keyword.value, false);
+    if (keyword.value.trim().length === 0) return;
+    if (hasSessionResults) {
+      // 远程复用会话结果不重搜，但本地这一栏是这里自己查的：不补一次就整块空着
+      void runLocalLookup(keyword.value);
+      return;
+    }
+    await runSearch(keyword.value, false);
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
@@ -213,6 +334,9 @@ async function runSearch(value: string, recordHistory: boolean): Promise<void> {
     void consumeShareCode(kw);
     return;
   }
+  // 本地这一路不等远程：取消挂起的防抖，按刚按下的那个词立刻查一次
+  debouncedLocalLookup.cancel();
+  void runLocalLookup(kw);
   try {
     await library.search(kw);
     if (recordHistory) await pushHistory(kw);
@@ -571,6 +695,40 @@ function openSourceManage(): void {
     </header>
 
     <div class="search-body" data-scroll="page">
+      <!--
+        SE-02 批次 F：本地片库分区。放在远程那一屏之前，且远程报错/空结果时照样在——
+        「网上没搜到」和「你硬盘里有」是两件事，后者不该被前者的界面吃掉。
+      -->
+      <section v-if="showLocalSection" class="search-section search-local">
+        <div class="section-head">
+          <h2 class="section-title">本地片库</h2>
+          <span class="search-count">
+            {{ localWorks.length }} 部<template v-if="localWorksHasMore"> · 还有更多</template>
+          </span>
+        </div>
+        <ul class="local-work-list">
+          <li v-for="work in localWorks" :key="work.workId">
+            <button
+              class="local-work"
+              type="button"
+              :aria-label="`在本地片库中打开 ${work.title}`"
+              @click="openLocalWork(work)"
+            >
+              <span class="local-work__title truncate-1">{{ work.title }}</span>
+              <span class="local-work__facts">
+                <span>{{ work.fileCount }} 个视频</span>
+                <span v-if="work.mediaKind">{{ MEDIA_TYPE_LABELS[work.mediaKind] }}</span>
+                <span v-if="work.year">{{ work.year }}</span>
+                <span v-if="work.episodeCount !== null">{{ work.episodeCount }} 集</span>
+                <span v-if="work.hasSubtitle">有字幕</span>
+              </span>
+            </button>
+          </li>
+        </ul>
+        <!-- 每条披露各占一行：合并成一句就说不清是哪一半不可信 -->
+        <p v-for="note in localWorkNotes" :key="note" class="search-expanded-note" role="status">{{ note }}</p>
+      </section>
+
       <!-- 初始：搜索历史 -->
       <template v-if="showInitial">
         <section v-if="history.length > 0" class="search-section">
@@ -1403,6 +1561,46 @@ function openSourceManage(): void {
 
 .search-loading {
   padding-top: var(--space-2);
+}
+
+/* ---------- SE-02 批次 F：本地片库分区 ---------- */
+.local-work-list {
+  display: flex;
+  flex-direction: column;
+  /* 行按压反馈铺满整屏宽，与 .result-list 同一形态 */
+  margin: 0 calc(var(--layout-page-padding-x) * -1);
+}
+
+.local-work {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 44px;
+  padding: 10px var(--layout-page-padding-x);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border-default);
+  color: inherit;
+  transition: background-color var(--transition-color);
+}
+
+.local-work:active {
+  background-color: var(--color-overlay-press);
+}
+
+.local-work__title {
+  font-size: var(--font-size-14);
+  color: var(--color-text-primary);
+}
+
+.local-work__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  color: var(--color-text-tertiary);
 }
 
 .result-list {
