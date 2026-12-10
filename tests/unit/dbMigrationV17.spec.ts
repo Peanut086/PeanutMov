@@ -163,8 +163,9 @@ describe('DB v17：relinkItems（备份重关联暂存表）', () => {
     })();
     await tick();
 
-    // 本代是最新一代，精确钉住；v16 那份用例只钉「至少到 16」
-    expect(DB_VERSION).toBe(17);
+    // 本代不再是最新一代（v18 加了 `localScanIssues`），口径同 v11~v16：只钉「至少到 17」，
+    // 精确值由 v18 那份用例钉住
+    expect(DB_VERSION).toBeGreaterThanOrEqual(17);
     expect(shape.hasRelinkItems).toBe(true);
     expect(shape.keyPath).toBe('id');
     // 两个索引就是全部查询面（升级规则 1：建了删不掉，所以不预留）

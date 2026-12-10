@@ -204,6 +204,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresLayout: false, depth: 1, title: '迁移与重关联' },
   },
   {
+    // IM-04 批次 D：扫描报告与修复队列的落地页。扫描页管「扫到哪了」，这一页管
+    // 「扫完之后有几条要动手、分别怎么动手」——两件事的读者动作不同，不挤在同一页。
+    path: '/settings/local-scan/report',
+    name: 'scan-report',
+    component: () => import('@/views/ScanReportView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '扫描报告' },
+  },
+  {
     // EXT-01：源健康治理中心（设置页进入，二级页）
     path: '/health-center',
     name: 'health-center',

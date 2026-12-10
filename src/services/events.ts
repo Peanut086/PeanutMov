@@ -58,6 +58,12 @@ export type AppEventMap = {
   /** IM-02：扫描状态翻转或台账被清。`rootId = null` 沿用仓内 `*:changed` 口径 = 结构变了，订阅方重取整表 */
   'localScan:changed': { rootId: string | null; runId: string | null; state: LocalScanState | null };
   /**
+   * IM-04 批次 C：某个根的忽略清单发生变化（忽略 / 恢复提醒）。
+   * 只在写库成功后发。报告读模型订它丢缓存——忽略记录不在报告的缓存戳（轮次+投影代次）里，
+   * 不订这个事件的话，忽略一条要等下一轮扫描才从界面上消失。
+   */
+  'localScanIgnore:changed': { rootId: string };
+  /**
    * MX-01：某项能力的探测结论发生变化（含首次探测完成）。
    *
    * 只在读数真的翻转时发，重复探测同一结果不广播——口径同 `localRoots:changed`，

@@ -42,9 +42,11 @@ export const DB_NAME = 'cinema-db';
  * v16（HI-01）：workHistory store（作品级观看记录投影，一行 = 一部作品的一张卡；
  *    整表可由 `history` + `playbackProgress` 重算，不进备份）；
  * v17（BK-02）：relinkItems store（备份恢复出来的本地域**暂存行**，一行 = 一个待重关联的对象；
- *    本机没有对应文件时它不该污染 `localFiles` / `playbackProgress`，所以另立一张表暂存）。
+ *    本机没有对应文件时它不该污染 `localFiles` / `playbackProgress`，所以另立一张表暂存）；
+ * v18（IM-04 批次 B）：localScanIssues store（扫描逐条证据：扩展名跳过的文件、读失败的目录；
+ *    整表可由重扫重建，不进备份，条数受 `LOCAL_SCAN_ISSUE_CAP` 约束）。
  */
-export const DB_VERSION = 17;
+export const DB_VERSION = 18;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -405,6 +407,14 @@ export const LOCAL_SCAN_SUBTITLE_EXTENSIONS: readonly string[] = ['srt', 'ass', 
  * 超限**拒绝挂载**并说明原因，绝不截断：截断会把最后几条字幕变成半截 cue，比不挂更误导。
  */
 export const LOCAL_SUBTITLE_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * 报告页单次「校验字幕编码」最多读多少条（IM-04 批次 E）。
+ *
+ * 校验是手动动作（批次 B 决策：扫描期不读字幕字节），但一次点下去读几千条 SAF 文件
+ * 会把按钮变成十几分钟的假死。所以按批推进：单次上限，没读完的报「还有 N 条没校验」，
+ * 再点一次接着读——已判过的走会话缓存不重复读，总量靠多次点击收敛，单次等待有界。
+ */
+export const LOCAL_SUBTITLE_PROBE_LIMIT = 200;
 /** 侧车元数据与海报（MD-01/02/03 消费），本批只负责认出来 */
 export const LOCAL_SCAN_NFO_EXTENSIONS: readonly string[] = ['nfo'];
 export const LOCAL_SCAN_IMAGE_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp'];
@@ -641,6 +651,28 @@ export const LOCAL_SEARCH_DIAG_RING_SIZE = 200;
  * 不是索引给的，调用方应退回游标而不是把点查当成半张表用。
  */
 export const LOCAL_WORKS_PICK_MAX = LOCAL_SEARCH_QUERY_TOP_K;
+
+/* ---------- 扫描报告与修复队列（IM-04 批次 A） ---------- */
+/**
+ * 一类问题在报告里最多留几条明细。
+ *
+ * 首页那张卡只显示两三行、报告页一页也看不到几十条，但整根的「不可用」目录可达数千：
+ * 明细无界留着就等于把游标读过的东西全压在内存里给界面。所以这里是有界 TopK，
+ * 触顶时 `truncated` 为真，界面必须写「可能还有未列出的」（口径同 `LOCAL_OVERVIEW_SUBTITLE_CAP`）。
+ * 总数不受这个上限影响——它来自整根核对与台账，是「有多少」，不是「列出多少」。
+ */
+export const LOCAL_REPORT_ITEM_LIMIT = 20;
+
+/**
+ * 一个根一轮最多留多少条逐条证据（`localScanIssues`，IM-04 批次 B）。
+ *
+ * 与 `LOCAL_REPORT_ITEM_LIMIT` 是两件事：后者是「界面上列几条」，这里是「库里存几条」。
+ * 上限存在的理由是十万个 `.txt` 的目录——`skippedByExt` 那种计数本来就是无界的，
+ * 逐条落库必须有个界，否则一次扫描能把整根的文件名抄进 IndexedDB。
+ * 触顶后只停写入，不改计数：报告里的「N 条」仍取台账的 `skippedByExt` / `failedDirs`，
+ * 明细少列的那部分由 `truncated` 说清（宁可说「没列全」，也不把真实量级改小）。
+ */
+export const LOCAL_SCAN_ISSUE_CAP = 2000;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;

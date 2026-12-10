@@ -51,7 +51,7 @@ import type { BlackboxSnapshot } from '@/services/blackboxService';
 import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
 import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycleService';
 import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
-import type { AppSettings, BackupRecord, CleanupUndoEntry, MediaOverlay, RelinkApplyJournal, SkipCalibration } from '@/types';
+import type { AppSettings, BackupRecord, CleanupUndoEntry, LocalScanIgnoreRecord, MediaOverlay, RelinkApplyJournal, SkipCalibration } from '@/types';
 import type { MediaMergeRelation } from '@/services/mediaMerge';
 import type { LocalProgressRecord } from '@/types/playbackLocator';
 
@@ -196,6 +196,14 @@ export const KV_PREFIX_RELINK_JOURNAL = 'relink-journal:';
  */
 export const KV_PREFIX_RELINK_STATS = 'relink-stats:';
 
+/**
+ * IM-04 批次 C：用户对某个扫描问题标「不再提醒」的忽略记录（值 = `LocalScanIgnoreRecord`）。
+ * 键后缀是 `rootId|relativePath`——可忽略的两类（扩展名跳过的文件、读失败的目录）都没有
+ * fileId，只有相对路径是共享身份。不进备份白名单：它记的是本机扫描台账上的提醒，
+ * 换机后重扫一遍会重新得出同样的提示，搬过去反而可能与另一台机器的路径对不上。
+ */
+export const KV_PREFIX_LOCAL_SCAN_IGNORED = 'local-scan-ignored:';
+
 /** `danmakuLikes:${mediaId}#${episodeNumber}` */
 export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
   return `${KV_PREFIX_DANMAKU_LIKES}${mediaId}#${episodeNumber}`;
@@ -246,6 +254,14 @@ export function relinkStatsKeyOf(sessionId: string): string {
   return `${KV_PREFIX_RELINK_STATS}${sessionId}`;
 }
 
+/**
+ * `local-scan-ignored:<rootId>|<relativePath>`。
+ * rootId 由 `newId()` 生成、不含 `|`；解析时按**第一个** `|` 切分，路径里即便含 `|` 也可还原
+ */
+export function localScanIgnoredKeyOf(rootId: string, relativePath: string): string {
+  return `${KV_PREFIX_LOCAL_SCAN_IGNORED}${rootId}|${relativePath}`;
+}
+
 /* ---------- key → 落库形状 ---------- */
 
 export interface KvSchema {
@@ -289,6 +305,7 @@ export interface KvSchema {
   [key: `local-preferred-version:${string}`]: string;
   [key: `local-progress:${string}`]: LocalProgressRecord;
   [key: `relink-journal:${string}`]: RelinkApplyJournal;
+  [key: `local-scan-ignored:${string}`]: LocalScanIgnoreRecord;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
@@ -338,6 +355,7 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_PREFIX_SUBTITLE_OFFSET,
   KV_PREFIX_LOCAL_VERSION_PREFERENCE,
   KV_PREFIX_LOCAL_PROGRESS,
+  KV_PREFIX_LOCAL_SCAN_IGNORED,
   KV_KEY_SKIPMARK_PREFIX,
   KV_KEY_SKIPBIAS_PREFIX,
   KV_KEY_SKIPCAL_PREFIX,

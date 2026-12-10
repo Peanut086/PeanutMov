@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { localScanIssueRepo } from '@/db/repositories/localScanIssueRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { appEvents } from '@/services/events';
+import { ignore, isIgnored } from '@/services/localScanIgnoreService';
 import {
   __resetLocalScanService,
   depthOfPath,
@@ -19,8 +21,8 @@ import {
 import { localRootIdOf } from '@/services/localRootService';
 import { localWorkIdOf } from '@/services/localWorkProjectionService';
 import { downloadProgressKeyOf, localFileVersionKeyOf, recordProgress } from '@/services/playbackProgressService';
-import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
-import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanRun, LocalScanState } from '@/types';
+import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_ISSUE_CAP, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
+import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanIssue, LocalScanRun, LocalScanState } from '@/types';
 
 import { resetAll } from './helpers';
 
@@ -209,6 +211,9 @@ describe('完整一轮扫描', () => {
       unmatched: 0,
       permissionMarked: 0,
       hashSkipped: 0,
+      // IM-04 批次 B：唯一那条白名单外的 `notes.txt` 随同一批留下逐条证据（计数仍是上面那格）
+      issueExtKept: 1,
+      issueDirKept: 0,
     });
 
     const entries = await localFileRepo.listByRoot(rootId, 50);
@@ -606,10 +611,18 @@ describe('故障与闸门', () => {
     await recordProgress({ origin: 'local', fileId: 'file-other-root', rootId: 'root-other', episodeNumber: 1, title: '别的根', positionSec: 100, durationSec: 600, finished: false });
     await recordProgress({ origin: 'download', taskId: 'task-other', episodeNumber: 1, title: '下载的任务', positionSec: 200, durationSec: 600, finished: false });
     expect(await playbackProgressRepo.count()).toBe(3);
+    // IM-04 批次 C：清账前种两条忽略，一条挂在本根、一条挂在别的根
+    await ignore(rootId, 'MovieA', '不想再提醒');
+    await ignore('root-other', 'MovieA');
 
     await localScanService.purgeRoot(rootId);
     expect(await localFileRepo.countByRoot(rootId)).toBe(0);
     expect(await scanRunRepo.listByRoot(rootId)).toEqual([]);
+    // IM-04 批次 B：逐条证据跟着根走。台账清了证据没清，报告的样本就会指向已经不存在的条目
+    expect(await localScanIssueRepo.listByRoot(rootId)).toEqual([]);
+    // IM-04 批次 C：本根的忽略记录一起清，别的根的同名路径不受牵连
+    expect(await isIgnored(rootId, 'MovieA')).toBe(false);
+    expect(await isIgnored('root-other', 'MovieA')).toBe(true);
     expect(await localWorksRepo.countByRoot(rootId)).toBe(0);
     expect(await workMetadataRepo.countByRoot(rootId)).toBe(0);
     expect(localScanService.get(rootId)).toBeNull();
@@ -655,5 +668,183 @@ describe('事件', () => {
     off2();
     expect(progress.length).toBe(2);
     expect(changed).toEqual(['running', 'completed']);
+  });
+});
+
+/**
+ * IM-04 批次 B：逐条证据落账（`localScanIssues`，DB v17）
+ *
+ * 台账只有「本轮跳过 N 个扩展名、读不动 M 个目录」这种数字，报告要给出「是哪几条」就必须有证据表。
+ * 这一节钉的是证据表与扫描状态机的接缝——四处最容易错的地方：
+ * ① 证据与文件写入、游标推进同事务，闸门丢掉那批时证据也一起不算；
+ * ② 整根重扫清账（本轮还没走到的失败不能冒充本轮的），续扫不清（同一轮的延续）；
+ * ③ 触顶只停写样本，台账计数仍是全量——报告的「共 N 条」取台账，取样本就会少报；
+ * ④ 目录级证据带**分类后**的错误码，报告层据此把「要重新授权」和「文件没了」分开排。
+ */
+describe('IM-04 批次 B：逐条证据落账（localScanIssues）', () => {
+  /** 仓储只有一个 `by-root` 索引，顺序由主键（哈希）决定；断言前自己排（排序是调用方的事） */
+  const ordered = (rows: LocalScanIssue[]) =>
+    [...rows].sort((a, b) => a.kind.localeCompare(b.kind) || a.relativePath.localeCompare(b.relativePath));
+
+  it('不支持的扩展名留条目级证据：相对路径 + 扩展名，没有错误码', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const rows = await localScanIssueRepo.listByRoot(rootId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      rootId,
+      runId: run?.id,
+      kind: 'ext_skipped',
+      relativePath: 'notes.txt',
+      code: null,
+      detail: 'txt',
+    });
+    expect(rows[0]?.at).toBeGreaterThan(0);
+    // 证据条数与台账计数在这一轮里相等（未触顶时应当如此，报告的差额提示靠这两个数）
+    expect(localScanService.get(rootId)?.stats).toMatchObject({ skippedByExt: 1, issueExtKept: 1 });
+  });
+
+  it('读不动的目录留目录级证据，错误码是分类后的那个', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['MovieA']);
+    h.state.failMessage = 'SecurityError：grant me';
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    expect(ordered(await localScanIssueRepo.listByRoot(rootId)).map((r) => [r.kind, r.relativePath, r.code])).toEqual([
+      ['dir_failed', 'MovieA', 'E_PERMISSION_REQUIRED'],
+      ['ext_skipped', 'notes.txt', null],
+    ]);
+    // 原文留在 detail 里，界面不直接展示（真机的串可能很长且是英文）
+    const dirRow = (await localScanIssueRepo.listByRoot(rootId)).find((r) => r.kind === 'dir_failed');
+    expect(dirRow?.detail).toContain('SecurityError');
+    expect(dirRow?.relativePath).toBe('MovieA');
+    expect(localScanService.get(rootId)?.stats).toMatchObject({ failedDirs: 1, issueDirKept: 1 });
+    // 权限类目录仍进 `permissionDirs`：批次 A 的「需重新授权」口径不能因为本表换实现
+    expect(localScanService.get(rootId)?.permissionDirs).toContain('MovieA');
+  });
+
+  it('读不动但不是权限问题：错误码原样进证据，授权清单不收它', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    // 默认串含 `E_ROOT_UNAVAILABLE`（真机上目录被删/移动就是这类），按分类口径不判成缺权限
+    h.state.failPaths = new Set(['MovieA']);
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const dirRow = (await localScanIssueRepo.listByRoot(rootId)).find((r) => r.kind === 'dir_failed');
+    expect(dirRow).toMatchObject({ code: 'E_ROOT_UNAVAILABLE', relativePath: 'MovieA' });
+    // 非权限失败不该混进「要重新授权」那份清单，否则用户按引导去授权也解决不了
+    expect(localScanService.get(rootId)?.permissionDirs ?? []).toEqual([]);
+    expect(localScanService.get(rootId)?.stats).toMatchObject({ failedDirs: 1, issueDirKept: 1 });
+  });
+
+  it('根本身读不动是整轮 failed，不冒充"一个坏目录"的证据', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['']);
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    expect(localScanService.get(rootId)?.state).toBe('failed');
+    expect(await localScanIssueRepo.listByRoot(rootId)).toEqual([]);
+  });
+
+  it('整根重扫前清掉上一轮证据：本轮没走到的失败不算本轮的', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['MovieA']);
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(await localScanIssueRepo.listByRoot(rootId)).toHaveLength(2);
+
+    // 授权修好后再扫一轮：报告这时只该说「还有一个不支持的扩展名」
+    h.state.failPaths = new Set();
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect((await localScanIssueRepo.listByRoot(rootId)).map((r) => r.relativePath)).toEqual(['notes.txt']);
+    expect(localScanService.get(rootId)?.stats).toMatchObject({ failedDirs: 0, issueDirKept: 0, issueExtKept: 1 });
+  });
+
+  it('续扫换轮不清证据，也不因重放翻倍', async () => {
+    const rootId = await seedRoot();
+    const many = [
+      file('notes.txt'),
+      ...Array.from({ length: LOCAL_SCAN_BATCH_SIZE * 2 - 1 }, (_, i) => file(`v${i}.mp4`)),
+    ];
+    h.state.dirs = { '': many };
+    let firstRunId = '';
+    h.state.onCall = (index) => {
+      if (index !== 1) return;
+      return (async () => {
+        const fresh = await localRootRepo.get(rootId);
+        if (!fresh) return;
+        await localRootRepo.save({ ...fresh, activeScanId: 'other-window', scanGeneration: 2 });
+        const stale = await scanRunRepo.get(firstRunId);
+        if (stale) await scanRunRepo.save({ ...stale, state: 'interrupted' });
+      })();
+    };
+
+    const run = await localScanService.scan(rootId);
+    firstRunId = run?.id ?? '';
+    await drain(rootId);
+    // 第一批的证据已落账，第二批整批丢弃
+    expect((await localScanIssueRepo.listByRoot(rootId)).map((r) => r.runId)).toEqual([firstRunId]);
+
+    h.state.onCall = null;
+    const again = await localScanService.resume(rootId);
+    await drain(rootId);
+    // 续扫另起一轮（游标继承），上一轮攒下的证据仍然成立，所以既不清也不复制
+    expect(again?.id).not.toBe(firstRunId);
+    expect(localScanService.get(rootId)?.stats.issueExtKept).toBe(1);
+    expect(await localScanIssueRepo.listByRoot(rootId)).toHaveLength(1);
+  });
+
+  it('证据触顶只停写样本：台账计数仍是全量，报告的分母不会因此少报', async () => {
+    const rootId = await seedRoot();
+    const total = LOCAL_SCAN_ISSUE_CAP + 5;
+    h.state.dirs = { '': Array.from({ length: total }, (_, i) => file(`t${i}.txt`)) };
+    await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const rows = await localScanIssueRepo.listByRoot(rootId);
+    expect(rows).toHaveLength(LOCAL_SCAN_ISSUE_CAP);
+    expect(new Set(rows.map((r) => r.kind))).toEqual(new Set(['ext_skipped']));
+    const run = localScanService.get(rootId);
+    expect(run?.stats).toMatchObject({ issueExtKept: LOCAL_SCAN_ISSUE_CAP, skippedByExt: total });
+    expect(run?.state).toBe('completed');
+  });
+
+  it('闸门丢弃的批不留下证据：被否掉的写入不该出现在报告里', async () => {
+    const rootId = await seedRoot();
+    const many = [
+      ...Array.from({ length: LOCAL_SCAN_BATCH_SIZE }, (_, i) => file(`v${i}.mp4`)),
+      ...Array.from({ length: LOCAL_SCAN_BATCH_SIZE - 1 }, (_, i) => file(`w${i}.mp4`)),
+      file('late.txt'),
+    ];
+    h.state.dirs = { '': many };
+    let firstRunId = '';
+    h.state.onCall = (index) => {
+      if (index !== 1) return;
+      return (async () => {
+        const fresh = await localRootRepo.get(rootId);
+        if (!fresh) return;
+        await localRootRepo.save({ ...fresh, activeScanId: 'other-window', scanGeneration: 2 });
+        const stale = await scanRunRepo.get(firstRunId);
+        if (stale) await scanRunRepo.save({ ...stale, state: 'interrupted' });
+      })();
+    };
+
+    const run = await localScanService.scan(rootId);
+    firstRunId = run?.id ?? '';
+    await drain(rootId);
+
+    expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE);
+    expect(await localScanIssueRepo.listByRoot(rootId)).toEqual([]);
+    expect((await scanRunRepo.get(firstRunId))?.stats.issueExtKept ?? 0).toBe(0);
   });
 });

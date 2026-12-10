@@ -3,7 +3,7 @@
  *
  * 锁住这两批的方向边界：
  * 1. 「目录授权」「文件索引」两行念的都是服务层事实（授权来自缓存，条数来自库里真实计数）；
- *    「修复队列」属 IM-04，仍写「尚未接入」，不伪造本地统计；
+ *    「修复队列」行与卡读 `localScanReportService`（IM-04 批次 A），同样只念服务层给的事实；
  * 2. 主按钮只在有能力的端可点，且在点击里直接拉起选择器（用户手势约束）；
  * 3. 豆瓣入口从首屏主位下移到继续观看之后；
  * 4. 跨源缓存区块暂命名为「最近内容」，避免误称本地扫描入库结果。
@@ -30,6 +30,10 @@ const h = vi.hoisted(() => ({
   overviews: {} as Record<string, unknown>,
   overviewCalls: 0,
   invalidations: 0,
+  /** rootId → 扫描报告读数（IM-04 批次 A）；没写的根按「没有台账」处理 */
+  reports: {} as Record<string, unknown>,
+  reportCalls: 0,
+  reportInvalidations: 0,
 }));
 
 vi.mock('@/services/localRootService', async () => {
@@ -104,6 +108,42 @@ vi.mock('@/services/localLibraryOverviewService', async (importOriginal) => {
       },
       invalidate: () => {
         h.invalidations += 1;
+      },
+    },
+  };
+});
+
+/**
+ * 报告读模型同上：只替取数那一层（`reportOfAll` / `invalidate`），
+ * `summarize` 用真实现——首页行内那一句与卡内数字必须走同一份合并口径。
+ */
+vi.mock('@/services/localScanReportService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/localScanReportService')>();
+  const KINDS = ['permission', 'missing', 'unparsed', 'ext_skipped', 'dir_failed', 'subtitle_codec'] as const;
+  const blankReport = (rootId: string) => ({
+    rootId,
+    status: 'no_run' as const,
+    runId: null,
+    runState: null,
+    finishedAt: null,
+    categories: Object.fromEntries(
+      KINDS.map((kind) => [kind, { kind, evidence: 'unavailable', count: null, items: [], truncated: false, note: null }]),
+    ),
+    pendingKinds: [],
+    anyUnknown: true,
+    failedDirs: null,
+    durationMs: 0,
+  });
+  return {
+    ...actual,
+    localScanReportService: {
+      ...actual.localScanReportService,
+      reportOfAll: async (ids: string[]) => {
+        h.reportCalls += 1;
+        return Object.fromEntries(ids.map((id) => [id, h.reports[id] ?? blankReport(id)]));
+      },
+      invalidate: () => {
+        h.reportInvalidations += 1;
       },
     },
   };
@@ -230,6 +270,18 @@ function makeRecent(
   };
 }
 
+/** 取卡片里某一行的读数（同名标签在卡里出现多次，按行取才不会出现测错对象的红） */
+function rowValue(card: { findAll: (s: string) => Array<{ findAll: (s: string) => Array<{ text(): string }> }> }, label: string): string {
+  for (const li of card.findAll('li')) {
+    const cells = li.findAll('.local-card__label');
+    if (cells.length === 1 && cells[0]?.text() === label) {
+      const value = li.findAll('.local-card__value');
+      return value.length === 1 ? value[0]!.text() : '';
+    }
+  }
+  return '';
+}
+
 async function mountHome() {
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -260,6 +312,9 @@ beforeEach(() => {
   h.overviews = {};
   h.overviewCalls = 0;
   h.invalidations = 0;
+  h.reports = {};
+  h.reportCalls = 0;
+  h.reportInvalidations = 0;
 });
 
 describe('HomeView 本地片库工作台', () => {
@@ -275,7 +330,9 @@ describe('HomeView 本地片库工作台', () => {
     expect(localCard.text()).toContain('本地片库');
     expect(localCard.text()).toContain('未添加');
     expect(localCard.text()).toContain('文件索引');
-    expect(localCard.text()).toContain('尚未接入');
+    // 一个目录都没加时不该摆修复队列：那会儿「尚未核对」是废话（IM-04 批次 A）
+    expect(rowValue(localCard, '修复队列')).toBe('未接入');
+    expect(localCard.find('[data-repair-queue]').exists()).toBe(false);
     expect(localCard.text()).not.toMatch(/作品\s*0|文件\s*0/);
 
     const addDirectoryButton = localCard.get('button');
@@ -331,16 +388,18 @@ describe('HomeView 本地片库工作台', () => {
 
   // ===== IM-02 批次 D：「文件索引」行从占位变成事实 =====
 
-  it('有目录但一轮都没扫过：索引行写「未扫描」，修复队列仍是占位', async () => {
+  it('有目录但一轮都没扫过：索引行写「未扫描」，队列行如实说「还没有扫描记录」', async () => {
     h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
     const wrapper = await mountHome();
     const localCard = wrapper.get('[data-home-section="local"]');
 
     expect(localCard.text()).toContain('未扫描');
     expect(localCard.text()).toContain('可暂停、可续、可取消');
-    // IM-04 没做，这一行不能跟着"活"起来
-    expect(localCard.text()).toContain('修复队列');
-    expect(localCard.text()).toContain('尚未接入');
+    // 没有台账就不摆数字：这一行说的是「还没核对」，不是「核对过、没问题」
+    expect(rowValue(localCard, '修复队列')).toBe('还没有扫描记录');
+    expect(localCard.text()).not.toContain('尚未接入');
+    expect(localCard.find('[data-repair-queue]').exists()).toBe(true);
+    expect(localCard.find('.repair-queue__list').exists()).toBe(false);
   });
 
   it('索引条数取库里的真实计数，不是某一轮扫描的统计', async () => {
@@ -614,9 +673,9 @@ describe('HomeView 本地片库工作台 · 整根核对与最近入库（HM-01 
 
     expect(localCard.text()).not.toContain('IM-03 起');
     expect(localCard.text()).toContain('文件索引已建立');
-    // 修复队列（IM-04）仍未做，这行必须继续是占位
-    expect(localCard.text()).toContain('修复队列');
-    expect(localCard.text()).toContain('尚未接入');
+    // 修复队列不再是占位：没有报告读数时它得说「还没有扫描记录」，而不是「尚未接入」
+    expect(rowValue(localCard, '修复队列')).toBe('还没有扫描记录');
+    expect(localCard.text()).not.toContain('尚未接入');
   });
 
   it('轮次落定与授权变化都会重取整根核对，不靠定时器', async () => {
@@ -652,6 +711,145 @@ describe('HomeView 本地片库工作台 · 整根核对与最近入库（HM-01 
 
     expect(h.invalidations).toBeGreaterThan(0);
     expect(h.overviewCalls).toBeGreaterThan(callsBefore);
+    wrapper.unmount();
+  });
+});
+
+// ===== IM-04 批次 A：修复队列行 + 队列卡 =====
+
+describe('HomeView 修复队列（IM-04 批次 A）', () => {
+  const MOVIE_ROOT = 'lr:local-fs:Movies';
+  const KINDS = ['permission', 'missing', 'unparsed', 'ext_skipped', 'dir_failed', 'subtitle_codec'] as const;
+
+  function makeQueueReport(
+    rootId: string,
+    overrides: Partial<Record<(typeof KINDS)[number], { count: number | null; items?: Array<{ path: string }>; truncated?: boolean }>> = {},
+    status: 'ready' | 'running' | 'no_run' | 'failed' = 'ready',
+  ) {
+    const categories = {} as Record<string, unknown>;
+    const pendingKinds: string[] = [];
+    for (const kind of KINDS) {
+      const over = overrides[kind];
+      const count = over ? over.count : kind === 'subtitle_codec' ? null : 0;
+      categories[kind] = {
+        kind,
+        evidence: over ? (count === null ? 'count_only' : 'items') : kind === 'subtitle_codec' ? 'unavailable' : 'items',
+        count,
+        items: (over?.items ?? []).map((i) => ({
+          kind,
+          level: 'dir',
+          path: i.path,
+          name: i.path,
+          count: 1,
+          total: 1,
+          at: 100,
+          note: null,
+        })),
+        truncated: over?.truncated ?? false,
+        note: null,
+        // 批次 C：ignored 是 LocalReportCategory 的必填字段，桩里恒 0（本组用例不覆盖忽略面）
+        ignored: 0,
+      };
+      if (typeof count === 'number' && count > 0) pendingKinds.push(kind);
+    }
+    return {
+      rootId,
+      status,
+      runId: status === 'ready' ? 'r1' : null,
+      runState: status === 'ready' ? 'completed' : null,
+      finishedAt: status === 'ready' ? Date.now() : null,
+      categories,
+      pendingKinds,
+      anyUnknown: true,
+      failedDirs: 0,
+      durationMs: 3,
+    };
+  }
+
+  function mountWithRoot(report: unknown) {
+    h.rootsRef.value = [makeRoot({ uri: 'local-fs:Movies', displayName: 'Movies' })];
+    h.runsRef.value = {
+      [MOVIE_ROOT]: { id: 'r1', rootId: MOVIE_ROOT, state: 'completed', updatedAt: Date.now() },
+    };
+    h.overviews[MOVIE_ROOT] = makeOverview(MOVIE_ROOT, { missing: 2, permissionRequired: 1 });
+    h.reports[MOVIE_ROOT] = report;
+  }
+
+  it('有待处理时：行内说类数，卡内逐类念数字与出处，且与概览同源', async () => {
+    mountWithRoot(
+      makeQueueReport(MOVIE_ROOT, {
+        missing: { count: 2, items: [{ path: '庆余年/S1E01' }, { path: '漫长的季节' }] },
+        permission: { count: 1 },
+      }),
+    );
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    // 六类里两类有读数、字幕编码未探测 ⇒ 「2 类待处理 · 1 类未知」
+    expect(rowValue(localCard, '修复队列')).toBe('2 类待处理 · 1 类未知');
+    expect(localCard.find('.local-card__value--warn').exists()).toBe(true);
+    expect(localCard.findAll('.repair-queue__label').map((n) => n.text())).toEqual([
+      '权限受限',
+      '文件不存在',
+      '字幕编码异常',
+    ]);
+    expect(localCard.findAll('.repair-queue__count').map((n) => n.text())).toEqual([
+      '1 条',
+      '2 条',
+      '未知',
+    ]);
+    expect(localCard.find('.repair-queue__open').text()).toBe('查看扫描详情');
+  });
+
+  it('入口按钮跳报告页（IM-04 批次 D 落地）', async () => {
+    mountWithRoot(makeQueueReport(MOVIE_ROOT, { missing: { count: 2 } }));
+    const wrapper = await mountHome();
+
+    await wrapper.get('.repair-queue__open').trigger('click');
+    expect(routerPush).toHaveBeenCalledWith('/settings/local-scan/report');
+  });
+
+  it('扫描在跑时队列行说「本轮不读数」，不拿半轮的数当结论', async () => {
+    mountWithRoot(makeQueueReport(MOVIE_ROOT, {}, 'running'));
+    const wrapper = await mountHome();
+
+    expect(rowValue(wrapper.get('[data-home-section="local"]'), '修复队列')).toBe(
+      '扫描进行中，本轮不读数',
+    );
+  });
+
+  it('核对失败时给「读数暂不可用」，而不是「没有待处理」', async () => {
+    mountWithRoot(makeQueueReport(MOVIE_ROOT, {}, 'failed'));
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(rowValue(localCard, '修复队列')).toBe('核对失败，读数暂不可用');
+    expect(localCard.text()).not.toContain('没有待处理');
+  });
+
+  it('全 0 但仍有未探测的类：行内是「已核对的部分没有待处理」，卡不收起', async () => {
+    mountWithRoot(makeQueueReport(MOVIE_ROOT));
+    const wrapper = await mountHome();
+    const localCard = wrapper.get('[data-home-section="local"]');
+
+    expect(rowValue(localCard, '修复队列')).toBe('已核对的部分没有待处理');
+    expect(localCard.find('[data-repair-queue]').exists()).toBe(true);
+  });
+
+  it('作品投影重建完成会让报告缓存失效并重取，行内数字跟着换', async () => {
+    mountWithRoot(makeQueueReport(MOVIE_ROOT, { unparsed: { count: 5 } }));
+    const wrapper = await mountHome();
+    expect(rowValue(wrapper.get('[data-home-section="local"]'), '修复队列')).toBe(
+      '1 类待处理 · 1 类未知',
+    );
+    const before = h.reportInvalidations;
+    const callsBefore = h.reportCalls;
+
+    appEvents.emit('localWorks:changed', { rootId: MOVIE_ROOT, builtAt: Date.now(), works: 12 });
+    await flushPromises();
+
+    expect(h.reportInvalidations).toBeGreaterThan(before);
+    expect(h.reportCalls).toBeGreaterThan(callsBefore);
     wrapper.unmount();
   });
 });

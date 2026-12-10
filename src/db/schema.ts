@@ -23,6 +23,7 @@ import type {
   LocalParseOverride,
   LocalPosterOverride,
   LocalRootRecord,
+  LocalScanIssue,
   LocalScanRun,
   LocalWorkMetadata,
   LocalWorkRecord,
@@ -84,6 +85,8 @@ export const STORE_NAMES = {
   workHistory: 'workHistory',
   /** v17（BK-02）：备份恢复出的本地域暂存行（便携键 + 匹配结论，未匹配前不进正式表） */
   relinkItems: 'relinkItems',
+  /** v18（IM-04）：扫描逐条证据（扩展名跳过 / 目录读失败），可整根重建的派生数据 */
+  localScanIssues: 'localScanIssues',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -384,6 +387,22 @@ export interface CinemaDB extends DBSchema {
     value: RelinkItem;
     indexes: {
       'by-session': string;
+      'by-root': string;
+    };
+  };
+  /**
+   * v18（IM-04 批次 B）：扫描逐条证据。一行 = 「这一轮在某条路径上撞到的一个具体问题」，
+   * 主键 = `stableId('lsi', rootId, kind, relativePath)`（见 `LocalScanIssue`）。
+   *
+   * 只建 `by-root`：报告与修复队列都是「一个根一次取一页」，按族过滤在内存做（行本来就少，
+   * 且触顶后不再写）。不建 `by-run`——一轮的行只作溯源，没有任何查询按 runId 走；
+   * 也不建 `[rootId, kind]` 复合键，它唯一的用处是数数，而数数用的是台账里的闸门计数
+   * （升级规则 1：索引建了删不掉）。
+   */
+  localScanIssues: {
+    key: string;
+    value: LocalScanIssue;
+    indexes: {
       'by-root': string;
     };
   };

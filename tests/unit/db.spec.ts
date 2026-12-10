@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：28 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems）与全部索引均存在', async () => {
+  it('建表：29 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -61,6 +61,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'lines',
         'localRoots',
         'localFiles',
+        'localScanIssues',
         'localWorks',
         'localParseOverrides',
         'localPosterOverrides',
@@ -100,6 +101,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'playbackProgress',
         'workHistory',
         'relinkItems',
+        'localScanIssues',
       ],
       'readonly',
     );
@@ -169,6 +171,10 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 建了删不掉（升级规则 1），而报告要的分组是在会话那批行里现数
     expect([...tx.objectStore('relinkItems').indexNames].sort()).toEqual(['by-root', 'by-session']);
     expect(tx.objectStore('relinkItems').keyPath).toBe('id');
+    // v18（IM-04 批次 B）新增 localScanIssues：只有 by-root。逐条证据是「一个根一次取一页」，
+    // 族过滤与排序在报告层内存里做；`by-run` 没有消费面（续扫换轮刻意不做键）所以不建
+    expect([...tx.objectStore('localScanIssues').indexNames].sort()).toEqual(['by-root']);
+    expect(tx.objectStore('localScanIssues').keyPath).toBe('id');
     await tx.done;
   });
 

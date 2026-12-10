@@ -8,7 +8,8 @@
  * - 「内容构成」读 `localLibraryOverviewService` 的整根核对（一轮跑完才算，读不到就说「暂不可用」，
  *    绝不折算成 0）；
  * - 「最近一轮」读扫描台账的最新一轮；
- * - 「修复队列」仍写「尚未接入」：那是 IM-04，这里给出数字就是把没实现的功能说成实现了。
+ * - 「修复队列」读 `localScanReportService`（IM-04 批次 A）：数字与「内容构成」同源，
+ *    没核对成功就说「暂不可用」，没有证据的类别说「未知」——这一行不再写「尚未接入」。
  *
  * 刷新时机不靠定时器：订 `localRoots:changed` / `localScan:changed`，再加回到首页
  * （KeepAlive `onActivated`）补一轮——不然「添加完目录回到首页还写着未添加」。
@@ -25,17 +26,20 @@ import { useRouter } from 'vue-router';
 import type { LocalFsCapability, LocalScanRun } from '@/types';
 
 import LocalRootSheet from '@/components/settings/LocalRootSheet.vue';
+import RepairQueueCard from '@/components/library/RepairQueueCard.vue';
 import { formatBytes } from '@/components/common/format';
 import { LOCAL_FS_CAPABILITY_HINT } from '@/native/localFs';
 import { localRootService } from '@/services/localRootService';
 import { localScanService } from '@/services/localScanService';
 import { localLibraryOverviewService } from '@/services/localLibraryOverviewService';
 import type { LocalRootOverview } from '@/services/localLibraryOverviewService';
+import { localScanReportService } from '@/services/localScanReportService';
+import type { LocalRootReport } from '@/types';
 import { useScanStore } from '@/stores/scanStore';
 import { useEventSubscriptions } from '@/composables/useEventSubscriptions';
 import { LOCAL_ROOT_MAX_COUNT } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
-import { scanStateLabel, scanStateTone } from '@/shared/localScanLabels';
+import { reportQueueHeadline, reportQueueTone, scanStateLabel, scanStateTone } from '@/shared/localScanLabels';
 import { formatRelativeTime } from '@/shared/time';
 
 const emit = defineEmits<{
@@ -67,6 +71,8 @@ const capability = ref<LocalFsCapability>({ supported: false, mode: 'none', reas
 const fileCounts = ref<Record<string, number>>({});
 /** rootId → 整根核对结果；没跑过就是空对象，由 `summary` 说「暂不可用」 */
 const overviews = ref<Record<string, LocalRootOverview>>({});
+/** rootId → 修复队列读数；与概览一起刷新（同一轮台账、同一批索引，数字才对得上） */
+const reports = ref<Record<string, LocalRootReport>>({});
 const nowTick = ref(Date.now());
 
 const roots = computed(() => localRootService.roots.value);
@@ -188,6 +194,23 @@ const subtitleMarked = computed(() => recentFiles.value.some((f) => f.hasSubtitl
 /** `hasSubtitle === null` = 字幕条数超过核对上限，这一条到底有没有字幕是「不知道」，不是「没有」 */
 const subtitleUnknown = computed(() => recentFiles.value.some((f) => f.hasSubtitle === null));
 
+const queueSummary = computed(() => localScanReportService.summarize(reports.value));
+const queueNames = computed<Record<string, string>>(() =>
+  Object.fromEntries(roots.value.map((r) => [r.id, r.displayName])),
+);
+
+/** 首轮刷新还没回来时不能念「还没有扫描记录」——那是「没扫过」的意思，不是「我还没算」 */
+const queueValue = computed(() => {
+  if (!rootAccessible.value) return '未接入';
+  if (loading.value && Object.keys(reports.value).length === 0) return '正在核对';
+  return reportQueueHeadline(queueSummary.value, loading.value);
+});
+
+const queueTone = computed<'ok' | 'warn' | 'bad' | 'pending'>(() => {
+  if (!rootAccessible.value) return 'pending';
+  return TONE_CLASS[reportQueueTone(queueSummary.value)];
+});
+
 const desc = computed(() => {
   if (!capability.value.supported) {
     return LOCAL_FS_CAPABILITY_HINT[capability.value.reason ?? '']
@@ -244,9 +267,25 @@ async function refreshOverview(): Promise<void> {
   }
 }
 
+/**
+ * 修复队列读数。放在概览之后跑：概览已经把整根游标读过一次并缓存住，
+ * 报告只补一次投影读（目录粒度，比文件游标小一个量级），不会把首页变成两次整根扫。
+ */
+async function refreshReport(): Promise<void> {
+  if (!rootAccessible.value) {
+    reports.value = {};
+    return;
+  }
+  try {
+    reports.value = await localScanReportService.reportOfAll(roots.value.map((r) => r.id));
+  } catch (e) {
+    // 与概览同一处理：读不到就让行内文字说「暂不可用」，不把整卡变成报错
+    errorText.value = toErrorShape(e).message;
+  }
+}
+
 let inFlight: Promise<void> | null = null;
 let pendingAgain = false;
-
 /**
  * 拉平一次全部读数。并发调用合成一次，并在收尾补跑一遍：
  * bootstrap 的探针会逐个根发 `localRoots:changed`，那阵风暴不该变成十轮整根读，
@@ -269,6 +308,7 @@ function refresh(initial = false): Promise<void> {
         await scan.load(roots.value.map((r) => r.id));
         await refreshCounts();
         await refreshOverview();
+        await refreshReport();
         errorText.value = null;
       } catch (e) {
         errorText.value = toErrorShape(e).message;
@@ -302,11 +342,18 @@ useEventSubscriptions((on) => {
   // 授权增删与探针落定都会改这张卡的口径；根列表本身是服务层缓存，只需重取派生读数
   on('localRoots:changed', () => {
     localLibraryOverviewService.invalidate();
+    localScanReportService.invalidate();
     void refresh();
   });
   // 每一次状态翻转（含 `rootId=null` 的补标与清账）都走这一条：轮次落定后整根核对一次并缓存。
   // 进度事件 `localScan:progress` 刻意不订——每批一次去读 20 万条游标不值当。
   on('localScan:changed', () => {
+    void refresh();
+  });
+  // 「识别待确认」那一类来自作品投影（`localWorks`），投影重建完数字才会变；
+  // 概览与文件索引都不看它，所以这里只让报告的缓存失效，整根游标仍走缓存。
+  on('localWorks:changed', ({ rootId }) => {
+    localScanReportService.invalidate(rootId);
     void refresh();
   });
 });
@@ -358,9 +405,23 @@ function fileMeta(file: { relativePath: string; size: number | null; mtimeMs: nu
       </li>
       <li>
         <span class="local-card__label">修复队列</span>
-        <span class="local-card__value local-card__value--pending">尚未接入</span>
+        <span class="local-card__value" :class="`local-card__value--${queueTone}`">
+          {{ queueValue }}
+        </span>
       </li>
     </ul>
+
+    <!-- 分类明细：数字与上面「内容构成」同源，出处标在每行右侧（IM-04 批次 A）。
+         一个目录都没加时整块不给——那时「尚未核对」是废话，还会挤掉首页版面 -->
+    <RepairQueueCard
+      v-if="rootAccessible"
+      :summary="queueSummary"
+      :reports="reports"
+      :names="queueNames"
+      :loading="loading"
+      @open="router.push('/settings/local-scan/report')"
+      @open-ignored="router.push('/settings/local-scan/report')"
+    />
 
     <!-- 只读列表：没有可播通道就不给可点的入口（见文件头注释） -->
     <div v-if="recentFiles.length > 0" class="local-card__recent">

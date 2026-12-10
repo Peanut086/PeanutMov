@@ -129,6 +129,8 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.workHistory]: 16,
   // v17（BK-02）：备份恢复出的本地域暂存行，纯新增
   [STORE_NAMES.relinkItems]: 17,
+  // v18（IM-04 批次 B）：扫描逐条证据，纯新增
+  [STORE_NAMES.localScanIssues]: 18,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

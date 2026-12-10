@@ -111,6 +111,14 @@
  *   回滚方式：`git revert` 后 v16 及以下客户端忽略多出的 store，导入退回「本地域不进备份」的
  *   老口径；装过 v17 的设备装回 v16 包同样走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），
  *   需清应用数据才能降级。
+ * - v18（2026-12-10，IM-04 批次 B）：新增 `localScanIssues` store（扫描逐条证据：扩展名跳过
+ *   的文件、读失败的目录），主键 = `stableId('lsi', rootId, kind, relativePath)`，只建
+ *   `by-root`。纯新增 store，迁移内不回填也不新建扫描：证据只有「真扫一遍」才产得出，
+ *   升级当场既没有轮次也没有失败样本，老库升完仍是「本轮没记下逐条证据」，报告退回计数口径。
+ *   不进备份（沿用 v9~v14/v16 口径）：整表可由重扫重建，且 `relativePath` 换机后本就对不上。
+ *   回滚方式：`git revert` 后 v17 及以下客户端忽略多出的 store，修复队列退回批次 A 的
+ *   「知道有几条、不知道是哪条」；装过 v18 的设备装回 v17 包走 `E_VERSION_UNSUPPORTED`
+ *   （db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -358,5 +366,16 @@ export function upgrade(
     const relink = db.createObjectStore('relinkItems', { keyPath: 'id' });
     relink.createIndex('by-session', 'sessionId');
     relink.createIndex('by-root', 'rootId');
+  }
+  // v18（IM-04 批次 B）：localScanIssues（扫描逐条证据）。纯新增 store，只建 `by-root`。
+  // 迁移内既不回填也不触发扫描：证据是「扫的时候真撞到一个问题」才有的东西，升级当场两样都没有。
+  // 主键不含 runId 是刻意的：续扫会换一轮 id，把 runId 钉进键里，续扫前攒下的那批证据就成了
+  // 没人查的孤儿行，而它记录的失败还是真的（同一路径再撞一次只是覆盖写）。
+  // 不进备份：整表可由重扫重算，`relativePath` 换机后指向别的内容，宁缺毋滥。
+  // 回滚方式：git revert 后 v17 及以下客户端忽略多出的 store，报告退回计数口径；
+  // 装过 v18 的设备装回 v17 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 18) {
+    const issues = db.createObjectStore('localScanIssues', { keyPath: 'id' });
+    issues.createIndex('by-root', 'rootId');
   }
 }

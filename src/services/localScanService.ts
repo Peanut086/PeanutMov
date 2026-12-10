@@ -30,6 +30,12 @@
  *   它跑在游标走空之后、`completed` 落账之前，分「读（事务外）/ 写（自己的事务）」
  *   两段，写段重校验代次。四个上限（哈希预算、配对上限、待处理条目上限、批量写大小）
  *   都在这条路上，扫到一半被暂停/取消的轮次根本不进对账。
+ *
+ * IM-04 批次 B 只往这台机器上加一件事：**逐条证据落账**（`localScanIssues`，DB v18）。
+ * 事务外分页时把这一页撞到的问题草拟成 `IssueDraft`，随同一批进 `commitBatch` 的事务写库——
+ * 写点在代次闸门之后，被闸门丢掉的那一批不会留下证据。每族各受 `LOCAL_SCAN_ISSUE_CAP` 约束，
+ * 触顶只停写入：报告里的「N 条」始终取台账的 `skippedByExt` / `failedDirs`，证据只是样本，
+ * 两者对不上时由报告层的 `truncated` 说「没列全」，而不是把真实量级改小。
  */
 import { shallowRef } from 'vue';
 
@@ -38,6 +44,7 @@ import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { localScanIssueRepo } from '@/db/repositories/localScanIssueRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
 import { markAvailability } from '@/services/playbackProgressService';
@@ -45,11 +52,13 @@ import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRun
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
 import { appEvents } from '@/services/events';
+import { purgeRoot as purgeIgnoredRoot } from '@/services/localScanIgnoreService';
 import { hashLocalSample, revisionOf } from '@/services/localFingerprint';
 import {
   LOCAL_SCAN_BATCH_SIZE,
   LOCAL_SCAN_HASH_BUDGET_PER_RUN,
   LOCAL_SCAN_IMAGE_EXTENSIONS,
+  LOCAL_SCAN_ISSUE_CAP,
   LOCAL_SCAN_MAX_DEPTH,
   LOCAL_SCAN_MAX_ENTRIES,
   LOCAL_SCAN_NFO_EXTENSIONS,
@@ -60,7 +69,7 @@ import {
   LOCAL_SCAN_VIDEO_EXTENSIONS,
 } from '@/shared/constants';
 import { AppError, toAppError } from '@/shared/errors';
-import { newId } from '@/shared/id';
+import { newId, stableId } from '@/shared/id';
 import { logger } from '@/shared/logger';
 import type {
   LocalEntryKind,
@@ -69,6 +78,8 @@ import type {
   LocalListResult,
   LocalScanCursor,
   LocalScanCursorDir,
+  LocalScanIssue,
+  LocalScanIssueKind,
   LocalScanRun,
   LocalScanState,
   LocalScanStats,
@@ -160,6 +171,9 @@ interface StatsDelta {
   changed: number;
   /** IM-03 / 决策 W2：该算指纹却没算成（预算用尽 / 读不到 / 没有 Web Crypto）的条目数 */
   hashSkipped: number;
+  /** IM-04 批次 B：这一批实际落账的证据行数（已按 `LOCAL_SCAN_ISSUE_CAP` 裁过） */
+  issueExtKept: number;
+  issueDirKept: number;
 }
 
 function emptyDelta(): StatsDelta {
@@ -173,6 +187,8 @@ function emptyDelta(): StatsDelta {
     added: 0,
     changed: 0,
     hashSkipped: 0,
+    issueExtKept: 0,
+    issueDirKept: 0,
   };
 }
 
@@ -188,6 +204,8 @@ function addStats(base: LocalScanStats, d: StatsDelta): LocalScanStats {
     added: (base.added ?? 0) + d.added,
     changed: (base.changed ?? 0) + d.changed,
     hashSkipped: (base.hashSkipped ?? 0) + d.hashSkipped,
+    issueExtKept: (base.issueExtKept ?? 0) + d.issueExtKept,
+    issueDirKept: (base.issueDirKept ?? 0) + d.issueDirKept,
   };
 }
 
@@ -208,12 +226,28 @@ interface PagePlan {
   /** 该目录读完后要压栈的子目录（已按深度闸门口径过滤，顺序为出栈序） */
   childDirs: LocalScanCursorDir[];
   delta: StatsDelta;
+  /** IM-04 批次 B：这一页撞到的问题（事务外只草拟，落账在 `commitBatch` 的闸门之后） */
+  issues: IssueDraft[];
+}
+
+/**
+ * 一条待落账的证据（IM-04 批次 B）。
+ *
+ * 不带 `id` / `at` / `runId`：主键要拼上根与时间戳，而「这一批到底算不算本轮的」得等事务里
+ * 过完代次闸门才知道——闸门丢掉的那一批不能留下证据，否则上一轮的失败会记在新轮次头上。
+ */
+interface IssueDraft {
+  kind: LocalScanIssueKind;
+  relativePath: string;
+  code: string | null;
+  detail: string;
 }
 
 /** 把一页枚举结果分成「入库的文件」和「待下的子目录」，并完成深度闸门判定 */
-function planPage(dir: LocalScanCursorDir, page: LocalListResult): PagePlan {
+function planPage(dir: LocalScanCursorDir, page: LocalListResult, collectIssues: boolean): PagePlan {
   const prepared: PreparedEntry[] = [];
   const childDirs: LocalScanCursorDir[] = [];
+  const issues: IssueDraft[] = [];
   const delta = emptyDelta();
   for (const entry of page.entries) {
     const name = (entry.name ?? '').trim();
@@ -233,6 +267,15 @@ function planPage(dir: LocalScanCursorDir, page: LocalListResult): PagePlan {
     const kind = kindOfExt(ext);
     if (!kind) {
       delta.skippedByExt += 1;
+      // 证据只有文件级才攒得出来：`skippedByExt` 是全量计数，这条是「具体是哪个文件」
+      if (collectIssues) {
+        issues.push({
+          kind: 'ext_skipped',
+          relativePath: joinRelPath(dir.path, name),
+          code: null,
+          detail: ext,
+        });
+      }
       continue;
     }
     prepared.push({
@@ -247,7 +290,25 @@ function planPage(dir: LocalScanCursorDir, page: LocalListResult): PagePlan {
     });
     delta.written += 1;
   }
-  return { prepared, childDirs, delta };
+  return { prepared, childDirs, delta, issues };
+}
+
+/**
+ * 草稿 → 落库行。主键里**不带 `runId`**（决策见 `migrations.ts` 的 v17 登记）：
+ * 同一路径在同一根里再撞一次就是覆盖写，`runId` / `at` 跟着最新一轮走，
+ * 续扫换轮因此不会把上一段攒下的证据变成没人查的孤儿行。
+ */
+function issueRow(rootId: string, runId: string, draft: IssueDraft, at: number): LocalScanIssue {
+  return {
+    id: stableId('lsi', rootId, draft.kind, draft.relativePath),
+    rootId,
+    runId,
+    kind: draft.kind,
+    relativePath: draft.relativePath,
+    code: draft.code,
+    detail: draft.detail,
+    at,
+  };
 }
 
 /**
@@ -446,11 +507,15 @@ async function collectSampleHints(
 }
 
 /**
- * 一次批写：校验代次 → 落文件 → 推进游标，全在一个事务里。
+ * 一次批写：校验代次 → 落文件 → 落证据 → 推进游标，全在一个事务里。
  *
  * 返回 `fenced` 的三种情形都说明"这一轮已经不配写了"：根被别的扫描接管、
  * 台账被清（根移除）、或台账已不是进行中状态（另一窗口补标了 interrupted）。
  * 调用方据此静默收工，不覆盖别人的结论。
+ *
+ * `issues` 排在闸门之后写：证据必须与它所属的那一批同生共死，否则被丢掉的旧轮次草稿会
+ * 污染新一轮的报告（IM-04 批次 B）。每族各留到 `LOCAL_SCAN_ISSUE_CAP` 为止，超出只停写入，
+ * 台账计数照旧，报告层的 `truncated` 负责说「没列全」。
  */
 async function commitBatch(
   rootId: string,
@@ -462,8 +527,9 @@ async function commitBatch(
   currentDir: string | null,
   permissionDir: string | null = null,
   hints: Map<string, string | null> | null = null,
+  issues: IssueDraft[] | null = null,
 ): Promise<CommitOutcome> {
-  return withTx(['localRoots', 'localFiles', 'scanRuns'], 'readwrite', async (tx) => {
+  return withTx(['localRoots', 'localFiles', 'scanRuns', 'localScanIssues'], 'readwrite', async (tx) => {
     const root = await localRootRepo.get(rootId, tx);
     if (!root || (root.activeScanId ?? null) !== runId || (root.scanGeneration ?? 0) !== generation) {
       return { ok: false, reason: 'fenced' };
@@ -484,6 +550,21 @@ async function commitBatch(
       entries.push(merged.entry);
     }
     await localFileRepo.putBatch(entries, tx);
+    // IM-04 批次 B：证据随同一批落账——闸门已过、写点在同一个事务里，被丢掉的批不会留下证据。
+    // 预算按族各算一份：扩展名那一族能被十万个 `.txt` 吃满，不能吃光「目录读失败」的样本。
+    const extLeft = Math.max(0, LOCAL_SCAN_ISSUE_CAP - (run.stats.issueExtKept ?? 0));
+    const dirLeft = Math.max(0, LOCAL_SCAN_ISSUE_CAP - (run.stats.issueDirKept ?? 0));
+    let extKept = 0;
+    let dirKept = 0;
+    const rows: LocalScanIssue[] = [];
+    for (const draft of issues ?? []) {
+      const byExt = draft.kind === 'ext_skipped';
+      if (byExt ? extKept >= extLeft : dirKept >= dirLeft) continue;
+      if (byExt) extKept += 1;
+      else dirKept += 1;
+      rows.push(issueRow(rootId, runId, draft, now));
+    }
+    await localScanIssueRepo.putBatch(rows, tx);
     const permissionDirs =
       permissionDir && !(run.permissionDirs ?? []).includes(permissionDir)
         ? [...(run.permissionDirs ?? []), permissionDir]
@@ -491,7 +572,7 @@ async function commitBatch(
     const next: LocalScanRun = {
       ...run,
       cursor: nextCursor,
-      stats: addStats(run.stats, { ...delta, added, changed }),
+      stats: addStats(run.stats, { ...delta, added, changed, issueExtKept: extKept, issueDirKept: dirKept }),
       permissionDirs,
       currentDir,
       updatedAt: now,
@@ -928,6 +1009,9 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
         { ...emptyDelta(), dirs: 1, failedDirs: 1 },
         null,
         permissionDir,
+        null,
+        // IM-04 批次 B：这一轮真的撞见过这个坏目录，落一条能指出是哪条的样本（`failedDirs` 仍是总数口径）
+        [{ kind: 'dir_failed', relativePath: dir.path, code: classified.code, detail: classified.message }],
       );
       if (!outcome.ok) {
         logger.warn('扫描批写被代次闸门丢弃', { rootId, runId, reason: outcome.reason });
@@ -940,7 +1024,11 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
       logger.warn('跳过读不到的目录', { rootId, path: dir.path, error: classified.message });
       continue;
     }
-    const { prepared, childDirs, delta } = planPage(dir, list);
+    // 两族都触顶后连草拟都省了：证据只是样本，别再为它占内存（「有多少」的口径在台账计数里）
+    const collectIssues =
+      (run.stats.issueExtKept ?? 0) < LOCAL_SCAN_ISSUE_CAP ||
+      (run.stats.issueDirKept ?? 0) < LOCAL_SCAN_ISSUE_CAP;
+    const { prepared, childDirs, delta, issues } = planPage(dir, list, collectIssues);
     const finished = list.nextOffset === null;
     if (finished) delta.dirs = 1;
     const nextCursor = cursorAfterPage(run.cursor, finished, childDirs, list.nextOffset);
@@ -959,6 +1047,7 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
       dir.path || '/',
       null,
       hints,
+      issues,
     );
     if (!outcome.ok) {
       logger.warn('扫描批写被代次闸门丢弃', { rootId, runId, reason: outcome.reason });
@@ -1032,13 +1121,17 @@ async function beginRun(rootId: string, carry: LocalScanRun | null, trigger: 'ma
     errorCode: null,
     errorMessage: null,
   };
-  const stale = await withTx(['localRoots', 'scanRuns'], 'readwrite', async (tx) => {
+  const stale = await withTx(['localRoots', 'scanRuns', 'localScanIssues'], 'readwrite', async (tx) => {
     const fresh = await localRootRepo.get(rootId, tx);
     if (!fresh) return null;
     await localRootRepo.save(
       { ...fresh, activeScanId: id, scanGeneration: generation, updatedAt: now },
       tx,
     );
+    // IM-04 批次 B：整根重扫前把上一轮的逐条证据清掉。留着它，报告就会把「上一轮撞见的坏目录」
+    // 说成这一轮的——而这一轮压根还没走到那儿。续扫（`carry` 非空）不清：那是同一轮的延续，
+    // 已攒下的证据仍然成立，台账计数也是带着走的。
+    if (!carry) await localScanIssueRepo.deleteByRoot(rootId, tx);
     // 上一进程/别的窗口留下的进行中 run 就地补标，免得台账里同时挂着两条"在跑"
     const rows = await scanRunRepo.listByRoot(rootId, undefined, tx);
     for (const row of rows) {
@@ -1224,11 +1317,13 @@ export const localScanService = {
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
     await withTx(
-      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'playbackProgress', 'relinkItems'],
+      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'playbackProgress', 'relinkItems', 'localScanIssues'],
       'readwrite',
       async (tx) => {
         await localFileRepo.clearByRoot(rootId, tx);
         await scanRunRepo.clearByRoot(rootId, tx);
+        // IM-04 批次 B：逐条证据挂在 `relativePath` 上，根没了这些路径就是死账（与台账同一条清理链）
+        await localScanIssueRepo.deleteByRoot(rootId, tx);
         // HM-02B：作品投影同属这个根的派生数据，留着它等于让已删的目录继续出现在片库里
         await localWorksRepo.deleteByRoot(rootId, tx);
         // MD-01：确认按 `fileId` 存，根本身没了这些 id 就再也不会被复用到（`fileId` 随机生成），
@@ -1259,6 +1354,14 @@ export const localScanService = {
       await localPosterCache.forgetRoot(rootId);
     } catch (e) {
       logger.warn('清理本地封面缓存失败（根已移除）', rootId, e);
+    }
+    // IM-04 批次 C：按路径存的忽略记录也是这个根的账目，根没了就是死账（kv 与上面的
+    // 事务不在一处，逐键删、失败只记日志，口径同封面缓存）。
+    try {
+      const removed = await purgeIgnoredRoot(rootId);
+      if (removed > 0) logger.info('已清理本地扫描忽略记录', { rootId, removed });
+    } catch (e) {
+      logger.warn('清理本地扫描忽略记录失败（根已移除）', rootId, e);
     }
     // HI-01 决策 W4：这个根的本地事实行刚被连片清掉，作品卡上「最近看到哪」可能正是从它们折出来的。
     // 走整表强制重建而不是按根点删卡片——一部作品可以挂在多个根上，只有重算才知道它还剩什么。

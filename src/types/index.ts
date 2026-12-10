@@ -1707,6 +1707,62 @@ export interface LocalScanStats {
   permissionMarked?: number;
   /** 配对工作量触顶（`LOCAL_SCAN_REMATCH_LIMIT`）而没处理的候选对数（决策 W6 的「未配对」） */
   unmatched?: number;
+  /**
+   * IM-04 批次 B：本轮已写进 `localScanIssues` 的逐条证据行数，按族分两格。
+   *
+   * 这两格只是**写入闸门**（触顶 `LOCAL_SCAN_ISSUE_CAP` 后不再落证据），不是展示口径：
+   * 界面上的「N 条」永远取自 `skippedByExt` / `failedDirs`，那才是全量账。
+   * 之所以放在台账里而不是 `count()` 现算：本 store 只有 `by-root` 一个索引，
+   * 按族计数得再加一个复合键，而那个索引除了数数没有消费面（升级规则 1：建了删不掉）。
+   * 续扫换 runId 后同一路径可能被再枚举一次，覆盖写会把计数多加 1——上限是保护值，
+   * 差一条不影响判定，故不做去重（去重要多开索引，代价更大）。
+   */
+  issueExtKept?: number;
+  issueDirKept?: number;
+}
+
+/**
+ * IM-04 批次 B：逐条证据的族。只这两族有「一条一条能列出来」的意义——
+ * 权限受限与文件不存在是条目级状态（在 `localFiles.availability` 里，属整根现算），
+ * 识别待确认在投影里，字幕编码则压根没探测。
+ */
+export type LocalScanIssueKind = 'ext_skipped' | 'dir_failed';
+
+/**
+ * 一条扫描逐条证据（DB v17 / `localScanIssues` store，IM-04 批次 B）
+ *
+ * 主键是 `stableId('lsi', rootId, kind, relativePath)`：同一路径在同一根里被反复枚举
+ * 就是覆盖写，天然幂等；把 `runId` 放字段而不是键里，是为了让**续扫换轮**不至于把上一轮
+ * 已经攒下的证据变成孤儿（决策见 migrations.ts 的 v17 登记）。
+ */
+export interface LocalScanIssue {
+  id: string;
+  rootId: string;
+  /** 最后一次见到这条证据的扫描轮次（只做溯源与日志，不作为查询键） */
+  runId: string;
+  kind: LocalScanIssueKind;
+  /** `ext_skipped` = 文件相对路径；`dir_failed` = 目录相对路径。分隔符统一 `/`，根目录为空串 */
+  relativePath: string;
+  /** `dir_failed` 存分类后的错误码（`E_PERMISSION_REQUIRED` 等）；`ext_skipped` 留 null */
+  code: string | null;
+  /** 一句话说清是什么：`ext_skipped` 放扩展名，`dir_failed` 放报错摘要 */
+  detail: string;
+  /** 最后一次写入时间 */
+  at: number;
+}
+
+/**
+ * IM-04 批次 C：一条「不再提醒」的忽略记录（kv 前缀族 `local-scan-ignored:`）。
+ *
+ * 键位是 `rootId|relativePath` 而不是 fileId：可忽略的两类里，`ext_skipped` 压根没有
+ * fileId（没进 `localFiles`），`dir_failed` 是目录也没有——只有相对路径是两类共享的稳定
+ * 身份。代价如实写进界面文案：文件改名或挪位置后忽略自然失效，下一轮会重新提示。
+ */
+export interface LocalScanIgnoreRecord {
+  /** 忽略时给的一句话（界面原样念回）；允许空串 */
+  reason: string;
+  /** 忽略动作发生的时刻 */
+  ignoredAt: number;
 }
 
 /** 恢复扫描需要的游标：待处理目录栈 + 当前目录内续取偏移（决策 V1） */
@@ -1817,6 +1873,138 @@ export interface LocalScanRun {
    * 可选 + 不迁移：v10 存量行没这格，按空数组读。
    */
   permissionDirs?: string[];
+}
+
+/* ---------- 扫描报告与修复队列（IM-04） ---------- */
+
+/**
+ * 修复队列的六类问题，逐类对应方案 IM-04 的失败聚合口径。
+ *
+ * 刻意与批次 B 的新表 `localScanIssues` 不同名：那一行是**扫描时留下的证据**，
+ * 这一组是**界面要说出口的类别**。证据可以缺（今天没记），类别不能说没有——
+ * 缺证据由 `LocalReportCategory.evidence` 说话，而不是把一类从枚举里删掉。
+ */
+export type LocalReportIssueKind =
+  /** 条目可用性为 `permission_required`：授权掉了或 provider 不给读 */
+  | 'permission'
+  /** 条目可用性为 `missing`：上一轮见过、这一轮整根读完没见到 */
+  | 'missing'
+  /** 文件名认不出季集 / 把握度低 / 年份各执一词（`needsReviewCount` 那一格） */
+  | 'unparsed'
+  /** 白名单外被跳过的条目（`stats.skippedByExt`）：不是故障，是「不收」 */
+  | 'ext_skipped'
+  /** 枚举失败的目录（`stats.failedDirs`），其中权限类的路径在 `permissionDirs` 里 */
+  | 'dir_failed'
+  /** 侧车字幕编码读不通（MD-04 的失败码）：只有真去读一次才知道，见批次 E */
+  | 'subtitle_codec';
+
+/**
+ * 一类问题今天能说到什么程度。三档互斥，界面每档都有一句可说的话：
+ *
+ * - `items`：有数、且有可逐条操作的明细（批次 A 的明细是**目录粒度**，非条目粒度）；
+ * - `count_only`：只有台账给得出的总数，明细没被记下来——说得出「有几条」，说不出「是哪条」；
+ * - `unavailable`：这一类今天没有证据来源。`count` 必为 `null`，界面写「未知」，
+ *   **绝不折算成 0**（把不知道说成没有，正是这条队列最不该犯的错）。
+ */
+export type LocalReportEvidence = 'items' | 'count_only' | 'unavailable';
+
+/** 报告里一行明细（批次 A 全部来自 `localWorks` / 台账，因此是目录粒度） */
+export interface LocalReportItem {
+  kind: LocalReportIssueKind;
+  /** `dir` = 这一行代表一个目录（`path` 是目录相对路径）；`file` 留给批次 B 的条目级证据 */
+  level: 'dir' | 'file';
+  /** 相对根的目录路径，`/` 分隔；根目录本身为 `''`（与 `LocalWorkRecord.dirPath` 同口径） */
+  path: string;
+  /** 展示名：目录最后一段；根目录念根名由界面负责，这里不猜 */
+  name: string;
+  /**
+   * 这一行的量级，语义随 `kind` 变，由 `LOCAL_REPORT_ISSUE_META.countLabel` 说明：
+   * 不可用两类 = 该目录内**非 available 的视频数**（`fileCount - availableCount`，
+   * missing 与 permission_required 在这两格里分不开，所以两类的这个数字可以相等）；
+   * 待确认 = 该目录的 `needsReviewCount`；台账类为 `null`。
+   */
+  count: number | null;
+  /** 该目录内视频总条数（无投影行为 `null`，不是 0） */
+  total: number | null;
+  /** 该目录内条目最近一次被见到的时刻（`LocalWorkRecord.lastScannedAt`）；无证据为 `null` */
+  at: number | null;
+  /** 这一行的补充说明（例如「其中若干条是权限问题」），只给界面念，不参与判定 */
+  note: string | null;
+}
+
+/** 一类问题的汇总视图 */
+export interface LocalReportCategory {
+  kind: LocalReportIssueKind;
+  evidence: LocalReportEvidence;
+  /** 总数；`unavailable` 时为 `null`。`count_only` 与 `items` 时来自各自的唯一来源 */
+  count: number | null;
+  /**
+   * 其中已被用户标「不再提醒」的数量（IM-04 批次 C）。只有台账两类（`ext_skipped` /
+   * `dir_failed`）可能有非零值——忽略按路径记，只有这两类有逐路径证据可对；
+   * 投影类的计数是条目级投影，没有可指认的路径身份。`count` 不减它：总数仍是台账真值，
+   * 「还剩几条要动手」由 `pendingKinds` 按 `count - ignored` 另算。
+   */
+  ignored: number;
+  /** 有界明细（`LOCAL_REPORT_ITEM_LIMIT` 条），`count_only` / `unavailable` 时为空数组 */
+  items: LocalReportItem[];
+  /** 明细或整根读数被上限截断：界面必须写「可能还有未列出的」，不能把列出的当全部 */
+  truncated: boolean;
+  /** 为什么只有计数 / 为什么读不到，一句人话；`items` 且无保留意见时为 `null` */
+  note: string | null;
+}
+
+/** 报告能不能说数字。四态与 `LocalOverviewStatus`（HM-01 批次 B 的概览读模型）逐字一致，
+ *  刻意在类型层重述而不是让 `types` 反向 import 服务层；服务里两处共用同一份判定逻辑。 */
+export type LocalReportStatus = 'ready' | 'no_run' | 'running' | 'failed';
+
+/** 单个根的扫描报告（IM-04 批次 A 的读模型，`localScanReportService` 的唯一产出） */
+export interface LocalRootReport {
+  rootId: string;
+  /** 与概览读模型同一套四态：`ready` 才可以说数字，`running` 刻意不读 */
+  status: LocalReportStatus;
+  /** 读数来自哪一轮；`no_run` 时为 `null` */
+  runId: string | null;
+  runState: LocalScanState | null;
+  /** 那一轮的落定时刻；未落定为 `null` */
+  finishedAt: number | null;
+  /** 六类齐全：缺证据的类也在，只是 `evidence: 'unavailable'` */
+  categories: Record<LocalReportIssueKind, LocalReportCategory>;
+  /**
+   * 已知且非零的类别，按 `LOCAL_REPORT_ISSUE_META` 的固定顺序。
+   *
+   * 刻意不做「待处理总数」：`permission` / `missing` / `unparsed` 的单位是**条目**，
+   * `dir_failed` 的单位是**目录**，`ext_skipped` 干脆不是故障（白名单外，本来就不收）。
+   * 把三种单位加成一个数是假精确，界面按类别念各自的那句才说得通。
+   */
+  pendingKinds: LocalReportIssueKind[];
+  /** 至少一类没有证据：界面因此不能说「没有问题」，只能说「已核对的部分没有问题」 */
+  anyUnknown: boolean;
+  /** 本轮台账记得的枚举失败目录数（`stats.failedDirs`），`ready` 之外为 `null` */
+  failedDirs: number | null;
+  /** 本次核对耗时（毫秒），供真机读数写进文档 */
+  durationMs: number;
+}
+
+/**
+ * 多根合并后的首页视图（`localScanReportService.summarize` 的产出）。
+ *
+ * 某一类跨根合并后仍可能没有证据（那个根读不到），所以 `counts` 的值域含 `null`：
+ * 「有根没核对成功」不能把整类折成 0，也不能折成「其它根加起来那么多就是全部」。
+ */
+export interface LocalReportSummary {
+  /** 至少一根 `ready`：各类的数字才可以说出口 */
+  ready: boolean;
+  anyFailed: boolean;
+  anyRunning: boolean;
+  anyNoRun: boolean;
+  counts: Record<LocalReportIssueKind, number | null>;
+  /**
+   * 各类已被忽略的数量（IM-04 批次 C），只累计 `ready` 的根。非 ready 根连报告都没读出来，
+   * 它的忽略数不知道——把别的根的数字填进来冒充整类，与 `counts` 遇 null 时的口径同罪。
+   */
+  ignored: Record<LocalReportIssueKind, number>;
+  pendingKinds: LocalReportIssueKind[];
+  anyUnknown: boolean;
 }
 
 /**
