@@ -586,6 +586,46 @@ export const LOCAL_SEARCH_QUERY_MAX_TOKENS = 32;
 /** 库页关键词长度上限（外部输入，超长直接拒绝而不是拿去跑索引） */
 export const LOCAL_SEARCH_KEYWORD_MAX_LEN = 64;
 
+/* ---------- 本地搜索性能预算与降级（SE-03） ---------- */
+/**
+ * 降级阶梯。**第 0 档就是 SE-01 的现有口径**（同一批常量），阶梯只在上一档触顶时才降档重跑，
+ * 所以「不卡」这条路径与改动前逐字节一致，付代价的只有真触顶的那几次。
+ *
+ * 四档对应方案第 3 条：减少字段（L1，丢弃 `dir` / `fileName` 的低权命中）→ 限制候选
+ * （L2，`topK` 收到 80）→ 仅标题前缀（L3，只查整串 token，等价「按片名前缀找」）→
+ * 四档全触顶则置 `tooMany`，界面明说「结果过多，请补充条件」。
+ *
+ * L1 的 `fields` 是**游标内跳过打分**，不省扫行时间（倒排行只有 `[token, workId]` 主键，
+ * 按字段取要另建索引，而索引建了就删不掉）。它的真实收益是候选不被低权噪声灌满，
+ * 有没有价值由 SE-03 基准报告判——实测无收益就从阶梯里删掉这一档，不为对齐方案原文保留。
+ *
+ * L2 / L3 的 `topK` 同时收窄单 token 的扫行上限（`queryTokens` 里按 `topK × 10` 封顶）：
+ * 19k 档实测按固定上限跑时四档都扫满 2000 行才各自收手，候选缩了扫行量没缩，等于把同一条
+ * 慢查询重跑四遍。第 0 档的 `topK` 就是 `LOCAL_SEARCH_QUERY_TOP_K`，上限仍是 2000 行，口径不变。
+ */
+export const LOCAL_SEARCH_DEGRADE_LADDER = [
+  { level: 0, maxTokens: LOCAL_SEARCH_QUERY_MAX_TOKENS, topK: LOCAL_SEARCH_QUERY_TOP_K, budgetMs: LOCAL_SEARCH_QUERY_BUDGET_MS, fields: null },
+  { level: 1, maxTokens: LOCAL_SEARCH_QUERY_MAX_TOKENS, topK: LOCAL_SEARCH_QUERY_TOP_K, budgetMs: LOCAL_SEARCH_QUERY_BUDGET_MS, fields: ['title', 'parsedTitle'] },
+  { level: 2, maxTokens: 12, topK: 80, budgetMs: 120, fields: ['title', 'parsedTitle'] },
+  { level: 3, maxTokens: 1, topK: 30, budgetMs: 60, fields: ['title', 'parsedTitle'] },
+] as const;
+/**
+ * 一轮关键词查询（含降档重跑）的硬截止。
+ *
+ * 单档预算管不住的是「四档各跑满」这种叠加：250+250+120+60 已经 680ms，
+ * 加上全表侧的扫描就会滑进用户能感知的卡顿区。到点不再降档，直接用已拿到的候选并如实播报。
+ */
+export const LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS = 800;
+/** 搜索诊断的内存环形缓冲样本数（决策 D3：只留内存 + 日志，不进 kv、不进备份、不占 DB 版位） */
+export const LOCAL_SEARCH_DIAG_RING_SIZE = 200;
+/**
+ * 候选点查一次最多取多少投影行（批次 C）。
+ *
+ * 上限取 `LOCAL_SEARCH_QUERY_TOP_K`：倒排每档给出的候选本来就不会超过它，超过就说明这批 id
+ * 不是索引给的，调用方应退回游标而不是把点查当成半张表用。
+ */
+export const LOCAL_WORKS_PICK_MAX = LOCAL_SEARCH_QUERY_TOP_K;
+
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
 export const SOURCE_NAME_MIN_LENGTH = 1;

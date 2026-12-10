@@ -5,7 +5,8 @@
  * 因此仓储的能力面刻意很窄，三件事不提供，都在这里的注释里钉着：
  *
  * 1. **不提供 `getAll`**。投影存在的意义就是「不必把整根文件读进内存」，
- *    自己再把它按全表读回来等于把省下的那份内存原样花掉。读只有游标流 `scanWorks`。
+ *    自己再把它按全表读回来等于把省下的那份内存原样花掉。读只有游标流 `scanWorks`，
+ *    加上一个**由调用方给定有界候选集**的主键点查 `pickFor`（SE-03 批次 C）。
  * 2. **不提供单行改写**。一行里的计数、字幕、可用性全是目录内容的函数，
  *    单独改一格就会和 `localFiles` 不一致，而下一轮重建会无声覆盖——
  *    只有「整根重算并整体替换」（`replaceRoot`）这一个写入口。
@@ -14,7 +15,7 @@
  */
 import { withTx } from '@/db/index';
 import { STORE_NAMES, type CinemaReadTx, type CinemaTx } from '@/db/schema';
-import { LOCAL_WORKS_REBUILD_BATCH } from '@/shared/constants';
+import { LOCAL_WORKS_PICK_MAX, LOCAL_WORKS_REBUILD_BATCH } from '@/shared/constants';
 import type { LocalWorkRecord } from '@/types';
 
 /**
@@ -87,6 +88,26 @@ export const localWorksRepo = {
   async count(tx?: CinemaReadTx): Promise<number> {
     if (tx) return countVia(tx);
     return withTx(['localWorks'], 'readonly', (inner) => countVia(inner));
+  },
+
+  /**
+   * 一批 workId 的投影行（SE-03 批次 C：倒排给了候选后按主键点查，跳过全表游标）。
+   *
+   * 与「不提供 getAll」不矛盾：这里的上界是调用方给的**候选数**（倒排每档 `topK`），
+   * 不是表的大小。超过 `LOCAL_WORKS_PICK_MAX` 的行不取，靠 `truncated` 如实回报，
+   * 由调用方退回游标——宁可慢，不能说「没有」。
+   */
+  async pickFor(
+    workIds: readonly string[],
+  ): Promise<{ rows: LocalWorkRecord[]; truncated: boolean }> {
+    if (workIds.length === 0) return { rows: [], truncated: false };
+    const truncated = workIds.length > LOCAL_WORKS_PICK_MAX;
+    const ids = truncated ? workIds.slice(0, LOCAL_WORKS_PICK_MAX) : [...workIds];
+    const rows = await withTx(['localWorks'], 'readonly', async (inner) => {
+      const store = inner.objectStore(STORE_NAMES.localWorks);
+      return Promise.all(ids.map((id) => store.get(id)));
+    });
+    return { rows: rows.filter((row): row is LocalWorkRecord => Boolean(row)), truncated };
   },
 
   async countByRoot(rootId: string, tx?: CinemaReadTx): Promise<number> {

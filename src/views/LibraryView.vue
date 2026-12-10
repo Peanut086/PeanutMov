@@ -43,6 +43,7 @@ import IconRefresh from '@/components/icons/IconRefresh.vue';
 import IconChevron from '@/components/icons/IconChevron.vue';
 import IconClose from '@/components/icons/IconClose.vue';
 import { localWorkProjectionService } from '@/services/localWorkProjectionService';
+import { searchDiagnostics } from '@/services/searchDiagnostics';
 import { localRootService } from '@/services/localRootService';
 import type { PeekActive, PeekClip, PeekDismissReason, PeekRequest } from '@/services/peekPreviewService';
 import {
@@ -354,7 +355,22 @@ watch(
 
 onBeforeUnmount(() => {
   if (localKeywordTimer !== null) clearTimeout(localKeywordTimer);
+  cancelRenderProbe();
 });
+
+/**
+ * SE-03 批次 B：阶梯各档采纳后要说的那句话（决策 D4：不加常驻诊断面板，但每档都得有一句人话）。
+ *
+ * 文案对齐方案第 3 条的四档：L1 只按标题字段找、L2 只留最相关的一部分候选、L3 只按片名整串找。
+ * 键是档位，所以「没降级」（0）与「未知档位」都取不到值——调用方按 `undefined` 处理。
+ */
+const LOCAL_DEGRADE_NOTE: Record<number, string> = {
+  1: '这次命中太多，只按片名和解析标题找（目录名与文件名没参与）。',
+  2: '这次命中太多，只保留了最相关的一部分结果。',
+  3: '这次命中太多，只按片名整串找，分词片段没用上。',
+};
+/** 方案要求的最后一句：降到底仍触顶时，用户能做的只有补充条件，不是等它自己变快 */
+const LOCAL_TOO_MANY_NOTE = '结果过多，请补充条件——换个更长或更具体的词。';
 
 /** 索引没建好 / 没读全要各自说清，不能让一次搜索看起来像「片库里没有」 */
 const localSearchNote = computed(() => {
@@ -362,9 +378,43 @@ const localSearchNote = computed(() => {
   if (library.localIndexMissing) {
     return '搜索索引还没建好，这次按全表逐条找；结果仍是整个片库，只是会慢一些。';
   }
+  const degrade = LOCAL_DEGRADE_NOTE[library.localDegradeLevel];
+  // 触顶时先说「降到了哪一档」再说「该怎么办」：只讲后半句，用户不知道这次的结果为什么少
+  if (library.localTooMany) return degrade ? `${degrade} ${LOCAL_TOO_MANY_NOTE}` : LOCAL_TOO_MANY_NOTE;
+  if (degrade) return degrade;
   if (library.localIndexPartial) return '搜索索引这一轮没读全，结果可能不完整——换个更具体的词或稍后重试。';
   return null;
 });
+
+/* ---------- SE-03 批次 A：渲染耗时（数据落定 → 第二帧画完） ---------- */
+/**
+ * 为什么要两帧：`localItems` 变化只说明**状态**落了，Vue 的 DOM 更新排在微任务里，
+ * 本帧的 rAF 回调可能跑在它前面。第二帧再读，量到的才是「用户看见列表」的时刻。
+ *
+ * 观测层只回填最近一条样本，所以这里多触发一次（筛选、翻页哨兵）也不会把耗时记错人家头上；
+ * 但句柄必须留着取消——离场后还挂一个 rAF 就是 `lifecycleGuards` 要拦的那类泄漏。
+ */
+let renderProbeFrame = 0;
+function cancelRenderProbe(): void {
+  if (renderProbeFrame !== 0) {
+    cancelAnimationFrame(renderProbeFrame);
+    renderProbeFrame = 0;
+  }
+}
+function probeRenderOnce(): void {
+  cancelRenderProbe();
+  renderProbeFrame = requestAnimationFrame(() => {
+    renderProbeFrame = requestAnimationFrame(() => {
+      renderProbeFrame = 0;
+      searchDiagnostics.attachRenderMs();
+    });
+  });
+}
+
+watch(
+  () => [library.localItems, library.localState, library.localQuery.keyword] as const,
+  () => probeRenderOnce(),
+);
 
 /**
  * 逐根明细行（pending / failed 两屏用）：聚合状态只能说「有一个根就绪就算能查」，

@@ -1,0 +1,1324 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-10T05:50:03.049Z",
+    "target": "web",
+    "works": 10000,
+    "seed": 20261210,
+    "files": 0,
+    "rounds": 2,
+    "warmup": 1,
+    "abba": true,
+    "keywords": 14,
+    "url": "http://127.0.0.1:5199/bench/local-search.html?works=10000&seed=20261210&files=0&rounds=2&warmup=1&abba=1&limit=0",
+    "constants": {
+      "topK": 200,
+      "scanCap": 20000,
+      "ladder": [
+        {
+          "level": 0,
+          "maxTokens": 32,
+          "topK": 200,
+          "budgetMs": 250,
+          "fields": null
+        },
+        {
+          "level": 1,
+          "maxTokens": 32,
+          "topK": 200,
+          "budgetMs": 250,
+          "fields": [
+            "title",
+            "parsedTitle"
+          ]
+        },
+        {
+          "level": 2,
+          "maxTokens": 12,
+          "topK": 80,
+          "budgetMs": 120,
+          "fields": [
+            "title",
+            "parsedTitle"
+          ]
+        },
+        {
+          "level": 3,
+          "maxTokens": 1,
+          "topK": 30,
+          "budgetMs": 60,
+          "fields": [
+            "title",
+            "parsedTitle"
+          ]
+        }
+      ]
+    },
+    "env": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 | deviceMemory=16"
+  },
+  "prepare": {
+    "ok": true,
+    "error": null,
+    "worksRequested": 10000,
+    "worksInStore": 10000,
+    "seededNow": true,
+    "seedMs": 1883,
+    "fileRows": 0,
+    "indexRows": 15149,
+    "indexRowsCap": 400000,
+    "indexCapHit": false,
+    "indexRowsPerWork": 1.51,
+    "indexState": "ready",
+    "buildMs": 3609,
+    "workerFallbackBatches": 0,
+    "queryTokenSpread": [
+      {
+        "keyword": "警察",
+        "tokens": 1
+      },
+      {
+        "keyword": "战士",
+        "tokens": 1
+      },
+      {
+        "keyword": "传奇",
+        "tokens": 1
+      },
+      {
+        "keyword": "爱情",
+        "tokens": 1
+      },
+      {
+        "keyword": "警",
+        "tokens": 1
+      },
+      {
+        "keyword": "突击",
+        "tokens": 1
+      },
+      {
+        "keyword": "长安",
+        "tokens": 1
+      },
+      {
+        "keyword": "莲花",
+        "tokens": 1
+      },
+      {
+        "keyword": "附近",
+        "tokens": 1
+      },
+      {
+        "keyword": "警察荣誉",
+        "tokens": 4
+      },
+      {
+        "keyword": "战士突击",
+        "tokens": 4
+      },
+      {
+        "keyword": "狂飙",
+        "tokens": 1
+      },
+      {
+        "keyword": "少年",
+        "tokens": 1
+      },
+      {
+        "keyword": "不存在片名zzz",
+        "tokens": 7
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "label": "lookup-on-r1",
+      "candidateLookup": true,
+      "runs": [
+        {
+          "keyword": "警察",
+          "queryTokens": 1,
+          "totalMs": 20.3,
+          "indexMs": 13.199999999254942,
+          "visited": 252,
+          "candidates": 94,
+          "scanned": 94,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "战士",
+          "queryTokens": 1,
+          "totalMs": 18.4,
+          "indexMs": 12.099999997764826,
+          "visited": 264,
+          "candidates": 98,
+          "scanned": 98,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "传奇",
+          "queryTokens": 1,
+          "totalMs": 18.2,
+          "indexMs": 10.900000002235174,
+          "visited": 279,
+          "candidates": 103,
+          "scanned": 103,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "爱情",
+          "queryTokens": 1,
+          "totalMs": 17.8,
+          "indexMs": 10.599999997764826,
+          "visited": 294,
+          "candidates": 108,
+          "scanned": 108,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "警",
+          "queryTokens": 1,
+          "totalMs": 18.2,
+          "indexMs": 10.900000002235174,
+          "visited": 252,
+          "candidates": 94,
+          "scanned": 94,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "突击",
+          "queryTokens": 1,
+          "totalMs": 11.8,
+          "indexMs": 5.199999999254942,
+          "visited": 79,
+          "candidates": 79,
+          "scanned": 79,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "长安",
+          "queryTokens": 1,
+          "totalMs": 13.1,
+          "indexMs": 7.899999998509884,
+          "visited": 139,
+          "candidates": 56,
+          "scanned": 56,
+          "matched": 56,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "莲花",
+          "queryTokens": 1,
+          "totalMs": 12.4,
+          "indexMs": 6.900000002235174,
+          "visited": 100,
+          "candidates": 43,
+          "scanned": 43,
+          "matched": 43,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "附近",
+          "queryTokens": 1,
+          "totalMs": 12.2,
+          "indexMs": 7.299999997019768,
+          "visited": 118,
+          "candidates": 49,
+          "scanned": 49,
+          "matched": 49,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "警察荣誉",
+          "queryTokens": 4,
+          "totalMs": 28.6,
+          "indexMs": 19.400000002235174,
+          "visited": 353,
+          "candidates": 177,
+          "scanned": 177,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "战士突击",
+          "queryTokens": 4,
+          "totalMs": 27.3,
+          "indexMs": 18,
+          "visited": 354,
+          "candidates": 173,
+          "scanned": 173,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "狂飙",
+          "queryTokens": 1,
+          "totalMs": 9,
+          "indexMs": 5.399999998509884,
+          "visited": 105,
+          "candidates": 45,
+          "scanned": 45,
+          "matched": 45,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "少年",
+          "queryTokens": 1,
+          "totalMs": 17.5,
+          "indexMs": 11.100000001490116,
+          "visited": 300,
+          "candidates": 110,
+          "scanned": 110,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "不存在片名zzz",
+          "queryTokens": 7,
+          "totalMs": 1.7,
+          "indexMs": 1.5,
+          "visited": 0,
+          "candidates": 0,
+          "scanned": 0,
+          "matched": 0,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        }
+      ],
+      "stats": {
+        "totalMs": {
+          "count": 14,
+          "mean": 16.179,
+          "median": 17.65,
+          "p95": 28.6,
+          "min": 1.7,
+          "max": 28.6,
+          "stdev": 6.721
+        },
+        "indexMs": {
+          "count": 14,
+          "mean": 10.029,
+          "median": 10.75,
+          "p95": 19.4,
+          "min": 1.5,
+          "max": 19.4,
+          "stdev": 4.69
+        },
+        "visited": {
+          "count": 14,
+          "mean": 206.357,
+          "median": 252,
+          "p95": 354,
+          "min": 0,
+          "max": 354,
+          "stdev": 108.645
+        },
+        "scanned": {
+          "count": 14,
+          "mean": 87.786,
+          "median": 94,
+          "p95": 177,
+          "min": 0,
+          "max": 177,
+          "stdev": 46.805
+        }
+      },
+      "counters": {
+        "queries": 14,
+        "byPath": {
+          "index": 14,
+          "scan": 0,
+          "plain": 0
+        },
+        "levelHits": [
+          14,
+          0,
+          0,
+          0
+        ],
+        "levelRejects": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "indexMissing": 0,
+        "indexPartial": 0,
+        "tooMany": 0,
+        "aborted": 0,
+        "builds": 0,
+        "buildPartial": 0,
+        "buildFailed": 0,
+        "workerFallbackBatches": 0
+      }
+    },
+    {
+      "label": "lookup-off-r2",
+      "candidateLookup": false,
+      "runs": [
+        {
+          "keyword": "警察",
+          "queryTokens": 1,
+          "totalMs": 75.3,
+          "indexMs": 9.300000000745058,
+          "visited": 252,
+          "candidates": 94,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "战士",
+          "queryTokens": 1,
+          "totalMs": 70.6,
+          "indexMs": 9,
+          "visited": 264,
+          "candidates": 98,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "传奇",
+          "queryTokens": 1,
+          "totalMs": 72.9,
+          "indexMs": 9.300000000745058,
+          "visited": 279,
+          "candidates": 103,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "爱情",
+          "queryTokens": 1,
+          "totalMs": 75.3,
+          "indexMs": 10.300000000745058,
+          "visited": 294,
+          "candidates": 108,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "警",
+          "queryTokens": 1,
+          "totalMs": 84.6,
+          "indexMs": 10,
+          "visited": 252,
+          "candidates": 94,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "突击",
+          "queryTokens": 1,
+          "totalMs": 80.3,
+          "indexMs": 4.699999999254942,
+          "visited": 79,
+          "candidates": 79,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "长安",
+          "queryTokens": 1,
+          "totalMs": 135.5,
+          "indexMs": 6.800000000745058,
+          "visited": 139,
+          "candidates": 56,
+          "scanned": 2499,
+          "matched": 56,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "莲花",
+          "queryTokens": 1,
+          "totalMs": 96.8,
+          "indexMs": 6.599999997764826,
+          "visited": 100,
+          "candidates": 43,
+          "scanned": 2499,
+          "matched": 43,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "附近",
+          "queryTokens": 1,
+          "totalMs": 90,
+          "indexMs": 7.899999998509884,
+          "visited": 118,
+          "candidates": 49,
+          "scanned": 2499,
+          "matched": 49,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "警察荣誉",
+          "queryTokens": 4,
+          "totalMs": 117.6,
+          "indexMs": 20.400000002235174,
+          "visited": 353,
+          "candidates": 177,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "战士突击",
+          "queryTokens": 4,
+          "totalMs": 106.2,
+          "indexMs": 20.5,
+          "visited": 354,
+          "candidates": 173,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "狂飙",
+          "queryTokens": 1,
+          "totalMs": 98,
+          "indexMs": 7.300000000745058,
+          "visited": 105,
+          "candidates": 45,
+          "scanned": 2499,
+          "matched": 45,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "少年",
+          "queryTokens": 1,
+          "totalMs": 97.4,
+          "indexMs": 14.300000000745058,
+          "visited": 300,
+          "candidates": 110,
+          "scanned": 2499,
+          "matched": 60,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        },
+        {
+          "keyword": "不存在片名zzz",
+          "queryTokens": 7,
+          "totalMs": 81.3,
+          "indexMs": 1.699999999254942,
+          "visited": 0,
+          "candidates": 0,
+          "scanned": 2499,
+          "matched": 0,
+          "level": 0,
+          "attempts": 1,
+          "stopReason": "none",
+          "tooMany": false,
+          "indexMissing": false,
+          "indexPartial": false
+        }
+      ],
+      "stats": {
+        "totalMs": {
+          "count": 14,
+          "mean": 91.557,
+          "median": 87.3,
+          "p95": 135.5,
+          "min": 70.6,
+          "max": 135.5,
+          "stdev": 17.979
+        },
+        "indexMs": {
+          "count": 14,
+          "mean": 9.864,
+          "median": 9.15,
+          "p95": 20.5,
+          "min": 1.7,
+          "max": 20.5,
+          "stdev": 5.135
+        },
+        "visited": {
+          "count": 14,
+          "mean": 206.357,
+          "median": 252,
+          "p95": 354,
+          "min": 0,
+          "max": 354,
+          "stdev": 108.645
+        },
+        "scanned": {
+          "count": 14,
+          "mean": 2499,
+          "median": 2499,
+          "p95": 2499,
+          "min": 2499,
+          "max": 2499,
+          "stdev": 0
+        }
+      },
+      "counters": {
+        "queries": 14,
+        "byPath": {
+          "index": 14,
+          "scan": 0,
+          "plain": 0
+        },
+        "levelHits": [
+          14,
+          0,
+          0,
+          0
+        ],
+        "levelRejects": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "indexMissing": 0,
+        "indexPartial": 0,
+        "tooMany": 0,
+        "aborted": 0,
+        "builds": 0,
+        "buildPartial": 0,
+        "buildFailed": 0,
+        "workerFallbackBatches": 0
+      }
+    }
+  ],
+  "snapshot": {
+    "samples": [
+      {
+        "id": 1,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 252,
+        "candidates": 94,
+        "scanned": 2499,
+        "matched": 94,
+        "indexMs": 9.300000000745058,
+        "totalMs": 75.10000000149012,
+        "at": 8473.300000000745,
+        "renderMs": null
+      },
+      {
+        "id": 2,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 264,
+        "candidates": 98,
+        "scanned": 2499,
+        "matched": 98,
+        "indexMs": 9,
+        "totalMs": 70.40000000223517,
+        "at": 8543.900000002235,
+        "renderMs": null
+      },
+      {
+        "id": 3,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 279,
+        "candidates": 103,
+        "scanned": 2499,
+        "matched": 103,
+        "indexMs": 9.300000000745058,
+        "totalMs": 72.69999999925494,
+        "at": 8616.800000000745,
+        "renderMs": null
+      },
+      {
+        "id": 4,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 294,
+        "candidates": 108,
+        "scanned": 2499,
+        "matched": 108,
+        "indexMs": 10.300000000745058,
+        "totalMs": 75.09999999776483,
+        "at": 8692.199999999255,
+        "renderMs": null
+      },
+      {
+        "id": 5,
+        "path": "index",
+        "keywordLen": 1,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 252,
+        "candidates": 94,
+        "scanned": 2499,
+        "matched": 94,
+        "indexMs": 10,
+        "totalMs": 84.39999999850988,
+        "at": 8776.800000000745,
+        "renderMs": null
+      },
+      {
+        "id": 6,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 79,
+        "candidates": 79,
+        "scanned": 2499,
+        "matched": 79,
+        "indexMs": 4.699999999254942,
+        "totalMs": 80.10000000149012,
+        "at": 8857.10000000149,
+        "renderMs": null
+      },
+      {
+        "id": 7,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 139,
+        "candidates": 56,
+        "scanned": 2499,
+        "matched": 56,
+        "indexMs": 6.800000000745058,
+        "totalMs": 135.30000000074506,
+        "at": 8992.60000000149,
+        "renderMs": null
+      },
+      {
+        "id": 8,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 100,
+        "candidates": 43,
+        "scanned": 2499,
+        "matched": 43,
+        "indexMs": 6.599999997764826,
+        "totalMs": 96.5,
+        "at": 9089.300000000745,
+        "renderMs": null
+      },
+      {
+        "id": 9,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 118,
+        "candidates": 49,
+        "scanned": 2499,
+        "matched": 49,
+        "indexMs": 7.899999998509884,
+        "totalMs": 89.80000000074506,
+        "at": 9179.400000002235,
+        "renderMs": null
+      },
+      {
+        "id": 10,
+        "path": "index",
+        "keywordLen": 4,
+        "tokens": 4,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 353,
+        "candidates": 177,
+        "scanned": 2499,
+        "matched": 177,
+        "indexMs": 20.400000002235174,
+        "totalMs": 117.5,
+        "at": 9297.10000000149,
+        "renderMs": null
+      },
+      {
+        "id": 11,
+        "path": "index",
+        "keywordLen": 4,
+        "tokens": 4,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 354,
+        "candidates": 173,
+        "scanned": 2499,
+        "matched": 173,
+        "indexMs": 20.5,
+        "totalMs": 106,
+        "at": 9403.199999999255,
+        "renderMs": null
+      },
+      {
+        "id": 12,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 105,
+        "candidates": 45,
+        "scanned": 2499,
+        "matched": 45,
+        "indexMs": 7.300000000745058,
+        "totalMs": 97.80000000074506,
+        "at": 9501.300000000745,
+        "renderMs": null
+      },
+      {
+        "id": 13,
+        "path": "index",
+        "keywordLen": 2,
+        "tokens": 1,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 300,
+        "candidates": 110,
+        "scanned": 2499,
+        "matched": 110,
+        "indexMs": 14.300000000745058,
+        "totalMs": 97.19999999925494,
+        "at": 9598.699999999255,
+        "renderMs": null
+      },
+      {
+        "id": 14,
+        "path": "index",
+        "keywordLen": 8,
+        "tokens": 7,
+        "level": 0,
+        "attempts": 1,
+        "stopReason": "none",
+        "indexMissing": false,
+        "indexPartial": false,
+        "tooMany": false,
+        "visited": 0,
+        "candidates": 0,
+        "scanned": 2499,
+        "matched": 0,
+        "indexMs": 1.699999999254942,
+        "totalMs": 81.19999999925494,
+        "at": 9680.10000000149,
+        "renderMs": null
+      }
+    ],
+    "builds": [],
+    "counters": {
+      "queries": 14,
+      "byPath": {
+        "index": 14,
+        "scan": 0,
+        "plain": 0
+      },
+      "levelHits": [
+        14,
+        0,
+        0,
+        0
+      ],
+      "levelRejects": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "indexMissing": 0,
+      "indexPartial": 0,
+      "tooMany": 0,
+      "aborted": 0,
+      "builds": 0,
+      "buildPartial": 0,
+      "buildFailed": 0,
+      "workerFallbackBatches": 0
+    },
+    "stats": {
+      "totalMs": {
+        "count": 14,
+        "mean": 91.364,
+        "median": 87.1,
+        "p95": 135.3,
+        "min": 70.4,
+        "max": 135.3,
+        "stdev": 17.983
+      },
+      "indexMs": {
+        "count": 14,
+        "mean": 9.864,
+        "median": 9.15,
+        "p95": 20.5,
+        "min": 1.7,
+        "max": 20.5,
+        "stdev": 5.135
+      },
+      "visited": {
+        "count": 14,
+        "mean": 206.357,
+        "median": 252,
+        "p95": 354,
+        "min": 0,
+        "max": 354,
+        "stdev": 108.645
+      },
+      "scanned": {
+        "count": 14,
+        "mean": 2499,
+        "median": 2499,
+        "p95": 2499,
+        "min": 2499,
+        "max": 2499,
+        "stdev": 0
+      },
+      "renderMs": {
+        "count": 0,
+        "mean": 0,
+        "median": 0,
+        "p95": 0,
+        "min": 0,
+        "max": 0,
+        "stdev": 0
+      }
+    }
+  },
+  "logs": [
+    {
+      "level": "debug",
+      "text": "[vite] connecting..."
+    },
+    {
+      "level": "debug",
+      "text": "[vite] connected."
+    },
+    {
+      "level": "info",
+      "text": "[app] 本地搜索索引重建完成 {\"rootId\":\"lr:bench-se03\",\"works\":2499,\"tokens\":\"***\",\"truncated\":false,\"durationMs\":3416}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":94,\"matched\":94,\"indexMs\":13.799999997019768,\"totalMs\":60.399999998509884}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":264,\"candidates\":98,\"scanned\":98,\"matched\":98,\"indexMs\":13.700000002980232,\"totalMs\":21.699999999254942}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":279,\"candidates\":103,\"scanned\":103,\"matched\":103,\"indexMs\":13.5,\"totalMs\":21.300000000745058}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":294,\"candidates\":108,\"scanned\":108,\"matched\":108,\"indexMs\":23.800000000745058,\"totalMs\":31.600000001490116}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":94,\"matched\":94,\"indexMs\":11.699999999254942,\"totalMs\":18.700000002980232}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":79,\"candidates\":79,\"scanned\":79,\"matched\":79,\"indexMs\":5.600000001490116,\"totalMs\":11.5}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":139,\"candidates\":56,\"scanned\":56,\"matched\":56,\"indexMs\":8.900000002235174,\"totalMs\":14}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":100,\"candidates\":43,\"scanned\":43,\"matched\":43,\"indexMs\":6,\"totalMs\":10.600000001490116}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":118,\"candidates\":49,\"scanned\":49,\"matched\":49,\"indexMs\":6.100000001490116,\"totalMs\":11.100000001490116}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":353,\"candidates\":177,\"scanned\":177,\"matched\":177,\"indexMs\":19.5,\"totalMs\":30.199999999254942}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":354,\"candidates\":173,\"scanned\":173,\"matched\":173,\"indexMs\":22.600000001490116,\"totalMs\":33.30000000074506}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":105,\"candidates\":45,\"scanned\":45,\"matched\":45,\"indexMs\":6.800000000745058,\"totalMs\":11.100000001490116}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":300,\"candidates\":110,\"scanned\":110,\"matched\":110,\"indexMs\":14.600000001490116,\"totalMs\":22.900000002235174}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":0,\"candidates\":0,\"scanned\":0,\"matched\":0,\"indexMs\":1.699999999254942,\"totalMs\":1.699999999254942}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":94,\"matched\":94,\"indexMs\":13.199999999254942,\"totalMs\":20}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":264,\"candidates\":98,\"scanned\":98,\"matched\":98,\"indexMs\":12.099999997764826,\"totalMs\":18.099999997764826}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":279,\"candidates\":103,\"scanned\":103,\"matched\":103,\"indexMs\":10.900000002235174,\"totalMs\":18}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":294,\"candidates\":108,\"scanned\":108,\"matched\":108,\"indexMs\":10.599999997764826,\"totalMs\":17.599999997764826}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":94,\"matched\":94,\"indexMs\":10.900000002235174,\"totalMs\":17.900000002235174}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":79,\"candidates\":79,\"scanned\":79,\"matched\":79,\"indexMs\":5.199999999254942,\"totalMs\":11.599999997764826}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":139,\"candidates\":56,\"scanned\":56,\"matched\":56,\"indexMs\":7.899999998509884,\"totalMs\":12.899999998509884}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":100,\"candidates\":43,\"scanned\":43,\"matched\":43,\"indexMs\":6.900000002235174,\"totalMs\":12.199999999254942}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":118,\"candidates\":49,\"scanned\":49,\"matched\":49,\"indexMs\":7.299999997019768,\"totalMs\":12}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":353,\"candidates\":177,\"scanned\":177,\"matched\":177,\"indexMs\":19.400000002235174,\"totalMs\":28.399999998509884}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":354,\"candidates\":173,\"scanned\":173,\"matched\":173,\"indexMs\":18,\"totalMs\":27.200000002980232}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":105,\"candidates\":45,\"scanned\":45,\"matched\":45,\"indexMs\":5.399999998509884,\"totalMs\":8.899999998509884}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":300,\"candidates\":110,\"scanned\":110,\"matched\":110,\"indexMs\":11.100000001490116,\"totalMs\":17.300000000745058}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":0,\"candidates\":0,\"scanned\":0,\"matched\":0,\"indexMs\":1.5,\"totalMs\":1.5999999977648258}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":2499,\"matched\":94,\"indexMs\":10.899999998509884,\"totalMs\":91.30000000074506}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":264,\"candidates\":98,\"scanned\":2499,\"matched\":98,\"indexMs\":12.5,\"totalMs\":72}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":279,\"candidates\":103,\"scanned\":2499,\"matched\":103,\"indexMs\":9.400000002235174,\"totalMs\":62.69999999925494}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":294,\"candidates\":108,\"scanned\":2499,\"matched\":108,\"indexMs\":9.599999997764826,\"totalMs\":95.79999999701977}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":2499,\"matched\":94,\"indexMs\":9.699999999254942,\"totalMs\":72.09999999776483}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":79,\"candidates\":79,\"scanned\":2499,\"matched\":79,\"indexMs\":4.599999997764826,\"totalMs\":58.099999997764826}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":139,\"candidates\":56,\"scanned\":2499,\"matched\":56,\"indexMs\":5.699999999254942,\"totalMs\":65.19999999925494}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":100,\"candidates\":43,\"scanned\":2499,\"matched\":43,\"indexMs\":5.299999997019768,\"totalMs\":59.599999997764826}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":118,\"candidates\":49,\"scanned\":2499,\"matched\":49,\"indexMs\":5,\"totalMs\":59.100000001490116}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":353,\"candidates\":177,\"scanned\":2499,\"matched\":177,\"indexMs\":12.900000002235174,\"totalMs\":69.40000000223517}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":354,\"candidates\":173,\"scanned\":2499,\"matched\":173,\"indexMs\":14,\"totalMs\":68.89999999850988}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":105,\"candidates\":45,\"scanned\":2499,\"matched\":45,\"indexMs\":4.300000000745058,\"totalMs\":76.69999999925494}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":300,\"candidates\":110,\"scanned\":2499,\"matched\":110,\"indexMs\":12.300000000745058,\"totalMs\":84.39999999850988}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":0,\"candidates\":0,\"scanned\":2499,\"matched\":0,\"indexMs\":1.300000000745058,\"totalMs\":83.20000000298023}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":2499,\"matched\":94,\"indexMs\":9.300000000745058,\"totalMs\":75.10000000149012}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":264,\"candidates\":98,\"scanned\":2499,\"matched\":98,\"indexMs\":9,\"totalMs\":70.40000000223517}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":279,\"candidates\":103,\"scanned\":2499,\"matched\":103,\"indexMs\":9.300000000745058,\"totalMs\":72.69999999925494}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":294,\"candidates\":108,\"scanned\":2499,\"matched\":108,\"indexMs\":10.300000000745058,\"totalMs\":75.09999999776483}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":252,\"candidates\":94,\"scanned\":2499,\"matched\":94,\"indexMs\":10,\"totalMs\":84.39999999850988}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":79,\"candidates\":79,\"scanned\":2499,\"matched\":79,\"indexMs\":4.699999999254942,\"totalMs\":80.10000000149012}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":139,\"candidates\":56,\"scanned\":2499,\"matched\":56,\"indexMs\":6.800000000745058,\"totalMs\":135.30000000074506}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":100,\"candidates\":43,\"scanned\":2499,\"matched\":43,\"indexMs\":6.599999997764826,\"totalMs\":96.5}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":118,\"candidates\":49,\"scanned\":2499,\"matched\":49,\"indexMs\":7.899999998509884,\"totalMs\":89.80000000074506}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":353,\"candidates\":177,\"scanned\":2499,\"matched\":177,\"indexMs\":20.400000002235174,\"totalMs\":117.5}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":354,\"candidates\":173,\"scanned\":2499,\"matched\":173,\"indexMs\":20.5,\"totalMs\":106}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":105,\"candidates\":45,\"scanned\":2499,\"matched\":45,\"indexMs\":7.300000000745058,\"totalMs\":97.80000000074506}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":300,\"candidates\":110,\"scanned\":2499,\"matched\":110,\"indexMs\":14.300000000745058,\"totalMs\":97.19999999925494}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 本地搜索读数 {\"path\":\"index\",\"level\":0,\"indexMissing\":false,\"indexPartial\":false,\"visited\":0,\"candidates\":0,\"scanned\":2499,\"matched\":0,\"indexMs\":1.699999999254942,\"totalMs\":81.19999999925494}"
+    }
+  ]
+}

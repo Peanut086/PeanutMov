@@ -34,19 +34,48 @@ interface Collected {
   field: LocalSearchField;
 }
 
-function addToken(bucket: Map<string, Collected>, token: string, field: LocalSearchField): void {
+/**
+ * SE-03 查询 token 的重要性档位（数字越小越该先查）。
+ *
+ * 索引侧不需要这个：整串与双字片段都按同一权重写进去，谁先命中无所谓。
+ * **查询侧需要**——降级阶梯要能「只留最像片名那一个 token」，
+ * 而按权重排完再按字典序排的 `tokenizeQuery` 里没有这个信息（查询 token 全是同一字段权重）。
+ */
+export type QueryTokenKind = 'whole' | 'run' | 'bigram';
+
+const QUERY_KIND_PRIORITY: Record<QueryTokenKind, number> = { whole: 0, run: 1, bigram: 2 };
+
+function betterKind(prev: QueryTokenKind | undefined, next: QueryTokenKind): QueryTokenKind {
+  if (!prev) return next;
+  return QUERY_KIND_PRIORITY[next] < QUERY_KIND_PRIORITY[prev] ? next : prev;
+}
+
+function addToken(
+  bucket: Map<string, Collected>,
+  token: string,
+  field: LocalSearchField,
+  kind: QueryTokenKind,
+  kinds?: Map<string, QueryTokenKind>,
+): void {
   if (token.length === 0) return;
   const base = LOCAL_SEARCH_FIELD_WEIGHT[field];
   const weight = SEASON_MARKER.test(token) ? Math.max(1, Math.floor(base / 4)) : base;
   const prev = bucket.get(token);
   if (!prev || prev.weight < weight) bucket.set(token, { token, weight, field });
+  // 同一个 token 可能以多种身份出现（「士兵突击」既是整串也是某段的 run）：取最像片名那个
+  if (kinds) kinds.set(token, betterKind(kinds.get(token), kind));
 }
 
 /** 一段归一文本 → 整串 + 中文双字片段 + 连续的英文/数字串 */
-function collectText(bucket: Map<string, Collected>, text: string, field: LocalSearchField): void {
+function collectText(
+  bucket: Map<string, Collected>,
+  text: string,
+  field: LocalSearchField,
+  kinds?: Map<string, QueryTokenKind>,
+): void {
   const normalized = normalizeTitleForMatch(text);
   if (normalized.length === 0) return;
-  addToken(bucket, normalized, field);
+  addToken(bucket, normalized, field, 'whole', kinds);
 
   let i = 0;
   while (i < normalized.length) {
@@ -55,10 +84,10 @@ function collectText(bucket: Map<string, Collected>, text: string, field: LocalS
       while (end < normalized.length && CJK.test(normalized[end]!)) end += 1;
       const run = normalized.slice(i, end);
       if (run.length >= 2) {
-        addToken(bucket, run, field);
-        for (let at = 0; at + 2 <= run.length; at += 1) addToken(bucket, run.slice(at, at + 2), field);
+        addToken(bucket, run, field, 'run', kinds);
+        for (let at = 0; at + 2 <= run.length; at += 1) addToken(bucket, run.slice(at, at + 2), field, 'bigram', kinds);
       } else {
-        addToken(bucket, run, field);
+        addToken(bucket, run, field, 'run', kinds);
       }
       i = end;
       continue;
@@ -66,7 +95,7 @@ function collectText(bucket: Map<string, Collected>, text: string, field: LocalS
     if (ALNUM.test(normalized[i]!)) {
       let end = i + 1;
       while (end < normalized.length && ALNUM.test(normalized[end]!)) end += 1;
-      addToken(bucket, normalized.slice(i, end), field);
+      addToken(bucket, normalized.slice(i, end), field, 'run', kinds);
       i = end;
       continue;
     }
@@ -127,4 +156,37 @@ export function tokenizeQuery(keyword: string): string[] {
   return sortedTokens(bucket)
     .slice(0, LOCAL_SEARCH_QUERY_MAX_TOKENS)
     .map((item) => item.token);
+}
+
+export interface RankedQueryToken {
+  token: string;
+  kind: QueryTokenKind;
+  weight: number;
+  field: LocalSearchField;
+}
+
+/**
+ * SE-03 批次 B：查询词 → **按重要性排序**的 token 清单，供降级阶梯按档截断。
+ *
+ * 为什么不复用 `tokenizeQuery` 的顺序：查询 token 全部来自 `title` 字段、权重同为 4，
+ * 那个排序实际只剩字典序——截断时会留下「a1」这类片段而丢掉整串片名，正好把最有用的那一格切掉。
+ * 这里的顺序是 整串 → 连续段（英文/数字/CJK 段）→ 双字片段，同档内再按权重与字典序，
+ * 于是「第 1 个 token」就是「最像片名的那一个」，L3 档的「仅标题前缀」才有意义。
+ *
+ * token **集合**与 `tokenizeQuery` 完全一致（同一套 `collectText`），所以 L0 档的召回与
+ * SE-01 逐字节相同，改的只是截断顺序。
+ */
+export function tokenizeQueryRanked(keyword: string): RankedQueryToken[] {
+  const bucket = new Map<string, Collected>();
+  const kinds = new Map<string, QueryTokenKind>();
+  collectText(bucket, keyword, 'title', kinds);
+  return [...bucket.values()]
+    .map((item) => ({ ...item, kind: kinds.get(item.token) ?? ('bigram' as const) }))
+    .sort((a, b) => {
+      const byKind = QUERY_KIND_PRIORITY[a.kind] - QUERY_KIND_PRIORITY[b.kind];
+      if (byKind !== 0) return byKind;
+      if (b.weight !== a.weight) return b.weight - a.weight;
+      return a.token.localeCompare(b.token);
+    })
+    .slice(0, LOCAL_SEARCH_QUERY_MAX_TOKENS);
 }

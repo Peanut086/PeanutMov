@@ -24,13 +24,17 @@ import { kvRepo } from '@/db/repositories/kvRepo';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
-import { localSearchIndexRepo } from '@/db/repositories/localSearchIndexRepo';
+import { localSearchIndexRepo, type TokenQueryResult } from '@/db/repositories/localSearchIndexRepo';
 import { appEvents } from '@/services/events';
 import { dirOfPath } from '@/shared/localPaths';
+import { isCanceled, AppError } from '@/shared/errors';
+import { searchDiagnostics, type SearchStopReason } from '@/services/searchDiagnostics';
 import {
+  LOCAL_SEARCH_DEGRADE_LADDER,
   LOCAL_SEARCH_FILE_NAMES_PER_WORK,
   LOCAL_SEARCH_INDEX_MAX_ROWS,
   LOCAL_SEARCH_INDEX_VER,
+  LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS,
   LOCAL_WORKS_QUERY_SCAN_CAP,
   LOCAL_WORKS_REBUILD_BATCH,
 } from '@/shared/constants';
@@ -41,7 +45,13 @@ import {
   resetSearchIndexWorkerFactory,
   type SearchIndexWorkerClient,
 } from '@/services/localSearchWorkerClient';
-import { tokenizeQuery, tokenizeWork, type TokenizeWorkInput, type TokenizeWorkResult } from '@/services/localSearchTokenizer';
+import {
+  tokenizeQuery,
+  tokenizeQueryRanked,
+  tokenizeWork,
+  type TokenizeWorkInput,
+  type TokenizeWorkResult,
+} from '@/services/localSearchTokenizer';
 import type { LocalSearchIndexRow, LocalWorkRecord } from '@/types';
 
 export type LocalSearchIndexState = 'none' | 'pending' | 'ready' | 'failed';
@@ -66,6 +76,10 @@ export interface LocalSearchIndexReport {
   partial: boolean;
   durationMs: number;
   reason: string | null;
+  /** SE-03：本轮分词累计耗时（Worker 与主线程降级都算在内） */
+  tokenizeMs: number;
+  /** SE-03：有多少批是因为 Worker 失败/不可用而在主线程跑的 */
+  workerFallbackBatches: number;
 }
 
 const statuses = shallowRef<Record<string, LocalSearchIndexRootState>>({});
@@ -77,6 +91,17 @@ let subscribed = false;
 let worker: SearchIndexWorkerClient | null = null;
 let offWorksChanged: (() => void) | null = null;
 let offRootsChanged: (() => void) | null = null;
+/**
+ * SE-03：`available()` 的结果缓存。
+ *
+ * 旧口径每次关键词查询都要 `count()` 一次倒排库（上限 40 万行），把「问一句能不能用」
+ * 做成了本轮最贵的一次读。缓存只在状态写入口失效（`setStatus`），因此与旧口径同语义、
+ * 不同成本。
+ */
+let availability: Promise<boolean> | null = null;
+/** SE-03：本轮建索引的分词耗时与「Worker 挂了退回主线程」的批次数（单根串行，故放模块级） */
+let buildTokenizeMs = 0;
+let buildWorkerFallbacks = 0;
 
 function blankStatus(rootId: string, state: LocalSearchIndexState): LocalSearchIndexRootState {
   return { rootId, state, works: 0, rows: 0, builtAt: 0, partial: false, lastError: null, durationMs: 0 };
@@ -85,6 +110,7 @@ function blankStatus(rootId: string, state: LocalSearchIndexState): LocalSearchI
 function setStatus(rootId: string, next: Partial<LocalSearchIndexRootState> & { state: LocalSearchIndexState }): void {
   const prev = statuses.value[rootId];
   statuses.value = { ...statuses.value, [rootId]: { ...blankStatus(rootId, next.state), ...prev, ...next } };
+  availability = null;
 }
 
 function messageOf(e: unknown): string {
@@ -127,7 +153,19 @@ function drain(): Promise<void> {
       const rootId = queued.values().next().value;
       if (!rootId) break;
       queued.delete(rootId);
-      await buildOnce(rootId);
+      const report = await buildOnce(rootId);
+      if (report.outcome !== 'skipped_unchanged' && report.outcome !== 'skipped_empty') {
+        searchDiagnostics.recordBuild({
+          id: searchDiagnostics.begin(),
+          rootId: report.rootId,
+          outcome: report.outcome,
+          works: report.works,
+          rows: report.rows,
+          durationMs: report.durationMs,
+          tokenizeMs: report.tokenizeMs,
+          workerFallbackBatches: report.workerFallbackBatches,
+        });
+      }
     }
   })()
     .catch((e: unknown) => logger.warn('本地搜索索引队列异常', messageOf(e)))
@@ -161,20 +199,30 @@ async function collectFileNames(rootId: string): Promise<Map<string, string[]>> 
 }
 
 async function tokenizeBatch(items: TokenizeWorkInput[]): Promise<TokenizeWorkResult[]> {
+  const startedAt = performance.now();
+  let results: TokenizeWorkResult[];
   if (worker) {
     try {
-      return await worker.tokenize(items);
+      results = await worker.tokenize(items);
+      buildTokenizeMs += performance.now() - startedAt;
+      return results;
     } catch (e) {
       logger.warn('本地搜索索引 Worker 失败，退回主线程分片', messageOf(e));
       worker.dispose();
       worker = null;
     }
   }
-  return items.map((item) => tokenizeWork(item));
+  // 没有 Worker（构造失败 / 环境不支持）或 Worker 刚报错：这一批是主线程跑的，记进降级读数
+  buildWorkerFallbacks += 1;
+  results = items.map((item) => tokenizeWork(item));
+  buildTokenizeMs += performance.now() - startedAt;
+  return results;
 }
 
 async function buildOnce(rootId: string): Promise<LocalSearchIndexReport> {
   const startedAt = Date.now();
+  buildTokenizeMs = 0;
+  buildWorkerFallbacks = 0;
   const report = (
     outcome: LocalSearchIndexReport['outcome'],
     over: Partial<LocalSearchIndexReport> = {},
@@ -187,6 +235,8 @@ async function buildOnce(rootId: string): Promise<LocalSearchIndexReport> {
     partial: false,
     durationMs: Date.now() - startedAt,
     reason: null,
+    tokenizeMs: buildTokenizeMs,
+    workerFallbackBatches: buildWorkerFallbacks,
     ...over,
   });
 
@@ -292,6 +342,97 @@ async function buildOnce(rootId: string): Promise<LocalSearchIndexReport> {
   return report('rebuilt', { works: works.length, rows: rows.length });
 }
 
+export interface LadderQueryResult {
+  scores: Map<string, number>;
+  /** 采纳那一档自己是否触顶（全档跑完仍触顶时为 true，配合 `tooMany`） */
+  partial: boolean;
+  /** 采纳的档位（0 = 未降级） */
+  level: number;
+  /** 为拿到这一档结果试过几档（阶梯的真实代价） */
+  attempts: number;
+  /** 采纳那一档实际送进倒排的 token 数 */
+  tokens: number;
+  /** 各档累计扫过的倒排行数 */
+  visited: number;
+  /** 各档累计倒排耗时 */
+  indexMs: number;
+  stopReason: SearchStopReason;
+  /** 降到底仍触顶：界面据此说「结果过多，请补充条件」 */
+  tooMany: boolean;
+}
+
+/**
+ * SE-03 批次 B：按降级阶梯查倒排。
+ *
+ * 三条口径：
+ * 1. **只在上一档触顶时降档**。L0 就是 SE-01 的现有口径，正常收手直接采用，
+ *    快路径一分代价都不多付；阶梯是止损，不是每次跑四遍。
+ * 2. **降档重跑从头查**，不叠加上一档的候选。叠加会让「减少字段」这一档失去意义
+ *    （低权命中已经混进候选池了），而累加 `visited` / `indexMs` 才是本轮真实代价。
+ * 3. **跑到底仍触顶就用最后一档的结果 + `tooMany`**，绝不回退成无限 `getAll()`（方案硬约束）：
+ *    给用户半截真相 + 明说，比白屏或假装片库里没有要好。
+ *
+ * 硬截止（`LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS`）管的是「四档各跑满」的叠加：
+ * 到点不再降档，拿已到手的结果如实播报，`stopReason` 记 `deadline`。
+ */
+async function queryWithLadder(keyword: string, opts: { signal?: AbortSignal } = {}): Promise<LadderQueryResult> {
+  const ranked = tokenizeQueryRanked(keyword);
+  const startedAt = performance.now();
+  let visited = 0;
+  let indexMs = 0;
+  let attempts = 0;
+  let last: TokenQueryResult | null = null;
+  let lastTokens = 0;
+  for (const rung of LOCAL_SEARCH_DEGRADE_LADDER) {
+    if (opts.signal?.aborted) throw new AppError('E_ABORTED', '本地搜索已取消');
+    attempts += 1;
+    const tokens = ranked.slice(0, rung.maxTokens).map((item) => item.token);
+    lastTokens = tokens.length;
+    try {
+      const result = await localSearchIndexRepo.queryTokens(tokens, {
+        limit: rung.topK,
+        budgetMs: rung.budgetMs,
+        fields: rung.fields,
+        signal: opts.signal,
+      });
+      last = result;
+      visited += result.visited;
+      indexMs += result.elapsedMs;
+      if (!result.partial) {
+        return {
+          scores: result.scores,
+          partial: false,
+          level: rung.level,
+          attempts,
+          tokens: tokens.length,
+          visited,
+          indexMs,
+          stopReason: result.stopReason,
+          tooMany: false,
+        };
+      }
+    } catch (e) {
+      if (isCanceled(e)) searchDiagnostics.noteAbort();
+      throw e;
+    }
+    searchDiagnostics.noteLevelReject(rung.level);
+    if (performance.now() - startedAt >= LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS) break;
+  }
+  const deadlineHit = performance.now() - startedAt >= LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS;
+  const level = LOCAL_SEARCH_DEGRADE_LADDER[Math.max(0, attempts - 1)]?.level ?? 0;
+  return {
+    scores: last?.scores ?? new Map<string, number>(),
+    partial: last?.partial ?? false,
+    level,
+    attempts,
+    tokens: lastTokens,
+    visited,
+    indexMs,
+    stopReason: deadlineHit ? 'deadline' : (last?.stopReason ?? 'none'),
+    tooMany: true,
+  };
+}
+
 async function bootstrap(): Promise<void> {
   try {
     const version = await kvRepo.get<number>(KV_KEY_LOCAL_SEARCH_INDEX_VERSION);
@@ -344,15 +485,28 @@ export const localSearchIndexService = {
     cancelled = true;
   },
 
-  /** 查询侧判断「索引是否可用」：不可用就退回全表扫描并如实播报，不给空结果 */
+  /**
+   * 查询侧判断「索引是否可用」：不可用就退回全表扫描并如实播报，不给空结果。
+   *
+   * SE-03：结果按状态写入口缓存（见 `availability`）。判定口径一字未改——版本不对、
+   * 任一根 none/failed、倒排零行都算不可用（决策 D7：「一根失败全局降级」留作后续项）。
+   */
   async available(): Promise<boolean> {
-    const version = await kvRepo.get<number>(KV_KEY_LOCAL_SEARCH_INDEX_VERSION);
-    if (version !== LOCAL_SEARCH_INDEX_VER) return false;
-    if (Object.values(statuses.value).some((state) => state.state === 'none' || state.state === 'failed')) return false;
-    return (await localSearchIndexRepo.count()) > 0;
+    availability ??= (async () => {
+      const version = await kvRepo.get<number>(KV_KEY_LOCAL_SEARCH_INDEX_VERSION);
+      if (version !== LOCAL_SEARCH_INDEX_VER) return false;
+      if (Object.values(statuses.value).some((state) => state.state === 'none' || state.state === 'failed')) return false;
+      return (await localSearchIndexRepo.count()) > 0;
+    })().catch((e: unknown) => {
+      // 读失败不留缓存：一次「连接被关」不该把整轮的查询都钉在同一个答案上
+      availability = null;
+      throw e;
+    });
+    return availability;
   },
 
   queryTokens: localSearchIndexRepo.queryTokens,
+  queryWithLadder,
 
   __reset(): void {
     offWorksChanged?.();
@@ -363,6 +517,9 @@ export const localSearchIndexService = {
     worker = null;
     queued.clear();
     statuses.value = {};
+    availability = null;
+    buildTokenizeMs = 0;
+    buildWorkerFallbacks = 0;
     pumping = false;
     cancelled = false;
     subscribed = false;

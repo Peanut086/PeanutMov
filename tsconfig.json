@@ -39,7 +39,8 @@
     "src/**/*.d.ts",
     "src/**/*.tsx",
     "src/**/*.vue",
-    "tests/**/*.ts"
+    "tests/**/*.ts",
+    "bench/**/*.ts"
   ],
   "exclude": ["node_modules", "dist", "android"]
 }

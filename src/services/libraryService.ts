@@ -15,7 +15,7 @@ import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { localSearchIndexService } from '@/services/localSearchIndexService';
-import { tokenizeQuery } from '@/services/localSearchTokenizer';
+import { searchDiagnostics, type SearchQueryPath, type SearchStopReason } from '@/services/searchDiagnostics';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
@@ -113,6 +113,14 @@ export interface LibraryService {
    * 与 `browse` 不同，它不联网、不回源，结果的新鲜度完全取决于最近一次干净扫描后的重建。
    */
   queryLocalLibrary(input: LibraryQueryInput): Promise<LocalLibraryQueryResult>;
+  /**
+   * SE-03 批次 C：候选点查开关。默认开；关掉就退回 SE-01 的「有候选也整表游标」口径。
+   *
+   * 留着它是为了让基准能在**同一环境、同一份数据**上做 A/B（决策 D1：不猜收益，量出来），
+   * 不是给用户的设置项——产品路径没人调它。
+   */
+  setLocalCandidateLookup(on: boolean): void;
+  localCandidateLookupEnabled(): boolean;
   /**
    * 失效源的最佳替代源；无候选返回 null（CHG-05 / 17.6.3）。
    * 只读查询，**不切换**：切换编排在 `libraryStore`（必须告知用户）。
@@ -1239,6 +1247,9 @@ function toLocalWorkListItem(row: LocalWorkRow): LocalWorkListItem {
   };
 }
 
+/** SE-03 批次 C：候选点查的运行时开关（仅基准 A/B 用，默认开） */
+let localCandidateLookup = true;
+
 export const libraryService: LibraryService = {
   async listCategories(sourceId, opts): Promise<Category[]> {
     const source = await requireSource(sourceId);
@@ -1370,6 +1381,9 @@ export const libraryService: LibraryService = {
    * - 取消走 `E_ABORTED`（调用方静默处理，不写成错误态）。
    */
   async queryLocalLibrary(input: LibraryQueryInput): Promise<LocalLibraryQueryResult> {
+    // SE-03 批次 A：一轮查询一条样本。`begin()` 只领号，落账在各条出口（含取消）。
+    const diagId = searchDiagnostics.begin();
+    const diagStart = performance.now();
     const query = normalizeLibraryQuery(input);
     const signal = input.signal;
     let by: LocalSortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
@@ -1382,17 +1396,37 @@ export const libraryService: LibraryService = {
      * SE-01：关键词先走倒排拿候选与得分。索引没建好时**退回全表扫描并置 `indexMissing`**
      * ——给空结果会让用户以为片库里没有这部片，那正是本项要消掉的假结论。
      * 得分排序是内部口径，不接受外部 `sort.by='relevance'`，也不改既有排序的游标语义。
+     *
+     * SE-03 批次 B：倒排侧不再是单次 `queryTokens`，而是走降级阶梯（`queryWithLadder`）。
+     * 阶梯的第 0 档就是 SE-01 那一次调用，所以**没触顶的路径行为与耗时一字未变**，
+     * 只有真触顶的那几轮才多跑一档，并把「降到哪档、试了几档」带到结果旗标里。
      */
     let scores: Map<string, number> | null = null;
     let fallbackScoreOf: ((work: LocalWorkRecord) => number) | null = null;
     let indexMissing = false;
     let indexPartial = false;
+    let degradeLevel = 0;
+    let tooMany = false;
+    let attempts = 0;
+    let tokenCount = 0;
+    let visited = 0;
+    let indexMs = 0;
+    let stopReason: SearchStopReason = 'none';
+    let path: SearchQueryPath = query.keyword === null ? 'plain' : 'scan';
     const keyword = query.keyword;
     if (keyword !== null) {
       if (await localSearchIndexService.available()) {
-        const hit = await localSearchIndexService.queryTokens(tokenizeQuery(keyword), { signal });
+        const hit = await localSearchIndexService.queryWithLadder(keyword, { signal });
         scores = hit.scores;
         indexPartial = hit.partial;
+        degradeLevel = hit.level;
+        tooMany = hit.tooMany;
+        attempts = hit.attempts;
+        tokenCount = hit.tokens;
+        visited = hit.visited;
+        indexMs = hit.indexMs;
+        stopReason = hit.stopReason;
+        path = 'index';
       } else {
         indexMissing = true;
         // 全表扫描也照关键词筛，并把相关度排上来：只是慢，不是把整库倒给用户
@@ -1447,29 +1481,63 @@ export const libraryService: LibraryService = {
     let scanned = 0;
     let cancelled = false;
     let truncated = false;
-    await localWorksRepo.scanWorks(query.rootId, (batch) => {
-      if (signal?.aborted) {
-        cancelled = true;
-        return false;
+    /**
+     * SE-03 批次 C：倒排已经把候选握在手里、且这一轮不需要全局元数据（不排年代、不筛类型/年代）时，
+     * 按主键点查候选行，不再游标扫投影。
+     *
+     * 旧口径即便有候选也要游标扫到 `LOCAL_WORKS_QUERY_SCAN_CAP` 行才凑得出结果——真正贵的从来不是
+     * 倒排那几百行，而是这一次「把整根目录行读一遍」。点查的候选数由每档 `topK` 兜底（≤200），
+     * 不是无限读；`pickFor` 触上限会回报 `truncated`，此时**退回游标**而不是少给几行。
+     *
+     * 顺带修掉一处隐性少给：游标扫到 2 万行就收工，排在后面的候选会被无声丢掉；点查不受该上限影响。
+     */
+    const lookupScores = scores !== null && !needsGlobalMeta && localCandidateLookup ? scores : null;
+    let useCandidateLookup = lookupScores !== null;
+    if (lookupScores) {
+      const picked = await localWorksRepo.pickFor([...lookupScores.keys()]);
+      if (!picked.truncated) {
+        for (const work of picked.rows) {
+          if (signal?.aborted) {
+            cancelled = true;
+            break;
+          }
+          if (query.rootId && work.rootId !== query.rootId) continue;
+          const row: LocalWorkRow = { work, meta: null, score: lookupScores.get(work.workId) ?? 0 };
+          if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
+        }
+        scanned = picked.rows.length;
+      } else {
+        useCandidateLookup = false;
       }
-      for (const work of batch) {
-        scanned += 1;
-        if (scores && !scores.has(work.workId)) continue;
-        const fallbackScore = fallbackScoreOf?.(work) ?? 0;
-        if (fallbackScoreOf && fallbackScore === 0) continue;
-        const row: LocalWorkRow = {
-          work,
-          meta: metaMap?.get(work.workId) ?? null,
-          score: scores?.get(work.workId) ?? fallbackScore,
-        };
-        if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
-      }
-      if (scanned >= LOCAL_WORKS_QUERY_SCAN_CAP) {
-        truncated = true;
-        return false;
-      }
-    });
-    if (cancelled || signal?.aborted) throw new AppError('E_ABORTED', '本地片库查询已取消');
+    }
+    if (!useCandidateLookup) {
+      await localWorksRepo.scanWorks(query.rootId, (batch) => {
+        if (signal?.aborted) {
+          cancelled = true;
+          return false;
+        }
+        for (const work of batch) {
+          scanned += 1;
+          if (scores && !scores.has(work.workId)) continue;
+          const fallbackScore = fallbackScoreOf?.(work) ?? 0;
+          if (fallbackScoreOf && fallbackScore === 0) continue;
+          const row: LocalWorkRow = {
+            work,
+            meta: metaMap?.get(work.workId) ?? null,
+            score: scores?.get(work.workId) ?? fallbackScore,
+          };
+          if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
+        }
+        if (scanned >= LOCAL_WORKS_QUERY_SCAN_CAP) {
+          truncated = true;
+          return false;
+        }
+      });
+    }
+    if (cancelled || signal?.aborted) {
+      searchDiagnostics.noteAbort();
+      throw new AppError('E_ABORTED', '本地片库查询已取消');
+    }
 
     matched.sort((a, b) => compareWorkRows(a, b, by, direction));
     const cursor = query.cursor ? parseCursor(query.cursor) : null;
@@ -1481,6 +1549,24 @@ export const libraryService: LibraryService = {
     const pageMeta =
       metaMap ??
       (await workMetadataRepo.pickFor(pageRows.map((row) => row.work.workId)));
+    searchDiagnostics.recordQuery({
+      id: diagId,
+      path,
+      keywordLen: keyword?.length ?? 0,
+      tokens: tokenCount,
+      level: degradeLevel,
+      attempts,
+      stopReason,
+      indexMissing,
+      indexPartial,
+      tooMany,
+      visited,
+      candidates: scores?.size ?? 0,
+      scanned,
+      matched: matched.length,
+      indexMs,
+      totalMs: performance.now() - diagStart,
+    });
     return {
       items: pageRows.map((row) => toLocalWorkListItem({ work: row.work, meta: pageMeta.get(row.work.workId) ?? null })),
       nextCursor:
@@ -1490,7 +1576,17 @@ export const libraryService: LibraryService = {
       metadataPartial,
       indexMissing,
       indexPartial,
+      degradeLevel,
+      tooMany,
     };
+  },
+
+  setLocalCandidateLookup(on: boolean): void {
+    localCandidateLookup = on;
+  },
+
+  localCandidateLookupEnabled(): boolean {
+    return localCandidateLookup;
   },
 
   async pickFallbackSource(failedSourceId: string): Promise<Source | null> {

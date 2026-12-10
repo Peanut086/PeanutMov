@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SE-03 本地搜索基准</title>
+    <!--
+      SE-03 批次 D 的跑分页（决策 D5：dev-only，不进生产包、不注册路由）。
+      CSP 由 `build/csp.ts` 注入（script-src 'self'），因此这里只能挂外链模块脚本，
+      不写内联 <script> 也不写 onclick= ——那是被策略挡掉的写法，不是可选风格。
+    -->
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        background: #0f1115;
+        color: #e6e8ee;
+        font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 15px;
+      }
+      #status {
+        margin-bottom: 12px;
+        padding: 8px 10px;
+        border: 1px solid #2a2f3a;
+        border-radius: 6px;
+        background: #151922;
+        white-space: pre-wrap;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      button {
+        padding: 6px 12px;
+        border: 1px solid #3a4152;
+        border-radius: 6px;
+        background: #1c2230;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: #6ea8fe;
+      }
+      pre {
+        margin: 0;
+        padding: 10px;
+        border: 1px solid #2a2f3a;
+        border-radius: 6px;
+        background: #12151c;
+        overflow: auto;
+      }
+      a {
+        color: #6ea8fe;
+      }
+    </style>
+    <script type="module" src="./local-search.ts"></script>
+  </head>
+  <body>
+    <h1>SE-03 本地搜索性能基准（合成数据集，不影响真实片库）</h1>
+    <div id="status">boot</div>
+    <div class="row">
+      <button id="btn-prepare" type="button">prepare（铺数据 + 建索引）</button>
+      <button id="btn-run" type="button">run（跑一轮点查开）</button>
+      <button id="btn-abba" type="button">run（ABBA ×2）</button>
+      <button id="btn-clear" type="button">clear（清场）</button>
+      <a id="link-doc" href="../docs/02-%E6%96%B9%E6%A1%88/" target="_blank" rel="noreferrer">方案文档</a>
+    </div>
+    <p>
+      地址参数：<code>?works=1000|10000|50000</code>、<code>&amp;seed=</code>、<code>&amp;files=</code>（每部几条文件行）、
+      <code>&amp;rounds=</code>、<code>&amp;warmup=</code>、<code>&amp;abba=1</code>、<code>&amp;reseed=1</code>。
+      机器可读结果请用 <code>node scripts/bench-local-search.cjs</code>，本页只是它的执行面。
+    </p>
+    <pre id="report">{}</pre>
+  </body>
+</html>

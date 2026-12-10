@@ -1110,4 +1110,79 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
     expect(note).toContain('按全表逐条找');
     expect(note).not.toContain('列表可能不完整');
   });
+
+  it('降过档时说清降到哪一档，并给出「结果过多，请补充条件」', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: true,
+      degradeLevel: 3,
+      tooMany: true,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    // 两句都要在：只讲「请补充条件」用户不知道结果为什么少，只讲档位用户不知道该做什么
+    expect(note).toContain('只按片名整串找');
+    expect(note).toContain('结果过多，请补充条件');
+    expect(note).not.toContain('按全表逐条找');
+    // 超预算不许白屏：候选照旧渲染
+    expect(wrapper.text()).toContain('士兵突击');
+  });
+
+  it('降了档但没触顶：只说这一档做了什么，不催用户补充条件', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: false,
+      degradeLevel: 1,
+      tooMany: false,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).toContain('只按片名和解析标题找');
+    expect(note).not.toContain('结果过多');
+  });
+
+  it('没降级时不多嘴：四档都没触顶就不出现降级那句', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('士兵突击')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: false,
+      degradeLevel: 0,
+      tooMany: false,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    // 无话可说时整块不渲染（容器带 `v-if`，别把它退化成「渲染了但空着」）
+    expect(wrapper.find('.library-local-notes').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('结果过多');
+    expect(wrapper.text()).not.toContain('只按片名');
+    expect(wrapper.text()).toContain('士兵突击');
+  });
 });

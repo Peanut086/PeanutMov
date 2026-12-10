@@ -144,6 +144,8 @@ describe('queryLocalLibrary 的形状与据实', () => {
       metadataPartial: false,
       indexMissing: false,
       indexPartial: false,
+      degradeLevel: 0,
+      tooMany: false,
     });
   });
 

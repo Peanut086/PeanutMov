@@ -82,6 +82,13 @@ export const useLibraryStore = defineStore('library', () => {
   /** SE-01：关键词本轮没用上索引（退回全表扫描）/ 索引命中触上限 */
   const localIndexMissing = ref(false);
   const localIndexPartial = ref(false);
+  /**
+   * SE-03：本轮采纳的降级档位（0 = 未降级）。续页取**最大值**而不是覆盖——
+   * 首页降到 L2、续页回到 L0 时，界面那句「已缩小搜索范围」不该被后一页抹掉。
+   */
+  const localDegradeLevel = ref(0);
+  /** SE-03：降到底仍触顶，界面要说「结果过多，请补充条件」 */
+  const localTooMany = ref(false);
   const localState = ref<LoadState>('idle');
   const localError = ref<AppErrorShape | null>(null);
   let localRequestSeq = 0;
@@ -541,6 +548,8 @@ export const useLibraryStore = defineStore('library', () => {
     localMetadataPartial.value = false;
     localIndexMissing.value = false;
     localIndexPartial.value = false;
+    localDegradeLevel.value = 0;
+    localTooMany.value = false;
     localError.value = null;
     // `idle` 而不是 `empty`：投影没就绪时这一屏是「还没查」，不是「查了没有符合条件的作品」。
     // 「未接入 / 待建立 / 重建失败」由 `localIndexState` 说，不让列表状态兼职讲这件事。
@@ -635,6 +644,8 @@ export const useLibraryStore = defineStore('library', () => {
       localMetadataPartial.value = result.metadataPartial;
       localIndexMissing.value = result.indexMissing;
       localIndexPartial.value = result.indexPartial;
+      localDegradeLevel.value = result.degradeLevel;
+      localTooMany.value = result.tooMany;
       localState.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -678,6 +689,8 @@ export const useLibraryStore = defineStore('library', () => {
       localMetadataPartial.value = localMetadataPartial.value || result.metadataPartial;
       localIndexMissing.value = localIndexMissing.value || result.indexMissing;
       localIndexPartial.value = localIndexPartial.value || result.indexPartial;
+      localDegradeLevel.value = Math.max(localDegradeLevel.value, result.degradeLevel);
+      localTooMany.value = localTooMany.value || result.tooMany;
       localState.value = localItems.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -1508,6 +1521,8 @@ export const useLibraryStore = defineStore('library', () => {
     localMetadataPartial,
     localIndexMissing,
     localIndexPartial,
+    localDegradeLevel,
+    localTooMany,
     localState,
     localError,
     setMode,
