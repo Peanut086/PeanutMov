@@ -1116,6 +1116,52 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
     expect(note).not.toContain('已改回按最近扫描排序');
   });
 
+  it('元数据触顶 + 四维筛选时，那一句要把四维一起报出来，不再只提年代与类型', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('甲')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: true,
+      indexMissing: false,
+      indexPartial: false,
+      watchPartial: false,
+    });
+    goLibrary({ mode: 'local', genre: '剧情', actor: '张三' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    // 同一原因（元数据没读全）退场的维度合并成一句报，但必须点名是哪几维
+    expect(note).toContain('题材 / 地区 / 演员 / 导演');
+    expect(note).toContain('已改回按最近扫描排序');
+    expect(note).not.toContain('没读全它们的年代与类型');
+  });
+
+  it('没选四维时那句保持原样：不替用户解释一个他没用的条件', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('甲')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: true,
+      indexMissing: false,
+      indexPartial: false,
+      watchPartial: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    const note = wrapper.find('.library-local-notes').text();
+    expect(note).toContain('没读全它们的年代与类型');
+    expect(note).not.toContain('演员');
+  });
+
   it('索引缺失时说明「这次按全表找」，与「列表可能不完整」分开播报', async () => {
     h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
     queryMock.mockResolvedValue({

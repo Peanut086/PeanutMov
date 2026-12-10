@@ -85,7 +85,19 @@ describe('readLocalNfo 的读法', () => {
 
     expect(outcome).toEqual({
       status: 'parsed',
-      meta: { title: 'Dune', plot: null, year: 2021, kind: 'movie', episodeCount: 0, episodeMeta: [] },
+      meta: {
+        title: 'Dune',
+        plot: null,
+        year: 2021,
+        kind: 'movie',
+        episodeCount: 0,
+        episodeMeta: [],
+        // SE-02 批次 G 起解析多四维；这份 nfo 只写了 title 与 premiered，所以四维全空
+        actors: [],
+        directors: [],
+        genres: [],
+        countries: [],
+      },
       bytesRead: bytes.length,
     });
     // 请求体积按文件大小收敛，不无脑要满上限

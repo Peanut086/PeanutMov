@@ -267,3 +267,51 @@ describe('HM-02A 本地模式地址', () => {
     expect(dirty.localQuery.sort).toEqual({ by: 'lastScannedAt', direction: 'desc' });
   });
 });
+
+describe('SE-02 批次 G：四维筛选的地址往返', () => {
+  it('四维写进地址、读回来等价（含空格与全角的写法不许在往返里失真）', () => {
+    const original = state({
+      mode: 'local',
+      localQuery: localQuery({
+        genre: '剧情',
+        country: '中国 大陆',
+        actor: '张三',
+        director: '李四',
+      }),
+    });
+    const built = buildLibraryQuery(original);
+
+    expect(built).toMatchObject({ genre: '剧情', country: '中国 大陆', actor: '张三', director: '李四' });
+    expect(parseLibraryQuery(built)).toEqual(original);
+  });
+
+  it('未选中的四维不留空参数，脏值（超长/全空白）按不设限处理', () => {
+    expect(buildLibraryQuery(state({ mode: 'local' }))).toEqual({ mode: 'local' });
+
+    const dirty = parseLibraryQuery({
+      mode: 'local',
+      genre: '   ',
+      actor: '长'.repeat(41),
+      country: '中国',
+    });
+    expect(dirty.localQuery.genre).toBeNull();
+    expect(dirty.localQuery.actor).toBeNull();
+    expect(dirty.localQuery.country).toBe('中国');
+  });
+
+  it('四维只在本地模式生效：源模式下这几个键不参与，也不污染筛选条件', () => {
+    const parsed = parseLibraryQuery({ sourceId: 's1', genre: '剧情', actor: '张三' });
+
+    expect(parsed.filters).toEqual({ type: null, yearFrom: null, yearTo: null, area: null, ext: null });
+    expect(parsed.localQuery.genre).toBeNull();
+    expect(parsed.localQuery.actor).toBeNull();
+  });
+
+  it('带四维的地址算「库页自己的条件」，且与不带时不等价', () => {
+    const withFacet = buildLibraryQuery(state({ mode: 'local', localQuery: localQuery({ genre: '剧情' }) }));
+
+    expect(hasLibraryQuery(withFacet)).toBe(true);
+    expect(sameLibraryQuery(withFacet, { mode: 'local' })).toBe(false);
+    expect(sameLibraryQuery(withFacet, buildLibraryQuery(state({ mode: 'local', localQuery: localQuery({ genre: '剧情' }) })))).toBe(true);
+  });
+});

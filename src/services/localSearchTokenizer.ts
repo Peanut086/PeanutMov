@@ -221,6 +221,35 @@ export function exactTitleMatcherOf(keyword: string): (title: string | null) => 
 }
 
 /**
+ * 四维筛选的比对口径（SE-02 批次 G）：整格相等，不做子串。
+ *
+ * 为什么不用倒排那套「前缀命中」：`genre` 与 `country` 是小基数封闭集合，用户从弹层里的
+ * 清单选一项（决策 U4②），点错成「剧情」和「剧情片」就是两个条件；子串匹配会让前者悄悄
+ * 命中后者，筛完的条数说不清是哪一格在起作用。归一化只抹平全角/大小写/空白这类写法差异。
+ *
+ * 归一成空串的标签（纯标点）退回字面比较：否则任何「全是被剥掉的符号」的标签都会互相命中，
+ * 那是把「不像」说成「一样」。
+ */
+export function facetLabelKey(raw: string): string {
+  const normalized = normalizeTitleForMatch(raw);
+  return normalized.length > 0 ? normalized : raw.trim();
+}
+
+export function facetLabelEquals(raw: string, want: string): boolean {
+  return facetLabelKey(raw) === facetLabelKey(want);
+}
+
+/**
+ * 这一格有没有采到「那一项」。`undefined` / 空数组都算「没采到」——目录级 nfo 缺这四格时
+ * 既不 match「剧情」也不 match「非剧情」，那行从结果里消失（与年代同一立场：不知道 ≠ 不是）。
+ */
+export function hasFacetValue(values: readonly string[] | undefined, want: string): boolean {
+  if (!values || values.length === 0) return false;
+  const key = facetLabelKey(want);
+  return values.some((value) => facetLabelKey(value) === key);
+}
+
+/**
  * 索引没建好时的同尺打分（决策 U1①）：把这一行的文本按 `tokenizeWork` 同一套分词，
  * 再按「query token 是行内 token 的前缀」求权重和——与 `localSearchIndexRepo.queryTokens`
  * 完全同一量纲。

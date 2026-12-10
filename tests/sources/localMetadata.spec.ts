@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AlistAdapter } from '@/sources/alist/AlistAdapter';
 import {
+  LOCAL_META_LIST_CAP,
   MAX_NFO_BYTES,
   episodeTitleFromMeta,
   findNfoFileName,
@@ -147,6 +148,10 @@ describe('parseLocalNfo', () => {
       kind: 'series',
       episodeCount: 0,
       episodeMeta: [],
+      actors: [],
+      directors: [],
+      genres: [],
+      countries: [],
     });
     // 决策 U3 的正例：块数与「解析得出集号」的条数是两件事——`<episode>无编号名</episode>`
     // 也算声明了一集，缺这一格就会让「nfo 说 24 集」退化成「只有 23 集认得出编号」
@@ -155,6 +160,57 @@ describe('parseLocalNfo', () => {
       episodeMeta: [{ number: 1 }, { number: 2 }],
     });
     expect(() => parseLocalNfo('<tvshow><title>未闭合')).not.toThrow();
+  });
+
+  it('四维（演员/导演/类型/地区）按 Kodi 白名单取值：对象块取 <name>，裸串取文本', () => {
+    const xml = [
+      '<movie>',
+      '  <title>横空出世</title>',
+      '  <actor><name>李雪健</name><role>冯石</role><thumb>https://x/1.jpg</thumb></actor>',
+      '  <actor><name>李幼斌</name></actor>',
+      '  <actor>李雪健</actor>',
+      '  <director><name>陈国星</name></director>',
+      '  <genre>剧情</genre>',
+      '  <genre>历史</genre>',
+      '  <genre>剧情</genre>',
+      '  <country>中国</country>',
+      '</movie>',
+    ].join('');
+
+    const meta = parseLocalNfo(xml);
+    // 对象块不能把 role 与 thumb 串进「演员」；重复的名字（含大小写差异）只留一份、按文档序
+    expect(meta?.actors).toEqual(['李雪健', '李幼斌']);
+    expect(meta?.directors).toEqual(['陈国星']);
+    expect(meta?.genres).toEqual(['剧情', '历史']);
+    expect(meta?.countries).toEqual(['中国']);
+  });
+
+  it('裸 <actor> 与 <productioncountry> 也吃；没写就是空数组，不猜也不补', () => {
+    const meta = parseLocalNfo('<tvshow><actor>王扶林</actor><productioncountry>中国 大陆</productioncountry></tvshow>');
+    expect(meta?.actors).toEqual(['王扶林']);
+    expect(meta?.countries).toEqual(['中国 大陆']);
+    expect(meta?.directors).toEqual([]);
+    expect(meta?.genres).toEqual([]);
+  });
+
+  it('分集块里的四维不算整部作品的：只认目录级根元素的直接子节点', () => {
+    const meta = parseLocalNfo([
+      '<tvshow>',
+      '  <title>三国演义</title>',
+      '  <episodelist>',
+      '    <episode><title>饮马黄河</title><genre>战争</genre><actor><name>鲍国安</name></actor></episode>',
+      '  </episodelist>',
+      '</tvshow>',
+    ].join(''));
+    expect(meta?.genres).toEqual([]);
+    expect(meta?.actors).toEqual([]);
+  });
+
+  it('超大演员表截到上限（每轮整根替换不该背上几百 KB 的写放大）', () => {
+    const many = Array.from({ length: 60 }, (_, i) => `<actor><name>演员${i}</name></actor>`).join('');
+    const meta = parseLocalNfo(`<movie><title>群戏</title>${many}</movie>`);
+    expect(meta?.actors).toHaveLength(LOCAL_META_LIST_CAP);
+    expect(meta?.actors[0]).toBe('演员0');
   });
 });
 

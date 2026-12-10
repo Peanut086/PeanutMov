@@ -68,6 +68,12 @@ export function toSavedViewQuery(query: LibraryQueryInput): LocalSavedViewQuery 
     hasSubtitle: normalized.hasSubtitle,
     availability: normalized.availability,
     versionCount: normalized.versionCount,
+    // SE-02 批次 G：四维跟年代/类型一样是「可复用的条件」，漏一个字段就等于存了个假视图——
+    // 用户看着名字以为筛过演员，应用后片库却全回来了。
+    genre: normalized.genre,
+    country: normalized.country,
+    actor: normalized.actor,
+    director: normalized.director,
     sort: { ...normalized.sort },
   };
 }
@@ -149,6 +155,26 @@ export async function saveLocalSavedView(
 }
 
 /**
+ * 逐格比对的标量键清单（`yearRange` / `sort` 是对象，单独拆两格比）。
+ *
+ * 写成 `Record<键, true>` 而不是一个字符串数组：SE-02 批次 G 给查询加了四维之后，这类「加了
+ * 字段却忘登记」的地方每处都会安静地错一次（视图标不亮、等价判断误判）。这个形状让编译器盯住
+ * 它——`LocalSavedViewQuery` 多出一格而这里没写，这里就报错。
+ */
+const SAVED_VIEW_SCALAR_KEYS: Record<keyof Omit<LocalSavedViewQuery, 'yearRange' | 'sort'>, true> = {
+  rootId: true,
+  keyword: true,
+  mediaKind: true,
+  hasSubtitle: true,
+  availability: true,
+  versionCount: true,
+  genre: true,
+  country: true,
+  actor: true,
+  director: true,
+};
+
+/**
  * 两份条件是否等价——界面用它标出「当前这一屏正是这个视图」。
  *
  * 比较前两边都过一遍 `toSavedViewQuery`：视图应用后条件不变，但用户可能随手又点了个 chip，
@@ -157,15 +183,14 @@ export async function saveLocalSavedView(
 export function sameSavedViewQuery(a: LocalSavedViewQuery, b: LibraryQueryInput): boolean {
   const x = toSavedViewQuery(a);
   const y = toSavedViewQuery(b);
+  for (const key of Object.keys(SAVED_VIEW_SCALAR_KEYS) as Array<
+    keyof typeof SAVED_VIEW_SCALAR_KEYS
+  >) {
+    if (x[key] !== y[key]) return false;
+  }
   return (
-    x.rootId === y.rootId &&
-    x.keyword === y.keyword &&
-    x.mediaKind === y.mediaKind &&
     x.yearRange.from === y.yearRange.from &&
     x.yearRange.to === y.yearRange.to &&
-    x.hasSubtitle === y.hasSubtitle &&
-    x.availability === y.availability &&
-    x.versionCount === y.versionCount &&
     x.sort.by === y.sort.by &&
     x.sort.direction === y.sort.direction
   );

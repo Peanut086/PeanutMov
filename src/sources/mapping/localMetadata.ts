@@ -6,8 +6,9 @@
  * 于是 `0.预告.mp4`、`花絮.mp4` 这类混入文件会整体顶掉真实集号。
  *
  * 本模块是纯函数层（不碰网络），承担三件事：
- * 1. `parseLocalNfo`：解析 `tvshow.nfo` / `movie.nfo`，只读 title / plot / premiered(year)
- *    与 `<episode>` 分集名；
+ * 1. `parseLocalNfo`：解析 `tvshow.nfo` / `movie.nfo`，读 title / plot / premiered(year)
+ *    与 `<episode>` 分集名；SE-02 批次 G 起另读演员 / 导演 / 类型 / 地区四维
+ *    （仍是同一套白名单标签 + `textContent`，不新增实体或网络行为）；
  * 2. `orderVideoEntries`：文件名里带集号的按（季, 集）升序，不带的按自然序落到尾部；
  * 3. `pickPosterEntry`：海报优先级（同名图 → poster/folder/cover/banner/fanart → 第一张）。
  *
@@ -72,6 +73,19 @@ export interface LocalShowMeta {
    */
   episodeCount: number;
   episodeMeta: LocalEpisodeMeta[];
+  /**
+   * `<actor><name>` 的姓名（SE-02 批次 G）：按文档序、去重、截到 `LOCAL_META_LIST_CAP`。
+   *
+   * 空数组就是「这份 nfo 没写演员」，与「写了但一个都没读出来」不同——后者不可能：
+   * 读得出 `<actor>` 就一定读得出它的文本。调用方据此决定「这一格连格子一起缺」。
+   */
+  actors: string[];
+  /** `<director>`（Kodi 的 `<director>` 与 `<director><name>` 两种写法都吃） */
+  directors: string[];
+  /** `<genre>`：可重复出现，逐个收 */
+  genres: string[];
+  /** `<country>` / `<productioncountry>`：Kodi 两个标签都在用，按出现顺序合并去重 */
+  countries: string[];
 }
 
 export interface EpisodeTitleInput {
@@ -135,6 +149,63 @@ function toPositiveInt(value: string): number | null {
 function scalar(root: Element, localName: string): string | null {
   const text = textOf(childByLocalName(root, localName));
   return text.length > 0 ? text : null;
+}
+
+/**
+ * 可重复标量的行存储上限（SE-02 批次 G）。
+ *
+ * 有 `movie.nfo` 会写几百个演员；`workMetadata` 每轮整根替换，全存进去等于让一次元数据采集
+ * 背上几百 KB 的写放大。截到 40 之后筛「第 41 个演员」筛不到——那是已声明的取舍，
+ * 界面对应「只列了采到的那部分」这一句，不假装整个演职员表都在手里。
+ */
+export const LOCAL_META_LIST_CAP = 40;
+
+/** 一个块下所有同名**直接**子节点，按文档序（`<genre>` / `<country>` 在 Kodi nfo 里可重复） */
+function childrenByLocalName(parent: Element, localName: string): Element[] {
+  const out: Element[] = [];
+  for (let i = 0; i < parent.children.length; i += 1) {
+    const child = parent.children.item(i);
+    if (child && (child.localName === localName || child.nodeName === localName)) out.push(child);
+  }
+  return out;
+}
+
+/** 收成一串去重的可读值：空文本丢掉，大小写差异算同一个 */
+function pushUnique(out: string[], seen: Set<string>, raw: string): boolean {
+  if (raw.length === 0) return false;
+  const key = raw.toLowerCase();
+  if (seen.has(key)) return false;
+  seen.add(key);
+  out.push(raw);
+  return out.length < LOCAL_META_LIST_CAP;
+}
+
+/** `<genre>` / `<country>` 这类可重复标量 */
+function scalarList(root: Element, localNames: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const localName of localNames) {
+    for (const el of childrenByLocalName(root, localName)) {
+      if (!pushUnique(out, seen, textOf(el))) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * `<actor>` / `<director>` 的两种真实写法都要吃下：
+ * - 对象块：`<actor><name>Tom Hanks</name><role> Woody </role><thumb>…</thumb></actor>`
+ *   —— 直接取 `textContent` 会把角色名与封面 URL 一起串进「演员」，所以只取 `<name>`；
+ * - 裸串：`<actor>Tom Hanks</actor>`（Kodi 旧导出与不少手工 nfo）。
+ */
+function personList(root: Element, localName: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const el of childrenByLocalName(root, localName)) {
+    const text = el.children.length > 0 ? textOf(childByLocalName(el, 'name')) : textOf(el);
+    if (!pushUnique(out, seen, text)) return out;
+  }
+  return out;
 }
 
 /** 年份：premiered / aired / firstaired 里的 19xx-20xx，其次裸 `<year>` */
@@ -296,6 +367,12 @@ export function parseLocalNfo(xml: string | null | undefined): LocalShowMeta | n
     // 集号也照样是一集（决策 U3 的口径是「nfo 说了多少集」，与目录里实际有几个文件无关）
     episodeCount: blocks.length,
     episodeMeta: toEpisodeMeta(blocks),
+    // 四维（SE-02 批次 G）只从**目录级根元素**的直接子节点取：分集块里的 `<genre>`
+    // 说的是那一集，冒充整部作品的类型就是把话说重了。
+    actors: personList(root, 'actor'),
+    directors: personList(root, 'director'),
+    genres: scalarList(root, ['genre']),
+    countries: scalarList(root, ['country', 'productioncountry']),
   };
 }
 

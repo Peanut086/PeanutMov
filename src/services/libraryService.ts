@@ -18,6 +18,8 @@ import { localSearchIndexService } from '@/services/localSearchIndexService';
 import { searchDiagnostics, type SearchQueryPath, type SearchStopReason } from '@/services/searchDiagnostics';
 import {
   exactTitleMatcherOf,
+  facetLabelKey,
+  hasFacetValue,
   scoreWorkAgainstQueryTokens,
   tokenizeQuery,
 } from '@/services/localSearchTokenizer';
@@ -36,6 +38,7 @@ import {
   LIBRARY_AGGREGATE_KEYS_MAX,
   LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
   LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
+  LOCAL_FACET_OPTIONS_MAX,
   LOCAL_LAST_WATCHED_SCAN_CAP,
   LOCAL_SEARCH_FALLBACK_SCAN_CAP,
   LOCAL_WORKS_QUERY_SCAN_CAP,
@@ -94,10 +97,14 @@ import type {
 import type { LocalProgressRecord } from '@/types/playbackLocator';
 import {
   isDerivableKind,
+  localFacetFilterActive,
   normalizeLibraryQuery,
   type LibraryQuery,
   type LibraryQueryInput,
   type LibrarySortKey,
+  type LocalFacetDim,
+  type LocalFacetOption,
+  type LocalFacetOptions,
   type LocalLibraryQueryResult,
   type LocalWorkListItem,
 } from '@/types/libraryQuery';
@@ -129,6 +136,11 @@ export interface LibraryService {
    */
   setLocalCandidateLookup(on: boolean): void;
   localCandidateLookupEnabled(): boolean;
+  /**
+   * 本地片库四维（题材 / 地区 / 演员 / 导演）的可选值清单，口径同源侧的 `listAreas`：
+   * 只列库里真出现过的值，两条截断各自回报（见 `LocalFacetOptions`）。
+   */
+  listLocalFacets(rootId?: string | null): Promise<LocalFacetOptions>;
   /**
    * 失效源的最佳替代源；无候选返回 null（CHG-05 / 17.6.3）。
    * 只读查询，**不切换**：切换编排在 `libraryStore`（必须告知用户）。
@@ -1302,6 +1314,22 @@ function sortsAfterCursor(
   return row.work.workId > cursor.workId;
 }
 
+/**
+ * 四维（SE-02 批次 G）：查询字段名 → `workMetadata` 上的列名。
+ *
+ * 单独一张表而不是 `row[dim] as string[]`：查询侧用单数（`genre` = 「筛这一项」），
+ * 存储侧用复数（`genres` = 「这一行采到的那几项」），靠索引签名硬转会把两种语义混成一处，
+ * 下一个人加维时少写一行也不会报错，只会静默筛不出。
+ */
+const LOCAL_FACET_DIMS: readonly LocalFacetDim[] = ['genre', 'country', 'actor', 'director'];
+
+const LOCAL_FACET_SOURCE_FIELDS: Record<LocalFacetDim, 'genres' | 'countries' | 'actors' | 'directors'> = {
+  genre: 'genres',
+  country: 'countries',
+  actor: 'actors',
+  director: 'directors',
+};
+
 /** 可用性筛选只看视频（口径同投影里的 `availableCount`） */
 function matchesLocalWork(row: LocalWorkRow, query: LibraryQuery, wanted: Set<string> | null): boolean {
   const work = row.work;
@@ -1314,6 +1342,15 @@ function matchesLocalWork(row: LocalWorkRow, query: LibraryQuery, wanted: Set<st
   if (query.yearRange.from !== null && (year === null || year < query.yearRange.from)) return false;
   if (query.yearRange.to !== null && (year === null || year > query.yearRange.to)) return false;
   if (query.mediaKind !== null && effectiveMediaKind(row) !== query.mediaKind) return false;
+  // 四维（SE-02 批次 G）：整格相等 + 只筛「这一格真采到了那一项」的行。目录没 nfo 或 nfo 没写
+  // 这个标签的作品既不 match「剧情」也不 match「非剧情」，直接从结果里消失——把「不知道」算成
+  // 「不是」，等于用筛选器替用户宣布这部片没有那位演员。界面那句「未采集到的作品不会出现在
+  // 结果里」由 `localFacetFilterActive` 触发，与年代/类型那句分开说（原因不同：那是没识别，这是没元数据）。
+  const meta = row.meta;
+  if (query.genre !== null && !hasFacetValue(meta?.genres, query.genre)) return false;
+  if (query.country !== null && !hasFacetValue(meta?.countries, query.country)) return false;
+  if (query.actor !== null && !hasFacetValue(meta?.actors, query.actor)) return false;
+  if (query.director !== null && !hasFacetValue(meta?.directors, query.director)) return false;
   if (query.versionCount !== null) {
     // 判不出集号的作品不参与筛选：把「不知道有几版」说成「单版本」和说成「没有」一样假
     const count = work.versionCount ?? null;
@@ -1628,8 +1665,11 @@ export const libraryService: LibraryService = {
     // 两种来源都判不出的类型（动漫/综艺/其他）不参与筛选，与 `localIgnoredDimensions()` 同一口径
     const kindActive = isDerivableKind(query.mediaKind);
     const yearActive = query.yearRange.from !== null || query.yearRange.to !== null;
+    // 四维同样来自整表元数据：不先把 `workMetadata` 读在手里，`matchesLocalWork` 只会拿着
+    // 空 `meta` 把每一行都判掉，筛完是「空结果」而不是「没筛」——那是最坏的假结论。
+    const facetActive = localFacetFilterActive(query);
     const needsGlobalMeta =
-      by === 'year' || secondary?.by === 'year' || kindActive || yearActive;
+      by === 'year' || secondary?.by === 'year' || kindActive || yearActive || facetActive;
     let metaMap: Map<string, LocalWorkMetadata> | null = null;
     let metadataPartial = false;
     if (needsGlobalMeta) {
@@ -1653,6 +1693,12 @@ export const libraryService: LibraryService = {
             ...query,
             mediaKind: null,
             yearRange: metadataPartial ? { from: null, to: null } : query.yearRange,
+            // 半截元数据筛四维 = 拿「这半截没采到」冒充「全库没有」，整批作品会静默消失。
+            // 触顶时这一维跟着降级，披露走既有的 `metadataPartial`（同一句「元数据没读全」）。
+            genre: metadataPartial ? null : query.genre,
+            country: metadataPartial ? null : query.country,
+            actor: metadataPartial ? null : query.actor,
+            director: metadataPartial ? null : query.director,
           }
         : query;
 
@@ -1805,6 +1851,61 @@ export const libraryService: LibraryService = {
 
   localCandidateLookupEnabled(): boolean {
     return localCandidateLookup;
+  },
+
+  /**
+   * 四维筛选的可选值清单（SE-02 批次 G）——弹层里那四行 chip 的数据源。
+   *
+   * 读的是整张 `workMetadata`：这四格只有目录级 nfo 一个来源，投影行里压根没有，所以不能
+   * 像纯浏览那一轮那样只按页点查（要的就是全库的值域）。代价与「按年代排那一轮」同量级：
+   * 同一张表、同一个 `LOCAL_METADATA_SCAN_CAP`，触顶就带着 `metaTruncated` 回去明说「清单
+   * 可能不全」，而不是拿半截值域冒充「片库里就这些类型」。
+   *
+   * 只列**库里真出现过**的值，不做「常见题材词典」那种补全：凭空多出来的选项点了必空，
+   * 会被读成筛选器坏了。`count` 按归一后的同一个值累加（`剧情` 与 ` 剧情 ` 算一项），
+   * 展示用的字面取第一个见到的写法，顺序因此稳定可复现。
+   */
+  async listLocalFacets(rootId?: string | null): Promise<LocalFacetOptions> {
+    const wanted = typeof rootId === 'string' && rootId.trim().length > 0 ? rootId.trim() : null;
+    const loaded = await workMetadataRepo.loadMap();
+    const tallies: Record<LocalFacetDim, Map<string, { value: string; count: number }>> = {
+      genre: new Map(),
+      country: new Map(),
+      actor: new Map(),
+      director: new Map(),
+    };
+    for (const row of loaded.byWork.values()) {
+      if (wanted !== null && row.rootId !== wanted) continue;
+      for (const dim of LOCAL_FACET_DIMS) {
+        const values = row[LOCAL_FACET_SOURCE_FIELDS[dim]];
+        if (!values) continue;
+        // 同一行内先去重再计数：`count` 是「几部作品有这一项」，不是「这项出现了几次」
+        const seen = new Set<string>();
+        for (const raw of values) {
+          const key = facetLabelKey(raw);
+          if (key.length === 0 || seen.has(key)) continue;
+          seen.add(key);
+          const prev = tallies[dim].get(key);
+          if (prev) prev.count += 1;
+          else tallies[dim].set(key, { value: raw.trim(), count: 1 });
+        }
+      }
+    }
+    let listTruncated = false;
+    const options: Record<LocalFacetDim, LocalFacetOption[]> = {
+      genre: [],
+      country: [],
+      actor: [],
+      director: [],
+    };
+    for (const dim of LOCAL_FACET_DIMS) {
+      const all = [...tallies[dim].values()].sort(
+        (a, b) => (b.count !== a.count ? b.count - a.count : a.value.localeCompare(b.value)),
+      );
+      if (all.length > LOCAL_FACET_OPTIONS_MAX) listTruncated = true;
+      options[dim] = all.slice(0, LOCAL_FACET_OPTIONS_MAX);
+    }
+    return { ...options, metaTruncated: loaded.truncated, listTruncated };
   },
 
   async pickFallbackSource(failedSourceId: string): Promise<Source | null> {

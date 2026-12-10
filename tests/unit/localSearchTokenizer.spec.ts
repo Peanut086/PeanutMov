@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { LOCAL_SEARCH_TOKENS_PER_WORK } from '@/shared/constants';
-import { tokenizeQuery, tokenizeWork } from '@/services/localSearchTokenizer';
+import {
+  facetLabelEquals,
+  hasFacetValue,
+  tokenizeQuery,
+  tokenizeWork,
+} from '@/services/localSearchTokenizer';
 
 describe('SE-01 批次 A：本地搜索分词', () => {
   const base = {
@@ -68,5 +73,28 @@ describe('SE-01 批次 A：本地搜索分词', () => {
 
   it('空关键词不给 token', () => {
     expect(tokenizeQuery('   ')).toEqual([]);
+  });
+});
+
+describe('SE-02 批次 G：四维标签的比对口径', () => {
+  it('写法差异算同一个标签', () => {
+    expect(facetLabelEquals(' 剧情 ', '剧情')).toBe(true);
+    expect(facetLabelEquals('ＡＢＣ', 'abc')).toBe(true);
+  });
+
+  it('包含关系不算同一个：筛「剧情」不会顺带命中「剧情片」', () => {
+    expect(facetLabelEquals('剧情片', '剧情')).toBe(false);
+    expect(facetLabelEquals('动作', '动')).toBe(false);
+  });
+
+  it('纯符号标签退回字面比较，不会被归一成「全都一样」', () => {
+    expect(facetLabelEquals('-', '-')).toBe(true);
+    expect(facetLabelEquals('-', '—')).toBe(false);
+  });
+
+  it('缺格与空数组都算「没采到」，不参与筛选', () => {
+    expect(hasFacetValue(undefined, '剧情')).toBe(false);
+    expect(hasFacetValue([], '剧情')).toBe(false);
+    expect(hasFacetValue(['喜剧', '剧情'], '剧情')).toBe(true);
   });
 });

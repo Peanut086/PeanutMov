@@ -10,7 +10,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, 
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
 import type { LibraryFilters, LocalRootRecord, MediaItem } from '@/types';
-import { isDerivableKind, localIdentityFilterActive } from '@/types/libraryQuery';
+import { isDerivableKind, localFacetFilterActive, localIdentityFilterActive } from '@/types/libraryQuery';
 import type {
   LibraryAvailabilityFilter,
   LibraryQueryInput,
@@ -309,14 +309,34 @@ const localIdentityFilterNote = computed(() => {
 /**
  * 元数据行数触到扫描上限：年代/类型这次主动没参与。
  * 话要和 `scanTruncated` 分开——那句是「可能还有作品没列全」，这句是「列全了，但按年代排/筛没做」。
+ *
+ * 四维（SE-02 批次 G）走的是同一张 `workMetadata` 与同一个上限，所以触顶时跟着一起退场，
+ * 原因同一处（元数据没读全），分不成两句还不指向同一个原因。但只有真筛了才把这四维报进句子：
+ * 没选它们时不必替用户解释一个他没用的条件，句子也保持批次 C 原来的写法。
  */
 const localMetadataNote = computed(() => {
   if (!library.localMetadataPartial) return null;
+  const facetActive = localFacetFilterActive(library.localQuery);
   if (library.localQuery.keyword !== null) {
     // 带关键词时列表本来就走相关度，不能说「已改回按最近扫描排序」
-    return '本地作品太多，这一轮没读全它们的年代与类型：这两个筛选本次未生效，结果仍按相关度排序。';
+    return facetActive
+      ? '本地作品太多，这一轮没读全它们的元数据：年代、类型与题材 / 地区 / 演员 / 导演的筛选本次未生效，这些筛选结果仍按相关度排序。'
+      : '本地作品太多，这一轮没读全它们的年代与类型：这两个筛选本次未生效，结果仍按相关度排序。';
   }
-  return '本地作品太多，这一轮没读全它们的年代与类型：按年代排序和这两个筛选本次未生效，已改回按最近扫描排序。';
+  return facetActive
+    ? '本地作品太多，这一轮没读全它们的元数据：年代、类型与题材 / 地区 / 演员 / 导演的筛选与按年代排序本次未生效，已改回按最近扫描排序。'
+    : '本地作品太多，这一轮没读全它们的年代与类型：按年代排序和这两个筛选本次未生效，已改回按最近扫描排序。';
+});
+
+/**
+ * 四维的口径说明（SE-02 批次 G）：与 `localIdentityFilterNote` 分开各写一句。
+ *
+ * 两句都是「少了一批作品」，原因不同——那句是「认不出年代/类型」，这句是「目录压根没采到 nfo」。
+ * 合成一句，用户会以为补一次识别就能把演员筛出来，而实情是要有 nfo 文件。
+ */
+const localFacetNote = computed(() => {
+  if (!localFacetFilterActive(library.localQuery)) return null;
+  return '题材 / 地区 / 演员 / 导演只筛目录里 nfo 写明了的作品：没写这些标签或还没采到元数据的不在结果里。';
 });
 
 /**
@@ -355,6 +375,7 @@ const localNotes = computed(() =>
   [
     localIgnoredNote.value,
     localIdentityFilterNote.value,
+    localFacetNote.value,
     localMetadataNote.value,
     localWatchNote.value,
     localRelevanceNote.value,
@@ -501,6 +522,10 @@ const localEmptyReason = computed<'filtered' | 'no-works'>(() => {
     q.hasSubtitle !== null ||
     q.availability !== null ||
     q.workIds.length > 0 ||
+    q.genre !== null ||
+    q.country !== null ||
+    q.actor !== null ||
+    q.director !== null ||
     isDerivableKind(q.mediaKind) ||
     q.yearRange.from !== null ||
     q.yearRange.to !== null;
@@ -565,6 +590,11 @@ const activeLocalFilterCount = computed(() => {
   if (q.hasSubtitle !== null) n += 1;
   if (q.availability) n += 1;
   if (q.versionCount) n += 1;
+  // 四维各算一项条件（SE-02 批次 G）：它们真的参与筛选，不计数就会出现「筛了三项却显示 2 个」
+  if (q.genre !== null) n += 1;
+  if (q.country !== null) n += 1;
+  if (q.actor !== null) n += 1;
+  if (q.director !== null) n += 1;
   if (q.workIds.length > 0) n += 1;
   return n;
 });
@@ -695,6 +725,20 @@ const localChips = computed(() => {
       label: `版本：${VERSION_LABELS[q.versionCount]}`,
       remove: () => removeLocalFilter({ versionCount: null }),
     });
+  }
+  // 四维（SE-02 批次 G）：chip 上原样念那一项的写法，不翻译也不归一——值是每个目录自己的 nfo 写的，
+  // 改成「好看」的写法会让人以为筛的是另一个标签，而筛选确实是按整格相等比的。
+  if (q.genre !== null) {
+    chips.push({ label: `题材：${q.genre}`, remove: () => removeLocalFilter({ genre: null }) });
+  }
+  if (q.country !== null) {
+    chips.push({ label: `地区：${q.country}`, remove: () => removeLocalFilter({ country: null }) });
+  }
+  if (q.actor !== null) {
+    chips.push({ label: `演员：${q.actor}`, remove: () => removeLocalFilter({ actor: null }) });
+  }
+  if (q.director !== null) {
+    chips.push({ label: `导演：${q.director}`, remove: () => removeLocalFilter({ director: null }) });
   }
   if (q.sort.by !== 'lastScannedAt') {
     // 排序不是一项「条件」，所以刻意不计进 `activeLocalFilterCount`（关键词 chip 同样不计）；

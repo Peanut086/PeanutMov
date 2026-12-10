@@ -15,6 +15,7 @@ import {
   __resetLocalMetadataService,
 } from '@/services/localMetadataService';
 import { readLocalNfo } from '@/services/localNfoReader';
+import { LOCAL_NFO_PARSE_VER } from '@/shared/constants';
 import type { LocalShowMeta } from '@/sources/mapping/localMetadata';
 import { newId } from '@/shared/id';
 import type {
@@ -143,6 +144,10 @@ const meta = (over: Partial<LocalShowMeta> = {}): LocalShowMeta => ({
   kind: 'movie',
   episodeCount: 0,
   episodeMeta: [],
+  actors: [],
+  directors: [],
+  genres: [],
+  countries: [],
   ...over,
 });
 
@@ -178,6 +183,9 @@ function metaRow(
     nfoRevision: 1,
     year: 1990,
     mediaKind: 'series',
+    // 存量行的默认代次 = 当前解析口径：幂等那条用例要证的是「文件没变」，
+    // 口径落后那种情形另有一条（旧行必须重采），两者不能混在同一句里
+    parseVer: LOCAL_NFO_PARSE_VER,
     provenance,
     builtAt: 1_100,
     sourceRunId: runIdOf(rootId),
@@ -399,6 +407,33 @@ describe('幂等：内容没变连桥都不碰', () => {
     ]);
   });
 
+  it('旧口径采的行即使文件没变也重采：解析层新学的维度不该被幂等快路永远挡在外面', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    const nfoId = 'lf-a';
+    await seedFiles(rootId, [['a/x.mp4'], ['a/tvshow.nfo', 'nfo', { id: nfoId, revision: 3 }]]);
+    // 批次 G 之前采的行：文件指针完全一致，只是没有 parseVer（读作 0）
+    await workMetadataRepo.replaceRoot(
+      rootId,
+      [metaRow(rootId, 'a', { nfoFileId: nfoId, nfoRevision: 3, parseVer: undefined })],
+    );
+    bridgeByPath({
+      'a/tvshow.nfo': meta({ year: 1990, genres: ['剧情'], countries: ['中国'], actors: ['陈道明'] }),
+    });
+
+    const report = await collectOnce(rootId);
+    // 少了这一判据，「文件没变」就等于「不用重采」，四维对存量库一次也补不上
+    expect(readNfo).toHaveBeenCalledTimes(1);
+    expect(report.rows).toBe(1);
+    const rows = await rowsOf(rootId);
+    expect(rows[0]).toMatchObject({
+      parseVer: LOCAL_NFO_PARSE_VER,
+      genres: ['剧情'],
+      countries: ['中国'],
+      actors: ['陈道明'],
+    });
+  });
+
   it('nfo 内容代次变了 → 重读，并把指针与出处一起换到本轮', async () => {
     const rootId = await seedRoot();
     await seedRun(rootId);
@@ -574,6 +609,10 @@ describe('候选择一与缺格口径（纯函数）', () => {
       year: null,
       mediaKind: 'anime',
       episodeCount: 0,
+      actors: [],
+      directors: [],
+      genres: [],
+      countries: [],
       runId: 'run-1',
       generation: 1,
       builtAt: 1_100,
@@ -581,7 +620,13 @@ describe('候选择一与缺格口径（纯函数）', () => {
     expect(Object.keys(row)).not.toContain('year');
     expect(Object.keys(row)).not.toContain('mediaKind');
     expect(Object.keys(row)).not.toContain('episodeCount');
+    // 四维同样是「一个都没读到就连格子一起缺」：空数组会伪装成「这部片没有类型」
+    for (const field of ['actors', 'directors', 'genres', 'countries'] as const) {
+      expect(Object.keys(row)).not.toContain(field);
+    }
     expect(row.provenance).toEqual({});
+    // 行出自当前解析口径：幂等快路据此判断这行还能不能照抄
+    expect(row.parseVer).toBe(LOCAL_NFO_PARSE_VER);
     expect(row.workId).toBe(localWorkIdOf(rootId, 'a'));
   });
 
@@ -598,6 +643,10 @@ describe('候选择一与缺格口径（纯函数）', () => {
         year: 2001,
         mediaKind,
         episodeCount,
+        actors: [],
+        directors: [],
+        genres: [],
+        countries: [],
         runId: 'run-1',
         generation: 1,
         builtAt: 1_100,
@@ -606,6 +655,55 @@ describe('候选择一与缺格口径（纯函数）', () => {
     expect(Object.keys(input(0, 'movie'))).not.toContain('episodeCount');
     expect(input(7, 'series')).toMatchObject({ episodeCount: 7, mediaKind: 'series' });
     expect(Object.keys(input(7, null))).not.toContain('mediaKind');
+  });
+
+  it('四维有值才落格，并且逐格带出处（SE-02 批次 G）', () => {
+    type FourDims = Partial<
+      Pick<Parameters<typeof buildMetadataRow>[0], 'actors' | 'directors' | 'genres' | 'countries'>
+    >;
+    const build = (over: FourDims = {}) =>
+      buildMetadataRow({
+        rootId: 'root-x',
+        candidate: {
+          dirPath: 'a',
+          file: { documentId: null, relativePath: 'a/tvshow.nfo', size: 100 },
+          fileId: 'lf-a',
+          revision: 1,
+        },
+        year: null,
+        mediaKind: null,
+        episodeCount: 0,
+        actors: over.actors ?? [],
+        directors: over.directors ?? [],
+        genres: over.genres ?? [],
+        countries: over.countries ?? [],
+        runId: 'run-1',
+        generation: 1,
+        builtAt: 1_100,
+      });
+
+    const full = build({
+      actors: ['陈道明', '方鸿渐'],
+      directors: ['黄蜀芹'],
+      genres: ['剧情'],
+      countries: ['中国'],
+    });
+    expect(full.actors).toEqual(['陈道明', '方鸿渐']);
+    expect(full.directors).toEqual(['黄蜀芹']);
+    expect(full.genres).toEqual(['剧情']);
+    expect(full.countries).toEqual(['中国']);
+    // 每格各自有出处：某格说不出谁写的，界面就只能整行不说
+    for (const field of ['actors', 'directors', 'genres', 'countries'] as const) {
+      expect(full.provenance[field]).toEqual({ source: 'nfo', confidence: 1, updatedAt: 1_100 });
+    }
+
+    // 只采到一维时，另三维连格子都不留——「nfo 没写」与「写成了空列表」不能混成一个值
+    const partial = build({ genres: ['喜剧'] });
+    expect(partial.genres).toEqual(['喜剧']);
+    expect(Object.keys(partial)).not.toContain('actors');
+    expect(Object.keys(partial)).not.toContain('directors');
+    expect(Object.keys(partial)).not.toContain('countries');
+    expect(Object.keys(partial.provenance)).toEqual(['genres']);
   });
 });
 

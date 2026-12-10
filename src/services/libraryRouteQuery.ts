@@ -47,6 +47,15 @@ export const LIBRARY_QUERY_KEYS = {
   localSort: 'sort',
   localOrder: 'order',
   localWork: 'work',
+  /**
+   * 四维筛选（SE-02 批次 G）。键名用可读写法而不是再缩一格：这一串会出现在分享出去的地址里，
+   * `?actor=xxx` 一眼看得出是谁，`?ac=` 只有翻代码的人知道。地区用 `country` 而非源侧那个
+   * `area`：两种模式各自一个键，本地这一格的真值来自目录 nfo，跟源给的地区不是同一份数据。
+   */
+  localGenre: 'genre',
+  localCountry: 'country',
+  localActor: 'actor',
+  localDirector: 'director',
 } as const;
 
 /** 键集即合法值域：`MediaType` 加了成员而这里没加，TS 直接报错，不会出现「地址写得进去、页面认不出来」 */
@@ -199,6 +208,12 @@ export function parseLibraryQuery(query: RouteQueryLike): LibraryQueryState {
         hasSubtitle: parseBooleanFilter(firstValue(query[K.localSubtitle])),
         availability: parseAvailability(firstValue(query[K.localAvailability])),
         versionCount: parseVersionFilter(firstValue(query[K.localVersions])),
+        // 四维直接交原始串：去空白与超长判定都在 `normalizeLibraryQuery` 里，地址是外部输入，
+        // 这里再写一套校验会出现「两处口径不同、某一处悄悄吃掉用户的条件」
+        genre: firstValue(query[K.localGenre]),
+        country: firstValue(query[K.localCountry]),
+        actor: firstValue(query[K.localActor]),
+        director: firstValue(query[K.localDirector]),
         sort: {
           by: sortKey ?? 'lastScannedAt',
           direction: firstValue(query[K.localOrder]) === 'asc' ? 'asc' : 'desc',
@@ -241,6 +256,10 @@ export function buildLibraryQuery(state: LibraryQueryState): Record<string, stri
     if (q.hasSubtitle !== null) out[K.localSubtitle] = q.hasSubtitle ? '1' : '0';
     if (q.availability) out[K.localAvailability] = q.availability;
     if (q.versionCount) out[K.localVersions] = q.versionCount;
+    if (q.genre) out[K.localGenre] = q.genre;
+    if (q.country) out[K.localCountry] = q.country;
+    if (q.actor) out[K.localActor] = q.actor;
+    if (q.director) out[K.localDirector] = q.director;
     if (q.sort.by !== 'lastScannedAt') out[K.localSort] = SORT_TO_ROUTE[q.sort.by];
     if (q.sort.direction !== 'desc') out[K.localOrder] = q.sort.direction;
     if (q.workIds.length > 0) out[K.localWork] = [...q.workIds];
@@ -281,6 +300,10 @@ export function hasLibraryQuery(query: RouteQueryLike): boolean {
     keys.includes(K.localSort) ||
     keys.includes(K.localOrder) ||
     keys.includes(K.localWork) ||
+    keys.includes(K.localGenre) ||
+    keys.includes(K.localCountry) ||
+    keys.includes(K.localActor) ||
+    keys.includes(K.localDirector) ||
     keys.some((k) => k.startsWith(K.extPrefix))
   );
 }

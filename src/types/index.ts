@@ -2241,8 +2241,15 @@ export interface MetadataFieldProvenance {
   updatedAt: number;
 }
 
-/** `LocalWorkMetadata` 里可被独立标注出处的字段 */
-export type MetadataField = 'year' | 'mediaKind' | 'episodeCount';
+/** `LocalWorkMetadata` 里可被独立标注出处的字段（四维自 SE-02 批次 G 起） */
+export type MetadataField =
+  | 'year'
+  | 'mediaKind'
+  | 'episodeCount'
+  | 'actors'
+  | 'directors'
+  | 'genres'
+  | 'countries';
 
 /**
  * 一条作品元数据（DB v12 / `workMetadata` store，MD-02）。
@@ -2275,6 +2282,22 @@ export interface LocalWorkMetadata {
   year?: number;
   mediaKind?: MediaType;
   episodeCount?: number;
+  /**
+   * 四维（SE-02 批次 G）：同样是「NFO 真写了才有」——缺格 = 这份 nfo 没写 / 这个目录没采到，
+   * 空数组不会出现（写的时候按长度 > 0 才落格，读侧因此不必区分「没写」与「写了个空列表」）。
+   * 上限 `LOCAL_META_LIST_CAP` 截断后的演员表就是手里这一份，第 41 个筛不到，界面对应那句话。
+   */
+  actors?: string[];
+  directors?: string[];
+  genres?: string[];
+  countries?: string[];
+  /**
+   * 写出这行时用的解析口径代次（`LOCAL_NFO_PARSE_VER`）。缺省按 0 读 = 批次 G 之前采的行。
+   *
+   * 它是幂等快路的第三个判据：只比对 `nfoFileId + nfoRevision` 的话，「文件没变」会永远等于
+   * 「这行不用重采」，于是解析层新读的四维对存量库永远补不上——旧行会自己声称它是完整的。
+   */
+  parseVer?: number;
   /** 逐格出处；某格有值但这里没有对应项 = 老数据，界面按「来源未知」处理 */
   provenance: Partial<Record<MetadataField, MetadataFieldProvenance>>;
   /** 采自哪个文件的相对路径（同目录内按 `tvshow > movie > series` 择一） */

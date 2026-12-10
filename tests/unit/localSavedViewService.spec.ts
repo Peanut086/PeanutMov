@@ -72,8 +72,23 @@ describe('localSavedViewService 存储形状', () => {
     );
 
     const stored = (await readKv<Array<{ query: Record<string, unknown> }>>(KV_KEY_LOCAL_SAVED_VIEWS))![0];
+    // 四维（SE-02 批次 G）跟年代/类型一样是「可复用的条件」：漏一格就是存了个假视图——
+    // 名字说筛过演员，应用后片库却全回来。会话三格仍然不许出现在这里（下面三条断言盯着）。
     expect(Object.keys(stored.query).sort()).toEqual(
-      ['availability', 'hasSubtitle', 'keyword', 'mediaKind', 'rootId', 'sort', 'versionCount', 'yearRange'].sort(),
+      [
+        'actor',
+        'availability',
+        'country',
+        'director',
+        'genre',
+        'hasSubtitle',
+        'keyword',
+        'mediaKind',
+        'rootId',
+        'sort',
+        'versionCount',
+        'yearRange',
+      ].sort(),
     );
     expect(stored.query).not.toHaveProperty('cursor');
     expect(stored.query).not.toHaveProperty('pageSize');

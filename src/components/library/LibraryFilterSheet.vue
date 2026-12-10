@@ -23,7 +23,10 @@ import { computed, ref, watch } from 'vue';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import { LIBRARY_SORT_LABELS, MEDIA_TYPE_LABELS } from '@/components/common/format';
+import { libraryService } from '@/services/libraryService';
+import { facetLabelEquals } from '@/services/localSearchTokenizer';
 import { localRootService } from '@/services/localRootService';
+import { LOCAL_FACET_VALUE_MAX_LEN } from '@/shared/constants';
 import {
   createDefaultLibraryQuery,
   type LibraryAvailabilityFilter,
@@ -31,6 +34,8 @@ import {
   type LibraryQueryInput,
   type LibrarySortKey,
   type LibraryVersionFilter,
+  type LocalFacetDim,
+  type LocalFacetOptions,
 } from '@/types/libraryQuery';
 import type { MediaType } from '@/types';
 
@@ -164,7 +169,15 @@ watch(
     draft.value = { ...props.query, yearRange: { ...props.query.yearRange }, sort: { ...props.query.sort } };
     yearFromText.value = draft.value.yearRange.from === null ? '' : String(draft.value.yearRange.from);
     yearToText.value = draft.value.yearRange.to === null ? '' : String(draft.value.yearRange.to);
+    // 四维的输入镜像跟着副本重建：上一次打开时手输又没应用的那几个字不该留在框里冒充已选中
+    facetText.value = {
+      genre: draft.value.genre ?? '',
+      country: draft.value.country ?? '',
+      actor: draft.value.actor ?? '',
+      director: draft.value.director ?? '',
+    };
     void localRootService.list().catch(() => undefined);
+    void loadFacetOptions(draft.value.rootId);
   },
 );
 
@@ -179,6 +192,8 @@ const activeCount = computed(() => {
   // SE-02 批次 D：版本数真的参与查询了，就得计入「应用（N）」，否则筛了版本却显示 0 个条件，
   // 与库页那个计数（`activeLocalFilterCount` 早就在数它）也对不上
   if (draft.value.versionCount !== null) n += 1;
+  // 四维各数一格（SE-02 批次 G）：它们真的参与筛选，不计入就会出现「筛了三项却显示 2 个条件」
+  for (const dim of FACET_DIMS) if (draft.value[dim.key] !== null) n += 1;
   return n;
 });
 
@@ -255,6 +270,120 @@ function clearVersion(): void {
 }
 
 /**
+ * 四维（SE-02 批次 G）：题材 / 地区 / 演员 / 导演，来自目录级 nfo。
+ *
+ * 顺序即弹层里的展示顺序。标签用「题材」而不是「类型」：上面那一组「类型」说的是电影 / 剧集
+ * （`mediaKind`），两维都叫「类型」时用户点完分不清自己筛了哪一个，chip 也会撞名。
+ */
+const FACET_DIMS: Array<{ key: LocalFacetDim; label: string }> = [
+  { key: 'genre', label: '题材' },
+  { key: 'country', label: '地区' },
+  { key: 'actor', label: '演员' },
+  { key: 'director', label: '导演' },
+];
+
+const FACET_NOTE =
+  '这四维只筛目录 nfo 真写明了的作品：没写这些标签或还没采到元数据的目录不在结果里。值按整格相等比对，不做包含——选「剧情」不会带出「剧情片」。';
+
+/** 候选清单本身触到每维上限：漏掉的那些靠输入框这条路，不是靠重新统计 */
+const FACET_LIST_NOTE = '每维只列最常见的若干项（按有这一项的作品数排）；没列出的直接在上面输入，照样筛得到。';
+
+/**
+ * `workMetadata` 整表读触顶。这句只说「清单可能漏项」，不说「筛选没生效」——后者由库页那条
+ * `metadataPartial` 的说明负责（同一次查询里的判定，两个地方的读法不该混成一句）。
+ */
+const FACET_META_TRUNCATED_NOTE = '本地作品太多，这份候选清单没读全所有作品的元数据，可能漏项。';
+
+const FACET_EMPTY_NOTE =
+  '本库还没采到这四维的任何标签：目录里没有 nfo 时，选了也不会出现结果。写了 nfo 之后，下一轮干净扫描的元数据采集会自动补上。';
+
+const FACET_FAILED_NOTE = '候选清单这次没取到，不影响直接输入值筛选。';
+
+/** 清单是异步来的：null = 还在取或取失败，此时只给输入框，不给一排空白 */
+const facetOptions = ref<LocalFacetOptions | null>(null);
+const facetLoadFailed = ref(false);
+/**
+ * 每维一个输入镜像。绑 `draft[dim]` 本身不行：那里存的是归一后的值，用户打空格、打超长串时
+ * 会被静默改掉，输入框于是「吃字」。与年代那两个文本镜像同一取舍。
+ */
+const facetText = ref<Record<LocalFacetDim, string>>({ genre: '', country: '', actor: '', director: '' });
+let facetLoadSeq = 0;
+
+async function loadFacetOptions(rootId: string | null): Promise<void> {
+  const seq = ++facetLoadSeq;
+  facetLoadFailed.value = false;
+  try {
+    const result = await libraryService.listLocalFacets(rootId);
+    if (seq !== facetLoadSeq) return;
+    facetOptions.value = result;
+  } catch {
+    if (seq !== facetLoadSeq) return;
+    facetOptions.value = null;
+    facetLoadFailed.value = true;
+  }
+}
+
+/** 打开时取一次；改「本地目录」那一格时重取——候选值域是按根的，拿全库的清单筛单根会满屏空选项 */
+watch(
+  () => draft.value.rootId,
+  (rootId) => {
+    if (!props.modelValue) return;
+    void loadFacetOptions(rootId);
+  },
+);
+
+/** 这一维当前选中的值（原始字面，可能是深链或手输的） */
+function facetValueOf(dim: LocalFacetDim): string | null {
+  return draft.value[dim];
+}
+
+/** chip 是否亮着：按归一后的整格相等判，写法差异（全角 / 大小写 / 多余空白）不该让选中态消失 */
+function facetChipActive(dim: LocalFacetDim, value: string): boolean {
+  const current = draft.value[dim];
+  return current !== null && facetLabelEquals(current, value);
+}
+
+/** 与年代那两档同一手感：再点一次已选中的值 = 取消这一维 */
+function setFacet(dim: LocalFacetDim, value: string | null): void {
+  const current = draft.value[dim];
+  const next = value !== null && current !== null && facetLabelEquals(current, value) ? null : value;
+  facetText.value = { ...facetText.value, [dim]: next ?? '' };
+  draft.value = { ...draft.value, [dim]: next };
+}
+
+/**
+ * 手输 → 查询字段。这里只去首尾空白，不做别的加工：超长（>`LOCAL_FACET_VALUE_MAX_LEN`）在
+ * `normalizeLibraryQuery` 那一层归成「不设限」，界面另有一句明说，免得用户以为筛了个长标签。
+ */
+function setFacetText(dim: LocalFacetDim, raw: string): void {
+  facetText.value = { ...facetText.value, [dim]: raw };
+  const trimmed = raw.trim();
+  draft.value = { ...draft.value, [dim]: trimmed.length > 0 ? trimmed : null };
+}
+
+function facetTooLong(dim: LocalFacetDim): boolean {
+  const value = draft.value[dim];
+  return value !== null && value.length > LOCAL_FACET_VALUE_MAX_LEN;
+}
+
+const facetActiveCount = computed(
+  () => FACET_DIMS.filter((dim) => facetValueOf(dim.key) !== null).length,
+);
+
+const facetAllEmpty = computed(() => {
+  const options = facetOptions.value;
+  if (!options) return false;
+  return FACET_DIMS.every((dim) => options[dim.key].length === 0);
+});
+
+function clearFacets(): void {
+  for (const dim of FACET_DIMS) {
+    draft.value = { ...draft.value, [dim.key]: null };
+  }
+  facetText.value = { genre: '', country: '', actor: '', director: '' };
+}
+
+/**
  * 年代输入 → 查询字段。非法值（非 1000–9999 的整数、起止反向）不擅自交换也不夹到边界，
  * 而是**当作没填**：地址里手改一个 `year_from=30000` 时，「这条不生效」比「悄悄改成 9999」好解释。
  */
@@ -316,6 +445,7 @@ function reset(): void {
   draft.value = createDefaultLibraryQuery();
   yearFromText.value = '';
   yearToText.value = '';
+  facetText.value = { genre: '', country: '', actor: '', director: '' };
   emit('reset');
 }
 
@@ -336,6 +466,10 @@ function apply(): void {
     hasSubtitle: draft.value.hasSubtitle,
     availability: draft.value.availability,
     versionCount: draft.value.versionCount,
+    genre: draft.value.genre,
+    country: draft.value.country,
+    actor: draft.value.actor,
+    director: draft.value.director,
     sort: { ...draft.value.sort },
   });
   emit('update:modelValue', false);
@@ -554,6 +688,55 @@ function apply(): void {
     </div>
 
     <div class="filter-group">
+      <div class="filter-group__head">
+        <h3 class="filter-group__title">目录元数据</h3>
+        <button v-if="facetActiveCount > 0" class="filter-clear" type="button" @click="clearFacets">清除</button>
+      </div>
+      <div v-for="dim in FACET_DIMS" :key="dim.key" class="filter-facet">
+        <div class="filter-chips">
+          <span class="filter-chip__legend">{{ dim.label }}</span>
+          <button
+            class="filter-chip"
+            :class="{ 'filter-chip--active': facetValueOf(dim.key) === null }"
+            type="button"
+            :aria-pressed="facetValueOf(dim.key) === null"
+            @click="setFacet(dim.key, null)"
+          >
+            不限
+          </button>
+          <button
+            v-for="opt in facetOptions?.[dim.key] ?? []"
+            :key="opt.value"
+            class="filter-chip"
+            :class="{ 'filter-chip--active': facetChipActive(dim.key, opt.value) }"
+            type="button"
+            :aria-pressed="facetChipActive(dim.key, opt.value)"
+            @click="setFacet(dim.key, opt.value)"
+          >
+            {{ opt.value }}<span class="filter-facet__count">{{ opt.count }}</span>
+          </button>
+        </div>
+        <input
+          class="filter-facet__input"
+          type="text"
+          autocomplete="off"
+          :placeholder="facetOptions && facetOptions[dim.key].length > 0 ? `或输入其它${dim.label}` : `输入${dim.label}`"
+          :aria-label="`按${dim.label}筛选`"
+          :value="facetText[dim.key]"
+          @input="setFacetText(dim.key, ($event.target as HTMLInputElement).value)"
+        />
+        <p v-if="facetTooLong(dim.key)" class="filter-hint">
+          这一维的值超过 {{ LOCAL_FACET_VALUE_MAX_LEN }} 字，应用时不会按它筛（当「不设限」处理）。
+        </p>
+      </div>
+      <p class="filter-hint">{{ FACET_NOTE }}</p>
+      <p v-if="facetLoadFailed" class="filter-hint">{{ FACET_FAILED_NOTE }}</p>
+      <p v-else-if="facetAllEmpty" class="filter-hint">{{ FACET_EMPTY_NOTE }}</p>
+      <p v-if="facetOptions?.listTruncated" class="filter-hint">{{ FACET_LIST_NOTE }}</p>
+      <p v-if="facetOptions?.metaTruncated" class="filter-hint">{{ FACET_META_TRUNCATED_NOTE }}</p>
+    </div>
+
+    <div class="filter-group">
       <h3 class="filter-group__title">排序</h3>
       <div class="filter-chips">
         <button
@@ -746,6 +929,34 @@ function apply(): void {
   margin-left: auto;
   font: var(--text-caption);
   color: var(--color-text-secondary);
+}
+
+/* 四维：每维一行（标签 + chips + 输入），行间距要让「哪几个 chip 属于哪一维」看得出来 */
+.filter-facet + .filter-facet {
+  margin-top: var(--space-4);
+}
+
+.filter-facet__count {
+  margin-left: var(--space-1);
+  color: var(--color-text-tertiary);
+}
+
+/* 与年代那两个输入同一款式，只是要容得下一个人名：不设 `max-width`，整行铺满 */
+.filter-facet__input {
+  margin-top: var(--space-2);
+  width: 100%;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font: var(--text-label);
+}
+
+.filter-facet__input:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
 }
 
 .filter-actions {

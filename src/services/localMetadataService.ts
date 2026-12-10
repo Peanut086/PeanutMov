@@ -36,7 +36,7 @@ import {
   localWorkIdOf,
 } from '@/services/localWorkProjectionService';
 import { dirOfPath } from '@/shared/localPaths';
-import { LOCAL_NFO_BUDGET_PER_RUN } from '@/shared/constants';
+import { LOCAL_NFO_BUDGET_PER_RUN, LOCAL_NFO_PARSE_VER } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import type {
@@ -153,6 +153,10 @@ interface RowInput {
   year: number | null;
   mediaKind: string | null;
   episodeCount: number;
+  actors: readonly string[];
+  directors: readonly string[];
+  genres: readonly string[];
+  countries: readonly string[];
   runId: string;
   generation: number;
   builtAt: number;
@@ -171,6 +175,8 @@ export function buildMetadataRow(input: RowInput): LocalWorkMetadata {
     nfoPath: input.candidate.file.relativePath,
     nfoFileId: input.candidate.fileId,
     nfoRevision: input.candidate.revision,
+    // 行出自哪一版解析口径（SE-02 批次 G）：幂等快路据此决定这行还能不能照抄
+    parseVer: LOCAL_NFO_PARSE_VER,
     provenance,
     builtAt: input.builtAt,
     sourceRunId: input.runId,
@@ -188,6 +194,19 @@ export function buildMetadataRow(input: RowInput): LocalWorkMetadata {
   if (input.episodeCount > 0) {
     row.episodeCount = input.episodeCount;
     provenance.episodeCount = provenanceOf(input.builtAt);
+  }
+  // 四维同理：一个都没读到就整格不留（SE-02 批次 G）。空数组会伪装成「这部片没有类型」，
+  // 而真实情况是「这份 nfo 没写」——筛选与界面都按「不知道」处理，不参与。
+  const lists: Array<[MetadataField, readonly string[], (values: string[]) => void]> = [
+    ['actors', input.actors, (v) => (row.actors = v)],
+    ['directors', input.directors, (v) => (row.directors = v)],
+    ['genres', input.genres, (v) => (row.genres = v)],
+    ['countries', input.countries, (v) => (row.countries = v)],
+  ];
+  for (const [field, values, write] of lists) {
+    if (values.length === 0) continue;
+    write([...values]);
+    provenance[field] = provenanceOf(input.builtAt);
   }
   return row;
 }
@@ -243,9 +262,16 @@ export async function collectOnce(
     if (signal?.aborted) return report('skipped_not_clean_terminal', { dirs, skippedBudget, unreadable, reason: 'aborted' });
     const workId = localWorkIdOf(rootId, candidate.dirPath);
     const prevRow = prev.get(workId);
-    // 幂等快路：这份 nfo 的代次与上次采的一样，说明内容没变，连桥都不必碰。
+    // 幂等快路：这份 nfo 的代次与上次采的一样**且那行出自当前解析口径**，说明内容没变，连桥都不必碰。
     // 这一步是「每轮扫 200 个文件」退化成「只读真正变过的那几个」的分水岭。
-    if (prevRow && prevRow.nfoFileId === candidate.fileId && prevRow.nfoRevision === candidate.revision) {
+    // 第三个判据（SE-02 批次 G）不能省：只认文件代次的话，「文件没变」会永远等于「不用重采」，
+    // 解析层新读的四维对存量库一次也补不上——旧行还会自己声称它是完整的。
+    if (
+      prevRow &&
+      prevRow.nfoFileId === candidate.fileId &&
+      prevRow.nfoRevision === candidate.revision &&
+      (prevRow.parseVer ?? 0) === LOCAL_NFO_PARSE_VER
+    ) {
       rows.push(prevRow);
       kept.add(workId);
       carry += 1;
@@ -280,6 +306,10 @@ export async function collectOnce(
             year: outcome.meta.year,
             mediaKind: outcome.meta.kind,
             episodeCount: outcome.meta.episodeCount,
+            actors: outcome.meta.actors,
+            directors: outcome.meta.directors,
+            genres: outcome.meta.genres,
+            countries: outcome.meta.countries,
             runId: verdict.runId,
             generation: verdict.generation,
             builtAt,

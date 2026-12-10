@@ -585,6 +585,15 @@ export const LOCAL_LAST_WATCHED_SCAN_CAP = 20_000;
  * 指纹采样同级，所以闸门也必须同规格存在。触顶即本轮不读，下轮补（宁缺勿假）。
  */
 export const LOCAL_NFO_BUDGET_PER_RUN = 200;
+/**
+ * `parseLocalNfo` 的输出口径代次（SE-02 批次 G）：解析层每加/改一维读法就 +1。
+ *
+ * 存在的原因是幂等快路只认「文件没变」：`nfoFileId + nfoRevision` 相同就整行照抄，
+ * 于是解析层学到的新维度对存量库永远补不上。把它写进行里当第三个判据，代价是升级后
+ * 头一轮全量重采（每根 ≤ `LOCAL_NFO_BUDGET_PER_RUN` 次桥读，下轮继续），换来的是
+ * 「手里这批行确实出自当前解析口径」这句话可以说出口。
+ */
+export const LOCAL_NFO_PARSE_VER = 1;
 /** 一次读回多少行 NFO 元数据用于 join（行 = 一个有可用 NFO 的目录，量级小于 `localWorks`） */
 export const LOCAL_METADATA_SCAN_CAP = 20_000;
 
@@ -605,6 +614,21 @@ export const LOCAL_SEARCH_QUERY_BUDGET_MS = 250;
 export const LOCAL_SEARCH_QUERY_MAX_TOKENS = 32;
 /** 库页关键词长度上限（外部输入，超长直接拒绝而不是拿去跑索引） */
 export const LOCAL_SEARCH_KEYWORD_MAX_LEN = 64;
+/**
+ * 四维筛选值（类型 / 地区 / 演员 / 导演）的允许长度上限（SE-02 批次 G）。
+ *
+ * 与关键词同一立场：超长串不可能是 nfo 里那一项，截断或放宽都会让「筛不到」被读成
+ * 「片库里没有」。归一化时直接判 `null`（这一维不设限），界面念「地址里那一项太长，本轮没按它筛」。
+ */
+export const LOCAL_FACET_VALUE_MAX_LEN = 40;
+/**
+ * 每维最多列几个候选值给筛选弹层（SE-02 批次 G）。
+ *
+ * 取 80 是界面上的可用性问题，不是数据问题：一部大库的演员表能上千，全铺进 chip 会把「类型」
+ * 那一屏挤没。触到上限时结果带 `listTruncated`，界面念「只列了最常见的 80 项，可直接输入」——
+ * 输入框那条路永远通着，所以这不是把冷门演员关在筛选之外。
+ */
+export const LOCAL_FACET_OPTIONS_MAX = 80;
 
 /* ---------- 本地搜索性能预算与降级（SE-03） ---------- */
 /**

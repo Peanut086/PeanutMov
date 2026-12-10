@@ -5,7 +5,7 @@
  * HM-02A 只交付类型、地址恢复与状态隔离，查询实现依赖 v9 本地数据域（HM-02B）。
  */
 import type { LocalParseConfidence, LocalPosterRef, MediaType } from '@/types';
-import { LOCAL_SEARCH_KEYWORD_MAX_LEN } from '@/shared/constants';
+import { LOCAL_FACET_VALUE_MAX_LEN, LOCAL_SEARCH_KEYWORD_MAX_LEN } from '@/shared/constants';
 
 export type LibraryMode = 'source' | 'local';
 
@@ -43,6 +43,11 @@ export interface LibraryQueryInput {
   hasSubtitle?: boolean | null;
   availability?: LibraryAvailabilityFilter | null;
   versionCount?: LibraryVersionFilter | null;
+  /** SE-02 批次 G：目录级 nfo 的四维。值是「清单里那一项」而非子串，超长/空串归一成 null */
+  genre?: string | null;
+  country?: string | null;
+  actor?: string | null;
+  director?: string | null;
   sort?: Partial<LibrarySort> | null;
   cursor?: string | null;
   pageSize?: number | null;
@@ -59,6 +64,11 @@ export interface LibraryQuery {
   hasSubtitle: boolean | null;
   availability: LibraryAvailabilityFilter | null;
   versionCount: LibraryVersionFilter | null;
+  /** 四维筛选（SE-02 批次 G）：`null` = 这一维不设限；有值时按「整格相等」比对 */
+  genre: string | null;
+  country: string | null;
+  actor: string | null;
+  director: string | null;
   sort: LibrarySort;
   cursor: string | null;
   pageSize: number;
@@ -235,6 +245,49 @@ export function localIdentityFilterActive(query: LibraryQuery): boolean {
   );
 }
 
+/**
+ * 四维筛选是否生效中（SE-02 批次 G）。
+ *
+ * 单独一个谓词而不是并进 `localIdentityFilterActive`：那句说的是「年代/类型认不出来的作品
+ * 会被筛掉」，这一句的原因是**目录没采到 nfo**——同一个「少了一批」，两件事，两种说法，
+ * 合成一句用户就分不清该去补识别还是该去补元数据。
+ */
+export function localFacetFilterActive(query: LibraryQuery): boolean {
+  return (
+    query.genre !== null || query.country !== null || query.actor !== null || query.director !== null
+  );
+}
+
+/**
+ * 四维筛选的候选值清单项（SE-02 批次 G）。
+ *
+ * `count` 是「采到这一项的作品数」，用来排序与在 chip 上念条数；它不是命中数——命中数还取决于
+ * 其它筛选条件，弹层里那些条件都还没应用，写「N 部命中」就是预告一个假数。
+ */
+export interface LocalFacetOption {
+  value: string;
+  count: number;
+}
+
+/** 四维的维度名，与 `LibraryQuery` 上那四个字段同名（单数：一次只筛「那一项」） */
+export type LocalFacetDim = 'genre' | 'country' | 'actor' | 'director';
+
+/**
+ * 弹层里那四行 chip 的数据源。两条截断分开报，因为漏的原因不同：
+ * - `metaTruncated`：`workMetadata` 整表读触到 `LOCAL_METADATA_SCAN_CAP`，清单**可能漏项**
+ *   （与查询结果里的 `metadataPartial` 同一判据、同一句话）；
+ * - `listTruncated`：某一维的取值数触到 `LOCAL_FACET_OPTIONS_MAX`，只列了最常见的那几个，
+ *   直接输入那个值仍然筛得到。
+ */
+export interface LocalFacetOptions {
+  genre: LocalFacetOption[];
+  country: LocalFacetOption[];
+  actor: LocalFacetOption[];
+  director: LocalFacetOption[];
+  metaTruncated: boolean;
+  listTruncated: boolean;
+}
+
 export const LIBRARY_DEFAULT_PAGE_SIZE = 30;
 export const LIBRARY_MIN_PAGE_SIZE = 20;
 export const LIBRARY_MAX_PAGE_SIZE = 100;
@@ -284,6 +337,15 @@ function normalizeTrimmedString(value: unknown): string | null {
 function normalizeKeyword(value: unknown): string | null {
   const raw = normalizeTrimmedString(value);
   return raw && raw.length <= LOCAL_SEARCH_KEYWORD_MAX_LEN ? raw : null;
+}
+
+/**
+ * 四维筛选值：去空白后判长度，超长或空串归一成 `null`（= 这一维不设限）。
+ * 与关键词同一口径——擅自截断会让用户以为自己筛的是那部 41 字的冷门标签。
+ */
+function normalizeFacetValue(value: unknown): string | null {
+  const raw = normalizeTrimmedString(value);
+  return raw && raw.length <= LOCAL_FACET_VALUE_MAX_LEN ? raw : null;
 }
 
 function normalizeYear(value: unknown): number | null {
@@ -369,6 +431,10 @@ export function normalizeLibraryQuery(input: LibraryQueryInput = {}): LibraryQue
     hasSubtitle: normalizeHasSubtitle(input.hasSubtitle),
     availability: normalizeAvailability(input.availability),
     versionCount: normalizeVersionFilter(input.versionCount),
+    genre: normalizeFacetValue(input.genre),
+    country: normalizeFacetValue(input.country),
+    actor: normalizeFacetValue(input.actor),
+    director: normalizeFacetValue(input.director),
     sort: normalizeSort(input.sort),
     cursor: normalizeTrimmedString(input.cursor),
     pageSize: normalizePageSize(input.pageSize),
@@ -386,6 +452,10 @@ export function sameNormalizedLibraryQuery(a: LibraryQuery, b: LibraryQuery): bo
     a.hasSubtitle === b.hasSubtitle &&
     a.availability === b.availability &&
     a.versionCount === b.versionCount &&
+    a.genre === b.genre &&
+    a.country === b.country &&
+    a.actor === b.actor &&
+    a.director === b.director &&
     a.sort.by === b.sort.by &&
     a.sort.direction === b.sort.direction &&
     a.cursor === b.cursor &&
