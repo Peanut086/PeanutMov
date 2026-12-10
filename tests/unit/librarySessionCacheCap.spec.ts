@@ -414,4 +414,29 @@ describe('会话缓存水位的下发（HM-03 批次 3）', () => {
     });
     infoSpy.mockRestore();
   });
+
+  /**
+   * 2026-12-10 真机实测：整轮 `已生效` 23 条，其中 18 条是同一份默认档成组重复——下发出口订的是
+   * 整份 `settings:changed`，播放器改倍速/字幕也会补一条。日志要留给「用户真的改了档」。
+   */
+  it('四档没变就不再刷「已生效」，但水位照样下发', () => {
+    const caps = { aggregateKeys: 2, aggregateBytes: 4_096, candidateEntries: 30, resolvedPlayEntries: 300 };
+    const infoSpy = vi.spyOn(logger, 'info');
+    const hits = () => infoSpy.mock.calls.filter((call) => call[0] === '媒体库会话缓存上限已生效').length;
+
+    applySessionCacheCaps(caps);
+    const afterFirst = hits();
+    applySessionCacheCaps({ ...caps });
+    applySessionCacheCaps({ ...caps });
+
+    expect(afterFirst).toBe(1);
+    expect(hits()).toBe(1);
+    // 只是不记日志，不等于没下发
+    expect(sessionCacheStats().candidate.entryCap).toBe(30);
+
+    applySessionCacheCaps({ ...caps, candidateEntries: 40 });
+    expect(hits()).toBe(2);
+    expect(sessionCacheStats().candidate.entryCap).toBe(40);
+    infoSpy.mockRestore();
+  });
 });

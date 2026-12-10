@@ -6,7 +6,8 @@
  *
  * 1. **store 的 `$dispose` 必须登记并被根部调用**。7 个 store 都写了 `$dispose`，
  *    应用根部以前只调 `library` 那一份——契约写完没履行，等于没有。新增 store 忘了进
- *    `storeDisposal` 的登记表，这里直接红。
+ *    `storeDisposal` 的登记表，这里直接红。HM-03B 复验又补一条：根部还要订阅
+ *    「应用正在退场」，只挂 `onUnmounted` 在 Android 上照样是不执行的接线。
  * 2. **`src/player/**` 的取用与释放必须成对**。rAF / 定时器 / 事件监听只要在一个文件里
  *    出现取用而全文件找不到对应的释放函数名，就是「销毁链上没人负责这一步」。
  *    存量豁免走 `PAIRING_BASELINE`，口径**只减不增**。
@@ -129,10 +130,29 @@ describe('store 退出收口的登记与履行（PL-04 批次 E/F）', () => {
     );
   });
 
-  it('应用根部真的调用 disposeAllStores（写在 onUnmounted 里）', () => {
+  it('应用根部真的调用 runExitDisposal（写在 onUnmounted 里）', () => {
     const app = stripComments(readFileSync(join(SRC, 'App.vue'), 'utf8'));
     const unmount = app.slice(app.indexOf('onUnmounted('));
-    expect(unmount.slice(0, 1_200)).toContain('disposeAllStores()');
+    expect(unmount.slice(0, 1_200)).toContain('runExitDisposal()');
+  });
+
+  /**
+   * HM-03B 复验（2026-12-10 真机）：光有 `onUnmounted` 在 Android 上是死接线——退出走
+   * `App.exitApp()`（activity finish），根组件从不卸载，整轮 logcat 里 `已收口` 命中 0 条。
+   * 这条守卫把「另一个触发点必须存在」钉成字面口径，顺手钉住两件事：接线只能用幂等出口，
+   * 以及不许改用 Capacitor 的 `terminate`（Android 不发，等于换个名字再写一条死线）。
+   */
+  it('收口另接「应用正在退场」，且原生侧接在真的退出前', () => {
+    const app = stripComments(readFileSync(join(SRC, 'App.vue'), 'utf8'));
+    const mounted = app.slice(app.indexOf('onMounted('), app.indexOf('onUnmounted('));
+    const atExit = mounted.slice(mounted.indexOf('onAppExit('), mounted.indexOf('onAppExit(') + 200);
+    expect(atExit).toContain('runExitDisposal()');
+
+    const bridge = stripComments(readFileSync(join(SRC, 'native', 'appLifecycle.ts'), 'utf8'));
+    expect(bridge).not.toContain("addListener('terminate'");
+    const exitFn = functionBodyOf(bridge, 'exitApp');
+    expect(exitFn.indexOf('emitExit()')).toBeGreaterThan(-1);
+    expect(exitFn.indexOf('emitExit()')).toBeLessThan(exitFn.indexOf('App.exitApp()'));
   });
 
   it('正控制：口径能认出「定义了 $dispose 的 store」，也不会把散文当契约', () => {

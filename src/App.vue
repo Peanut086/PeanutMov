@@ -15,8 +15,8 @@ import { canGoBack } from '@/composables/useBackButton';
 import { finishSharedCoverRewind, sharedCoverActive } from '@/composables/useSharedElement';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useAchievementStore } from '@/stores/achievementStore';
-import { disposeAllStores } from '@/stores/storeDisposal';
-import { setBackFallback } from '@/native/appLifecycle';
+import { runExitDisposal } from '@/stores/storeDisposal';
+import { onAppExit, setBackFallback } from '@/native/appLifecycle';
 import { hasAllFilesAccess, readCookieFile } from '@/native/netdiskPlugin';
 import { getAllPlatforms } from '@/services/netdiskPlatforms';
 import { hasEnabledNetdiskSource } from '@/services/netdiskConfig';
@@ -118,6 +118,8 @@ router.afterEach((to, from) => {
 
 /** REV-10：提醒自动对账的清理函数（卸载时调用，避免监听泄漏） */
 let stopReminderAutoReconcile: (() => void) | null = null;
+/** 「应用正在退场」的订阅摘除函数（HM-03B 复验：收口在原生退出路径上也要真跑到） */
+let stopExitDisposalListener: (() => void) | null = null;
 
 /**
  * P2-11：同一条提醒可能被回调两次——`reconcile` 到点判定与原生 `localNotificationReceived`
@@ -171,6 +173,15 @@ onMounted(async () => {
       return true;
     }
     return false;
+  });
+
+  /*
+   * HM-03B 复验：收口不能只挂在 `onUnmounted` 上。Android 退出走 activity finish，根组件
+   * 从不卸载（2026-12-10 真机实测三种离场 `已收口` 命中 0 条），所以另订一次「应用正在退场」，
+   * 与下面的卸载钩子共用幂等出口。
+   */
+  stopExitDisposalListener = onAppExit(() => {
+    runExitDisposal();
   });
 
   try {
@@ -229,6 +240,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  stopExitDisposalListener?.();
+  stopExitDisposalListener = null;
   stopReminderAutoReconcile?.();
   stopReminderAutoReconcile = null;
   firedToastKeys.clear();
@@ -236,8 +249,9 @@ onUnmounted(() => {
    * HM-03A / PL-04 批次 E：库/搜索/下载/历史/收藏/设置/源/缓存的在飞请求、订阅与定时器
    * 在应用根部一起收口。以前这里只调 `library.$dispose()`，其余 6 份契约写完就没履行过；
    * 登记表与逐个隔离都在 `storeDisposal`，新增带 `$dispose` 的 store 只需加一行。
+   * 走 `runExitDisposal()` 而不是 `disposeAllStores()`：退场通知那条路可能已经收过口了。
    */
-  disposeAllStores();
+  runExitDisposal();
 });
 
 watch(

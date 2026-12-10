@@ -17,6 +17,11 @@
  * 不受任何 store 生命周期约束——`$dispose` 管不到它们，收口只在这里才有人履行。
  * 它不进 `report`：清缓存失败没有用户可处置的后果（下一次翻页自己回源），记一条日志足够，
  * 而把非 store 的名字塞进 `disposed` 会弄脏守卫用例那条「登记表就是实现 `$dispose` 的 store 全集」的等式。
+ *
+ * **触发点**（2026-12-10 真机实测后补）：只有 `onUnmounted` 时这条链在 Android 上从不跑——根组件不随
+ * activity finish 卸载，实测三种离场 `已收口` 命中 0 条。故另接 `onAppExit`（原生 `App.exitApp()` 之前 +
+ * Web `pagehide(persisted=false)`），两者共用幂等的 `runExitDisposal()`；`disposeAllStores()` 保持可重复调用，
+ * 供 HMR 与单测直接使用。
  */
 import { clearSessionCaches } from '@/services/libraryService';
 import { useCacheStore } from '@/stores/cacheStore';
@@ -84,4 +89,24 @@ export function disposeAllStores(): StoreDisposalReport {
     logger.warn('服务层会话缓存收口失败', error);
   }
   return report;
+}
+
+let exitDisposalDone = false;
+
+/**
+ * 退出路径的统一收口出口（HM-03B 复验）：`onAppExit`、根组件 `onUnmounted` 两个触发点共用，只履行第一次。
+ *
+ * 为什么要「只一次」：优雅退出时这两条会连着命中（先派发退场通知，再随页面销毁卸载组件），
+ * 跑两遍等于在日志里留下两条互相矛盾的账——第二条的条数/字节全是 0，而真机取证要读的就是第一条。
+ * 重复触发不再返回报告，`null` 即「本轮已经收过口」。
+ */
+export function runExitDisposal(): StoreDisposalReport | null {
+  if (exitDisposalDone) return null;
+  exitDisposalDone = true;
+  return disposeAllStores();
+}
+
+/** 测试辅助：清掉「本轮已收口」标记（模块级状态，用例之间会串） */
+export function __resetExitDisposalGuard(): void {
+  exitDisposalDone = false;
 }

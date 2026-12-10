@@ -119,8 +119,9 @@ describe('会话缓存快照与收口（HM-03B）', () => {
   });
 
   it('应用根部收口顺带带走服务层缓存：$dispose 管不到模块作用域那三份', async () => {
-    // 收口入口只有 `disposeAllStores()`（App.vue 的 onUnmounted 里就这一句）。这里断言它
-    // 真的把 `clearSessionCaches()` 履行了：只写出口不接线，等于上限治理白做一半。
+    // 运行期入口是 `runExitDisposal()`（「应用正在退场」+ 根组件卸载两个触发点共用，见
+    // `exitDisposal.spec.ts`）；这里直接调未加幂等门的 `disposeAllStores()`，断言它真的把
+    // `clearSessionCaches()` 履行了：只写出口不接线，等于上限治理白做一半。
     const searchSpy = vi.spyOn(libraryService, 'search').mockResolvedValue(EMPTY_SEARCH);
     await libraryService.listSourceCandidates(TARGET, { scope: 'network' });
     expect(sessionCacheStats().candidate.entries).toBe(1);

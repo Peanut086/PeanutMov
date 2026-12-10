@@ -484,12 +484,27 @@ export function sessionCacheStats(): {
  * 改水位而不是重建实例：重建等于把在用的聚合缓冲清空，用户正在翻的那一页会退回第 1 页；
  * 改水位只让超出新上限的部分先出去，够得着的条目照旧。
  * 生效面是「下一次淘汰起按新水位」，不做主动扫描——上限收紧后由 `setCaps` 立即淘汰一次。
+ * 每次调用都会写水位（幂等），但**四档没变时不再记日志**：日志是给用户看「改档有没有生效」的，
+ * 不是给无关设置变更刷计数的。首次调用必记，所以冷启动那条读数不受影响。
  */
+/** 上一次下发过的四档水位；只为「四档没变就别再刷一条日志」，不是缓存真值 */
+let lastAppliedCaps: SessionCacheCaps | null = null;
+
 export function applySessionCacheCaps(caps?: SessionCacheCaps | null): void {
   const next = caps ?? defaultSessionCacheCaps();
+  const unchanged =
+    lastAppliedCaps !== null &&
+    lastAppliedCaps.aggregateKeys === next.aggregateKeys &&
+    lastAppliedCaps.aggregateBytes === next.aggregateBytes &&
+    lastAppliedCaps.candidateEntries === next.candidateEntries &&
+    lastAppliedCaps.resolvedPlayEntries === next.resolvedPlayEntries;
+  lastAppliedCaps = { ...next };
   aggregateState.setCaps({ maxEntries: next.aggregateKeys, maxBytes: next.aggregateBytes });
   candidateCache.setCaps({ maxEntries: next.candidateEntries });
   resolvedPlayCache.setCaps({ maxEntries: next.resolvedPlayEntries });
+  // 下发出口订的是整份 `settings:changed`，播放器改倍速/字幕也会补一条；2026-12-10 真机 23 条
+  // `已生效` 里 18 条是同一份默认档的成组重复。水位仍照发（幂等），只是不再刷无意义的读数。
+  if (unchanged) return;
   logger.info('媒体库会话缓存上限已生效', {
     aggregateKeys: next.aggregateKeys,
     aggregateBytes: next.aggregateBytes,

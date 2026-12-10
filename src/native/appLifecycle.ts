@@ -11,9 +11,12 @@ import { logger } from '@/shared/logger';
 export type AppLifecycleState = 'active' | 'background';
 type StateListener = (state: AppLifecycleState) => void;
 type BackListener = () => boolean;
+type ExitListener = () => void;
 
 const stateListeners = new Set<StateListener>();
 const backListeners = new Set<BackListener>();
+/** 「应用自己决定退出」的订阅者，见 `onAppExit` */
+const exitListeners = new Set<ExitListener>();
 /**
  * 全局兜底：业务监听器都没消费返回键时调用。
  *
@@ -31,6 +34,16 @@ function emitState(state: AppLifecycleState): void {
       listener(state);
     } catch (e) {
       logger.warn('生命周期监听器异常', e);
+    }
+  }
+}
+
+function emitExit(): void {
+  for (const listener of [...exitListeners]) {
+    try {
+      listener();
+    } catch (e) {
+      logger.warn('退出收口监听器异常', e);
     }
   }
 }
@@ -59,7 +72,11 @@ function attachWeb(): void {
   document.addEventListener('visibilitychange', () => {
     emitState(document.visibilityState === 'hidden' ? 'background' : 'active');
   });
-  window.addEventListener('pagehide', () => emitState('background'));
+  window.addEventListener('pagehide', (event) => {
+    emitState('background');
+    // 进 bfcache 的 pagehide（persisted=true）用户还会原样回来，收口等于把翻页缓冲白扔一次
+    if (!event.persisted) emitExit();
+  });
   window.addEventListener('pageshow', () => emitState('active'));
 }
 
@@ -84,7 +101,7 @@ async function attachNative(): Promise<void> {
       } catch (e) {
         logger.warn('返回键兜底处理异常', e);
       }
-      if (!handled) void App.exitApp();
+      if (!handled) void exitApp();
     });
   } catch (e) {
     logger.debug('App 插件监听不可用，回退 Web 事件', e);
@@ -102,6 +119,23 @@ export function onAppStateChange(cb: StateListener): () => void {
   return () => {
     stateListeners.delete(cb);
     sourceRefCount = Math.max(0, sourceRefCount - 1);
+  };
+}
+
+/**
+ * 订阅「应用正在退场」；返回取消函数。HM-03B 复验接的线。
+ *
+ * 两个来源：原生侧在 `App.exitApp()` 之前发（含返回键按到栈底那条路），Web 侧在
+ * `pagehide` 且 `persisted === false` 时发（真卸载/关页，进 bfcache 不发）。
+ * **边界要认**：Android 上被系统回收、最近任务划掉、`force-stop` 都不会发——那三种情况进程
+ * 连同堆一起没了，收口没有对象；本通知管的是「应用自己走优雅退出」这一档。
+ */
+export function onAppExit(cb: ExitListener): () => void {
+  attachWeb();
+  if (isNative()) void attachNative();
+  exitListeners.add(cb);
+  return () => {
+    exitListeners.delete(cb);
   };
 }
 
@@ -144,9 +178,18 @@ export function pressBackButton(): boolean {
   }
 }
 
-/** 退出 App（Web 下 no-op） */
+/**
+ * 退出 App（Web 下 no-op）。
+ *
+ * 真的会走原生退出时才派发一次「应用正在退场」：`App.exitApp()` 是全仓唯一的优雅退出出口
+ * （返回键栈底也走这里），收口只能挂在这儿——Capacitor 的 `terminate` 事件**只有 iOS 发**，
+ * Android 的 AppPlugin 只 notify appStateChange / pause / resume / backButton / appUrlOpen /
+ * appRestoredResult（@capacitor/app 7.1.2 源码核对），挂 `terminate` 等于再写一条永不执行的接线。
+ * Web 侧不派发：这里的 no-op 不会关掉标签页，清了缓存页面还活着，等于凭空把翻页缓冲扔一次。
+ */
 export async function exitApp(): Promise<void> {
   if (!isNative()) return;
+  emitExit();
   try {
     await App.exitApp();
   } catch (e) {
@@ -166,6 +209,7 @@ export function isAppActive(): boolean {
 export function resetLifecycleState(): void {
   stateListeners.clear();
   backListeners.clear();
+  exitListeners.clear();
   sourceRefCount = 0;
 }
 
