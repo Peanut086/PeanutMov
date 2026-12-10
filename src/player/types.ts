@@ -209,6 +209,12 @@ export interface PlayableEngine {
   getDuration(): number;
   getBuffered(): number;
   /**
+   * 拆引擎前异步读一次真实播放位置。原生引擎的 `getCurrentTime` 是 1s 轮询的缓存值，
+   * 卸载 flush 直接用它会把「离开瞬间的位置」丢给判重吞掉；Web 引擎读 video 元素是
+   * 实时的，可不实现（调用方必须容忍缺失/失败）。
+   */
+  readProgress?(): Promise<{ currentTime: number; duration: number } | null>;
+  /**
    * 画面帧统计（黑屏检测）：`totalFrames === 0` 且 `videoWidth > 0` 表示
    * 「解码器吃下了码流但一帧都没出」（多为 WebView 不支持该视频编码）。
    * 无视频轨或主动纯音频返回 null。

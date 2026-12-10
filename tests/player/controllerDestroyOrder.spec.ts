@@ -54,7 +54,15 @@ interface Internals {
   subtitles: { clear: () => void };
   fullscreen: { destroy: () => void };
   orientation: { destroy: () => void };
-  progress: { stop: () => void; flush: () => Promise<void>; dispose: () => void };
+  progress: {
+    stop: () => void;
+    flush: () => Promise<void>;
+    dispose: () => void;
+    update: (currentTime: number, duration: number) => void;
+    tick: () => Promise<void>;
+  };
+  /** save 回调要求 load 过（options 非空）才落 onProgress；进度用例直接注入 */
+  options: PlayerLoadOptions | null;
   listeners: Map<string, unknown>;
   destroyed: boolean;
 }
@@ -191,6 +199,86 @@ describe('销毁链的单项隔离', () => {
     await expect(ctl.destroy()).resolves.toBeUndefined();
     expect(fullscreen).toHaveBeenCalledTimes(1);
     expect(ctl.getPlayerState()).toBe('idle');
+  });
+});
+
+describe('卸载前的新鲜进度读取（captureFreshProgress）', () => {
+  /**
+   * 真机 MuMu 2026-12-10 定案的形状：原生引擎进度靠 1s 轮询进 reporter，
+   * 卸载 flush 用轮询缓存值与最近一次 5s 采样判重（差 <0.5s）被吞，
+   * 离开瞬间的位置最多丢 ~2s。销毁链第一步必须从引擎读一次真实位置。
+   */
+  it('引擎报新鲜位置：flush 写下离开瞬间的位置，判重吞不掉', async () => {
+    const onProgress = vi.fn((_snapshot: { positionSec: number }) => {});
+    const ctl = new PlayerController({ onProgress });
+    mount(ctl);
+    const engine = {
+      destroy: vi.fn(),
+      readProgress: vi.fn(async () => ({ currentTime: 6.5, duration: 14.16 })),
+    };
+    internals(ctl).engine = engine as never;
+    const inner = internals(ctl);
+    // 5s 采样已把轮询缓存值 4.8 写进 lastSnapshot
+    inner.options = makeOptions();
+    inner.progress.update(4.8, 14.16);
+    await inner.progress.tick();
+    expect(onProgress).toHaveBeenCalledTimes(1);
+
+    await ctl.destroy();
+
+    expect(engine.readProgress).toHaveBeenCalledTimes(1);
+    expect(onProgress).toHaveBeenCalledTimes(2);
+    expect(onProgress.mock.calls[1]?.[0]?.positionSec).toBe(6.5);
+  });
+
+  it('新鲜位置与最近采样差 <0.5s：判重仍生效，不双写', async () => {
+    const onProgress = vi.fn(() => {});
+    const ctl = new PlayerController({ onProgress });
+    mount(ctl);
+    internals(ctl).engine = {
+      destroy: vi.fn(),
+      readProgress: vi.fn(async () => ({ currentTime: 5.1, duration: 14.16 })),
+    } as never;
+    const inner = internals(ctl);
+    inner.options = makeOptions();
+    inner.progress.update(4.8, 14.16);
+    await inner.progress.tick();
+
+    await ctl.destroy();
+
+    expect(onProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('readProgress 卡死：300ms 上限放弃，销毁链照常走完', async () => {
+    vi.useFakeTimers();
+    const onProgress = vi.fn(() => {});
+    const ctl = new PlayerController({ onProgress });
+    mount(ctl);
+    const engine = {
+      destroy: vi.fn(),
+      readProgress: vi.fn(() => new Promise<null>(() => {})),
+    };
+    internals(ctl).engine = engine as never;
+
+    const pending = ctl.destroy();
+    await vi.advanceTimersByTimeAsync(300);
+    await pending;
+
+    expect(engine.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('引擎没有 readProgress（Web 引擎/测试假件）：直接按缓存值落库', async () => {
+    const onProgress = vi.fn(() => {});
+    const ctl = new PlayerController({ onProgress });
+    mount(ctl);
+    withFakeEngine(ctl);
+    const inner = internals(ctl);
+    inner.options = makeOptions();
+    inner.progress.update(4.8, 14.16);
+    await inner.progress.tick();
+
+    await expect(ctl.destroy()).resolves.toBeUndefined();
+    expect(onProgress).toHaveBeenCalledTimes(1);
   });
 });
 

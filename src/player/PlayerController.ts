@@ -41,6 +41,7 @@ import {
   CONTROLS_HIDE_DELAY_MS,
   FIRST_FRAME_POLL_MS,
   FIRST_FRAME_TIMEOUT_MS,
+  FRESH_PROGRESS_READ_TIMEOUT_MS,
   HLS_METADATA_TIMEOUT_MS,
   LOCAL_DECODE_SKIP_SEC,
   LOAD_METADATA_TIMEOUT_MS,
@@ -2218,6 +2219,30 @@ export class PlayerController {
 
   /* ================= 进度 ================= */
 
+  /**
+   * 拆引擎前从引擎读一次真实播放位置。原生引擎的进度靠 1s 轮询进 reporter，
+   * 卸载 flush 若直接用缓存值，会与最近一次 5s 采样判重（差 <0.5s）被吞——
+   * 实测离开瞬间的位置最多丢 ~2s。桥没回应时按缓存值落库，不拖住销毁链。
+   */
+  private async captureFreshProgress(): Promise<void> {
+    const engine = this.engine;
+    if (!engine?.readProgress) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const fresh = await Promise.race([
+        engine.readProgress(),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), FRESH_PROGRESS_READ_TIMEOUT_MS);
+        }),
+      ]);
+      if (fresh) this.progress.update(fresh.currentTime, fresh.duration);
+    } catch {
+      /* 读不到就按轮询缓存值落库 */
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
   async flushProgress(): Promise<void> {
     await this.progress.flush();
   }
@@ -2402,6 +2427,8 @@ export class PlayerController {
         this.configureLoadedEngine = null;
       }],
       ['stallWatchdog', () => this.stopStallWatchdog()],
+      // 引擎还活着时读一次真实位置，进度才不会带着 1s 轮询的滞后落库（见 captureFreshProgress）
+      ['freshProgress', () => this.captureFreshProgress()],
       ['progress.stop', () => this.progress.stop()],
       // 引擎先拆：原生引擎出声不归页面 DOM 管，进度落盘卡住/失败不得拖住销毁
       ['engine', () => this.destroyEngine()],

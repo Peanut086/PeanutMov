@@ -394,6 +394,16 @@ export class NativeEngine implements PlayableEngine {
     return this.positionSec;
   }
 
+  async readProgress(): Promise<{ currentTime: number; duration: number } | null> {
+    if (!this.ready) return null;
+    const p = await ExoPlayer.progress();
+    if (p.positionMs < 0) return null;
+    const currentTime = p.positionMs / 1000;
+    this.positionSec = currentTime;
+    if (p.durationMs > 0) this.durationSec = p.durationMs / 1000;
+    return { currentTime, duration: this.durationSec };
+  }
+
   getFrameStats(): { videoWidth: number; videoHeight: number; totalFrames: number } | null {
     if (this.audioOnly || this.hasVideoTrack !== true) return null;
     return {

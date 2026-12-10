@@ -133,3 +133,8 @@ export const STALL_MIN_ADVANCE_SEC = 0.5;
 export const NET_STALL_STUCK_MS = 25_000;
 /** FIX-PLAY-C2：本地播放解码错误时，容错重播向前跳开的秒数（坏件通常局部，跳过可续看） */
 export const LOCAL_DECODE_SKIP_SEC = 10;
+/**
+ * 卸载/flush 前向原生桥读一次真实位置的超时。远小于一次轮询周期（1s）：
+ * 桥没回应就放弃新鲜值，按轮询缓存值落库，不得拖住销毁链。
+ */
+export const FRESH_PROGRESS_READ_TIMEOUT_MS = 300;

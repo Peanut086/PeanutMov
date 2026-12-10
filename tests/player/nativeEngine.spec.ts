@@ -512,3 +512,54 @@ describe('NativeEngine 原生会话与 Surface 诊断', () => {
     expect(events.onTimeUpdate).not.toHaveBeenCalled();
   });
 });
+
+describe('NativeEngine.readProgress（卸载前的新鲜位置读取）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    h.stateListeners.clear();
+    h.fakes.prepare.mockResolvedValue(undefined);
+    h.fakes.release.mockResolvedValue(undefined);
+    h.fakes.progress.mockResolvedValue({ positionMs: 0, durationMs: 0, droppedFrames: 0 });
+    h.fakes.addListener.mockImplementation(async (_event, cb) => {
+      h.stateListeners.add(cb);
+      return { remove: async () => { await h.removeListener(cb); } };
+    });
+  });
+
+  afterEach(async () => {
+    await Promise.all(engines.splice(0).map((engine) => engine.destroy()));
+    h.stateListeners.clear();
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('ready 后返回桥上的真实位置，并同步刷新轮询缓存值', async () => {
+    const engine = createEngine();
+    // 未 ready：返回 null（调用方按缓存值落库）
+    await expect(engine.readProgress()).resolves.toBeNull();
+
+    const loadPromise = engine.load(makeSource());
+    await flush();
+    emitState({ state: 'ready', duration: 14160, positionMs: 0 });
+    await loadPromise;
+
+    h.fakes.progress.mockResolvedValue({ positionMs: 6500, durationMs: 14160, droppedFrames: 0 });
+    await expect(engine.readProgress()).resolves.toEqual({ currentTime: 6.5, duration: 14.16 });
+    expect(engine.getCurrentTime()).toBe(6.5);
+    expect(engine.getDuration()).toBe(14.16);
+  });
+
+  it('桥报 positionMs<0（无有效进度）时返回 null，不污染缓存', async () => {
+    const engine = createEngine();
+    const loadPromise = engine.load(makeSource());
+    await flush();
+    emitState({ state: 'ready', duration: 14160, positionMs: 1200 });
+    await loadPromise;
+
+    h.fakes.progress.mockResolvedValue({ positionMs: -1, durationMs: 0, droppedFrames: 0 });
+    await expect(engine.readProgress()).resolves.toBeNull();
+    expect(engine.getCurrentTime()).toBe(1.2);
+  });
+});
