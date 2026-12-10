@@ -66,6 +66,24 @@ export const localWorksRepo = {
     );
   },
 
+  /**
+   * 一次事务点查一批 `workId`（BK-02 导出用，口径同 `localFileRepo.getMany`）。
+   *
+   * 投影行可能已经不存在（整根重扫过、目录被删），所以返回的 Map 允许比入参少——
+   * 少掉的那些由调用方按「没有投影行」处理，不在仓储里替业务补默认值。
+   */
+  async getMany(workIds: string[]): Promise<Map<string, LocalWorkRecord>> {
+    const unique = [...new Set(workIds)];
+    if (unique.length === 0) return new Map();
+    const rows = await withTx(['localWorks'], 'readonly', (tx) => {
+      const store = tx.objectStore(STORE_NAMES.localWorks);
+      return Promise.all(unique.map((id) => store.get(id)));
+    });
+    const out = new Map<string, LocalWorkRecord>();
+    for (const row of rows) if (row) out.set(row.workId, row);
+    return out;
+  },
+
   async count(tx?: CinemaReadTx): Promise<number> {
     if (tx) return countVia(tx);
     return withTx(['localWorks'], 'readonly', (inner) => countVia(inner));

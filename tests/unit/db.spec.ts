@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：27 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory）与全部索引均存在', async () => {
+  it('建表：28 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -67,6 +67,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'media',
         'playbackProgress',
         'reminders',
+        'relinkItems',
         'scanRuns',
         'skipMarks',
         'sources',
@@ -98,6 +99,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'workMetadata',
         'playbackProgress',
         'workHistory',
+        'relinkItems',
       ],
       'readonly',
     );
@@ -162,6 +164,11 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 展开各源进度是拿账本回事实表点查，不在派生表上预留索引（升级规则 1：建了删不掉）
     expect([...tx.objectStore('workHistory').indexNames].sort()).toEqual(['by-updated']);
     expect(tx.objectStore('workHistory').keyPath).toBe('id');
+    // v17（BK-02）新增 relinkItems：备份恢复出的本地域暂存行。两个索引就是全部查询面
+    // （报告页按会话取、purgeRoot 按本机根清账）。`match` 是低基数标记，不建索引——
+    // 建了删不掉（升级规则 1），而报告要的分组是在会话那批行里现数
+    expect([...tx.objectStore('relinkItems').indexNames].sort()).toEqual(['by-root', 'by-session']);
+    expect(tx.objectStore('relinkItems').keyPath).toBe('id');
     await tx.done;
   });
 

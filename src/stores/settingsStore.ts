@@ -41,6 +41,8 @@ export const useSettingsStore = defineStore('settings', () => {
         lastScheduledAt: null,
         lastBackupAt: null,
         lastError: null,
+        // 与 `BACKUP_DEFAULTS` / `defaultBackupSettings()` 同口径：默认不带全量本地索引（BK-02 U2）
+        localFullIndexEnabled: false,
       },
   );
 

@@ -40,9 +40,11 @@ export const DB_NAME = 'cinema-db';
  * v15（PL-02）：playbackProgress store（逐集逐文件版本进度，一行 = 一个版本；备份只收在线域，
  *    见下面 BACKUP_SCHEMA_VERSION 的 v6 那条）；
  * v16（HI-01）：workHistory store（作品级观看记录投影，一行 = 一部作品的一张卡；
- *    整表可由 `history` + `playbackProgress` 重算，不进备份）。
+ *    整表可由 `history` + `playbackProgress` 重算，不进备份）；
+ * v17（BK-02）：relinkItems store（备份恢复出来的本地域**暂存行**，一行 = 一个待重关联的对象；
+ *    本机没有对应文件时它不该污染 `localFiles` / `playbackProgress`，所以另立一张表暂存）。
  */
-export const DB_VERSION = 16;
+export const DB_VERSION = 17;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -302,9 +304,26 @@ export const MAX_SUBSCRIPTION_SOURCES = 500;
  * 备份文件 schemaVersion（v2 起纳入直播源/EPG 源/频道偏好/节目提醒；v3 起纳入散装用户数据 kv；
  * v4 起纳入片头片尾标记；v5 起纳入订阅实体并自带内容摘要；
  * v6 起纳入逐版本播放进度 `playbackProgress`，且只带 `origin === 'web'` 那些行——决策 V4：
- * 本地/下载的版本键是本机随机 id，搬到另一台设备指不到任何东西，带过去只会互相冒充）
+ * 本地/下载的版本键是本机随机 id，搬到另一台设备指不到任何东西，带过去只会互相冒充）；
+ * v7 起纳入本地片库的可移植快照 `localLibrary`（BK-02 决策 U2/U3）：只带根清单、便携文件键
+ * 与被用户数据引用的文件，恢复后先进 `relinkItems` 暂存表，匹配上本机文件才落成正式行
  */
-export const BACKUP_SCHEMA_VERSION = 6;
+export const BACKUP_SCHEMA_VERSION = 7;
+/**
+ * 全量本地索引导出时的条目上限（BK-02 决策 U2 的闸门）。
+ *
+ * `localFiles` 可达 `LOCAL_SCAN_MAX_ENTRIES`（20 万条），而备份是 `JSON.stringify` 一次性
+ * 成串、导入侧 `JSON.parse` 一次性展开——没有上限就等于让用户把一次内存事故导出成文件。
+ * 超限截断并如实记 `truncated=true`，恢复端据此把「没导全」与「文件都丢了」分开念。
+ */
+export const BACKUP_LOCAL_INDEX_MAX_FILES = 20_000;
+/**
+ * 单次导入写进暂存表的重关联行上限（BK-02）。
+ *
+ * 报告页与匹配都要把一个会话的行握在内存里，无界会把「恢复一份备份」变成一次卡顿现场。
+ * 超上限只多带前若干条并在报告里念「另有 N 条未带入」，不静默丢弃。
+ */
+export const RELINK_MAX_ITEMS = 30_000;
 
 /* ---------- 本地目录根（IM-01） ---------- */
 /**

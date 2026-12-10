@@ -42,6 +42,25 @@ export const localFileRepo = {
     );
   },
 
+  /**
+   * 一次事务点查一批 id（BK-02 导出用）。
+   *
+   * 存在的唯一理由：备份的默认口径要「被用户数据引用到的那些文件」，逐条 `get` 会把几十上百次
+   * 点查摊成几十上百个事务。返回 Map 而不是数组——调用方要的是「按 id 找」，缺 id 就是缺行，
+   * 不需要在数组里翻。
+   */
+  async getMany(ids: string[]): Promise<Map<string, LocalFileEntry>> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+    const rows = await withTx(['localFiles'], 'readonly', (tx) => {
+      const store = tx.objectStore(STORE_NAMES.localFiles);
+      return Promise.all(unique.map((id) => store.get(id)));
+    });
+    const out = new Map<string, LocalFileEntry>();
+    for (const row of rows) if (row) out.set(row.id, row);
+    return out;
+  },
+
   /** 同根同相对路径的全部候选（非唯一索引，正常应为 1 条，重名/大小写场景可能多条） */
   async findByPath(rootId: string, relativePath: string, tx?: CinemaReadTx): Promise<LocalFileEntry[]> {
     if (tx) return findByPathVia(tx, rootId, relativePath);

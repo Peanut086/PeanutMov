@@ -74,8 +74,26 @@ export const workMetadataRepo = {
    * 某根的既有元数据行（采集前置读，用来做「内容没变就别刷 `updatedAt`」的幂等判断）。
    * 一个根里有 nfo 的目录数量级远小于 `localFiles`，且受 `LOCAL_METADATA_SCAN_CAP` 兜底。
    */
-  async listByRoot(rootId: string): Promise<LocalWorkMetadata[]> {
+  async listByRoot(rootId: string, tx?: CinemaReadTx): Promise<LocalWorkMetadata[]> {
+    if (tx) return listByRootVia(tx, rootId);
     return withTx(['workMetadata'], 'readonly', (inner) => listByRootVia(inner, rootId));
+  },
+
+  /**
+   * 按 `workId` 批量删（BK-02 撤销 apply 用）。
+   *
+   * 为什么不用 `replaceRoot`：撤销只该减掉日志里那批行，而整根替换要求调用方**已经看完整个根**
+   * （见上面那段纪律），拿一份可能不全的行集去替换等于无中生有地删数据。
+   */
+  async removeMany(workIds: string[], tx?: CinemaTx): Promise<number> {
+    if (workIds.length === 0) return 0;
+    const run = async (inner: CinemaTx): Promise<number> => {
+      const store = inner.objectStore(STORE_NAMES.workMetadata);
+      for (const id of workIds) await store.delete(id);
+      return workIds.length;
+    };
+    if (tx) return run(tx);
+    return withTx(['workMetadata'], 'readwrite', run);
   },
 
   /**

@@ -949,6 +949,13 @@ async function exportLogs(): Promise<void> {
 
         <SettingsGroup title="数据">
           <SettingsRow label="数据备份与恢复" chevron @click="go('/settings/backup')" />
+          <!-- BK-02：导入只写暂存表，这一段必须有人带着走完；入口与备份页各放一处 -->
+          <SettingsRow
+            label="迁移与重关联"
+            description="把备份里的观看进度接回本机目录"
+            chevron
+            @click="go('/settings/migration')"
+          />
           <SettingsRow
             label="智能预加载"
             description="WiFi 环境下提示预加载内容到本地"

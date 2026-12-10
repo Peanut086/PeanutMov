@@ -36,6 +36,14 @@ export interface PlaybackVersion {
    * 嗅探是有预算的 IO，落在预算外的文件和「这个文件真播不了」在数据上必须是两回事。
    */
   capability?: PlaybackCapabilityAssessment | null;
+  /**
+   * BK-02 批次 E：「进度还在、文件不在」的那半句事实（HI-03 批次 C 的 `availability` 消费口）。
+   *
+   * 只在版本不可用（缺失 / 需授权）且版本表里确实留着续播位置时才有值。缺省不等于「没看过」——
+   * 整根移除只标 `missing` 不删进度行（HI-03 决策 U4），位置一直留着，重挂目录就接得回去；
+   * 界面没有这一格就会让用户以为删文件等于丢进度，从而不敢重扫。
+   */
+  progressKept?: { positionSec: number } | null;
 }
 
 export type LocatorTarget =

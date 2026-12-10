@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { withTx } from '@/db/index';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
+import { kvRepo } from '@/db/repositories/kvRepo';
+import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { backupFileKeyOf } from '@/services/backupLocalLibrary';
 import { backupService } from '@/services/backupService';
+import { KV_KEY_RELINK_SESSION } from '@/db/kvKeys';
 import { AppError } from '@/shared/errors';
-import type { BackupFile, FavoriteRecord, HistoryRecord, Source } from '@/types';
+import { BACKUP_SCHEMA_VERSION } from '@/shared/constants';
+import type { BackupFile, FavoriteRecord, HistoryRecord, RelinkItem, Source } from '@/types';
 
 import { resetAll } from './helpers';
 
@@ -217,5 +222,140 @@ describe('REV-01 backupService.importData 事务原子性', () => {
     const messages = errorSpy.mock.calls.map((args) => String(args[1] ?? ''));
     expect(messages.some((text) => text.includes('事务已提前结束'))).toBe(true);
     errorSpy.mockRestore();
+  });
+});
+
+/* ---------- BK-02（决策 U6）：暂存表的写入与主事务同生共死 ---------- */
+
+const REL = '士兵突击/ep01.mkv';
+
+/** 一份「真的会摊出暂存行」的本地片库段：一个根、一条索引、一行进度 */
+function localLibrarySection() {
+  return {
+    scope: 'referenced' as const,
+    truncated: false,
+    exportedAt: NOW,
+    roots: [
+      {
+        rootIndex: 1,
+        displayName: 'Movies',
+        platform: 'android' as const,
+        pathDigest: null,
+        fileCount: 1,
+        state: 'granted' as const,
+      },
+    ],
+    files: [
+      {
+        fileKey: backupFileKeyOf(1, REL),
+        rootIndex: 1,
+        relativePath: REL,
+        name: 'ep01.mkv',
+        kind: 'video' as const,
+        size: 2048,
+        mtimeMs: NOW,
+        contentHash: null,
+        hashTier: 'none' as const,
+        availability: 'available' as const,
+      },
+    ],
+    works: [],
+    parseOverrides: [],
+    posterOverrides: [],
+    workMetadata: [],
+    progress: [
+      {
+        fileKey: backupFileKeyOf(1, REL),
+        rootIndex: 1,
+        showKey: 's:士兵突击#1',
+        season: 1,
+        episodeNumber: 1,
+        episodeId: null,
+        positionSec: 300,
+        durationSec: 600,
+        finished: false,
+        availability: 'available' as const,
+        title: '士兵突击',
+        rev: 1,
+        updatedAt: NOW,
+      },
+    ],
+    kv: [],
+  };
+}
+
+function localBackup(tag: string): BackupFile {
+  return {
+    ...makeBackup(),
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    // 两笔导入用不同身份：事务若像 REV-01 那样提前提交，失败那批的 id 会留在库里，看得见
+    sources: [makeSource(`${tag}-src`)],
+    favorites: [makeFavorite(`${tag}-src`, 'm1')],
+    history: [makeHistory(`${tag}-src`, 'm1')],
+    localLibrary: localLibrarySection(),
+  } as BackupFile;
+}
+
+async function stagingCount(): Promise<number> {
+  return withTx(['relinkItems'], 'readonly', (tx) => tx.objectStore('relinkItems').count());
+}
+
+describe('BK-02 暂存写入的事务原子性（决策 U6）', () => {
+  // 本块从空库开始：上一块的 `keep-*` 数据会混进「快照未变」的比较里，让回滚断言失去意义
+  beforeEach(async () => {
+    await resetAll();
+    await seedExisting();
+  });
+
+  it('暂存写入中途抛错 → 覆盖模式已清的表与上一批暂存行一起回滚', async () => {
+    const first = await backupService.importData(localBackup('first'), 'overwrite');
+    expect(first.relinkItems).toBeGreaterThan(0);
+    const firstSession = await kvRepo.get<string>(KV_KEY_RELINK_SESSION);
+    const before = await snapshot();
+    const stagingBefore = await stagingCount();
+    expect(stagingBefore).toBe(first.relinkItems);
+
+    const original = backupService.importData.bind(backupService);
+    // 暂存写在外层事务的最后一步：前面的清表与写入都已发生，只有整笔回滚才算原子
+    const spy = vi.spyOn(relinkItemRepo, 'saveMany').mockImplementation(async (rows, tx) => {
+      if (!tx) return;
+      await tx.objectStore('relinkItems').put(rows[0] as RelinkItem);
+      throw new AppError('E_INVALID_STATE', '模拟暂存写入中途失败');
+    });
+
+    try {
+      await expect(original(localBackup('second'), 'overwrite')).rejects.toBeInstanceOf(AppError);
+      // 覆盖模式本该先清 sources/favorites/history，再清上一批暂存行——失败后两者都得原样回来
+      expect(await snapshot()).toEqual(before);
+      expect(await sourceRepo.list()).not.toContainEqual(expect.objectContaining({ id: 'second-src' }));
+      expect(await relinkItemRepo.countBySession(firstSession!)).toBe(stagingBefore);
+      expect(await stagingCount()).toBe(stagingBefore);
+      expect(await kvRepo.get(KV_KEY_RELINK_SESSION)).toBe(firstSession);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('正控制：不换内容时覆盖导入确实会重写这些表（否则上面的回滚断言是空的）', async () => {
+    await backupService.importData(localBackup('first'), 'overwrite');
+    const before = await snapshot();
+
+    await backupService.importData(localBackup('second'), 'overwrite');
+
+    const after = await snapshot();
+    expect(after).not.toEqual(before);
+    expect(after.sources).toContain('second-src');
+    expect(after.sources).not.toContain('first-src');
+  });
+
+  it('正常导入把暂存行与会话指针写进同一笔事务，正式本地表不受影响', async () => {
+    const report = await backupService.importData(localBackup('merge'), 'merge');
+    const sessionId = await kvRepo.get<string>(KV_KEY_RELINK_SESSION);
+    expect(report.relinkItems).toBe(await relinkItemRepo.countBySession(sessionId!));
+    // 指针指向的会话必须就是这批行的会话：对不上等于报告页刷新后找不到自己导入的那批
+    const rows = await relinkItemRepo.listBySession(sessionId!);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((row) => row.sessionId === sessionId && row.match === 'pending')).toBe(true);
+    expect(new Set(rows.map((row) => row.rootId))).toEqual(new Set(['']));
   });
 });

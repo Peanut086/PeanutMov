@@ -101,6 +101,16 @@
  *   回滚方式：`git revert` 后 v15 及以下客户端忽略多出的 store，历史页退回「一条 = 一个源条目」
  *   的老口径（读的直接是 `history`，不会读到脏数据）；装过 v16 的设备装回 v15 包同样走
  *   `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v17（2026-12-10，BK-02）：新增 `relinkItems` store（备份恢复出的本地域暂存行，主键 =
+ *   `stableId('ri', sessionId, kind, portableKey)`，索引 `by-session` / `by-root`）。纯新增 store，
+ *   迁移内不回填：这表的内容只在「导入一份带 `localLibrary` 节点的备份」时产生（同版本
+ *   `BACKUP_SCHEMA_VERSION` 6→7）。本地域正式表（`localRoots` ~ `playbackProgress`）依旧
+ *   不进备份——恢复时先落这张暂存表（只存便携根序号 / fileKey / workKey），等用户在新机器上
+ *   授权目录、扫完索引，由 `backupRelinkService` 按「相对路径 → 指纹 → size+mtime → 手动」
+ *   四级匹配出本机 id，才写进正式表。
+ *   回滚方式：`git revert` 后 v16 及以下客户端忽略多出的 store，导入退回「本地域不进备份」的
+ *   老口径；装过 v17 的设备装回 v16 包同样走 `E_VERSION_UNSUPPORTED`（db/index.ts 刻意不删库），
+ *   需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -333,5 +343,20 @@ export function upgrade(
   if (oldVersion < 16) {
     const workHistory = db.createObjectStore('workHistory', { keyPath: 'id' });
     workHistory.createIndex('by-updated', 'updatedAt');
+  }
+  // v17（BK-02）：relinkItems（备份恢复出的本地域暂存行）。纯新增 store，迁移内**不回填**——
+  // 老设备没有待重关联的东西，这表天生从「导入一份带 localLibrary 的备份」那一刻开始有内容。
+  // 为什么需要这张表：`localFiles` / `playbackProgress` 的主键全是本机身份（fileId 随机、
+  // rootId 由 uri 派生），恢复当场用户还没授权目录，正式表里的行无处可落；直接插就是
+  // 一批永远 join 不上的死行，还会被投影、备份统计和「仅看可用」筛选当成真的。
+  // 两个索引各有消费面（报告页按会话取、purgeRoot 按本机根清账），`match` 不建索引：
+  // 低基数标记配不上「建了删不掉」的永久债（规则 1），报告要的分组是在会话那批行里现数。
+  // 回滚方式：git revert 后 v16 及以下客户端忽略多出的 store，导入退回「本地域不进备份」的
+  // 老口径（v6 备份本来就没有 `localLibrary` 节点）；装过 v17 的设备装回 v16 包走
+  // E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 17) {
+    const relink = db.createObjectStore('relinkItems', { keyPath: 'id' });
+    relink.createIndex('by-session', 'sessionId');
+    relink.createIndex('by-root', 'rootId');
   }
 }

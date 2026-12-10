@@ -15,6 +15,7 @@ import BottomSheet from '@/components/common/BottomSheet.vue';
 import { formatBytes } from '@/components/common/format';
 import { playbackLocatorService } from '@/services/playbackLocatorService';
 import { capabilityBadgeOf } from '@/shared/sourceFailure';
+import { formatClock } from '@/shared/time';
 import { toErrorShape } from '@/shared/errors';
 import type { WorkEpisodeVersions } from '@/types/playbackLocator';
 
@@ -120,6 +121,11 @@ function choose(episodeKey: string, versionId: string): void {
                 </span>
                 <span v-if="version.availability === 'missing'" class="version-sheet__bad">文件已缺失</span>
                 <span v-else-if="version.availability === 'permission_required'" class="version-sheet__bad">需重新授权</span>
+                <!-- BK-02 批次 E：上面那两句只说了「文件不在」，这一格补后半句「位置还在」。
+                     缺了它，用户会把「删了文件」读成「这集白看了」，从而不敢重扫或干脆重看 -->
+                <span v-if="version.progressKept" class="version-sheet__kept">
+                  进度还在 · 看到 {{ formatClock(version.progressKept.positionSec) }}
+                </span>
               </span>
             </button>
           </li>
@@ -211,6 +217,9 @@ function choose(episodeKey: string, versionId: string): void {
 }
 .version-sheet__bad {
   color: var(--color-error);
+}
+.version-sheet__kept {
+  color: var(--color-warning);
 }
 .version-sheet__close {
   align-self: flex-end;

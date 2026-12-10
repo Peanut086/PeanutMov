@@ -51,7 +51,7 @@ import type { BlackboxSnapshot } from '@/services/blackboxService';
 import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
 import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycleService';
 import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
-import type { AppSettings, BackupRecord, CleanupUndoEntry, MediaOverlay, SkipCalibration } from '@/types';
+import type { AppSettings, BackupRecord, CleanupUndoEntry, MediaOverlay, RelinkApplyJournal, SkipCalibration } from '@/types';
 import type { MediaMergeRelation } from '@/services/mediaMerge';
 import type { LocalProgressRecord } from '@/types/playbackLocator';
 
@@ -136,6 +136,13 @@ export const KV_KEY_PL_PROGRESS_PROJECTED = 'pl02-progress-projected-at';
  * 派生状态，不进备份白名单——换机后那张表由导入的 `history` / `playbackProgress` 重算出来。
  */
 export const KV_KEY_HI_WORK_HISTORY_REBUILT = 'hi01-work-history-rebuilt-at';
+/**
+ * BK-02：当前待重关联的备份会话 id（导入写入，重关联应用完或用户放弃时删除）。
+ *
+ * 有了它界面才能在「导入之后、授权之前」这段时间答出「有 N 条备份数据在等你关联目录」，
+ * 而不必每次开机都全表数 `relinkItems`。本机一次性状态，不进备份白名单。
+ */
+export const KV_KEY_RELINK_SESSION = 'relink-session';
 
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
 
@@ -171,6 +178,23 @@ export const KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP = 'local-search-index-stamp:';
 export const KV_PREFIX_LOCAL_VERSION_PREFERENCE = 'local-preferred-version:';
 /** PL-01：本地作品轻量续播（绑 fileId，换机对不上；不进 history、不进备份） */
 export const KV_PREFIX_LOCAL_PROGRESS = 'local-progress:';
+/**
+ * BK-02 决策 U8：一次重关联应用的落盘留痕（`relink-journal:<sessionId>`）。
+ *
+ * 撤销不能只靠导入前快照：那份快照只含备份白名单里的那些域（sources / 收藏 / 历史 / 进度…），
+ * 本地域压根不在里面，用它回退等于把用户原有的片库一起抹掉。journal 记的是「本次 apply
+ * 写了哪些正式行」，撤销按这批 id 精确删，只动本次写入的部分。派生台账，不进备份白名单。
+ */
+export const KV_PREFIX_RELINK_JOURNAL = 'relink-journal:';
+
+/**
+ * BK-02 一次匹配跑掉的采样记账（`relink-stats:<sessionId>`，按根序号分格）。
+ *
+ * 「未核算 / 用掉几次采样 / 候选触顶」这些数只活在 `matchRoot` 的返回值里，落不进
+ * `relinkItems`（那一行只有一个结论，没有「为什么没算」）。不落盘的话，用户离开向导再回来，
+ * 报告就会把「有 N 条没核对过内容」念成 0——方案里明写不许用 0 代替未核算。派生台账，不进备份白名单。
+ */
+export const KV_PREFIX_RELINK_STATS = 'relink-stats:';
 
 /** `danmakuLikes:${mediaId}#${episodeNumber}` */
 export function danmakuLikeKeyOf(mediaId: string, episodeNumber: number | string): string {
@@ -212,6 +236,16 @@ export function localProgressKeyOf(workId: string, episodeKey: string): string {
   return `${KV_PREFIX_LOCAL_PROGRESS}${workId}|${episodeKey}`;
 }
 
+/** `relink-journal:<sessionId>` —— 见 `KV_PREFIX_RELINK_JOURNAL` 的撤销口径 */
+export function relinkJournalKeyOf(sessionId: string): string {
+  return `${KV_PREFIX_RELINK_JOURNAL}${sessionId}`;
+}
+
+/** `relink-stats:<sessionId>` —— 见 `KV_PREFIX_RELINK_STATS` 的未核算口径 */
+export function relinkStatsKeyOf(sessionId: string): string {
+  return `${KV_PREFIX_RELINK_STATS}${sessionId}`;
+}
+
 /* ---------- key → 落库形状 ---------- */
 
 export interface KvSchema {
@@ -237,6 +271,7 @@ export interface KvSchema {
   'backup-encryption-key': string;
   'backup-pre-import': PreImportSnapshot;
   'auto-cleanup-undo': CleanupUndoEntry[];
+  'relink-session': string;
   'playback-crash-streak': PlaybackCrashStreak;
   'local-search-index-version': number;
   'hi01-work-history-rebuilt-at': number;
@@ -253,6 +288,7 @@ export interface KvSchema {
   [key: `local-search-index-stamp:${string}`]: number;
   [key: `local-preferred-version:${string}`]: string;
   [key: `local-progress:${string}`]: LocalProgressRecord;
+  [key: `relink-journal:${string}`]: RelinkApplyJournal;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
@@ -288,6 +324,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_AUTO_CLEANUP_UNDO,
   KV_KEY_PLAYBACK_CRASH_STREAK,
   KV_KEY_LOCAL_SEARCH_INDEX_VERSION,
+  KV_KEY_RELINK_SESSION,
 ];
 
 /** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */
@@ -305,6 +342,8 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_KEY_SKIPBIAS_PREFIX,
   KV_KEY_SKIPCAL_PREFIX,
   KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP,
+  KV_PREFIX_RELINK_JOURNAL,
+  KV_PREFIX_RELINK_STATS,
 ];
 
 /**

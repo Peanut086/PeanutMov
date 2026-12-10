@@ -39,6 +39,7 @@ import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
 import { markAvailability } from '@/services/playbackProgressService';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
@@ -1223,7 +1224,7 @@ export const localScanService = {
     if (control) control.cancel = true;
     autoPaused.delete(rootId);
     await withTx(
-      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'playbackProgress'],
+      ['localRoots', 'localFiles', 'scanRuns', 'localWorks', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'playbackProgress', 'relinkItems'],
       'readwrite',
       async (tx) => {
         await localFileRepo.clearByRoot(rootId, tx);
@@ -1237,6 +1238,8 @@ export const localScanService = {
         await localPosterOverrideRepo.deleteByRoot(rootId, tx);
         // MD-02：元数据行按同一个 `workId` 口径挂在这个根上，漏删就是 join 不上的死行
         await workMetadataRepo.deleteByRoot(rootId, tx);
+        // BK-02：已匹配到本根的暂存行同一条理由（未匹配的 `rootId` 是空串，不属于任何根，留着）
+        await relinkItemRepo.deleteByRoot(rootId, tx);
         // HI-03 批次 C（决策 U4，推翻 PL-02 决策 V1 的「连进度一起删」）：整根移除只把本地那族
         // 进度标成 `missing`，不删行。原注担心「重挂同名目录撞上随机 fileId，把旧位置续到新片上」，
         // 这条担心站不住：本方法上面那条 `clearByRoot` 已经把文件行删净，重挂时同路径查不到 hit，

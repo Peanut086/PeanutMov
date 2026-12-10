@@ -196,6 +196,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresLayout: false, depth: 1, title: '本地扫描' },
   },
   {
+    // BK-02 批次 E：导入只写暂存表，接回本机文件这一段需要独立的一页走完（授权 → 绑定 → 匹配 → 写回）。
+    // 入口同时放设置页与备份页——修复 X 的入口不能被 X 本身挡住。
+    path: '/settings/migration',
+    name: 'migration',
+    component: () => import('@/views/MigrationWizard.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '迁移与重关联' },
+  },
+  {
     // EXT-01：源健康治理中心（设置页进入，二级页）
     path: '/health-center',
     name: 'health-center',

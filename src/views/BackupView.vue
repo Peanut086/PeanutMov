@@ -22,6 +22,7 @@
  * - 既有的手动导出 / 导入 / WebDAV 上传逻辑保持原样，新功能只新增区块
  */
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { useRouter } from 'vue-router';
 
 import type {
   BackupDiff,
@@ -72,6 +73,13 @@ const history = useHistoryStore();
 const settings = useSettingsStore();
 const toast = useToast();
 const ui = useUiStore();
+const router = useRouter();
+
+/**
+ * BK-02 批次 E：导入只把本地片库写进暂存表，正式表一条没动。
+ * 这个数落在界面上，用户才知道「导入了」不等于「本地数据回来了」，还差授权目录 + 匹配。
+ */
+const relinkPending = ref(0);
 
 const includeCredentials = ref(false);
 const exporting = ref(false);
@@ -390,6 +398,7 @@ async function startImport(): Promise<void> {
     // 导入后刷新相关 Store（sourceStore/historyStore/favoriteStore 也订阅了事件，这里显式刷新保证 UI 立刻反映）
     await Promise.all([sources.load(), favorites.load(), history.load()]);
     toast.success(reportText(report, '已导入'));
+    noteRelinkPending(report);
     parsed.value = null;
     selectedFile.value = null;
     importDiff.value = null;
@@ -580,6 +589,7 @@ async function downloadFromWebDAV(file: WebDAVFileEntry): Promise<void> {
     });
     await Promise.all([sources.load(), favorites.load(), history.load()]);
     toast.success(reportText(report, '已导入'));
+    noteRelinkPending(report);
     await loadSnapshot();
   } catch (e) {
     toast.error(`下载失败：${toErrorShape(e).message}`);
@@ -658,6 +668,24 @@ async function refreshKeyReady(): Promise<void> {
   } catch {
     keyReady.value = false;
   }
+}
+
+/** BK-02 批次 E：全量本地索引是显式开关（决策 U2），默认只带「被用户数据引用到的文件」 */
+const localFullIndex = computed(() => settings.backup.localFullIndexEnabled);
+
+async function onToggleLocalFullIndex(next: boolean): Promise<void> {
+  if (!settings.ready) await settings.load();
+  await settings.updateBackup({ localFullIndexEnabled: next });
+  toast.success(next ? '下次备份会带上全量本地文件索引' : '下次备份只带被引用的本地文件');
+}
+
+/** 导入只写暂存表，正式表要等迁移向导里的授权 + 匹配 + 写回 */
+function noteRelinkPending(report: BackupImportReport): void {
+  relinkPending.value = report.relinkItems;
+}
+
+function openMigration(): void {
+  void router.push('/settings/migration');
 }
 
 /** 定时设置变更：落盘 → 重排原生提醒 → 刷新"下次备份"文案 */
@@ -787,6 +815,7 @@ async function confirmRestore(): Promise<void> {
     });
     await Promise.all([sources.load(), favorites.load(), history.load()]);
     toast.success(reportText(report, `已从 ${record.fileName} 恢复`));
+    noteRelinkPending(report);
     cancelRestore();
   } catch (e) {
     // 加密备份密码错误等失败原因留在面板内明确提示，不清空上下文
@@ -878,6 +907,23 @@ onUnmounted(() => {
             :model-value="includeCredentials"
             label="包含密码与 Token"
             @update:model-value="onToggleCredentials"
+          />
+        </div>
+
+        <!--
+          BK-02 决策 U2：本地片库默认只带「被用户数据引用到的文件」+ 根清单。
+          全量索引的唯一用途是让报告能把「没索引到」和「索引到但文件没了」分开念，
+          代价是 20 万条过一遍非流式 `JSON.stringify`，所以做成显式开关而不是默认。
+        -->
+        <div class="backup-toggle">
+          <div class="backup-toggle__texts">
+            <span class="backup-toggle__label">带全量本地文件索引</span>
+            <span class="backup-toggle__warn">只影响报告能不能列出没被引用的文件；有上限，超出会如实标「已截断」</span>
+          </div>
+          <ToggleSwitch
+            :model-value="localFullIndex"
+            label="带全量本地文件索引"
+            @update:model-value="onToggleLocalFullIndex"
           />
         </div>
 
@@ -982,6 +1028,14 @@ onUnmounted(() => {
               </tr>
             </tbody>
           </table>
+          <!-- BK-02：这一行说的是「暂存表里会有多少行」，不是「恢复了一部片库」，措辞要与向导一致 -->
+          <p v-if="importDiff?.localLibrary" class="backup-preview__sub">
+            本地片库 {{ importDiff.localLibrary.roots }} 个目录 /
+            {{ importDiff.localLibrary.files }} 条文件 /
+            {{ importDiff.localLibrary.progress }} 条逐版本进度（{{
+              importDiff.localLibrary.scope === 'full' ? '全量索引' : '仅被引用的文件'
+            }}{{ importDiff.localLibrary.truncated ? ' · 已截断' : '' }}），导入后需授权目录才能接回
+          </p>
         </div>
 
         <div class="backup-mode">
@@ -1003,6 +1057,17 @@ onUnmounted(() => {
           <LoadingSpinner v-if="importing" :size="16" />
           {{ importing ? '正在导入…' : '开始导入' }}
         </button>
+
+        <!-- BK-02 批次 E：本地片库到这里只进了暂存表，不给入口就是把「还差一步」藏起来 -->
+        <div v-if="relinkPending > 0" class="backup-relink" role="note">
+          <span class="backup-relink__text">
+            其中 {{ relinkPending }} 条本地片库记录还在等重关联——授权这台设备上的目录并匹配后，
+            续播位置与整理结果才会真正落回片库。
+          </span>
+          <button class="btn btn--primary btn--sm" type="button" @click="openMigration">
+            打开迁移与重关联
+          </button>
+        </div>
 
         <div v-if="snapshot" class="backup-snapshot">
           <div class="backup-snapshot__texts">
@@ -1490,6 +1555,24 @@ onUnmounted(() => {
 
 .backup-file-input {
   display: none;
+}
+
+.backup-relink {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-brand-soft);
+  color: var(--color-text-primary);
+  font: var(--text-caption);
+  line-height: 1.6;
+}
+
+.backup-relink__text {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 
 .backup-preview {

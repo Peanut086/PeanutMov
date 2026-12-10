@@ -1623,7 +1623,8 @@ function locatorOptionsOf(
     preferLocal: true,
     preferNativeEngine: nativeEngineEnabled.value || forceNativeEngine.value,
     /*
-     * HI-01 决策 W3：本地片库这一族从此也写版本表（`origin: 'local'`，键 `lp:<fileId>`）。
+     * HI-01 决策 W3：本地片库这一族从此也写版本表（`origin: 'local'`，键
+     * `localFileVersionKeyOf(fileId)` = `stableId('local', fileId)`）。
      * 令牌随这一次加载绑定（`ProgressReporter.bind` 的快照），写入不回看页面当前的集——
      * 与下载链路的 `downloadProgressIdentity` 同一口径：读位置与写位置必须用同一个算子，
      * 否则「记在 A 键、查 B 键」就是静默续播失败。起播位置仍然先看 kv 的轻量续播

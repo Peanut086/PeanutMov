@@ -72,6 +72,8 @@ const BACKUP_DEFAULTS: BackupSettings = {
   lastScheduledAt: null,
   lastBackupAt: null,
   lastError: null,
+  // BK-02 决策 U2：默认不带全量本地索引，见 `BackupSettings.localFullIndexEnabled`
+  localFullIndexEnabled: false,
 };
 
 const BACKUP_RETENTION_MIN = 1;
@@ -112,6 +114,8 @@ function sanitizeBackup(input: unknown): BackupSettings {
   const lastBackupAt = Number(input['lastBackupAt']);
   base.lastBackupAt = Number.isFinite(lastBackupAt) && lastBackupAt > 0 ? lastBackupAt : null;
   base.lastError = typeof input['lastError'] === 'string' && input['lastError'].length > 0 ? input['lastError'] : null;
+  // 不显式带这一格，sanitize 每次都会把它抹回 false（它是从默认值重建的，不是原地改）
+  base.localFullIndexEnabled = input['localFullIndexEnabled'] === true;
   return base;
 }
 

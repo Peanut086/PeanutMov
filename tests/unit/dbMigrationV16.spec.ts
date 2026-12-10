@@ -141,8 +141,8 @@ describe('DB v16：workHistory（作品级观看记录投影）', () => {
     })();
     await tick();
 
-    // 本代是最新一代，精确钉住；v15 那份用例只钉「至少到 15」
-    expect(DB_VERSION).toBe(16);
+    // 上一代（v16）只钉「至少到 16」：最新一代（v17，BK-02）的精确断言在 v17 那份用例里
+    expect(DB_VERSION).toBeGreaterThanOrEqual(16);
     expect(shape.hasWorkHistory).toBe(true);
     // 主键是作品键（决策 W1：整部剧一张卡），不是 workId / mediaId
     expect(shape.keyPath).toBe('id');
@@ -164,7 +164,8 @@ describe('DB v16：workHistory（作品级观看记录投影）', () => {
     resetDbConnection();
 
     const db = await getDb();
-    expect(db.version).toBe(16);
+    // 钉「升到当前代」而不是字面 16：本代之后 DB_VERSION 还会走（v17 起就是 17）
+    expect(db.version).toBe(DB_VERSION);
     expect(await workHistoryRepo.count()).toBe(0);
     expect(await historyRepo.count()).toBe(2);
     expect(await playbackProgressRepo.count()).toBe(1);

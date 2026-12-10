@@ -1,6 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { kvRepo } from '@/db/repositories/kvRepo';
+import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
+import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
+import { backupFileKeyOf } from '@/services/backupLocalLibrary';
+import {
+  KV_KEY_RELINK_SESSION,
+  relinkJournalKeyOf,
+  relinkStatsKeyOf,
+} from '@/db/kvKeys';
 import {
   downloadProgressKeyOf,
   localFileVersionKeyOf,
@@ -9,16 +19,19 @@ import {
 } from '@/services/playbackProgressService';
 import { backupService, summarizeBackup } from '@/services/backupService';
 import { BACKUP_SCHEMA_VERSION } from '@/shared/constants';
-import type { BackupFile, PlaybackProgressRecord } from '@/types';
+import type { BackupFile, LocalFileEntry, LocalRootRecord, PlaybackProgressRecord } from '@/types';
 
 import { resetAll } from './helpers';
 
 /**
- * 逐版本进度的备份接线（PL-02 决策 V4，备份 schemaVersion 6）
+ * 逐版本进度的备份接线（PL-02 决策 V4，备份 schemaVersion 6；BK-02 起 v7）
  *
- * 只带 `origin === 'web'` 那族，理由不是省体积：本地/下载的版本键是本机随机 id
- * （`fileId` / `taskId`），搬到别的设备指不到任何东西，收下只会让陌生位置冒充本机进度。
- * 于是这里最该钉的两条是：**导出漏掉另两族**、**覆盖导入不得顺手删掉本机另两族的行**。
+ * 主表 `playbackProgress` 只带 `origin === 'web'` 那族，理由不是省体积：下载的版本键是本机随机
+ * id（`taskId`），搬到别的设备指不到任何东西，收下只会让陌生位置冒充本机进度。
+ * BK-02 之后本地那族有了**能跨设备**的说法——`localLibrary` 段用便携键（根序号 + 相对路径）
+ * 描述文件，所以本机本地进度随片库段走，不再整族丢弃；没有本地根时它仍然一条都不走。
+ * 于是这里最该钉的是三条：**导出漏掉下载族**、**本地族改走片库段**、
+ * **覆盖导入不得顺手删掉本机另两族的行**。
  */
 
 const NOW = 1_700_000_000_000;
@@ -92,7 +105,7 @@ beforeEach(async () => {
 });
 
 describe('备份 · playbackProgress（schemaVersion 6）', () => {
-  it('导出只带在线那族，另两族一条都不走（决策 V4）', async () => {
+  it('导出主表只带在线那族：本机没有本地根时连片库段都不产生（决策 V4）', async () => {
     await recordProgress({ origin: 'web', sourceId: 'src-a', mediaId: 'src-a:m1', episodeId: 'src-a:m1:0:3', episodeNumber: 3, title: TITLE, positionSec: 100, durationSec: 600, finished: false });
     await recordProgress({ origin: 'download', taskId: 'task-1', sourceId: 'src-a', mediaId: 'src-a:m1', episodeId: 'src-a:m1:0:3', episodeNumber: 3, title: TITLE, positionSec: 200, durationSec: 600, finished: false });
     await recordProgress({ origin: 'local', fileId: 'file-1', rootId: 'root-1', episodeNumber: 1, title: TITLE, positionSec: 300, durationSec: 600, finished: false });
@@ -103,6 +116,8 @@ describe('备份 · playbackProgress（schemaVersion 6）', () => {
     expect(backup.playbackProgress).toHaveLength(1);
     expect(backup.playbackProgress[0]).toMatchObject({ origin: 'web', positionSec: 100 });
     expect(summarizeBackup(backup).playbackProgress).toBe(1);
+    // `file-1 / root-1` 只是凭空写的进度行，没有根也没有索引：片库段整个不写，而不是写个空壳
+    expect(backup.localLibrary).toBeUndefined();
   });
 
   it('导入按字段重算主键与作品键，外来 id / taskId / rootId 一律不照抄', async () => {
@@ -217,5 +232,145 @@ describe('备份 · playbackProgress（schemaVersion 6）', () => {
     const report = await backupService.importData(legacy as unknown as BackupFile, 'overwrite');
     expect(report.playbackProgress).toBe(0);
     expect(await playbackProgressRepo.count()).toBe(0);
+  });
+});
+
+/* ---------- BK-02：本地那族改走片库段 ---------- */
+
+const ROOT_ID = 'lr-prog';
+const REL = '士兵突击/ep01.mkv';
+
+function localRoot(): LocalRootRecord {
+  return {
+    id: ROOT_ID,
+    platform: 'android',
+    uri: 'content://com.android.externalstorage.documents/tree/primary%3AMovies',
+    displayName: 'Movies',
+    state: 'granted',
+    stateReason: null,
+    stateCheckedAt: NOW,
+    lastScanAt: NOW,
+    addedAt: NOW,
+    updatedAt: NOW,
+  };
+}
+
+function localEntry(): LocalFileEntry {
+  return {
+    id: `f:${REL}`,
+    rootId: ROOT_ID,
+    relativePath: REL,
+    name: 'ep01.mkv',
+    ext: 'mkv',
+    kind: 'video',
+    documentId: null,
+    mimeType: null,
+    size: 2048,
+    mtimeMs: NOW,
+    firstSeenAt: NOW,
+    lastSeenAt: NOW,
+    lastScanId: 'run1',
+  };
+}
+
+/** 一个「真的扫过」的本地根：导出侧要按 `rootId` 回查条目，凭空造的 fileId 换不来便携键 */
+async function seedScannedRoot(): Promise<void> {
+  await localRootRepo.save(localRoot());
+  await localFileRepo.putBatch([localEntry()]);
+}
+
+async function importLocalLibrary(backup: BackupFile) {
+  return backupService.importData(backup, 'overwrite');
+}
+
+describe('备份 · 本地族进度走片库段（BK-02 决策 U1/U6）', () => {
+  it('有本地根时本地进度进 `localLibrary.progress`，主表仍只有在线那族', async () => {
+    await seedScannedRoot();
+    await recordProgress({ ...WEB_ID, episodeId: 'src-a:m1:0:3', positionSec: 100, durationSec: 600, finished: false });
+    await recordProgress({ origin: 'download', taskId: 'task-1', sourceId: 'src-a', mediaId: 'src-a:m1', episodeId: 'src-a:m1:0:3', episodeNumber: 3, title: TITLE, positionSec: 250, durationSec: 600, finished: false });
+    await recordProgress({ origin: 'local', fileId: localEntry().id, rootId: ROOT_ID, episodeNumber: 1, title: TITLE, positionSec: 300, durationSec: 600, finished: false });
+
+    const backup = await exportBackup();
+    // 下载那族依然无处可去（决策 V4 没变）：主表只在线，片库段只本地
+    expect(backup.playbackProgress.map((row) => row.origin)).toEqual(['web']);
+    const lib = backup.localLibrary;
+    expect(lib?.progress).toHaveLength(1);
+    expect(lib?.progress[0]).toMatchObject({
+      fileKey: backupFileKeyOf(1, REL),
+      rootIndex: 1,
+      positionSec: 300,
+      durationSec: 600,
+    });
+    expect(lib?.files.map((node) => node.fileKey)).toContain(backupFileKeyOf(1, REL));
+    // 段里不许出现任何本机身份格（静态守卫扫的是源码，这里扫的是真文档）
+    expect(JSON.stringify(lib)).not.toMatch(/"(uri|handle|documentId|rootId|fileId|workId)":/);
+  });
+
+  it('导入只落暂存表：正式表一条不多，本机既有本地进度不被牵连', async () => {
+    await seedScannedRoot();
+    await recordProgress({ origin: 'local', fileId: localEntry().id, rootId: ROOT_ID, episodeNumber: 1, title: TITLE, positionSec: 300, durationSec: 600, finished: false });
+    const backup = await exportBackup();
+    expect(backup.localLibrary?.progress).toHaveLength(1);
+
+    await resetAll();
+    // 换机现场：本机自己有一条本地进度（另一台机器上的另一个文件），位置 45 秒
+    await recordProgress({ origin: 'local', fileId: '本机自己的文件', rootId: '本机自己的根', episodeNumber: 7, title: TITLE, positionSec: 45, durationSec: 900, finished: false });
+
+    const report = await importLocalLibrary(backup);
+    expect(report.relinkItems).toBeGreaterThan(0);
+
+    const sessionId = await kvRepo.get<string>(KV_KEY_RELINK_SESSION);
+    expect(typeof sessionId).toBe('string');
+    const staged = await relinkItemRepo.listBySession(sessionId!);
+    const progressRow = staged.find((item) => item.kind === 'progress');
+    expect(progressRow).toMatchObject({ match: 'pending', rootId: '' });
+    expect((progressRow?.payload as Record<string, unknown>) ?? {}).toMatchObject({ positionSec: 300 });
+
+    // 进度表里还是本机那一条，位置没被备份值顶掉（备份的 300 秒此刻还没有能钉的文件）
+    expect(await playbackProgressRepo.count()).toBe(1);
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf('本机自己的文件'))).toMatchObject({
+      positionSec: 45,
+      episodeNumber: 7,
+    });
+    // 也不许凭空造出根登记与索引行——那些要等用户授权目录后由扫描产生
+    expect(await localRootRepo.count()).toBe(0);
+    expect(await localFileRepo.findByPath(ROOT_ID, REL)).toEqual([]);
+  });
+
+  it('一次导入取代上一批暂存行，会话指针跟着换', async () => {
+    await seedScannedRoot();
+    await recordProgress({ origin: 'local', fileId: localEntry().id, rootId: ROOT_ID, episodeNumber: 1, title: TITLE, positionSec: 300, durationSec: 600, finished: false });
+    const first = await exportBackup();
+    const firstReport = await importLocalLibrary(first);
+    const firstSession = await kvRepo.get<string>(KV_KEY_RELINK_SESSION);
+    expect(firstReport.relinkItems).toBeGreaterThan(0);
+
+    // 第二份备份只有根段没有进度（用户没看片就导出）：换进来后上一批不该还赖在报告里
+    const second: Record<string, unknown> = {
+      ...first,
+      localLibrary: { ...(first.localLibrary as object), progress: [], kv: [] },
+    };
+    // 上一批留下的两份旁证（匹配台账 + 写回留痕）：会话号是随机的，换批后没人再读得到，必须跟着清
+    await kvRepo.set(relinkStatsKeyOf(firstSession!), { 1: { unhashed: 0, hashUsed: 0, cappedGroups: 0, generation: 3 } });
+    await kvRepo.set(relinkJournalKeyOf(firstSession!), { sessionId: firstSession, appliedAt: 1, progress: [] });
+    const secondReport = await importLocalLibrary(second as unknown as BackupFile);
+    const secondSession = await kvRepo.get<string>(KV_KEY_RELINK_SESSION);
+
+    expect(secondSession).not.toBe(firstSession);
+    expect(await relinkItemRepo.countBySession(firstSession!)).toBe(0);
+    expect(await relinkItemRepo.countBySession(secondSession!)).toBe(secondReport.relinkItems);
+    expect(await kvRepo.get(relinkStatsKeyOf(firstSession!))).toBeNull();
+    expect(await kvRepo.get(relinkJournalKeyOf(firstSession!))).toBeNull();
+  });
+
+  it('v6 及更早没有片库段：不产生暂存行，也不留会话指针', async () => {
+    const legacy: Record<string, unknown> = { ...skeleton([webRow()]), schemaVersion: 6 };
+    delete legacy.localLibrary;
+
+    const report = await importLocalLibrary(legacy as unknown as BackupFile);
+    expect(report.relinkItems).toBe(0);
+    expect(await kvRepo.get(KV_KEY_RELINK_SESSION)).toBeNull();
+    expect(await relinkItemRepo.listBySession('')).toEqual([]);
+    expect(await playbackProgressRepo.count()).toBe(1);
   });
 });

@@ -67,6 +67,22 @@ export const localPosterOverrideRepo = {
   },
 
   /**
+   * 撤销写回专用：把一组指定原样放回，不走「同目录只留一条」的替换。
+   *
+   * 恢复的是 apply 之前那一份整目录快照——那批行本身就满足不变量，逐条 `replaceForDir`
+   * 反而会让恢复中的行互相顶掉（同目录两条指定连着撤销时只剩最后一条）。
+   */
+  async restoreMany(rows: LocalPosterOverride[], tx?: CinemaTx): Promise<void> {
+    if (rows.length === 0) return;
+    const run = async (inner: CinemaTx): Promise<void> => {
+      const store = inner.objectStore(STORE_NAMES.localPosterOverrides);
+      for (const row of rows) await store.put({ ...row });
+    };
+    if (tx) return run(tx);
+    return withTx(['localPosterOverrides'], 'readwrite', run);
+  },
+
+  /**
    * 指定某个目录的封面：写这一条，同时把该目录之前的指定清掉（同一事务）。
    * 返回被撤掉的旧条数——面板要能说「已换掉你上次指定的那张」而不是替用户悄悄改历史。
    */

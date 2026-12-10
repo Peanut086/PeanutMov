@@ -221,6 +221,27 @@ export const playbackProgressRepo = {
     return marked;
   },
 
+  /**
+   * 某根还剩多少条进度被标着「文件不在」（BK-02 批次 E：`availability` 的读侧消费者）。
+   *
+   * 走 `by-root` 索引，只数不写。重关联跑完后界面要念的就是这个数——它说的是「这一目录里
+   * 还有多少条观看位置没接回文件」，不是「丢了多少进度」，两者在 HI-03 决策 U4 之后是两回事。
+   */
+  async countMissingByRoot(rootId: string): Promise<number> {
+    return withTx(['playbackProgress'], 'readonly', async (inner) => {
+      const index = inner.objectStore(STORE_NAMES.playbackProgress).index('by-root');
+      let count = 0;
+      // 用游标而不是 `getAll(key, PLAYBACK_PROGRESS_MAX)`：上限是给写入用的护栏，
+      // 拿它数数会把「超过上限」悄悄报成「正好上限条」
+      let cursor = await index.openCursor(IDBKeyRange.only(rootId));
+      while (cursor) {
+        if (cursor.value.availability === 'missing') count += 1;
+        cursor = await cursor.continue();
+      }
+      return count;
+    });
+  },
+
   async deleteByRoot(rootId: string, tx?: CinemaTx): Promise<number> {
     if (tx) return deleteByRootVia(tx, rootId);
     return withTx(['playbackProgress'], 'readwrite', (inner) => deleteByRootVia(inner, rootId));

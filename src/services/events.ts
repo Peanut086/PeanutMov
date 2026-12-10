@@ -18,6 +18,14 @@ export type AppEventMap = {
   'library:changed': { sourceId: string };
   /** 直播域数据变化（直播源 / EPG 源 / 频道偏好 / 提醒），备份导入后广播 */
   'live:changed': { reason: 'import' | 'restore' };
+  /**
+   * BK-02：本次导入往 `relinkItems` 写了待重关联行。
+   *
+   * 单独一个事件而不是塞进 `history:changed`：重关联引导页要的是「有一批本地用户数据正等着
+   * 授权目录」这句话，历史页订的整表重取对它毫无意义。`dropped` 是超上限被截断的条数，
+   * 报告页必须念出来——不念就是「全在这」的假话。
+   */
+  'relink:pending': { sessionId: string; items: number; dropped: number };
   'history:changed': { id: string | null };
   /**
    * HI-01：作品级观看记录投影变化。`workId = null` 沿用仓内 `*:changed` 口径 = 整表重算过，

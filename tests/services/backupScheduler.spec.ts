@@ -275,6 +275,8 @@ describe('defaultBackupSettings', () => {
       lastScheduledAt: null,
       lastBackupAt: null,
       lastError: null,
+      // BK-02 决策 U2：本地片库默认只带「被引用到的文件」，全量索引是用户显式打开的开关
+      localFullIndexEnabled: false,
     });
   });
 

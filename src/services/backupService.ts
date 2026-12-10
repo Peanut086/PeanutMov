@@ -58,8 +58,18 @@ import {
   KV_KEY_BACKUP_ENCRYPTION_KEY,
   KV_KEY_BACKUP_INDEX,
   KV_KEY_BACKUP_PRE_IMPORT,
+  KV_KEY_RELINK_SESSION,
   KV_PREFIX_BACKUP_FILE,
+  relinkJournalKeyOf,
+  relinkStatsKeyOf,
 } from '@/db/kvKeys';
+import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
+import {
+  buildRelinkItems,
+  collectLocalLibrary,
+  normalizeLocalLibrary,
+  summarizeLocalLibrary,
+} from '@/services/backupLocalLibrary';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
@@ -94,7 +104,13 @@ import {
 } from '@/services/backupEncryption';
 import { WebDAVClient } from '@/services/webdavService';
 import { appEvents } from '@/services/events';
-import { APP_VERSION, BACKUP_SCHEMA_VERSION, HISTORY_MAX, KV_KEY_SKIPMARK_PREFIX } from '@/shared/constants';
+import {
+  APP_VERSION,
+  BACKUP_SCHEMA_VERSION,
+  HISTORY_MAX,
+  KV_KEY_SKIPMARK_PREFIX,
+  RELINK_MAX_ITEMS,
+} from '@/shared/constants';
 import { AppError, toAppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import { countRedactedSpans, redactExt, redactHeaders, stripSensitiveQuery } from '@/shared/redact';
@@ -200,6 +216,8 @@ export function defaultBackupSettings(): BackupSettings {
     lastScheduledAt: null,
     lastBackupAt: null,
     lastError: null,
+    // BK-02 决策 U2：默认「只带被引用的文件」，全量索引是显式选项
+    localFullIndexEnabled: false,
   };
 }
 
@@ -1139,9 +1157,20 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
   if (schemaVersion > BACKUP_SCHEMA_VERSION) {
     throw new AppError('E_VERSION_UNSUPPORTED', '备份版本不支持，请升级 App');
   }
-  if (!Array.isArray(raw['sources']) && !Array.isArray(raw['favorites']) && !Array.isArray(raw['history'])) {
+  // BK-02 决策 U7：只带本地片库的备份（用户把「片库用户数据」单独搬一台机器）也是合法文档，
+  // 原来「三样全缺就判格式不支持」会把这种文件挡在门口。仍要求至少有一样是数组/对象形状，
+  // 免得一个 `{}` 或纯文本被当成备份导进来。
+  const hasLocalLibrary = isRecord(raw['localLibrary']);
+  if (
+    !Array.isArray(raw['sources']) &&
+    !Array.isArray(raw['favorites']) &&
+    !Array.isArray(raw['history']) &&
+    !hasLocalLibrary
+  ) {
     throw new AppError('E_PARSE', '备份文件格式不支持');
   }
+  // 只归一化一次：这一节在全量口径下是万级行，跑两遍就是把校验开销翻倍付在预览+导入两条链上
+  const localLibrary = normalizeLocalLibrary(raw['localLibrary']);
 
   return {
     schemaVersion,
@@ -1193,6 +1222,9 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
       .filter((value): value is PlaybackProgressRecord => value !== null),
     // 摘要原样带过去（`verifyBackupDigest` 已在读原文的入口算过，这里不重复校验）
     ...(typeof raw['digest'] === 'string' ? { digest: raw['digest'] } : {}),
+    // BK-02：v6 及更早没有这一节 → 归一化后是 `undefined`，下游一律按「没带本地数据」处理。
+    // 归一化本身就把 `uri` / `fileId` / `workId` 那类本机字段挡在外面（见 backupLocalLibrary）。
+    ...(localLibrary ? { localLibrary } : {}),
   };
 }
 
@@ -1264,6 +1296,12 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     listExportableProgress(),
   ]);
 
+  // BK-02：本地片库的可移植快照。单独一趟读，因为它要复用上面已经拿到的设置项，
+  // 且内部是一串按根的点查/流扫——塞进上面那个 Promise.all 只会让两条链的开销混在一起看不见
+  const localLibrary = await collectLocalLibrary({
+    fullIndex: settings.backup?.localFullIndexEnabled === true,
+  });
+
   return {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     appVersion: APP_VERSION,
@@ -1285,6 +1323,8 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     skipMarks,
     subscriptions,
     playbackProgress,
+    // 没有本地根 = 这台机器没用过本地片库，节点整个不写，而不是写一个空壳让预览念「0 条待重关联」
+    ...(localLibrary ? { localLibrary } : {}),
   };
 }
 
@@ -1480,6 +1520,28 @@ export const backupService: BackupService = {
       diffRow('片头/片尾标记', normalized.skipMarks.map((m) => m.id), skipMarks.map((m) => m.id)),
       diffProgressRow('逐版本续播', normalized.playbackProgress, localProgress, mode === 'merge'),
     ];
+    // BK-02：本地片库不进上面任何一行——它写的不是正式表，是暂存表。
+    // 与 `importData` 用同一套判定（`buildRelinkItems` 的截断口径），预览才不会虚报条数。
+    const localLibrarySummary = normalized.localLibrary
+      ? summarizeLocalLibrary(normalized.localLibrary)
+      : null;
+    if (localLibrarySummary) {
+      const total =
+        localLibrarySummary.roots +
+        localLibrarySummary.files +
+        localLibrarySummary.works +
+        localLibrarySummary.parseOverrides +
+        localLibrarySummary.posterOverrides +
+        localLibrarySummary.workMetadata +
+        localLibrarySummary.progress +
+        localLibrarySummary.kv;
+      rows.push({
+        label: '本地片库（待重关联）',
+        added: Math.min(RELINK_MAX_ITEMS, total),
+        overwritten: 0,
+        removed: 0,
+      });
+    }
     // 合并模式一条都不删——覆盖是两种模式在预览里的主要区别；进度两族另有一格 `kept`
     // （新者胜，见 `diffProgressRow`），所以这里只补其余集合。
     if (mode === 'merge') {
@@ -1497,6 +1559,7 @@ export const backupService: BackupService = {
       removed,
       // 三份差都为 0 才算"没变化"：空备份覆盖满库是 added=0 但 removed>0，说"完全一致"是骗人
       empty: added + overwritten + removed === 0,
+      localLibrary: localLibrarySummary,
     };
   },
 
@@ -1531,6 +1594,18 @@ export const backupService: BackupService = {
     let keptHistory = 0;
     let keptProgress = 0;
 
+    // BK-02（决策 U6）：一次导入 = 一个重关联会话。会话 id 在事务外生成，
+    // 因为它只是这一批暂存行的批次号，不参与任何库内判定；写进 kv 让重关联页刷新后还认得它。
+    const relinkSessionId = `rs-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const relinkItems = normalized.localLibrary
+      ? buildRelinkItems(normalized.localLibrary, relinkSessionId, now)
+      : { items: [], dropped: 0 };
+    // 上一次导入的暂存会话（若有）。在事务外读：事务里再开一个自读事务就是 REV-01 那条禁令。
+    // 清它是因为「重关联」天然是最近一批事——留着上批只会让报告页把两次导入混着数。
+    const prevRelinkSession = relinkItems.items.length > 0
+      ? await kvRepo.get<string>(KV_KEY_RELINK_SESSION)
+      : null;
+
     try {
       await withTx(
         [
@@ -1544,6 +1619,7 @@ export const backupService: BackupService = {
           'skipMarks',
           'subscriptions',
           'playbackProgress',
+          'relinkItems',
           'kv',
         ],
         'readwrite',
@@ -1609,6 +1685,22 @@ export const backupService: BackupService = {
           for (const entry of normalized.kvEntries) {
             await kvStore.put({ key: entry.key, value: entry.value, updatedAt: now });
           }
+          // BK-02（决策 U6）：本地片库只落**暂存表**，一条都不进 `localFiles` / `playbackProgress`。
+          // 恢复这一刻用户还没授权目录，正式表那些行没有能指向的本机身份，插进去就是死行。
+          // 覆盖模式同样不清本地域——清的是整张暂存表（上一批待重关联的事已经被这份备份取代）。
+          if (prevRelinkSession) {
+            await relinkItemRepo.deleteBySession(prevRelinkSession, tx);
+            // 上一批的匹配台账与写回留痕一起删：会话号是随机的，换批之后没人再能按这个号读回它们，
+            // 留着就是 kv 里只增不减的死行（12-10 模拟器上连着导入三次就攒下三份）。
+            await kvStore.delete(relinkStatsKeyOf(prevRelinkSession));
+            await kvStore.delete(relinkJournalKeyOf(prevRelinkSession));
+          }
+          if (mode === 'overwrite') await relinkItemRepo.clearPending(tx);
+          if (relinkItems.items.length > 0) {
+            await relinkItemRepo.saveMany(relinkItems.items, tx);
+            // 必须走同一个 kvStore：`kvRepo.set` 会自开事务，外层事务在 await 期间就提交了（REV-01）
+            await kvStore.put({ key: KV_KEY_RELINK_SESSION, value: relinkSessionId, updatedAt: now });
+          }
         },
       );
     } catch (e) {
@@ -1653,6 +1745,19 @@ export const backupService: BackupService = {
     appEvents.emit('sources:changed', { reason: 'import' });
     appEvents.emit('favorites:changed', { id: null });
     appEvents.emit('history:changed', { id: null });
+    if (relinkItems.items.length > 0) {
+      // 重关联引导页订这个：导入只写了暂存行，用户得先授权目录才会真正常恢复
+      appEvents.emit('relink:pending', {
+        sessionId: relinkSessionId,
+        items: relinkItems.items.length,
+        dropped: relinkItems.dropped,
+      });
+    }
+    if (relinkItems.dropped > 0) {
+      logger.warn(
+        `备份的本地片库超出重关联暂存上限，${relinkItems.dropped} 条未写入（上限 ${RELINK_MAX_ITEMS}）`,
+      );
+    }
 
     const liveTouched =
       normalized.lives.length +
@@ -1682,6 +1787,8 @@ export const backupService: BackupService = {
       skipMarks: normalized.skipMarks.length,
       subscriptions: normalized.subscriptions.length,
       playbackProgress: normalized.playbackProgress.length,
+      // BK-02：写进暂存表的重关联行数（0 = 这份备份没带本地片库，或本机没有本地根）
+      relinkItems: relinkItems.items.length,
       // 合并模式的「本机更新未覆盖」计数；覆盖模式两个累加量恒为 0
       keptNewerRows: keptHistory + keptProgress,
       snapshotTaken,
@@ -1814,6 +1921,13 @@ export function summarizeBackup(backup: BackupFile): {
   subscriptions: number;
   /** v6：随备份走的逐版本播放进度（只含在线那族，见 `BackupFile.playbackProgress`） */
   playbackProgress: number;
+  /**
+   * v7：本地片库快照的概况（BK-02）。`null` = 这份备份没带本地数据。
+   *
+   * 单独一节而不是摊成几个平铺计数：界面要念的是「带了 2 个目录、1.2 万条索引、
+   * 300 条待重关联」，拆平后八个数字混在源/收藏里，谁都看不出那是本地域的事。
+   */
+  localLibrary: ReturnType<typeof summarizeLocalLibrary> | null;
   /** 备份是否自带内容摘要（v5 起才有；没有就提示"这份文件无法自检完整性"） */
   digested: boolean;
   exportedAt: number;
@@ -1830,6 +1944,7 @@ export function summarizeBackup(backup: BackupFile): {
     skipMarks: backup.skipMarks.length,
     subscriptions: backup.subscriptions.length,
     playbackProgress: backup.playbackProgress.length,
+    localLibrary: backup.localLibrary ? summarizeLocalLibrary(backup.localLibrary) : null,
     digested: typeof backup.digest === 'string' && backup.digest.length > 0,
     exportedAt: backup.exportedAt,
   };

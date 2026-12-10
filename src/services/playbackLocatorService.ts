@@ -19,6 +19,8 @@ import { downloadService } from '@/services/downloadService';
 import { localEpisodeInfoOf } from '@/services/localEpisodeKey';
 import { availabilityOf, revisionOf } from '@/services/localFingerprint';
 import { listSidecarsForVideo } from '@/services/localSubtitleService';
+import { localFileVersionKeyOf } from '@/services/playbackProgressService';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { mediaFormatOfName, mimeOfName } from '@/shared/mediaMime';
 import { stemOfPath, subtitleStemMatchesVideo } from '@/shared/localPaths';
 import { AppError } from '@/shared/errors';
@@ -100,6 +102,26 @@ function toVersion(
 }
 
 /* ---------- PL-03：容器嗅探 ---------- */
+
+/**
+ * 给不可用的版本补一格「进度还在」（BK-02 批次 E）。
+ *
+ * 只查 `availability !== 'available'` 的那些：可用版本的位置由起播链路自己读，在这里多问一次
+ * 纯属浪费；不可用版本才需要这句——没有它，用户看到的是「文件已缺失」，据此认定「这一集的
+ * 观看位置也没了」，于是重扫/重挂的动力就没了。HI-03 决策 U4 之后位置一直留着。
+ *
+ * 判定条件用「有位置且未完播」，不用 `availability === 'missing'`：那格标记只有整根移除才写，
+ * 单文件被删时进度行还是缺省态（HI-03 决策 V1 说得很清楚，缺省是「没标过」不是「可用」），
+ * 拿它当唯一入口就会漏掉最常见的那种「文件不在」。
+ */
+async function withKeptProgress(versions: PlaybackVersion[]): Promise<PlaybackVersion[]> {
+  for (const version of versions) {
+    if (version.availability === 'available') continue;
+    const row = await playbackProgressRepo.get(localFileVersionKeyOf(version.fileId));
+    if (row && !row.finished && row.positionSec > 0) version.progressKept = { positionSec: row.positionSec };
+  }
+  return versions;
+}
 
 /**
  * 版本面板一次最多读多少个文件的头。
@@ -359,11 +381,11 @@ export const playbackLocatorService = {
       rows.push({
         episodeKey,
         label: episodeKey === 'movie' ? (work.title || '正片') : `第 ${number ?? '?'} 集`,
-        versions: entries
+        versions: await withKeptProgress(entries
           .map((entry) => toVersion(entry, subtitleStems, preferred, capabilityByFile.get(entry.id) ?? null))
           .sort((a, b) => Number(b.preferred) - Number(a.preferred)
             || (RESOLUTION_RANK[b.resolution ?? ''] ?? 0) - (RESOLUTION_RANK[a.resolution ?? ''] ?? 0)
-            || a.label.localeCompare(b.label)),
+            || a.label.localeCompare(b.label))),
       });
     }
     return rows.sort((a, b) => {

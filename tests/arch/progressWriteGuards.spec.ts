@@ -92,8 +92,20 @@ const REPO_CALL = /\b(historyRepo|playbackProgressRepo)\.([a-zA-Z]+)\s*\(/g;
  *
  * 清单的粒度是「哪个文件能用哪个写方法」而不是调用次数——`playbackProgressService` 里
  * `putGuarded` 有两处（`recordProgress` 与 `projectFromHistory` 补建），它们共用同一个白名单条目。
+ *
+ * BK-02 的 `backupRelinkService` 四条是「把备份里的进度接回本机文件」这一件事的四面：
+ * `putGuarded` 写逐版本进度行（沿用 HI-03 的采样时刻闸门，导入的旧位置不许盖掉本机更新的播放，
+ * 所以写回**不是**裸 `saveMany`）；`markAvailabilityByRoot` 在写回时把接上文件的行从 `missing` 翻回
+ * 可用；撤销那一面拆成两条——`removeMany` 删掉 apply 新建的行，`saveMany` 把 apply 覆盖掉的行
+ * 原样放回（决策 U8 的撤销是「回到写回前」，按主键一删了之会把用户自己的进度删掉，
+ * 12-10 模拟器实测踩过）。放回的是留痕里那份本机原值，不需要也不该再过采样时刻闸门。
+ * 四条都在同一个事务清单里，撤销不会留下半批。
  */
 const WRITE_SURFACE_BASELINE = [
+  'src/services/backupRelinkService.ts :: playbackProgressRepo.markAvailabilityByRoot',
+  'src/services/backupRelinkService.ts :: playbackProgressRepo.putGuarded',
+  'src/services/backupRelinkService.ts :: playbackProgressRepo.removeMany',
+  'src/services/backupRelinkService.ts :: playbackProgressRepo.saveMany',
   'src/services/backupService.ts :: historyRepo.clear',
   'src/services/backupService.ts :: historyRepo.saveMany',
   'src/services/backupService.ts :: historyRepo.saveManyNewestWins',

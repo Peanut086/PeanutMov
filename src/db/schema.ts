@@ -29,6 +29,7 @@ import type {
   MediaItem,
   PlayLine,
   PlaybackProgressRecord,
+  RelinkItem,
   ReminderDeliveryTier,
   ReminderState,
   SkipMarkRecord,
@@ -81,6 +82,8 @@ export const STORE_NAMES = {
   playbackProgress: 'playbackProgress',
   /** v16（HI-01）：作品级观看记录投影（一行 = 一部作品的一张卡，可整表重建） */
   workHistory: 'workHistory',
+  /** v17（BK-02）：备份恢复出的本地域暂存行（便携键 + 匹配结论，未匹配前不进正式表） */
+  relinkItems: 'relinkItems',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -364,6 +367,24 @@ export interface CinemaDB extends DBSchema {
     value: WorkHistoryRecord;
     indexes: {
       'by-updated': number;
+    };
+  };
+  /**
+   * v17（BK-02）：备份恢复出的本地域暂存行。主键 = `stableId('ri', sessionId, kind, portableKey)`。
+   *
+   * 两个索引就是这张表的全部查询面：报告页按会话取（`by-session`），`purgeRoot` 按本机根清账
+   * （`by-root`）。**不建** `by-match`——低基数标记建索引配不上「建了删不掉」的永久债（升级规则 1），
+   * 报告要的按结论分组是在会话那几十~几千行里现数。
+   *
+   * 这里存的**只能**是便携键与匹配结论：本机 id 一律放在 `rootId` / `fileId` / `workId` 三个
+   * 可空格里，且只在匹配成功那一刻写。行本身永不进备份（口径同 v9~v14 的本地域表）。
+   */
+  relinkItems: {
+    key: string;
+    value: RelinkItem;
+    indexes: {
+      'by-session': string;
+      'by-root': string;
     };
   };
 }
