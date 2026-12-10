@@ -93,6 +93,8 @@ describe('queryLocalLibrary 的形状与据实', () => {
         episodeCount: 30,
         parseConfidence: 'high',
         needsReviewCount: 2,
+        totalSize: 32_212_254_720,
+        addedAt: 1_700_000_000_000,
       }),
       work(ROOT_A, '没认出来的目录', { fileCount: 1, lastScannedAt: 400 }),
     ]);
@@ -117,6 +119,9 @@ describe('queryLocalLibrary 的形状与据实', () => {
       hasMissing: false,
       hasPermissionIssue: false,
       lastScannedAt: 500,
+      // SE-02 批次 B 新增的两格：投影有值就原样带出，界面上念成「30 GB / 入库于 …」
+      totalSize: 32_212_254_720,
+      addedAt: 1_700_000_000_000,
     });
     // 没算过识别的存量行（DB v11）：`null` 而不是 `0` / `'other'`，界面上是「未识别」
     expect(result.items[1]).toMatchObject({

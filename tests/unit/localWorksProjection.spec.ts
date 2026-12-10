@@ -1178,3 +1178,69 @@ describe('用户指定封面盖过推断（MD-03 批次 C）', () => {
     }
   });
 });
+
+describe('体积与入库时间落库（SE-02 批次 B / 决策 U7 U8）', () => {
+  it('totalSize 只数视频，字幕与海报的字节不进「这部片多大」', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video', { size: 1_000 }],
+      ['movie/b.mp4', 'video', { size: 2_500 }],
+      ['movie/a.srt', 'subtitle', { size: 999_999 }],
+      ['movie/a.jpg', 'image', { size: 888_888 }],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(byDir(await rowsOf(rootId)).get('movie')).toMatchObject({
+      fileCount: 2,
+      totalSize: 3_500,
+    });
+  });
+
+  it('任一视频没有体积就整格未知：半截和会比空着更像结论', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video', { size: 1_000 }],
+      ['movie/b.mp4', 'video', { size: null }],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(byDir(await rowsOf(rootId)).get('movie')?.totalSize).toBeNull();
+  });
+
+  it('视频全都有体积才给数；取不到体积的行不折成 0（0 字节是「知道它空」）', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video', { size: 0 }],
+      ['movie/b.mp4', 'video', { size: 0 }],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    // 0 是可信读数（空文件 / 服务端明确说没大小已知为 0），与「不知道」必须分得开
+    expect(byDir(await rowsOf(rootId)).get('movie')?.totalSize).toBe(0);
+  });
+
+  it('addedAt 取目录内最早的 firstSeenAt，且只数视频', async () => {
+    const rootId = await seedRoot();
+    await seedRun(rootId);
+    await seedFiles(rootId, [
+      ['movie/a.mp4', 'video', { firstSeenAt: 500 }],
+      ['movie/b.mp4', 'video', { firstSeenAt: 300 }],
+      // 封面先扫到也不该把整部作品的入库时间提前到它身上
+      ['movie/cover.jpg', 'image', { firstSeenAt: 1 }],
+    ]);
+
+    await localWorkProjectionService.requestRebuild(rootId);
+    await settleRounds();
+
+    expect(byDir(await rowsOf(rootId)).get('movie')?.addedAt).toBe(300);
+  });
+});

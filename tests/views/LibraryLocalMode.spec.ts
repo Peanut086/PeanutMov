@@ -206,6 +206,8 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
     hasMissing: false,
     hasPermissionIssue: false,
     lastScannedAt: Date.now(),
+    totalSize: null,
+    addedAt: null,
     ...over,
   };
 }

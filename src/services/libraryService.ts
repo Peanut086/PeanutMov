@@ -16,6 +16,11 @@ import { mediaRepo } from '@/db/repositories/mediaRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { localSearchIndexService } from '@/services/localSearchIndexService';
 import { searchDiagnostics, type SearchQueryPath, type SearchStopReason } from '@/services/searchDiagnostics';
+import {
+  exactTitleMatcherOf,
+  scoreWorkAgainstQueryTokens,
+  tokenizeQuery,
+} from '@/services/localSearchTokenizer';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
@@ -48,7 +53,7 @@ import { classifySourceFailure, isTransientFailure, sanitizeSourceMessage } from
 import { isSourceBlocked } from '@/services/sourceBlockState';
 import { playTraceService } from '@/services/playTraceService';
 import { playUrlLifetimeService } from '@/services/playUrlLifetimeService';
-import { isKeywordIgnored, scoreRelevance } from '@/services/searchAggregate';
+import { isKeywordIgnored } from '@/services/searchAggregate';
 import {
   PREWARM_SERIAL_STEP_DELAY_MS,
   beginPlaybackDemand,
@@ -1015,7 +1020,10 @@ function pickSubtitleUrls(
  *
  * `year` 自 MD-01 起可排序、MD-02 起多了一格来源，取值口径见 `effectiveYear`
  * （用户确认 > 目录级 NFO > 文件名推断）。**三格都没有值不等于年代为 0**，排序时它落到
- * 哪一端由 `NULL_YEAR_CURSOR` 与 `compareYearValues` 决定，筛选时一律排除。
+ * 哪一端由 `nullMarkerFor` 与 `compareNullableNumbers` 决定，筛选时一律排除。
+ *
+ * SE-02 批次 B 再加两列：`totalSize`（目录内视频字节数之和）与 `addedAt`（本库第一次见到
+ * 这个文件的时刻）。两格都是投影可选字段，**存量行没有 = 未知**，与年代同一立场。
  */
 const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>([
   'lastScannedAt',
@@ -1023,6 +1031,8 @@ const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>([
   'fileCount',
   'year',
   'versionCount',
+  'totalSize',
+  'addedAt',
 ]);
 /** `relevance` 只在关键词命中索引时内部启用，不接受外部 `sort.by` 指定 */
 type LocalSortKey =
@@ -1031,13 +1041,9 @@ type LocalSortKey =
   | 'fileCount'
   | 'year'
   | 'versionCount'
+  | 'totalSize'
+  | 'addedAt'
   | 'relevance';
-
-/**
- * 未知年份在游标里的哨兵值。年份取值被 `normalizeYear` 钉在 1000–9999，
- * 所以 `0` 只可能是「这一行没有年份」，不会和真年份撞车。
- */
-const NULL_YEAR_CURSOR = '0';
 
 /**
  * 投影行与 MD-02 元数据行的连接结果。
@@ -1053,17 +1059,47 @@ interface LocalWorkRow {
 }
 
 /**
+ * 带关键词时的同分次级键（SE-02 批次 A）。
+ *
+ * 用户选的排序不再被关键词静默吃掉：相关度并列（索引里同权重、或回退路径同分）时按它排，
+ * 方向也用用户自己选的升/降。`null` = 没带关键词，主键就是用户选的那一列。
+ */
+interface SecondarySort {
+  by: LibrarySortKey;
+  direction: number;
+}
+
+/**
  * 游标 = `排序值 + '|' + workId`（决策 U6）。`workId` 由 `stableId` 派生不含竖线，
- * 目录名可能含，所以解析按**最后一个**竖线切；游标只在本轮排序方式下有意义。
+ * 目录名可能含，所以无版本标记的旧形态按**最后一个**竖线切；游标只在本轮排序方式下有意义。
+ *
+ * SE-02 批次 A 起，带关键词的排序是「相关度 + 用户所选排序」两键，游标要多带一个次级值，
+ * 于是那种场合改用 `v2|<相关度>|<次级值>|<workId>`：次级值可能是目录名（带竖线），所以先
+ * `encodeURIComponent` 再拼——`|` 是会被它转义的字符，切回来才能按段数判定形状。
+ * 游标只在会话内活着（不写进地址），所以形态升级没有存量负担。
  */
 const CURSOR_SEP = '|';
+const CURSOR_VER = 'v2';
 
 interface CursorKey {
   value: string;
+  /** 仅两键排序（带关键词）有值：相关度并列时继续比较的次级排序值 */
+  secondary?: string;
   workId: string;
 }
 
+/** 次级值编码后不可能含竖线，所以形态坏了（长度不对 / 转义残缺）就当没有游标 */
 function parseCursor(cursor: string): CursorKey | null {
+  if (cursor.startsWith(`${CURSOR_VER}${CURSOR_SEP}`)) {
+    const parts = cursor.slice(CURSOR_VER.length + 1).split(CURSOR_SEP);
+    if (parts.length !== 3) return null;
+    const [value, secondary, workId] = parts as [string, string, string];
+    try {
+      return { value, secondary: decodeURIComponent(secondary), workId };
+    } catch {
+      return null;
+    }
+  }
   const at = cursor.lastIndexOf(CURSOR_SEP);
   if (at <= 0) return null;
   return { value: cursor.slice(0, at), workId: cursor.slice(at + 1) };
@@ -1098,20 +1134,47 @@ function effectiveEpisodeCount(row: LocalWorkRow): number | null {
   return row.meta?.episodeCount ?? row.work.episodeCount ?? null;
 }
 
+/** 真实值可能为 0、所以哨兵沿用 `0` 的两列（年代被 `normalizeYear` 钉在 1000–9999，版本数判不齐写 `null`） */
+const LEGACY_NULL_MARKER_KEYS: readonly LocalSortKey[] = ['year', 'versionCount'];
+
+/** 「可空数值」列的集合：这些列的 `null` 是「还不知道」，不是 0，也不参与翻面 */
+const NULLABLE_NUMBER_SORTS: readonly LocalSortKey[] = [
+  'year',
+  'versionCount',
+  'totalSize',
+  'addedAt',
+];
+
+/** 某一列的「未知」在游标里的哨兵。新列用 `-1`：体积与时间戳的真实值恒 ≥ 0，不会撞车 */
+function nullMarkerFor(by: LocalSortKey): string {
+  return LEGACY_NULL_MARKER_KEYS.includes(by) ? '0' : '-1';
+}
+
+function isNullableNumberSort(by: LocalSortKey): boolean {
+  return NULLABLE_NUMBER_SORTS.includes(by);
+}
+
+/** 可空数值列在这一行上的真值；`null` = 还不知道（口径与 `effective*` 那一组一致） */
+function nullableSortValueOf(row: LocalWorkRow, by: LocalSortKey): number | null {
+  if (by === 'year') return effectiveYear(row);
+  if (by === 'versionCount') return row.work.versionCount ?? null;
+  if (by === 'totalSize') return row.work.totalSize ?? null;
+  if (by === 'addedAt') return row.work.addedAt ?? null;
+  return null;
+}
+
 /**
- * 排序取值。`year` 走 `effectiveYear`，未知一律落到哨兵 `0`：年份被 `normalizeYear` 钉在
- * 1000–9999，所以 `0` 只可能是「三格都没说清」，不会和真年份撞车。
- * 未知年份在展示序里的位置见 `compareYearValues`（恒排在有年份之后，不随升降翻面）。
+ * 排序取值，统一成字符串好塞进游标。可空列的未知落到该列哨兵（见 `nullMarkerFor`），
+ * 它在展示序里的位置由 `compareNullableNumbers` 决定：恒排在有值之后，不随升降翻面。
  */
 function localSortValue(row: LocalWorkRow, by: LocalSortKey): string {
   if (by === 'relevance') return String(row.score ?? 0);
   if (by === 'title') return row.work.title;
-  if (by === 'year') {
-    const year = effectiveYear(row);
-    return year === null ? NULL_YEAR_CURSOR : String(year);
+  if (isNullableNumberSort(by)) {
+    const value = nullableSortValueOf(row, by);
+    return value === null ? nullMarkerFor(by) : String(value);
   }
   if (by === 'fileCount') return String(row.work.fileCount);
-  if (by === 'versionCount') return String(row.work.versionCount ?? 0);
   return String(row.work.lastScannedAt);
 }
 
@@ -1139,10 +1202,10 @@ function compareValues(a: string, b: string, by: LocalSortKey): number {
 }
 
 /**
- * 年份比大小，返回值已带展示方向。未知（`null`，游标里是哨兵 `0`）**一律排在有年份之后且不随
- * 升降翻面**：把「还不知道」掺进 1990 与 2024 中间，比把它单独留在末尾更容易被当成真年份读。
+ * 可空数值列的统一比较口径：未知（`null`）**一律排在有值之后且不随升降翻面**。
+ * 把「还不知道」掺进 1990 与 2024 中间，比把它单独留在末尾更容易被当成真值读。
  */
-function compareYearValues(a: number | null, b: number | null, direction: number): number {
+function compareNullableNumbers(a: number | null, b: number | null, direction: number): number {
   if (a === null || b === null) {
     if ((a === null) === (b === null)) return 0;
     return a === null ? 1 : -1;
@@ -1150,46 +1213,80 @@ function compareYearValues(a: number | null, b: number | null, direction: number
   return sign(a - b) * direction;
 }
 
-/** 与年份同口径：判不出集号的作品不参与升降翻面，恒排在有版本数之后 */
-function compareVersionValues(a: number | null, b: number | null, direction: number): number {
-  if (a === null || b === null) {
-    if ((a === null) === (b === null)) return 0;
-    return a === null ? 1 : -1;
+/** 游标段（字符串）→ 该列的排序值；可空列的哨兵还原成 `null` */
+function decodeSortValue(raw: string, by: LocalSortKey): number | null {
+  if (raw === nullMarkerFor(by)) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * 同一列上两个游标值的比较，返回值已带展示方向。
+ *
+ * 排序（行 vs 行）与翻页跳过（行 vs 游标）**必须走这一个函数**：两处一旦用了不同的尺，
+ * 就会出现「这一行既不在上一页也不在下一页」的重漏。
+ */
+function compareSortValues(aRaw: string, bRaw: string, by: LocalSortKey, direction: number): number {
+  if (isNullableNumberSort(by)) {
+    return compareNullableNumbers(decodeSortValue(aRaw, by), decodeSortValue(bRaw, by), direction);
   }
-  return sign(a - b) * direction;
+  return direction * compareValues(aRaw, bRaw, by);
+}
+
+/** 本页最后一行的游标。两键排序时多带一段次级值（见 `parseCursor`），单键沿用旧形态 */
+function buildNextCursor(row: LocalWorkRow, by: LocalSortKey, secondary: SecondarySort | null): string {
+  if (!secondary) return `${localSortValue(row, by)}${CURSOR_SEP}${row.work.workId}`;
+  return [
+    CURSOR_VER,
+    localSortValue(row, by),
+    encodeURIComponent(localSortValue(row, secondary.by)),
+    row.work.workId,
+  ].join(CURSOR_SEP);
 }
 
 /** 全序比较器：排序值相同再比 `workId`，否则同值行的先后每轮随机，翻页就会重漏 */
-function compareWorkRows(a: LocalWorkRow, b: LocalWorkRow, by: LocalSortKey, direction: number): number {
-  const primary =
-    by === 'year'
-      ? compareYearValues(effectiveYear(a), effectiveYear(b), direction)
-      : by === 'versionCount'
-        ? compareVersionValues(a.work.versionCount ?? null, b.work.versionCount ?? null, direction)
-        : direction * compareValues(localSortValue(a, by), localSortValue(b, by), by);
+function compareWorkRows(
+  a: LocalWorkRow,
+  b: LocalWorkRow,
+  by: LocalSortKey,
+  direction: number,
+  secondary: SecondarySort | null,
+): number {
+  const primary = compareSortValues(localSortValue(a, by), localSortValue(b, by), by, direction);
   if (primary !== 0) return primary;
+  if (secondary) {
+    const next = compareSortValues(
+      localSortValue(a, secondary.by),
+      localSortValue(b, secondary.by),
+      secondary.by,
+      secondary.direction,
+    );
+    if (next !== 0) return next;
+  }
   if (a.work.workId === b.work.workId) return 0;
   return a.work.workId < b.work.workId ? -1 : 1;
 }
 
 /** 这一行在展示序里是否严格排在游标之后（游标那行已被重建删掉时也成立） */
-function sortsAfterCursor(row: LocalWorkRow, by: LocalSortKey, direction: number, cursor: CursorKey): boolean {
-  // 游标只在同一个 `by` 下有意义，所以 `0` 只可能是未知年份的哨兵；别的键不受它影响
-  const primary =
-    by === 'year'
-      ? compareYearValues(
-          effectiveYear(row),
-          cursor.value === NULL_YEAR_CURSOR ? null : Number(cursor.value),
-          direction,
-        )
-      : by === 'versionCount'
-        ? compareVersionValues(
-            row.work.versionCount ?? null,
-            cursor.value === '0' ? null : Number(cursor.value),
-            direction,
-          )
-        : direction * compareValues(localSortValue(row, by), cursor.value, by);
+function sortsAfterCursor(
+  row: LocalWorkRow,
+  by: LocalSortKey,
+  direction: number,
+  cursor: CursorKey,
+  secondary: SecondarySort | null,
+): boolean {
+  // 游标只在同一个 `by` 下有意义，所以哨兵值只可能是「这一行没有这个值」
+  const primary = compareSortValues(localSortValue(row, by), cursor.value, by, direction);
   if (primary !== 0) return primary > 0;
+  if (secondary) {
+    const next = compareSortValues(
+      localSortValue(row, secondary.by),
+      cursor.secondary ?? nullMarkerFor(secondary.by),
+      secondary.by,
+      secondary.direction,
+    );
+    if (next !== 0) return next > 0;
+  }
   return row.work.workId > cursor.workId;
 }
 
@@ -1245,6 +1342,9 @@ function toLocalWorkListItem(row: LocalWorkRow): LocalWorkListItem {
     hasMissing: row.work.hasMissing,
     hasPermissionIssue: row.work.hasPermissionIssue,
     lastScannedAt: row.work.lastScannedAt,
+    // SE-02 批次 B：缺格（新口径之前建的投影）与显式未知在界面上是同一句话，这里抹平成 `null`
+    totalSize: row.work.totalSize ?? null,
+    addedAt: row.work.addedAt ?? null,
   };
 }
 
@@ -1387,10 +1487,12 @@ export const libraryService: LibraryService = {
     const diagStart = performance.now();
     const query = normalizeLibraryQuery(input);
     const signal = input.signal;
-    let by: LocalSortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
-      ? (query.sort.by as LocalSortKey)
+    const userSortBy: LibrarySortKey = LOCAL_SORTABLE_KEYS.has(query.sort.by)
+      ? query.sort.by
       : 'lastScannedAt';
-    let direction = query.sort.direction === 'asc' ? 1 : -1;
+    const userDirection = query.sort.direction === 'asc' ? 1 : -1;
+    let by: LocalSortKey = userSortBy;
+    let direction = userDirection;
     const wanted = query.workIds.length > 0 ? new Set(query.workIds) : null;
 
     /**
@@ -1401,9 +1503,16 @@ export const libraryService: LibraryService = {
      * SE-03 批次 B：倒排侧不再是单次 `queryTokens`，而是走降级阶梯（`queryWithLadder`）。
      * 阶梯的第 0 档就是 SE-01 那一次调用，所以**没触顶的路径行为与耗时一字未变**，
      * 只有真触顶的那几轮才多跑一档，并把「降到哪档、试了几档」带到结果旗标里。
+     *
+     * SE-02 批次 A 改了两处：①回退打分与索引同一量纲（见 `scoreWorkAgainstQueryTokens`），
+     * 免得「换个词就掉页」被读成索引坏了；②用户选的排序不再被关键词静默丢掉，而是退成
+     * **相关度同分时的次级键**——同名作品多时（一部剧的多个目录、重名续作），原来那一堆
+     * 同分行只按 workId 排，用户看到的顺序跟他选的「按片名」毫无关系。
      */
     let scores: Map<string, number> | null = null;
     let fallbackScoreOf: ((work: LocalWorkRecord) => number) | null = null;
+    let exactTitleBonusOf: ((title: string | null) => number) | null = null;
+    let secondary: SecondarySort | null = null;
     let indexMissing = false;
     let indexPartial = false;
     let degradeLevel = 0;
@@ -1416,6 +1525,8 @@ export const libraryService: LibraryService = {
     let path: SearchQueryPath = query.keyword === null ? 'plain' : 'scan';
     const keyword = query.keyword;
     if (keyword !== null) {
+      secondary = { by: userSortBy, direction: userDirection };
+      exactTitleBonusOf = exactTitleMatcherOf(keyword);
       if (await localSearchIndexService.available()) {
         const hit = await localSearchIndexService.queryWithLadder(keyword, { signal });
         scores = hit.scores;
@@ -1431,16 +1542,32 @@ export const libraryService: LibraryService = {
       } else {
         indexMissing = true;
         // 全表扫描也照关键词筛，并把相关度排上来：只是慢，不是把整库倒给用户
+        const queryTokens = tokenizeQuery(keyword);
         fallbackScoreOf = (work) =>
-          Math.max(
-            scoreRelevance(work.title, keyword),
-            scoreRelevance(work.parsedTitle ?? '', keyword),
-            scoreRelevance(work.dirPath, keyword),
+          scoreWorkAgainstQueryTokens(
+            { title: work.title, parsedTitle: work.parsedTitle ?? null, dirPath: work.dirPath },
+            queryTokens,
           );
       }
       by = 'relevance';
       direction = -1;
     }
+
+    /**
+     * SE-02 批次 A 的相关度口径，两条取行路径（SE-03 批次 C 的候选点查 / 游标全扫）共用一处：
+     * 同一批候选换个取行方式不该换一套顺序。
+     *
+     * 命中判据是「求和分 > 0」，精确整名那份加分只在命中之后调序，不放进任何新作品，
+     * 所以「搜不到」这件事在两路上仍然只由分词决定。返回 `null` 表示这一行没命中。
+     */
+    const keywordScoreOf = (work: LocalWorkRecord): number | null => {
+      const base = scores ? (scores.get(work.workId) ?? 0) : (fallbackScoreOf?.(work) ?? 0);
+      if (base === 0) return null;
+      return (
+        base +
+        Math.max(exactTitleBonusOf?.(work.title) ?? 0, exactTitleBonusOf?.(work.parsedTitle ?? null) ?? 0)
+      );
+    };
 
     /**
      * 元数据要不要整表读。
@@ -1452,7 +1579,8 @@ export const libraryService: LibraryService = {
     // 两种来源都判不出的类型（动漫/综艺/其他）不参与筛选，与 `localIgnoredDimensions()` 同一口径
     const kindActive = isDerivableKind(query.mediaKind);
     const yearActive = query.yearRange.from !== null || query.yearRange.to !== null;
-    const needsGlobalMeta = by === 'year' || kindActive || yearActive;
+    const needsGlobalMeta =
+      by === 'year' || secondary?.by === 'year' || kindActive || yearActive;
     let metaMap: Map<string, LocalWorkMetadata> | null = null;
     let metadataPartial = false;
     if (needsGlobalMeta) {
@@ -1465,6 +1593,7 @@ export const libraryService: LibraryService = {
         // 只降「年代排序」这一格。带关键词时 `by` 是 relevance，动它等于把相关度排序丢了
         // （决策 U5：相关度为主），而触顶不确定的只是年代；那条路径的 `direction` 归关键词管。
         if (by === 'year') by = 'lastScannedAt';
+        if (secondary?.by === 'year') secondary = { by: 'lastScannedAt', direction: secondary.direction };
       } else {
         metaMap = loaded.byWork;
       }
@@ -1503,7 +1632,9 @@ export const libraryService: LibraryService = {
             break;
           }
           if (query.rootId && work.rootId !== query.rootId) continue;
-          const row: LocalWorkRow = { work, meta: null, score: lookupScores.get(work.workId) ?? 0 };
+          const lookupScore = keywordScoreOf(work);
+          if (lookupScore === null) continue;
+          const row: LocalWorkRow = { work, meta: null, score: lookupScore };
           if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
         }
         scanned = picked.rows.length;
@@ -1524,13 +1655,12 @@ export const libraryService: LibraryService = {
         }
         for (const work of batch) {
           scanned += 1;
-          if (scores && !scores.has(work.workId)) continue;
-          const fallbackScore = fallbackScoreOf?.(work) ?? 0;
-          if (fallbackScoreOf && fallbackScore === 0) continue;
+          const score = keyword === null ? undefined : keywordScoreOf(work);
+          if (score === null) continue;
           const row: LocalWorkRow = {
             work,
             meta: metaMap?.get(work.workId) ?? null,
-            score: scores?.get(work.workId) ?? fallbackScore,
+            score,
           };
           if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
         }
@@ -1545,9 +1675,12 @@ export const libraryService: LibraryService = {
       throw new AppError('E_ABORTED', '本地片库查询已取消');
     }
 
-    matched.sort((a, b) => compareWorkRows(a, b, by, direction));
-    const cursor = query.cursor ? parseCursor(query.cursor) : null;
-    const rest = cursor ? matched.filter((row) => sortsAfterCursor(row, by, direction, cursor)) : matched;
+    matched.sort((a, b) => compareWorkRows(a, b, by, direction, secondary));
+    // 两键排序碰到旧形态（单值）游标 = 别的构建或别的排序留下的：宁可从头一遍（界面按 workId
+    // 去重）也不要拿半截键去比大小导致整页漏项
+    const parsed = query.cursor ? parseCursor(query.cursor) : null;
+    const cursor = parsed && (secondary === null || parsed.secondary !== undefined) ? parsed : null;
+    const rest = cursor ? matched.filter((row) => sortsAfterCursor(row, by, direction, cursor, secondary)) : matched;
     const pageRows = rest.slice(0, query.pageSize);
     const hasMore = rest.length > pageRows.length;
     const last = pageRows[pageRows.length - 1];
@@ -1575,8 +1708,7 @@ export const libraryService: LibraryService = {
     });
     return {
       items: pageRows.map((row) => toLocalWorkListItem({ work: row.work, meta: pageMeta.get(row.work.workId) ?? null })),
-      nextCursor:
-        hasMore && last ? `${localSortValue(last, by)}${CURSOR_SEP}${last.work.workId}` : null,
+      nextCursor: hasMore && last ? buildNextCursor(last, by, secondary) : null,
       hasMore,
       scanTruncated: truncated,
       metadataPartial,

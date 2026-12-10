@@ -18,7 +18,9 @@ export type LibrarySortKey =
   | 'title'
   | 'year'
   | 'fileCount'
-  | 'versionCount';
+  | 'versionCount'
+  | 'totalSize'
+  | 'addedAt';
 
 export interface LibrarySort {
   by: LibrarySortKey;
@@ -100,6 +102,16 @@ export interface LocalWorkListItem {
   hasMissing: boolean;
   hasPermissionIssue: boolean;
   lastScannedAt: number;
+  /**
+   * SE-02 批次 B：目录内视频字节数之和（决策 U7）。`null` = 至少有一个视频读不到体积，
+   * 或这一行还是新口径之前的投影；两种情形界面上都念「大小未知」，不做部分求和。
+   */
+  totalSize: number | null;
+  /**
+   * SE-02 批次 B：本库第一次见到该目录里任一文件的时刻（决策 U8，`min(firstSeenAt)`）。
+   * 界面上叫「入库时间」——它不是文件系统的创建时间，`null` 同样是「还不知道」。
+   */
+  addedAt: number | null;
 }
 
 /**
@@ -227,6 +239,20 @@ const VALID_VERSION_FILTERS: Record<LibraryVersionFilter, true> = {
   multi: true,
 };
 
+/**
+ * 可排序的列（SE-02 批次 B 起含「文件大小 / 最近添加」）。做成 `Record` 是为了让编译器
+ * 盯住这份清单——往 `LibrarySortKey` 加一列却忘了在这儿登记，这里就报错，不会静默降级成默认排序。
+ */
+const VALID_SORT_KEYS: Record<LibrarySortKey, true> = {
+  lastScannedAt: true,
+  title: true,
+  year: true,
+  fileCount: true,
+  versionCount: true,
+  totalSize: true,
+  addedAt: true,
+};
+
 function normalizeTrimmedString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -289,16 +315,17 @@ function normalizeHasSubtitle(value: unknown): boolean | null {
   return null;
 }
 
+function normalizeSortKey(value: unknown): LibrarySortKey {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(VALID_SORT_KEYS, value)
+    ? (value as LibrarySortKey)
+    : 'lastScannedAt';
+}
+
 function normalizeSort(value: Partial<LibrarySort> | null | undefined): LibrarySort {
-  const by =
-    value?.by === 'lastScannedAt' ||
-    value?.by === 'title' ||
-    value?.by === 'year' ||
-    value?.by === 'fileCount' ||
-    value?.by === 'versionCount'
-      ? value.by
-      : 'lastScannedAt';
-  return { by, direction: value?.direction === 'asc' ? 'asc' : 'desc' };
+  return {
+    by: normalizeSortKey(value?.by),
+    direction: value?.direction === 'asc' ? 'asc' : 'desc',
+  };
 }
 
 function normalizePageSize(value: number | null | undefined): number {

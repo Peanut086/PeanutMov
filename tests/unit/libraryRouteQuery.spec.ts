@@ -246,4 +246,12 @@ describe('HM-02A 本地模式地址', () => {
   it('源模式不认本地关键词', () => {
     expect(parseLibraryQuery({ q: '士兵突击' }).localQuery.keyword).toBeNull();
   });
+
+  it('SE-02 批次 B：新增排序键的地址往返无损（表漏一键时这里先红）', () => {
+    for (const by of ['totalSize', 'addedAt'] as const) {
+      const original = state({ mode: 'local', localQuery: localQuery({ sort: { by, direction: 'asc' } }) });
+      const built = buildLibraryQuery(original);
+      expect(parseLibraryQuery(built)).toEqual(original);
+    }
+  });
 });

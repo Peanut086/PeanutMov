@@ -53,6 +53,8 @@ function row(title: string, poster: LocalPosterRef | null): LocalWorkListItem {
     hasMissing: false,
     hasPermissionIssue: false,
     lastScannedAt: Date.now(),
+    totalSize: null,
+    addedAt: null,
   };
 }
 

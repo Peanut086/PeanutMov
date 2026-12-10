@@ -75,6 +75,10 @@ const SORT_FROM_ROUTE: Record<string, LibrarySortKey> = {
   year: 'year',
   file_count: 'fileCount',
   version_count: 'versionCount',
+  // SE-02 批次 B 的两个新排序键。地址里用短码而不是列名：它是给用户看的可读串，
+  // `?sort=size` 比 `?sort=total_size` 更像人写的，且与弹层档位一一对应
+  size: 'totalSize',
+  added: 'addedAt',
 };
 
 const SORT_TO_ROUTE: Record<LibrarySortKey, string> = {
@@ -83,6 +87,8 @@ const SORT_TO_ROUTE: Record<LibrarySortKey, string> = {
   year: 'year',
   fileCount: 'file_count',
   versionCount: 'version_count',
+  totalSize: 'size',
+  addedAt: 'added',
 };
 
 /** 路由 query 的最小形状（不引 vue-router 类型，避免服务层反向依赖路由） */

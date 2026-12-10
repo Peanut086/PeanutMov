@@ -115,6 +115,15 @@ interface DirBucket {
   hasPermissionIssue: boolean;
   availableCount: number;
   lastSeenAt: number;
+  /**
+   * SE-02 批次 B：该目录内**视频**的体积之和与「有没有取不到体积的视频」。
+   * 分开两格而不是用 `null` 表示「已知不可信」：游标是单遍流，先见到的行不能因为后面
+   * 一行没体积就回退，所以只能边累加边记旗标，结算时一并判（决策 U7①）。
+   */
+  totalSize: number;
+  sizeUnknown: boolean;
+  /** SE-02 批次 B：该目录内视频最早的 `firstSeenAt`（决策 U8①，与首页「最近入库」同一把尺） */
+  firstSeenAt: number | null;
   /** MD-01：同一批视频文件的解析候选在这里滚动聚合，结算时换成目录级身份 */
   identity: IdentityAccumulator;
   /** MD-03：同一批图片候选在这里滚动聚合，结算时换成一张封面（没有就是 null） */
@@ -139,6 +148,9 @@ function newBucket(dirPath: string): DirBucket {
     hasPermissionIssue: false,
     availableCount: 0,
     lastSeenAt: 0,
+    totalSize: 0,
+    sizeUnknown: false,
+    firstSeenAt: null,
     identity: createIdentityAccumulator(),
     poster: createPosterAccumulator(),
     userPoster: null,
@@ -197,6 +209,18 @@ function accept(bucket: DirBucket, row: LocalFileEntry, ctx: BuildContext): void
   else bucket.availableCount += 1;
 
   bucket.videoCount += 1;
+  // SE-02 批次 B：体积与「最早见到」两格只数视频——海报的字节数不算「这部片多大」，
+  // 一张先扫到的封面也不该把整部作品的入库时间提前到它身上。
+  if (typeof row.size === 'number' && Number.isFinite(row.size) && row.size >= 0) {
+    bucket.totalSize += row.size;
+  } else {
+    // 服务端没给体积 / stat 失败：整格判未知。宁可界面上念「大小未知」，
+    // 也不要报一个「比真实值小一点」的数——那种数看起来像结论，最难被怀疑。
+    bucket.sizeUnknown = true;
+  }
+  if (bucket.firstSeenAt === null || row.firstSeenAt < bucket.firstSeenAt) {
+    bucket.firstSeenAt = row.firstSeenAt;
+  }
   const stem = stemOfPath(row.relativePath);
   bucket.videoStems.push(stem);
   if (!bucket.hasSubtitle && videoHasSubtitle(bucket, stem)) bucket.hasSubtitle = true;
@@ -237,6 +261,10 @@ function finish(bucket: DirBucket, ctx: BuildContext): LocalWorkRecord {
     hasPermissionIssue: bucket.hasPermissionIssue,
     availableCount: bucket.availableCount,
     lastScannedAt: bucket.lastSeenAt,
+    // SE-02 批次 B：决策 U7①——只要有一个视频读不到体积，整格就是 `null`，不给半截和；
+    // 决策 U8①——入库时间取目录内最早的 `firstSeenAt`，与首页「最近入库」同一口径。
+    totalSize: bucket.sizeUnknown ? null : bucket.totalSize,
+    addedAt: bucket.firstSeenAt,
     sourceRunId: ctx.runId,
     scanGeneration: ctx.generation,
     builtAt: ctx.builtAt,

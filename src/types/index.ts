@@ -2083,6 +2083,18 @@ export interface LocalWorkRecord {
   availableCount: number;
   /** 该目录文件 `lastSeenAt` 的最大值，界面按它排「最近扫描」 */
   lastScannedAt: number;
+  /**
+   * SE-02 批次 B：该目录内**视频**字节数之和。任一行读不到体积（服务端没给 / stat 失败）
+   * 整格就是 `null`（决策 U7①）——一个偏小的和会被当成「这部片就这么大」，比空着更难发现。
+   * 缺格 = 投影还没按新口径重建过，与 `null` 在界面上同义（都念「大小未知」）。
+   */
+  totalSize?: number | null;
+  /**
+   * SE-02 批次 B：该目录内最早的 `LocalFileEntry.firstSeenAt`（决策 U8①）——
+   * 与首页「最近入库」用的是同一个字段，两处不会给出矛盾的「哪部更新」。
+   * 它是「本库第一次见到这个文件」，不是文件系统的创建时间，界面上叫「入库时间」。
+   */
+  addedAt?: number | null;
   /** 产出这一行的扫描轮次 */
   sourceRunId: string;
   /** 产出这一行时该根的扫描代次，写事务里与根记录比对 */

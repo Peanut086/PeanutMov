@@ -190,3 +190,68 @@ export function tokenizeQueryRanked(keyword: string): RankedQueryToken[] {
     })
     .slice(0, LOCAL_SEARCH_QUERY_MAX_TOKENS);
 }
+
+/** 回退打分能看见的行内文本。刻意不含文件名：全表扫描时手上只有投影行 */
+export interface FallbackScoreInput {
+  title: string;
+  parsedTitle: string | null;
+  dirPath: string;
+}
+
+/**
+ * 精确整名命中的加分。取值刻意大于「一个长片名能累出来的那点权重差」（同一 token 最多
+ * 命中 4 分 × 两个字段），否则它压不过长标题的多 token 求和。
+ */
+export const LOCAL_SEARCH_EXACT_TITLE_BONUS = 8;
+
+/**
+ * 生成「这一行的片名是不是就是用户打的那几个字」的加分函数（决策 U1① 的配套）。
+ *
+ * 为什么在查询期加、而不是给索引加一档权重：加权重要改存储内容，得升
+ * `LOCAL_SEARCH_INDEX_VER` 让全库重建（决策 U1 明确不走这条路）；而这条语义只跟
+ * 「用户打的词 == 目录名」有关，查询时就拿得到，两路同一处加，索引路径也顺带补齐了
+ * SE-01 在回退路径上才有的那条「精确命中在最前」——搜索页与片库页因此继续同序。
+ *
+ * 归一复用同一条 `normalizeTitleForMatch`：全角、标点、大小写差异都算「同一个名字」。
+ */
+export function exactTitleMatcherOf(keyword: string): (title: string | null) => number {
+  const want = normalizeTitleForMatch(keyword);
+  if (want.length === 0) return () => 0;
+  return (title) => (title && normalizeTitleForMatch(title) === want ? LOCAL_SEARCH_EXACT_TITLE_BONUS : 0);
+}
+
+/**
+ * 索引没建好时的同尺打分（决策 U1①）：把这一行的文本按 `tokenizeWork` 同一套分词，
+ * 再按「query token 是行内 token 的前缀」求权重和——与 `localSearchIndexRepo.queryTokens`
+ * 完全同一量纲。
+ *
+ * 为什么不用 `scoreRelevance` 的四档：那是「精确 4 / 前缀 3 / 包含 2 / 分词 1」的**档位**，
+ * 索引给的是**权重求和**。两套量纲在同一查询里换着用最伤用户——「搜得着但换了个词就掉到
+ * 第二页」会被读成索引坏了，而回退路径恰恰是最该长得像索引的那条。
+ *
+ * 与索引路径的既有差异只剩两处，都由数据面决定，不是口径分叉：
+ * - 看不见 `fileName` token（投影行里没有文件名），只按文件名命中的作品在回退时排不上；
+ *   `indexMissing` 的披露文案负责说这句话。
+ * - 没有每 token 命中上限与时间阶梯（那是 SE-03 为索引游标开销设的闸门），所以本函数自身不会
+ *   把一次打分做「半截」；但 SE-03 给兜底那一轮另设了 `LOCAL_SEARCH_FALLBACK_SCAN_CAP`（6000 行
+ *   投影），受它限制的是「这个函数被叫到多少次」，不是单次打分的质量，触顶由 `scanTruncated` 播报。
+ */
+export function scoreWorkAgainstQueryTokens(
+  input: FallbackScoreInput,
+  queryTokens: readonly string[],
+): number {
+  if (queryTokens.length === 0) return 0;
+  const bucket = new Map<string, Collected>();
+  collectText(bucket, input.title, 'title');
+  if (input.parsedTitle) collectText(bucket, input.parsedTitle, 'parsedTitle');
+  // 与 tokenizeWork 同口径：dirPath 逐段喂，跨段的双字片段没有检索意义
+  for (const segment of input.dirPath.split('/')) collectText(bucket, segment, 'dir');
+  const tokens = sortedTokens(bucket).slice(0, LOCAL_SEARCH_TOKENS_PER_WORK);
+  let score = 0;
+  for (const token of queryTokens) {
+    for (const item of tokens) {
+      if (item.token.startsWith(token)) score += item.weight;
+    }
+  }
+  return score;
+}
