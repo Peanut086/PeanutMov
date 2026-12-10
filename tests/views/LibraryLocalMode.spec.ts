@@ -1214,3 +1214,151 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
     expect(wrapper.text()).toContain('士兵突击');
   });
 });
+
+describe('LibraryView SE-02 批次 D：三档新排序、版本数组位与两条新披露', () => {
+  /** 弹层里三档新排序都真的可选、可选完真的进查询与地址（不是摆着好看的档位） */
+  it('弹层新增「文件大小 / 最近添加 / 最近观看」，应用后写进查询与地址', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    const sheet = wrapper.find('.sheet');
+    for (const label of ['文件大小', '最近添加', '最近观看']) {
+      expect(sheet.text()).toContain(label);
+      // 新档位不许靠「禁用 + 待接入」糊过去：真给不出值就不该出现在生效组里
+      const chip = sheet.findAll('button').find((node) => node.text() === label);
+      expect(chip?.attributes('disabled')).toBeUndefined();
+    }
+
+    await clickSheetButton(wrapper, '文件大小');
+    expect(sheet.text()).toContain('体积是目录内视频文件之和');
+    await clickSheetButton(wrapper, '应用');
+
+    expect(useLibraryStore().localQuery.sort).toEqual({ by: 'totalSize', direction: 'desc' });
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', sort: 'size' });
+    const last = queryMock.mock.calls[queryMock.mock.calls.length - 1]?.[0] as Record<string, unknown>;
+    expect(last.sort).toEqual({ by: 'totalSize', direction: 'desc' });
+    expect(last.cursor).toBeNull();
+  });
+
+  /** 验收 9：弹层不再骗人——版本数搬到生效组，并且真的计入「应用（N）」 */
+  it('版本数搬到生效组：未生效区不再有它，点一下计入条件数', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    const groups = wrapper.findAll('.filter-group');
+    const unready = groups.find((group) => group.text().includes('未生效的条件'));
+    expect(unready?.text()).not.toContain('单版本');
+    const versionGroup = groups.find((group) => group.find('h3').text() === '版本');
+    expect(versionGroup?.text()).toContain('版本数按');
+
+    expect(wrapper.find('.filter-actions__apply').text()).toBe('应用');
+    await clickSheetButton(wrapper, '单版本');
+    expect(wrapper.find('.filter-actions__apply').text()).toBe('应用（1）');
+    await clickSheetButton(wrapper, '单版本');
+    expect(wrapper.find('.filter-actions__apply').text()).toBe('应用');
+
+    await clickSheetButton(wrapper, '多版本');
+    await clickSheetButton(wrapper, '应用');
+    expect(useLibraryStore().localQuery.versionCount).toBe('multi');
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', versions: 'multi' });
+  });
+
+  /** 验收 5：`watchPartial` 单独成句，且不与既有四句合并 */
+  it('watchPartial 单独播报一句', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('甲')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: false,
+      indexMissing: false,
+      indexPartial: false,
+      watchPartial: true,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await settle();
+
+    const notes = wrapper.findAll('.library-local-notes p').map((node) => node.text());
+    expect(notes).toContain(
+      '本地续播记录太多，这一轮没读全它们：按「最近观看」排序本次未生效，已改回按最近扫描排序。',
+    );
+    // 元数据那句没被顺手合并进来（本轮 metadataPartial=false，两个 flag 各说各话）
+    expect(notes.join(' ')).not.toContain('年代与类型');
+  });
+
+  it('两条披露同时为真时仍是两句，各说各的', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [makeWork('甲')],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+      metadataPartial: true,
+      indexMissing: false,
+      indexPartial: false,
+      watchPartial: true,
+    });
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await settle();
+
+    const notes = wrapper.findAll('.library-local-notes p').map((node) => node.text());
+    const meta = notes.find((text) => text.includes('年代与类型'));
+    const watch = notes.find((text) => text.includes('「最近观看」没参与排序'));
+    expect(meta).toBeDefined();
+    expect(watch).toBeDefined();
+    expect(meta).not.toBe(watch);
+    // 带关键词时元数据那句本来就说「仍按相关度排序」，观看那句不能冒充它是同一件事
+    expect(meta).toContain('结果仍按相关度排序');
+  });
+
+  /** 验收 2 的列表侧：相关度是主键这件事要在列表上念出来，且排序能被一键撤掉 */
+  it('带关键词时念出「先按相关度」，排序 chip 一撤就回默认档', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local', q: '士兵', sort: 'size' });
+    const wrapper = await mountView();
+    await settle();
+
+    expect(wrapper.find('.library-local-notes').text()).toContain(
+      '带关键词时先按相关度排序，「文件大小」只在同分的作品之间生效。',
+    );
+    const chip = wrapper
+      .findAll('.library-active-filters__chip')
+      .find((node) => node.text().includes('排序：文件大小'));
+    expect(chip).toBeDefined();
+
+    await chip?.trigger('click');
+    expect(useLibraryStore().localQuery.sort).toEqual({ by: 'lastScannedAt', direction: 'desc' });
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', q: '士兵' });
+    // 关键词是工具栏那一栏的事，撤排序不许把它一起撤掉
+    expect(useLibraryStore().localQuery.keyword).toBe('士兵');
+  });
+
+  it('弹层应用时带着关键词说明，且不改写工具栏那个词', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    goLibrary({ mode: 'local', q: '士兵' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+
+    await wrapper.find('.library-toolbar__btn').trigger('click');
+    await settle();
+    // 验收 2 的弹层侧：同一句话在弹层里也念得出来
+    expect(wrapper.find('.sheet').text()).toContain('这一轮带着关键词「士兵」');
+
+    await clickSheetButton(wrapper, '最近观看');
+    await clickSheetButton(wrapper, '应用');
+    expect(useLibraryStore().localQuery.keyword).toBe('士兵');
+    expect(useLibraryStore().localQuery.sort.by).toBe('lastWatchedAt');
+    expect(lastReplaceQuery()).toEqual({ mode: 'local', q: '士兵', sort: 'watched' });
+  });
+});

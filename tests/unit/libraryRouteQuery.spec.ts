@@ -247,11 +247,23 @@ describe('HM-02A 本地模式地址', () => {
     expect(parseLibraryQuery({ q: '士兵突击' }).localQuery.keyword).toBeNull();
   });
 
-  it('SE-02 批次 B：新增排序键的地址往返无损（表漏一键时这里先红）', () => {
-    for (const by of ['totalSize', 'addedAt'] as const) {
+  it('SE-02 批次 B/C：新增排序键的地址往返无损（表漏一键时这里先红）', () => {
+    // `SORT_TO_ROUTE` 是按 `LibrarySortKey` 穷举的表，漏一键过不了编译；这条钉的是另一半：
+    // 地址里那几个短码得真的能被读回来，且脏值按缺键处理而不是报错
+    const CODES: Record<'totalSize' | 'addedAt' | 'lastWatchedAt', string> = {
+      totalSize: 'size',
+      addedAt: 'added',
+      lastWatchedAt: 'watched',
+    };
+    for (const by of ['totalSize', 'addedAt', 'lastWatchedAt'] as const) {
       const original = state({ mode: 'local', localQuery: localQuery({ sort: { by, direction: 'asc' } }) });
       const built = buildLibraryQuery(original);
+      expect(built.sort).toBe(CODES[by]);
+      expect(built.order).toBe('asc');
       expect(parseLibraryQuery(built)).toEqual(original);
     }
+    // 认不出的 code 当作没填，不抛错也不猜
+    const dirty = parseLibraryQuery({ mode: 'local', sort: 'nope' });
+    expect(dirty.localQuery.sort).toEqual({ by: 'lastScannedAt', direction: 'desc' });
   });
 });

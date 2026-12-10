@@ -4,6 +4,7 @@
  * 仅做"数据 → 中文展示文案"的映射；不访问 Store/Service。
  */
 import type { MediaFormat, MediaItem, MediaType } from '@/types';
+import type { LibrarySortKey } from '@/types/libraryQuery';
 
 export const MEDIA_TYPE_LABELS: Record<MediaType, string> = {
   movie: '电影',
@@ -11,6 +12,21 @@ export const MEDIA_TYPE_LABELS: Record<MediaType, string> = {
   anime: '动漫',
   variety: '综艺',
   other: '其它',
+};
+
+/**
+ * 本地片库排序键的读法。筛选弹层的档位、库页的已选 chip、以及「同分按 X」那句说明都取这一份：
+ * 同一个键在三个地方念出三个名字，用户会数出三个功能。
+ */
+export const LIBRARY_SORT_LABELS: Record<LibrarySortKey, string> = {
+  lastScannedAt: '最近扫描',
+  title: '名称',
+  year: '年代',
+  fileCount: '文件数',
+  versionCount: '版本数',
+  totalSize: '文件大小',
+  addedAt: '最近添加',
+  lastWatchedAt: '最近观看',
 };
 
 export const MEDIA_FORMAT_LABELS: Record<MediaFormat, string> = {

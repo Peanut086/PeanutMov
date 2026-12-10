@@ -6,10 +6,13 @@
  * 地址回写、chip、Store 都消费同一份字段（决策 V7）。
  *
  * 两件事必须同时成立：
- * - 有真值的维度（目录 / 字幕 / 可用性 / 类型 / 年代 / 排序）正常可选；
- * - 给不出真值的维度（版本数，以及三种来源都判不出的动漫 / 综艺 / 其他）**摆在面上但禁用**，
+ * - 有真值的维度（目录 / 字幕 / 可用性 / 版本 / 类型 / 年代 / 排序）正常可选；
+ * - 给不出真值的维度（三种来源都判不出的动漫 / 综艺 / 其他）**摆在面上但禁用**，
  *   并说清等各哪项接入。隐藏它们更省事，但用户会以为「这页不支持筛选」，
  *   也会误以为地址里带的 `?versions=` 生效了。
+ *
+ * SE-02 批次 D 把版本数从「未生效」组挪进生效组并补上真正的写入口：它自 PL-01 起就有真值，
+ * 留在原组里等于一边允许地址带着它、一边点了没反应（`clearUnready` 的注释当年就承认了这点）。
  *
  * 「类型 / 年代」另有一句必须念出来的口径：这两项**只筛认得出来源的作品**，认不出的直接不在结果里。
  * 不说这句，选中「电影」后片库少一半会被读成「那半边不是电影」。
@@ -19,7 +22,7 @@
 import { computed, ref, watch } from 'vue';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
-import { MEDIA_TYPE_LABELS } from '@/components/common/format';
+import { LIBRARY_SORT_LABELS, MEDIA_TYPE_LABELS } from '@/components/common/format';
 import { localRootService } from '@/services/localRootService';
 import {
   createDefaultLibraryQuery,
@@ -63,14 +66,49 @@ const VERSION_OPTIONS: Array<{ value: LibraryVersionFilter; label: string }> = [
   { value: 'multi', label: '多版本' },
 ];
 
-/** 可排的五档；`versionCount` 自 PL-01 起有真值，集号判不齐的行按「未知」处理 */
-const SORT_OPTIONS: Array<{ value: LibrarySortKey; label: string; ready: boolean }> = [
-  { value: 'lastScannedAt', label: '最近扫描', ready: true },
-  { value: 'title', label: '名称', ready: true },
-  { value: 'fileCount', label: '文件数', ready: true },
-  { value: 'year', label: '年代', ready: true },
-  { value: 'versionCount', label: '版本数', ready: true },
+/**
+ * 八档全都有真值：`versionCount` 自 PL-01 起，`totalSize / addedAt` 自 SE-02 批次 B（投影新增
+ * 两格），`lastWatchedAt` 自批次 C（kv 的续播键）。数组顺序即弹层里的展示顺序。
+ *
+ * 文案与库页 chip 共用 `LIBRARY_SORT_LABELS`：同一个排序键在两个地方念出两个名字，用户会以为
+ * 是两个功能。原先这里还带一个 `ready` 档位开关，是给「键还没数据」的过渡期用的；现在八档都有
+ * 数据，留着它只会让下一个人以为可以再加一档 `ready: false` 而不必解释为什么。
+ */
+const SORT_ORDER: LibrarySortKey[] = [
+  'lastScannedAt',
+  'title',
+  'fileCount',
+  'year',
+  'versionCount',
+  'totalSize',
+  'addedAt',
+  'lastWatchedAt',
 ];
+
+const SORT_OPTIONS: Array<{ value: LibrarySortKey; label: string }> = SORT_ORDER.map((value) => ({
+  value,
+  label: LIBRARY_SORT_LABELS[value],
+}));
+
+/**
+ * 每档「未知落在哪一端」的一句话说明。这些句子必须逐档各写一遍：`year` 那句当年只写了年代，
+ * 后来加了版本数就没人补，用户在「未知」挤满一屏时无法判断是不是数据坏了。
+ */
+const SORT_NOTES: Partial<Record<LibrarySortKey, string>> = {
+  year: '没识别出年份的作品一律排在最后，升序降序都一样——把它夹在两个真年份之间更容易被当成真年份读。',
+  totalSize:
+    '体积是目录内视频文件之和，字幕与图片不算。任一视频读不到大小的作品排在最后，升序降序都一样——不会拿已知那几之和冒充整行。',
+  addedAt:
+    '「最近添加」是本库第一次认出这个目录的时刻，不是文件在磁盘上的修改时间。新口径之前建的投影排最后，升序降序都一样。',
+  lastWatchedAt: '按你在本库最后一次续播的时刻排，同一部有多集记录时取最近那一集。没续播过的排最后，升序降序都一样。',
+};
+
+/** 带关键词时那一档的额外说明（SE-02 批次 A 的界面兑现：相关度是主键，用户所选只断开并列） */
+const keywordSortNote = computed(() => {
+  const keyword = draft.value.keyword;
+  if (keyword === null || keyword.trim().length === 0) return null;
+  return `这一轮带着关键词「${keyword}」：列表先按相关度排，「${LIBRARY_SORT_LABELS[draft.value.sort.by]}」只在同分的作品之间生效。`;
+});
 
 const UNREADY_NOTE = '动漫 / 综艺 / 其他三种来源都判不出，即使选中也不会参与筛选。';
 
@@ -138,6 +176,9 @@ const activeCount = computed(() => {
   // 只数「真的会参与这次查询」的维度：地址里带的判不出的类型不算，它走未生效区那条说明
   if (draft.value.mediaKind !== null && READY_KINDS.includes(draft.value.mediaKind)) n += 1;
   if (draft.value.yearRange.from !== null || draft.value.yearRange.to !== null) n += 1;
+  // SE-02 批次 D：版本数真的参与查询了，就得计入「应用（N）」，否则筛了版本却显示 0 个条件，
+  // 与库页那个计数（`activeLocalFilterCount` 早就在数它）也对不上
+  if (draft.value.versionCount !== null) n += 1;
   return n;
 });
 
@@ -198,6 +239,19 @@ function setKind(kind: MediaType): void {
 
 function clearKind(): void {
   draft.value = { ...draft.value, mediaKind: null };
+}
+
+/**
+ * 版本数自 PL-01 起有真值，于是它从「未生效的条件」组搬进生效组，也就必须真的可点。
+ * 搬过来之前那组 chip 只有 `aria-pressed` 没有写入口——地址里带着 `?versions=` 时看着像选中了，
+ * 点一下却什么都不发生，正是本批「弹层不再骗人」要收掉的那件事。
+ */
+function setVersion(value: LibraryVersionFilter): void {
+  draft.value = { ...draft.value, versionCount: draft.value.versionCount === value ? null : value };
+}
+
+function clearVersion(): void {
+  draft.value = { ...draft.value, versionCount: null };
 }
 
 /**
@@ -265,6 +319,15 @@ function reset(): void {
   emit('reset');
 }
 
+/**
+ * 这里**刻意不带 `keyword` 与 `workIds`**，也不是漏写：
+ * - 关键词归工具栏那个输入框（跟手输入、300ms 防抖），弹层副本里那份只是打开瞬间的快照。
+ *   带上它，用户在弹层停留期间从别处改过的词会被这份旧快照冲回去；
+ * - `workIds` 是地址深链（`?work=`）的产物，属于「指向哪几部」而不是「筛什么」，
+ *   弹层既不该显示它也不该清掉它。
+ *
+ * 下一一个人若想把这两个字段「顺手补全」，请先看 `LibraryView.applyLocalFilters` 那条合并路径。
+ */
 function apply(): void {
   emit('apply', {
     rootId: draft.value.rootId,
@@ -372,6 +435,33 @@ function apply(): void {
     </div>
 
     <div class="filter-group">
+      <h3 class="filter-group__title">版本</h3>
+      <div class="filter-chips">
+        <button
+          class="filter-chip"
+          :class="{ 'filter-chip--active': draft.versionCount === null }"
+          type="button"
+          :aria-pressed="draft.versionCount === null"
+          @click="clearVersion"
+        >
+          不限
+        </button>
+        <button
+          v-for="opt in VERSION_OPTIONS"
+          :key="opt.value"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': draft.versionCount === opt.value }"
+          type="button"
+          :aria-pressed="draft.versionCount === opt.value"
+          @click="setVersion(opt.value)"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+      <p class="filter-hint">{{ VERSION_NOTE }}</p>
+    </div>
+
+    <div class="filter-group">
       <h3 class="filter-group__title">类型</h3>
       <div class="filter-chips">
         <button
@@ -470,17 +560,12 @@ function apply(): void {
           v-for="opt in SORT_OPTIONS"
           :key="opt.value"
           class="filter-chip"
-          :class="{
-            'filter-chip--active': draft.sort.by === opt.value,
-            'filter-chip--unready': !opt.ready,
-          }"
+          :class="{ 'filter-chip--active': draft.sort.by === opt.value }"
           type="button"
-          :disabled="!opt.ready"
-          :aria-disabled="!opt.ready"
           :aria-pressed="draft.sort.by === opt.value"
           @click="setSort(opt.value)"
         >
-          {{ opt.label }}<span v-if="!opt.ready" class="filter-chip__pending">待接入</span>
+          {{ opt.label }}
         </button>
       </div>
       <div class="filter-chips filter-chips--secondary">
@@ -494,9 +579,8 @@ function apply(): void {
           {{ draft.sort.direction === 'asc' ? '升序' : '降序' }}
         </button>
       </div>
-      <p v-if="draft.sort.by === 'year'" class="filter-hint">
-        没识别出年份的作品一律排在最后，升序降序都一样——把它夹在两个真年份之间更容易被当成真年份读。
-      </p>
+      <p v-if="SORT_NOTES[draft.sort.by]" class="filter-hint">{{ SORT_NOTES[draft.sort.by] }}</p>
+      <p v-if="keywordSortNote" class="filter-hint">{{ keywordSortNote }}</p>
     </div>
 
     <div class="filter-group">
@@ -526,22 +610,6 @@ function apply(): void {
           {{ MEDIA_TYPE_LABELS[kind] }}
         </button>
       </div>
-
-      <div class="filter-chips">
-        <span class="filter-chip__legend">版本数</span>
-        <button
-          v-for="opt in VERSION_OPTIONS"
-          :key="opt.value"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': draft.versionCount === opt.value }"
-          type="button"
-          :aria-pressed="draft.versionCount === opt.value"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-
-      <p class="filter-hint">{{ VERSION_NOTE }}</p>
 
       <p class="filter-hint">
         {{ hasUnreadyFilter ? '上面这些条件当前不参与筛选与排序。' : '' }}{{ UNREADY_NOTE }}
@@ -637,12 +705,6 @@ function apply(): void {
 .filter-chip--unready {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.filter-chip__pending {
-  margin-left: var(--space-1);
-  font: var(--text-caption);
-  color: var(--color-text-tertiary);
 }
 
 .filter-hint {

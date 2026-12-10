@@ -22,6 +22,7 @@ import type {
 import AppHeader from '@/components/layout/AppHeader.vue';
 import SafeArea from '@/components/layout/SafeArea.vue';
 import OfflineBanner from '@/components/common/OfflineBanner.vue';
+import { LIBRARY_SORT_LABELS } from '@/components/common/format';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import EmptyState from '@/components/common/EmptyState.vue';
 import ErrorState from '@/components/common/ErrorState.vue';
@@ -307,6 +308,33 @@ const localMetadataNote = computed(() => {
   return '本地作品太多，这一轮没读全它们的年代与类型：按年代排序和这两个筛选本次未生效，已改回按最近扫描排序。';
 });
 
+/**
+ * 续播记录触到扫描上限：「最近观看」这一轮整档退场（SE-02 批次 C 的披露位）。
+ *
+ * 与 `localMetadataNote` 各说各话，不合并成一句「本地作品太多」：那句是年代/类型没读全，
+ * 这句是看过与否没读全——合成一句，用户就分不清到底哪一半不可信。
+ */
+const localWatchNote = computed(() => {
+  if (!library.localWatchPartial) return null;
+  if (library.localQuery.keyword !== null) {
+    // 带关键词时主键本来就是相关度，退场的是「同分之间按什么排」那一格
+    return '本地续播记录太多，这一轮没读全它们：「最近观看」没参与排序，同分的作品改按最近扫描断开。';
+  }
+  return '本地续播记录太多，这一轮没读全它们：按「最近观看」排序本次未生效，已改回按最近扫描排序。';
+});
+
+/**
+ * 关键词与用户所选排序共存的那句解释（SE-02 批次 A 的界面兑现）。
+ *
+ * 不写这句，「我明明选了按文件大小排，最大的却没在最上面」就是一句无解的投诉：
+ * 相关度是主键，文件大小只在同分之间说话。
+ */
+const localRelevanceNote = computed(() => {
+  const q = library.localQuery;
+  if (q.keyword === null || q.sort.by === 'lastScannedAt') return null;
+  return `带关键词时先按相关度排序，「${LIBRARY_SORT_LABELS[q.sort.by]}」只在同分的作品之间生效。`;
+});
+
 const localTruncatedNote = computed(() => {
   if (!library.localScanTruncated) return null;
   return '这一页为了响应速度提前收工了，列表可能不完整——缩小目录范围或改用「名称」排序再看。';
@@ -317,6 +345,8 @@ const localNotes = computed(() =>
     localIgnoredNote.value,
     localIdentityFilterNote.value,
     localMetadataNote.value,
+    localWatchNote.value,
+    localRelevanceNote.value,
     localTruncatedNote.value,
     localSearchNote.value,
     localPartialNote.value,
@@ -653,6 +683,14 @@ const localChips = computed(() => {
     chips.push({
       label: `版本：${VERSION_LABELS[q.versionCount]}`,
       remove: () => removeLocalFilter({ versionCount: null }),
+    });
+  }
+  if (q.sort.by !== 'lastScannedAt') {
+    // 排序不是一项「条件」，所以刻意不计进 `activeLocalFilterCount`（关键词 chip 同样不计）；
+    // 但它必须能在这一屏被看见并被一键撤掉——用户看到的就是顺序，不该只能回弹层里改
+    chips.push({
+      label: `排序：${LIBRARY_SORT_LABELS[q.sort.by]}${q.sort.direction === 'asc' ? '（升序）' : ''}`,
+      remove: () => removeLocalFilter({ sort: { by: 'lastScannedAt' } }),
     });
   }
   if (q.workIds.length > 0) {
