@@ -366,13 +366,13 @@ export interface LadderQueryResult {
  *
  * 三条口径：
  * 1. **只在上一档触顶时降档**。L0 就是 SE-01 的现有口径，正常收手直接采用，
- *    快路径一分代价都不多付；阶梯是止损，不是每次跑四遍。
- * 2. **降档重跑从头查**，不叠加上一档的候选。叠加会让「减少字段」这一档失去意义
+ *    快路径一分代价都不多付；阶梯是止损，不是每次跑三遍。
+ * 2. **降档重跑从头查**，不叠加上一档的候选。叠加会让收窄后的字段白名单失去意义
  *    （低权命中已经混进候选池了），而累加 `visited` / `indexMs` 才是本轮真实代价。
  * 3. **跑到底仍触顶就用最后一档的结果 + `tooMany`**，绝不回退成无限 `getAll()`（方案硬约束）：
  *    给用户半截真相 + 明说，比白屏或假装片库里没有要好。
  *
- * 硬截止（`LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS`）管的是「四档各跑满」的叠加：
+ * 硬截止（`LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS`）管的是「各档跑满再叠加」的总代价：
  * 到点不再降档，拿已到手的结果如实播报，`stopReason` 记 `deadline`。
  */
 async function queryWithLadder(keyword: string, opts: { signal?: AbortSignal } = {}): Promise<LadderQueryResult> {

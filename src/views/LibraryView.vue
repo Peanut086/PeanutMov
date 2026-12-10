@@ -361,13 +361,14 @@ onBeforeUnmount(() => {
 /**
  * SE-03 批次 B：阶梯各档采纳后要说的那句话（决策 D4：不加常驻诊断面板，但每档都得有一句人话）。
  *
- * 文案对齐方案第 3 条的四档：L1 只按标题字段找、L2 只留最相关的一部分候选、L3 只按片名整串找。
  * 键是档位，所以「没降级」（0）与「未知档位」都取不到值——调用方按 `undefined` 处理。
+ * 方案原文的「减少字段」不再单列一档（19k 档实测不减扫行也不减候选，见
+ * `LOCAL_SEARCH_DEGRADE_LADDER` 的注释），它合并进下面这两档，所以两档都同时说了
+ * 「窄到哪儿」与「按什么找」。
  */
 const LOCAL_DEGRADE_NOTE: Record<number, string> = {
-  1: '这次命中太多，只按片名和解析标题找（目录名与文件名没参与）。',
-  2: '这次命中太多，只保留了最相关的一部分结果。',
-  3: '这次命中太多，只按片名整串找，分词片段没用上。',
+  1: '这次命中太多，只按片名和解析标题找，并只保留了最相关的一部分结果。',
+  2: '这次命中太多，只按片名整串找，分词片段没用上。',
 };
 /** 方案要求的最后一句：降到底仍触顶时，用户能做的只有补充条件，不是等它自己变快 */
 const LOCAL_TOO_MANY_NOTE = '结果过多，请补充条件——换个更长或更具体的词。';
@@ -376,6 +377,10 @@ const LOCAL_TOO_MANY_NOTE = '结果过多，请补充条件——换个更长或
 const localSearchNote = computed(() => {
   if (library.localQuery.keyword === null) return null;
   if (library.localIndexMissing) {
+    // SE-03 决策②：兜底只翻前 `LOCAL_SEARCH_FALLBACK_SCAN_CAP` 行，扫穿过就不许再讲「整个片库」
+    if (library.localScanTruncated) {
+      return '搜索索引还没建好，这次只翻了片库前面一部分，结果可能不完整——稍后索引建好会自动变准。';
+    }
     return '搜索索引还没建好，这次按全表逐条找；结果仍是整个片库，只是会慢一些。';
   }
   const degrade = LOCAL_DEGRADE_NOTE[library.localDegradeLevel];

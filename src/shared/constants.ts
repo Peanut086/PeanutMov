@@ -591,31 +591,47 @@ export const LOCAL_SEARCH_KEYWORD_MAX_LEN = 64;
  * 降级阶梯。**第 0 档就是 SE-01 的现有口径**（同一批常量），阶梯只在上一档触顶时才降档重跑，
  * 所以「不卡」这条路径与改动前逐字节一致，付代价的只有真触顶的那几次。
  *
- * 四档对应方案第 3 条：减少字段（L1，丢弃 `dir` / `fileName` 的低权命中）→ 限制候选
- * （L2，`topK` 收到 80）→ 仅标题前缀（L3，只查整串 token，等价「按片名前缀找」）→
- * 四档全触顶则置 `tooMany`，界面明说「结果过多，请补充条件」。
+ * 三档对应方案第 3 条：限制候选 + 丢弃低权命中（L1，`topK` 收到 80）→ 仅标题前缀
+ * （L2，只查整串 token，等价「按片名前缀找」）→ 三档全触顶则置 `tooMany`，界面明说
+ * 「结果过多，请补充条件」。
  *
- * L1 的 `fields` 是**游标内跳过打分**，不省扫行时间（倒排行只有 `[token, workId]` 主键，
- * 按字段取要另建索引，而索引建了就删不掉）。它的真实收益是候选不被低权噪声灌满，
- * 有没有价值由 SE-03 基准报告判——实测无收益就从阶梯里删掉这一档，不为对齐方案原文保留。
+ * 方案原文把「减少字段」单列为第一档，实测后**已删**（2026-12-10）：19k 档 8 个基准词的探针显示
+ * 字段白名单既不省扫行也不减候选（2000/2000、200/200 逐项相同），只把最高分从 15 压到 12——
+ * 按构造就应如此，`fields` 是游标把整行读出来之后才过滤的。单列一档等于把上一档那条 2000 行
+ * 的慢查询原样重跑一遍，正是本批要修的形状（见下）。删档后同档实测：一轮触顶查询 `visited`
+ * 5100 → 3100、中位 229.7 → 144.6ms。字段白名单本身留着，合并进真正收窄工作量的两档，
+ * 它在这些档上仍然有排序价值（文件名撞出来的低权命中不该灌满 30 个候选）。
  *
- * L2 / L3 的 `topK` 同时收窄单 token 的扫行上限（`queryTokens` 里按 `topK × 10` 封顶）：
- * 19k 档实测按固定上限跑时四档都扫满 2000 行才各自收手，候选缩了扫行量没缩，等于把同一条
+ * L1 / L2 的 `topK` 同时收窄单 token 的扫行上限（`queryTokens` 里按 `topK × 10` 封顶）：
+ * 19k 档实测按固定上限跑时各档都扫满 2000 行才各自收手，候选缩了扫行量没缩，等于把同一条
  * 慢查询重跑四遍。第 0 档的 `topK` 就是 `LOCAL_SEARCH_QUERY_TOP_K`，上限仍是 2000 行，口径不变。
  */
 export const LOCAL_SEARCH_DEGRADE_LADDER = [
   { level: 0, maxTokens: LOCAL_SEARCH_QUERY_MAX_TOKENS, topK: LOCAL_SEARCH_QUERY_TOP_K, budgetMs: LOCAL_SEARCH_QUERY_BUDGET_MS, fields: null },
-  { level: 1, maxTokens: LOCAL_SEARCH_QUERY_MAX_TOKENS, topK: LOCAL_SEARCH_QUERY_TOP_K, budgetMs: LOCAL_SEARCH_QUERY_BUDGET_MS, fields: ['title', 'parsedTitle'] },
-  { level: 2, maxTokens: 12, topK: 80, budgetMs: 120, fields: ['title', 'parsedTitle'] },
-  { level: 3, maxTokens: 1, topK: 30, budgetMs: 60, fields: ['title', 'parsedTitle'] },
+  { level: 1, maxTokens: 12, topK: 80, budgetMs: 120, fields: ['title', 'parsedTitle'] },
+  { level: 2, maxTokens: 1, topK: 30, budgetMs: 60, fields: ['title', 'parsedTitle'] },
 ] as const;
 /**
  * 一轮关键词查询（含降档重跑）的硬截止。
  *
- * 单档预算管不住的是「四档各跑满」这种叠加：250+250+120+60 已经 680ms，
+ * 单档预算管不住的是「各档跑满再叠加」这种形状：250+120+60 已经 430ms，
  * 加上全表侧的扫描就会滑进用户能感知的卡顿区。到点不再降档，直接用已拿到的候选并如实播报。
  */
 export const LOCAL_SEARCH_QUERY_HARD_DEADLINE_MS = 800;
+/**
+ * 索引不可用时（没建 / 没读完 / 派生库被回收），全表兜底扫多少行投影。
+ *
+ * 它比 `LOCAL_WORKS_QUERY_SCAN_CAP` 小一个量级，因为这条路径**没有阶梯**：倒排不给候选，
+ * 每一行都要现场算相关度，20000 行实测 771–964ms（50k 档 p95 964.4ms），正贴在 800ms 硬截止上——
+ * 用户每敲一个字都要付满额。收到 6000 行后同档实测 **380.2 / 463.4ms（点查开/关臂）**、
+ * p95 521.3 / 544.2ms，落回截止以内且不再贴闸。注意每行代价不线性：两万行折算 ≈38µs/行，
+ * 六千行实测 ≈63µs/行（固定开销占比抬起来了），所以这条上限只能按实测取，不能按单价乘出来。
+ *
+ * 代价要说清：大库的兜底结果从此只看片库的前 6000 部（游标顺序，不是「最相关的前 6000 部」），
+ * 所以 `scanTruncated` 必须一路带到界面，文案不许再讲「结果仍是整个片库」。
+ * 索引能用时这条上限用不上（候选点查只读 ≤200 行）。
+ */
+export const LOCAL_SEARCH_FALLBACK_SCAN_CAP = 6_000;
 /** 搜索诊断的内存环形缓冲样本数（决策 D3：只留内存 + 日志，不进 kv、不进备份、不占 DB 版位） */
 export const LOCAL_SEARCH_DIAG_RING_SIZE = 200;
 /**

@@ -31,6 +31,7 @@ import {
   LIBRARY_AGGREGATE_KEYS_MAX,
   LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
   LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
+  LOCAL_SEARCH_FALLBACK_SCAN_CAP,
   LOCAL_WORKS_QUERY_SCAN_CAP,
   PAGE_SIZE,
   SEARCH_LOCAL_LIMIT,
@@ -1511,6 +1512,11 @@ export const libraryService: LibraryService = {
       }
     }
     if (!useCandidateLookup) {
+      /**
+       * SE-03 决策②：索引不可用的那条兜底路径单独收预算。阶梯管不到它（没有倒排就没有档位），
+       * 沿用 20000 行等于让大库每次敲字都付满 ~800ms；触顶照旧走 `scanTruncated` 报「可能不全」。
+       */
+      const scanCap = indexMissing ? LOCAL_SEARCH_FALLBACK_SCAN_CAP : LOCAL_WORKS_QUERY_SCAN_CAP;
       await localWorksRepo.scanWorks(query.rootId, (batch) => {
         if (signal?.aborted) {
           cancelled = true;
@@ -1528,7 +1534,7 @@ export const libraryService: LibraryService = {
           };
           if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
         }
-        if (scanned >= LOCAL_WORKS_QUERY_SCAN_CAP) {
+        if (scanned >= scanCap) {
           truncated = true;
           return false;
         }

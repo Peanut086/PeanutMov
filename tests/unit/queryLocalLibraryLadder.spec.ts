@@ -2,11 +2,11 @@
  * SE-03 批次 B/C：降级阶梯与候选点查（**替身常量**）。
  *
  * 真值下要触发一次触顶得铺两千行倒排（`MAX_ROWS_PER_TOKEN = LOCAL_SEARCH_QUERY_TOP_K * 10`），
- * 这里把 `LOCAL_SEARCH_QUERY_TOP_K` 换成 4 → 每 token 上限 40 行，六十行就能把四档全压触顶。
+ * 这里把 `LOCAL_SEARCH_QUERY_TOP_K` 换成 4 → 每 token 上限 40 行，六十行就能把三档全压触顶。
  * 阶梯本身的 topK 仍是真值（200/80/30，常量在 `constants.ts` 求值时就固化了），
  * 所以「越降越窄」这条形状是被真的走了一遍，不是靠替身凑出来的绿。
  * （每档实际上限是 `min(MAX_ROWS_PER_TOKEN, topK × 10)`：本文件被替身压到 40 行，
- *  真值下 L2/L3 会各自收窄到 800 / 300 行——那条规则单独由 `localSearchIndexRepo.spec.ts` 钉。）
+ *  真值下 L1/L2 会各自收窄到 800 / 300 行——那条规则单独由 `localSearchIndexRepo.spec.ts` 钉。）
  *
  * 只钉五件事：
  * 1. 没触顶 → 一档收手（`attempts` 1、`level` 0、两只旗标都假）——快路径与 SE-01 同形；
@@ -103,26 +103,26 @@ describe('SE-03 降级阶梯', () => {
     expect(result.indexMissing).toBe(false);
     expect(result.indexPartial).toBe(true);
     expect(result.tooMany).toBe(true);
-    expect(result.degradeLevel).toBe(3);
+    expect(result.degradeLevel).toBe(2);
     // 超预算不白屏：候选仍然给了用户，只是如实说这不完整
     expect(result.items.length).toBeGreaterThan(0);
     expect(result.items.length).toBeLessThanOrEqual(30);
   });
 
-  it('降档的代价进了计数：四档各弃用一次、最后一档被采纳', async () => {
+  it('降档的代价进了计数：三档各弃用一次、最后一档被采纳', async () => {
     await seed(50);
 
     await libraryService.queryLocalLibrary({ keyword: '士兵', pageSize: 100 });
 
     const counters = searchDiagnostics.counters();
-    expect(counters.levelRejects.slice(0, 4)).toEqual([1, 1, 1, 1]);
-    expect(counters.levelHits[3]).toBe(1);
+    expect(counters.levelRejects).toEqual([1, 1, 1]);
+    expect(counters.levelHits[2]).toBe(1);
     expect(counters.tooMany).toBe(1);
     expect(counters.byPath.index).toBe(1);
     const last = searchDiagnostics.samples().at(-1);
-    expect(last).toMatchObject({ path: 'index', level: 3, attempts: 4, stopReason: 'token_cap' });
-    // 阶梯的成本是累加的：四档各扫 40 行
-    expect(last?.visited).toBe(160);
+    expect(last).toMatchObject({ path: 'index', level: 2, attempts: 3, stopReason: 'token_cap' });
+    // 阶梯的成本是累加的：三档各扫 40 行
+    expect(last?.visited).toBe(120);
     expect(last?.candidates).toBeLessThanOrEqual(30);
   });
 
