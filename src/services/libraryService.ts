@@ -23,7 +23,7 @@ import {
 } from '@/services/localSearchTokenizer';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
-import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK } from '@/db/kvKeys';
+import { KV_KEY_SEARCH_FAIL_STREAK, KV_KEY_SOURCE_EMPTY_STREAK, KV_PREFIX_LOCAL_PROGRESS } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { appEvents } from '@/services/events';
 import { downloadService } from '@/services/downloadService';
@@ -36,6 +36,7 @@ import {
   LIBRARY_AGGREGATE_KEYS_MAX,
   LIBRARY_CANDIDATE_CACHE_MAX_ENTRIES,
   LIBRARY_RESOLVED_PLAY_MAX_ENTRIES,
+  LOCAL_LAST_WATCHED_SCAN_CAP,
   LOCAL_SEARCH_FALLBACK_SCAN_CAP,
   LOCAL_WORKS_QUERY_SCAN_CAP,
   PAGE_SIZE,
@@ -90,6 +91,7 @@ import type {
   SourceAdapter,
   SourceHealth,
 } from '@/types';
+import type { LocalProgressRecord } from '@/types/playbackLocator';
 import {
   isDerivableKind,
   normalizeLibraryQuery,
@@ -1033,6 +1035,7 @@ const LOCAL_SORTABLE_KEYS = new Set<LibrarySortKey>([
   'versionCount',
   'totalSize',
   'addedAt',
+  'lastWatchedAt',
 ]);
 /** `relevance` 只在关键词命中索引时内部启用，不接受外部 `sort.by` 指定 */
 type LocalSortKey =
@@ -1043,6 +1046,7 @@ type LocalSortKey =
   | 'versionCount'
   | 'totalSize'
   | 'addedAt'
+  | 'lastWatchedAt'
   | 'relevance';
 
 /**
@@ -1056,6 +1060,12 @@ interface LocalWorkRow {
   meta: LocalWorkMetadata | null;
   /** 索引命中得分；只在 `by === 'relevance'` 时有值 */
   score?: number;
+  /**
+   * SE-02 批次 C：该作品最近一次本地续播落盘的时刻（kv `local-progress:*` 的 max(updatedAt)）。
+   * 只有按「最近观看」排这一轮才会握有这张表，所以是行上的临时格，不进 `LocalWorkRecord`——
+   * 观看记录是播放侧的事实，投影不许被它污染（`localWorks` 只能由文件索引派生）。
+   */
+  watchedAt?: number | null;
 }
 
 /**
@@ -1143,6 +1153,7 @@ const NULLABLE_NUMBER_SORTS: readonly LocalSortKey[] = [
   'versionCount',
   'totalSize',
   'addedAt',
+  'lastWatchedAt',
 ];
 
 /** 某一列的「未知」在游标里的哨兵。新列用 `-1`：体积与时间戳的真实值恒 ≥ 0，不会撞车 */
@@ -1160,6 +1171,7 @@ function nullableSortValueOf(row: LocalWorkRow, by: LocalSortKey): number | null
   if (by === 'versionCount') return row.work.versionCount ?? null;
   if (by === 'totalSize') return row.work.totalSize ?? null;
   if (by === 'addedAt') return row.work.addedAt ?? null;
+  if (by === 'lastWatchedAt') return row.watchedAt ?? null;
   return null;
 }
 
@@ -1345,11 +1357,48 @@ function toLocalWorkListItem(row: LocalWorkRow): LocalWorkListItem {
     // SE-02 批次 B：缺格（新口径之前建的投影）与显式未知在界面上是同一句话，这里抹平成 `null`
     totalSize: row.work.totalSize ?? null,
     addedAt: row.work.addedAt ?? null,
+    // SE-02 批次 C：只有本轮真的读了续播键才有值。没看过、或这轮被 `watchPartial` 挡在门外，
+    // 界面上都是同一句「不知道」——不能用 0 冒充一个极旧的观看时间。
+    lastWatchedAt: row.watchedAt ?? null,
   };
 }
 
 /** SE-03 批次 C：候选点查的运行时开关（仅基准 A/B 用，默认开） */
 let localCandidateLookup = true;
+
+/**
+ * 「最近观看」的数据面：扫一遍 `local-progress:*`，按 workId 取 `max(updatedAt)`（决策 U2①）。
+ *
+ * 为什么用这条键而不是 `playbackProgress` / `workHistory`：
+ * - `playbackProgress` 的本地行要 `fileId → relativePath → 目录 → workId` 一路 join 才能回到
+ *   作品，且 PL-02 之前那些行压根不存在；
+ * - `workHistory` 的键是归一化后的根标题，与 `workId` 不同源，无法按作品回查。
+ * 续播键的键面就是 `local-progress:<workId>|<episodeKey>`，读它不需要任何联表。
+ *
+ * 只看 `updatedAt` 与键：值里的 `fileId` 换机不稳定，把它卷进来会让「看过没看过」这种
+ * 界面事实依赖文件身份，而这两件事本来无关。
+ *
+ * 键里取**第一个**竖线之前的段当 workId。目录名理论上能含竖线，那种作品的键会被截短，
+ * 最坏结果是它按「没看过」排到末尾——宁可漏认，也不要错认成另一部作品的观看记录。
+ */
+async function loadLastWatchedTimes(): Promise<{ byWork: Map<string, number>; truncated: boolean }> {
+  const byWork = new Map<string, number>();
+  const { truncated } = await kvRepo.scanPrefix<LocalProgressRecord>(
+    KV_PREFIX_LOCAL_PROGRESS,
+    LOCAL_LAST_WATCHED_SCAN_CAP,
+    (key, record) => {
+      const at = key.indexOf('|', KV_PREFIX_LOCAL_PROGRESS.length);
+      // 没有竖线 = 键形不对（不是本服务写的形态），跳过而不是当成某个作品的记录
+      if (at <= KV_PREFIX_LOCAL_PROGRESS.length) return;
+      const workId = key.slice(KV_PREFIX_LOCAL_PROGRESS.length, at);
+      const seen = byWork.get(workId);
+      const updatedAt = record?.updatedAt;
+      if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return;
+      if (seen === undefined || updatedAt > seen) byWork.set(workId, updatedAt);
+    },
+  );
+  return { byWork, truncated };
+}
 
 export const libraryService: LibraryService = {
   async listCategories(sourceId, opts): Promise<Category[]> {
@@ -1607,6 +1656,28 @@ export const libraryService: LibraryService = {
           }
         : query;
 
+    /**
+     * 「最近观看」那一列要读 kv 里的续播键（SE-02 批次 C）。守的是与 `metadataPartial` 同一条纪律：
+     * 键数触顶 = 手上只有半截真相，于是本轮退回「最近扫描」并单独披露一句，而不是拿不完整的
+     * 观看时间排一个看起来全局可信的「最近看过」。放在年代那一轮之后判：两条降级互不相干，
+     * 但都只动自己那一格，带关键词时的相关度主键谁都不许碰。
+     */
+    let watchTimes: Map<string, number> | null = null;
+    let watchPartial = false;
+    if (by === 'lastWatchedAt' || secondary?.by === 'lastWatchedAt') {
+      const loaded = await loadLastWatchedTimes();
+      if (loaded.truncated) {
+        logger.warn('本地续播键触扫描上限，最近观看维度本轮未生效', { works: loaded.byWork.size });
+        watchPartial = true;
+        if (by === 'lastWatchedAt') by = 'lastScannedAt';
+        if (secondary?.by === 'lastWatchedAt') {
+          secondary = { by: 'lastScannedAt', direction: secondary.direction };
+        }
+      } else {
+        watchTimes = loaded.byWork;
+      }
+    }
+
     const matched: LocalWorkRow[] = [];
     let scanned = 0;
     let cancelled = false;
@@ -1634,7 +1705,12 @@ export const libraryService: LibraryService = {
           if (query.rootId && work.rootId !== query.rootId) continue;
           const lookupScore = keywordScoreOf(work);
           if (lookupScore === null) continue;
-          const row: LocalWorkRow = { work, meta: null, score: lookupScore };
+          const row: LocalWorkRow = {
+            work,
+            meta: null,
+            score: lookupScore,
+            watchedAt: watchTimes?.get(work.workId) ?? null,
+          };
           if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
         }
         scanned = picked.rows.length;
@@ -1661,6 +1737,7 @@ export const libraryService: LibraryService = {
             work,
             meta: metaMap?.get(work.workId) ?? null,
             score,
+            watchedAt: watchTimes?.get(work.workId) ?? null,
           };
           if (matchesLocalWork(row, effectiveQuery, wanted)) matched.push(row);
         }
@@ -1707,7 +1784,9 @@ export const libraryService: LibraryService = {
       totalMs: performance.now() - diagStart,
     });
     return {
-      items: pageRows.map((row) => toLocalWorkListItem({ work: row.work, meta: pageMeta.get(row.work.workId) ?? null })),
+      // 展开整行只换 `meta`：这里重写对象的话，`watchedAt` 这类只给排序用的临时格会被静默丢掉，
+      // 界面那一列就永远空着。
+      items: pageRows.map((row) => toLocalWorkListItem({ ...row, meta: pageMeta.get(row.work.workId) ?? null })),
       nextCursor: hasMore && last ? buildNextCursor(last, by, secondary) : null,
       hasMore,
       scanTruncated: truncated,
@@ -1716,6 +1795,7 @@ export const libraryService: LibraryService = {
       indexPartial,
       degradeLevel,
       tooMany,
+      watchPartial,
     };
   },
 

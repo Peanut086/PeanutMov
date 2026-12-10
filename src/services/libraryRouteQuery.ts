@@ -79,6 +79,7 @@ const SORT_FROM_ROUTE: Record<string, LibrarySortKey> = {
   // `?sort=size` 比 `?sort=total_size` 更像人写的，且与弹层档位一一对应
   size: 'totalSize',
   added: 'addedAt',
+  watched: 'lastWatchedAt',
 };
 
 const SORT_TO_ROUTE: Record<LibrarySortKey, string> = {
@@ -89,6 +90,7 @@ const SORT_TO_ROUTE: Record<LibrarySortKey, string> = {
   versionCount: 'version_count',
   totalSize: 'size',
   addedAt: 'added',
+  lastWatchedAt: 'watched',
 };
 
 /** 路由 query 的最小形状（不引 vue-router 类型，避免服务层反向依赖路由） */

@@ -141,6 +141,7 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
     lastScannedAt: 100,
     totalSize: null,
     addedAt: null,
+    lastWatchedAt: null,
     ...over,
   };
 }

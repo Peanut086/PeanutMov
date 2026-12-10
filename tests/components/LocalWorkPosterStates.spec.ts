@@ -55,6 +55,7 @@ function row(title: string, poster: LocalPosterRef | null): LocalWorkListItem {
     lastScannedAt: Date.now(),
     totalSize: null,
     addedAt: null,
+    lastWatchedAt: null,
   };
 }
 

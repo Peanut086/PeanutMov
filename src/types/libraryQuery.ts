@@ -20,7 +20,8 @@ export type LibrarySortKey =
   | 'fileCount'
   | 'versionCount'
   | 'totalSize'
-  | 'addedAt';
+  | 'addedAt'
+  | 'lastWatchedAt';
 
 export interface LibrarySort {
   by: LibrarySortKey;
@@ -112,6 +113,16 @@ export interface LocalWorkListItem {
    * 界面上叫「入库时间」——它不是文件系统的创建时间，`null` 同样是「还不知道」。
    */
   addedAt: number | null;
+  /**
+   * SE-02 批次 C：这一部最近一次「本地续播」落盘的时刻，来自 kv 的 `local-progress:*`
+   * 键（决策 U2①：键面自带 workId，取 max(updatedAt) 不用 join 文件表）。
+   *
+   * 读它是一次整段前缀游标扫描，代价随续播键数走，所以**只在按「最近观看」排序那一轮才读**：
+   * 其它排序下这一格恒为 `null`，界面不能拿它当「没看过」用——那是「本轮没查」，
+   * 与「查了但没记录」两回事。真读了的时候，`null` 才是「本库没留过它的续播记录」
+   * （没看过与记录被清在这里同义，界面上都念「没看过」，不假装区分两种拿不到的原因）。
+   */
+  lastWatchedAt: number | null;
 }
 
 /**
@@ -142,7 +153,10 @@ export interface LocalPosterTarget {
 
 export interface LocalLibraryQueryResult {
   items: LocalWorkListItem[];
-  /** 不透明游标（`排序值|workId`）：只对当前 `sort` 有效，换排序方式必须回首页 */
+  /**
+   * 不透明游标：单键排序是 `排序值|workId`，带关键词的两键排序是 `v2|相关度|次级值|workId`
+   * （SE-02 批次 A）。只对当前 `sort` 有效，换排序方式必须回首页；它只活在会话里，不写地址。
+   */
   nextCursor: string | null;
   hasMore: boolean;
   /** 为凑这一页扫到上限就收工了（结果可能不全），界面要说明「可能还有未列出的作品」 */
@@ -176,6 +190,12 @@ export interface LocalLibraryQueryResult {
    * 这句是「列全了，但按年代排/筛这次没做」——混成一句会让用户以为作品在增减。
    */
   metadataPartial: boolean;
+  /**
+   * SE-02 批次 C：本地续播键触到 `LOCAL_LAST_WATCHED_SCAN_CAP`，本轮**主动没按「最近观看」排**，
+   * 退回「最近扫描」。与 `metadataPartial` 同一形态、各说各话：那句是年代/类型没读全，
+   * 这句是看过与否没读全——合成一句就说不清是哪一半不可信。
+   */
+  watchPartial: boolean;
 }
 
 /**
@@ -240,8 +260,9 @@ const VALID_VERSION_FILTERS: Record<LibraryVersionFilter, true> = {
 };
 
 /**
- * 可排序的列（SE-02 批次 B 起含「文件大小 / 最近添加」）。做成 `Record` 是为了让编译器
- * 盯住这份清单——往 `LibrarySortKey` 加一列却忘了在这儿登记，这里就报错，不会静默降级成默认排序。
+ * 可排序的列（SE-02 批次 B 起含「文件大小 / 最近添加」，批次 C 起含「最近观看」）。
+ * 做成 `Record` 是为了让编译器盯住这份清单——往 `LibrarySortKey` 加一列却忘了在这儿登记，
+ * 这里就报错，不会静默降级成默认排序。
  */
 const VALID_SORT_KEYS: Record<LibrarySortKey, true> = {
   lastScannedAt: true,
@@ -251,6 +272,7 @@ const VALID_SORT_KEYS: Record<LibrarySortKey, true> = {
   versionCount: true,
   totalSize: true,
   addedAt: true,
+  lastWatchedAt: true,
 };
 
 function normalizeTrimmedString(value: unknown): string | null {

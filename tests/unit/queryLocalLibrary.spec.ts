@@ -122,6 +122,7 @@ describe('queryLocalLibrary 的形状与据实', () => {
       // SE-02 批次 B 新增的两格：投影有值就原样带出，界面上念成「30 GB / 入库于 …」
       totalSize: 32_212_254_720,
       addedAt: 1_700_000_000_000,
+      lastWatchedAt: null,
     });
     // 没算过识别的存量行（DB v11）：`null` 而不是 `0` / `'other'`，界面上是「未识别」
     expect(result.items[1]).toMatchObject({
@@ -151,6 +152,7 @@ describe('queryLocalLibrary 的形状与据实', () => {
       indexPartial: false,
       degradeLevel: 0,
       tooMany: false,
+      watchPartial: false,
     });
   });
 

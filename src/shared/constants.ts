@@ -564,6 +564,16 @@ export const LOCAL_WORKS_REBUILD_BATCH = 200;
  */
 export const LOCAL_PARSE_REVIEW_MAX_FILES = 300;
 
+/* ---------- 本地片库「最近观看」排序（SE-02 批次 C） ---------- */
+/**
+ * 一次查询最多走过多少条本地续播键（`kv` 里的 `local-progress:*`）。
+ *
+ * 与 `LOCAL_METADATA_SCAN_CAP` 同量级、同立场：触顶就**本轮不参与排序**并回报 `watchPartial`，
+ * 而不是拿半截观看时间排出一个看起来全局可信的「最近看过」。量级依据是「看过的集数」，
+ * 一个重度用户几百到几千，两万留出一个数量级的余量。
+ */
+export const LOCAL_LAST_WATCHED_SCAN_CAP = 20_000;
+
 /* ---------- 本地 NFO 元数据（MD-02） ---------- */
 /**
  * 一轮最多读多少份目录级 NFO（MD-02 / 决策 V2）。

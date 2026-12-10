@@ -208,6 +208,7 @@ function makeWork(title: string, over: Partial<LocalWorkListItem> = {}): LocalWo
     lastScannedAt: Date.now(),
     totalSize: null,
     addedAt: null,
+    lastWatchedAt: null,
     ...over,
   };
 }
@@ -1021,6 +1022,7 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
       metadataPartial: false,
       indexMissing: false,
       indexPartial: false,
+      watchPartial: false,
     });
     goLibrary({ mode: 'local' });
     const wrapper = await mountView();
@@ -1051,6 +1053,7 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
       metadataPartial: false,
       indexMissing: false,
       indexPartial: false,
+      watchPartial: false,
     });
     goLibrary({ mode: 'local', q: '士兵' });
     const wrapper = await mountView();
@@ -1080,6 +1083,7 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
       metadataPartial: true,
       indexMissing: false,
       indexPartial: false,
+      watchPartial: false,
     });
     goLibrary({ mode: 'local', q: '士兵' });
     const wrapper = await mountView();
@@ -1102,6 +1106,7 @@ describe('LibraryView SE-01 本地关键词搜索', () => {
       metadataPartial: false,
       indexMissing: true,
       indexPartial: false,
+      watchPartial: false,
     });
     goLibrary({ mode: 'local', q: '士兵' });
     const wrapper = await mountView();

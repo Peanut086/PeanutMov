@@ -89,6 +89,8 @@ export const useLibraryStore = defineStore('library', () => {
   const localDegradeLevel = ref(0);
   /** SE-03：降到底仍触顶，界面要说「结果过多，请补充条件」 */
   const localTooMany = ref(false);
+  /** SE-02 批次 C：续播键触扫描上限，「最近观看」这一轮没读全，界面按它单独说一句 */
+  const localWatchPartial = ref(false);
   const localState = ref<LoadState>('idle');
   const localError = ref<AppErrorShape | null>(null);
   let localRequestSeq = 0;
@@ -550,6 +552,7 @@ export const useLibraryStore = defineStore('library', () => {
     localIndexPartial.value = false;
     localDegradeLevel.value = 0;
     localTooMany.value = false;
+    localWatchPartial.value = false;
     localError.value = null;
     // `idle` 而不是 `empty`：投影没就绪时这一屏是「还没查」，不是「查了没有符合条件的作品」。
     // 「未接入 / 待建立 / 重建失败」由 `localIndexState` 说，不让列表状态兼职讲这件事。
@@ -646,6 +649,7 @@ export const useLibraryStore = defineStore('library', () => {
       localIndexPartial.value = result.indexPartial;
       localDegradeLevel.value = result.degradeLevel;
       localTooMany.value = result.tooMany;
+      localWatchPartial.value = result.watchPartial;
       localState.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -691,6 +695,7 @@ export const useLibraryStore = defineStore('library', () => {
       localIndexPartial.value = localIndexPartial.value || result.indexPartial;
       localDegradeLevel.value = Math.max(localDegradeLevel.value, result.degradeLevel);
       localTooMany.value = localTooMany.value || result.tooMany;
+      localWatchPartial.value = localWatchPartial.value || result.watchPartial;
       localState.value = localItems.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== localRequestSeq || controller.signal.aborted) return;
@@ -1523,6 +1528,7 @@ export const useLibraryStore = defineStore('library', () => {
     localIndexPartial,
     localDegradeLevel,
     localTooMany,
+    localWatchPartial,
     localState,
     localError,
     setMode,
