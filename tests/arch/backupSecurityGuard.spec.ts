@@ -8,7 +8,8 @@
  *    离线爆破；更要紧的是派生密钥不在备份里，旧备份盖掉新机的 salt/校验块只会得到「界面显示
  *    已加密、定时备份抛 `E_INVALID_STATE`」的假开启。导出侧剔除 + 导入侧跳过，两道都要在。
  * 2. **源根地址也要过凭据参数剔除**（决策 D2）。此前 `baseUrl` 只被扫描计数、不清理，
- *    订阅把 `?token=` 留在根地址里就会原样写进「不含凭据」的备份。
+ *    订阅把 `?token=` 留在根地址里就会原样写进「不含凭据」的备份。规则 ⑩ 是同一口径的
+ *    补充收口：收藏 / 历史 / 片单条目的 `posterUrl` 也是源给的签名直链。
  * 3. **kv 备份白名单永不含凭据/元数据键**。白名单是「导入侧照单全收」的通道，列进
  *    `backup-encryption-key` 这类键等于把恢复变成任意凭据写入通道。
  *
@@ -229,6 +230,37 @@ describe('备份安全守卫（BK-03 批次 A）', () => {
   it('正控制：漏掉 baseUrl 的源脱敏会被抓到', () => {
     const fake = 'function redactSource(source) { return { ...source, headers: redactHeaders(source.headers) }; }';
     expect(/baseUrl:\s*stripSensitiveQuery\(/.test(fake)).toBe(false);
+  });
+
+  /**
+   * 决策 D2 同口径的补充收口：三域海报直链（收藏 / 历史 / 片单条目）。
+   *
+   * 漏掉任何一域都不报错、不出空界面，只是备份里多带一枚签名参数——分享出去才知道。
+   * 所以这里按**出口**断言：`collectBackup` 的三处赋值都必须过 `redactPosterUrls`，
+   * 而不是只在某个用例里断一次返回值。
+   */
+  it('⑩ 三域 posterUrl 都过凭据参数剔除，且过的是同一把 stripSensitiveQuery', () => {
+    const collect = bodyOf(source, 'collectBackup');
+    for (const field of ['favorites', 'history']) {
+      expect(collect, `collectBackup 里 ${field} 没过 redactPosterUrls`).toMatch(
+        new RegExp(`${field}:\\s*redactPosterUrls\\(${field},\\s*includeCredentials\\)`),
+      );
+    }
+    expect(collect).toMatch(/items:\s*redactPosterUrls\(collections\.items,\s*includeCredentials\)/);
+    const body = bodyOf(source, 'redactPosterUrls');
+    expect(body).toMatch(/posterUrl:\s*row\.posterUrl\s*\?\s*stripSensitiveQuery\(row\.posterUrl\)/);
+    // 勾选「包含凭据」那一支必须原样返回，否则「含凭据」的备份语义就变了
+    expect(body).toMatch(/if\s*\(\s*includeCredentials\s*\)\s*return rows/);
+  });
+
+  it('正控制：只过收藏、漏掉历史与片单条目，会被抓到', () => {
+    const fake = `async function collectBackup(includeCredentials) {
+      return { favorites: redactPosterUrls(favorites, includeCredentials), history, collections };
+    }`;
+    const body = bodyOf(fake, 'collectBackup');
+    expect(/favorites:\s*redactPosterUrls\(favorites,\s*includeCredentials\)/.test(body)).toBe(true);
+    expect(/history:\s*redactPosterUrls\(history,\s*includeCredentials\)/.test(body)).toBe(false);
+    expect(/items:\s*redactPosterUrls\(collections\.items,\s*includeCredentials\)/.test(body)).toBe(false);
   });
 
   it('④ kv 备份白名单永不含凭据与备份自身元数据', () => {

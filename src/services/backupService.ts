@@ -65,6 +65,12 @@
  * 源根地址同样剔除凭据参数（BK-03 批次 A，决策 D2）：`baseUrl` 此前只计数不清理，
  * 订阅把 `?token=` 留在根地址里就会原样进"不含凭据"的备份。口径与下载直链/直播地址一致。
  *
+ * 海报直链同样剔除凭据参数（BK-03 批次 A 的补充收口）：收藏、历史、片单条目三域的 `posterUrl`
+ * 是源给的 CDN 图地址，此前原样出门。这三域每条只有这一个 URL 字段（`nav` 是 id 不是地址），
+ * 所以按同一把 `stripSensitiveQuery` 过一遍——剔除按键名命中，故 `token=` 会掉、`sign=` 与
+ * `auth_key=` 不在 `SENSITIVE_META_KEY` 名单里仍会留下（下载直链与直播地址同此边界）。
+ * 换机后这张图取不到是可接受的：签名本就短命，而凭据不该躺在分享出去的备份里。
+ *
  * 排除指定目录（BK-03 批次 B，决策 D3/D4/D5）：`settings.backup.excludedRootIds` 让整根不进
  * 本地片库快照，该根下的进度/确认/封面/元数据/kv 因为都按根序号反查而一并落不进去。这一格本身
  * 装的是 `localRootIdOf(uri)`，属 BK-02 决策 U1 禁止出门的本机身份面，所以导出侧清成空数组、
@@ -799,6 +805,18 @@ function toDownloadMeta(task: DownloadTask, includeCredentials: boolean): Backup
   };
 }
 
+/**
+ * 收藏 / 历史 / 片单条目三域的海报直链过同一套凭据参数剔除（批次 A 决策 D2 的延伸）。
+ *
+ * 这三格都是源给出的远程图地址，查询串里可能带着取图凭据（与播放直链同一形态）；
+ * 三域每条恰好只有 `posterUrl` 一个 URL 字段，所以按字段泛型处理，不逐域抄三遍。
+ * 换机恢复后这张图可能取不到（签名失效），与源根地址同一取舍：宁缺图，不带凭据。
+ */
+function redactPosterUrls<T extends { posterUrl: string | null }>(rows: T[], includeCredentials: boolean): T[] {
+  if (includeCredentials) return rows;
+  return rows.map((row) => ({ ...row, posterUrl: row.posterUrl ? stripSensitiveQuery(row.posterUrl) : row.posterUrl }));
+}
+
 /** 取备份文件正文：读盘失败要说清是「读不到」，不是「格式不支持」 */
 async function readBackupFileText(file: File): Promise<string> {
   try {
@@ -933,8 +951,8 @@ async function collectBackup(
     appVersion: APP_VERSION,
     exportedAt: Date.now(),
     sources: includeCredentials ? sources : sources.map(redactSource),
-    favorites,
-    history,
+    favorites: redactPosterUrls(favorites, includeCredentials),
+    history: redactPosterUrls(history, includeCredentials),
     // sanitize 顺带剔掉废弃字段，旧备份不会把已删设置带回新库
     settings: redactSettings(settingsForBackup(settings), includeCredentials),
     downloads: downloads.map((task) => toDownloadMeta(task, includeCredentials)),
@@ -952,7 +970,9 @@ async function collectBackup(
     // 没有本地根 = 这台机器没用过本地片库，节点整个不写，而不是写一个空壳让预览念「0 条待重关联」
     ...(localLibrary ? { localLibrary } : {}),
     // 片单同理：没用过片单就不写这一节，「没带」与「带了一张都没有」是两回事（覆盖模式下后者会清空）
-    ...(collections ? { collections } : {}),
+    ...(collections
+      ? { collections: { ...collections, items: redactPosterUrls(collections.items, includeCredentials) } }
+      : {}),
   };
 }
 

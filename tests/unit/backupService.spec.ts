@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { backupService, summarizeBackup } from '@/services/backupService';
 import { normalizeBackupFile } from '@/services/backupParse';
+import { collectionItemRepo } from '@/db/repositories/collectionItemRepo';
+import { collectionRepo } from '@/db/repositories/collectionRepo';
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
@@ -360,5 +362,148 @@ describe('backupService · 源凭据脱敏（A4）', () => {
     ) as BackupFile;
     // 锁定现状而非宣称已脱敏：改写该串等于改爬虫初始化载荷
     expect(JSON.stringify(json.sources[0]?.ext)).toContain('SECRET-INSIDE');
+  });
+});
+
+/**
+ * 海报直链脱敏（BK-03 批次 A 补充收口，口径同决策 D2）
+ *
+ * 收藏 / 历史 / 片单条目的 `posterUrl` 是源给出的 CDN 图地址，签名参数与播放直链同一形态，
+ * 但「不含凭据」这句承诺此前只覆盖了源、直播、下载与订阅——海报是三域一起漏掉的那一格。
+ * 这里钉的是**三域都过一遍**：漏掉任何一域，界面都看不出差别，只有分享出去的备份在替用户带 token。
+ */
+describe('backupService · 海报直链脱敏（BK-03 批次 A 补充收口）', () => {
+  const SIGNED = 'https://img.example.com/p.jpg?token=SECRET-POSTER&quality=80';
+  const STRIPPED = 'https://img.example.com/p.jpg?quality=80';
+  const T0 = 1_700_000_000_000;
+
+  beforeEach(async () => {
+    await resetAll();
+  });
+
+  async function seedSignedPosters(nullPoster = false): Promise<void> {
+    const poster = nullPoster ? null : SIGNED;
+    await favoriteRepo.save({
+      id: 'src-1:m1',
+      sourceId: 'src-1',
+      mediaId: 'm1',
+      title: '收藏影片',
+      posterUrl: poster,
+      type: 'movie',
+      year: 2024,
+      sourceRemoved: false,
+      createdAt: T0,
+    });
+    await historyRepo.save({
+      id: 'src-1:m1',
+      sourceId: 'src-1',
+      mediaId: 'm1',
+      episodeId: 'm1:e1',
+      episodeNumber: 1,
+      title: '历史影片',
+      posterUrl: poster,
+      positionSec: 30,
+      durationSec: 100,
+      progress: 0.3,
+      finished: false,
+      totalEpisodes: 1,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    await collectionRepo.save({
+      id: 'col-1',
+      name: '想看',
+      note: null,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    await collectionItemRepo.save({
+      id: 'ci-1',
+      collectionId: 'col-1',
+      root: '士兵突击',
+      fallbackKey: null,
+      title: '士兵突击',
+      posterUrl: poster,
+      type: 'series',
+      year: 2006,
+      note: null,
+      nav: null,
+      sourceIds: ['src-1'],
+      pendingRelink: false,
+      sortOrder: 1024,
+      addedAt: T0,
+      updatedAt: T0,
+    });
+  }
+
+  async function exportJson(includeCredentials: boolean): Promise<BackupFile> {
+    return JSON.parse(
+      await (await backupService.exportData({ includeCredentials })).text(),
+    ) as BackupFile;
+  }
+
+  it('默认导出把三域海报的凭据参数剔掉，非敏感参数保留', async () => {
+    await seedSignedPosters();
+    const json = await exportJson(false);
+
+    expect(json.favorites[0]?.posterUrl).toBe(STRIPPED);
+    expect(json.history[0]?.posterUrl).toBe(STRIPPED);
+    expect(json.collections?.items[0]?.posterUrl).toBe(STRIPPED);
+    // 片单本体不含 URL，条目数与片单数不因脱敏而变
+    expect(json.collections?.collections).toHaveLength(1);
+    expect(JSON.stringify(json)).not.toContain('SECRET-POSTER');
+  });
+
+  it('勾选「包含凭据」时三域原样保留', async () => {
+    await seedSignedPosters();
+    const json = await exportJson(true);
+
+    expect(json.favorites[0]?.posterUrl).toBe(SIGNED);
+    expect(json.history[0]?.posterUrl).toBe(SIGNED);
+    expect(json.collections?.items[0]?.posterUrl).toBe(SIGNED);
+  });
+
+  it('没有海报的条目不受影响（不把 null 写成空串或相对路径）', async () => {
+    await seedSignedPosters(true);
+    const json = await exportJson(false);
+
+    expect(json.favorites[0]?.posterUrl).toBeNull();
+    expect(json.history[0]?.posterUrl).toBeNull();
+    expect(json.collections?.items[0]?.posterUrl).toBeNull();
+  });
+
+  it('导出 → 导入落库的是脱敏后的地址（摘要仍过校验，round-trip 不返工）', async () => {
+    await seedSignedPosters();
+    const backup = await exportJson(false);
+    await resetAll();
+
+    await backupService.importData(backup, 'overwrite');
+
+    expect((await favoriteRepo.listAll())[0]?.posterUrl).toBe(STRIPPED);
+    expect((await historyRepo.listAll())[0]?.posterUrl).toBe(STRIPPED);
+    expect((await collectionItemRepo.listAll())[0]?.posterUrl).toBe(STRIPPED);
+  });
+
+  it('已知边界：`sign=` / `auth_key=` 不在凭据键名名单里，剔除够不到（三域与直链同此）', async () => {
+    const signed = 'https://img.example.com/p.jpg?sign=SECRET-SIGN&auth_key=SECRET-AUTH&token=SECRET-TOKEN';
+    await favoriteRepo.save({
+      id: 'src-1:m1',
+      sourceId: 'src-1',
+      mediaId: 'm1',
+      title: '收藏影片',
+      posterUrl: signed,
+      type: 'movie',
+      year: 2024,
+      sourceRemoved: false,
+      createdAt: T0,
+    });
+
+    const json = await exportJson(false);
+
+    // 锁定现状：`SENSITIVE_META_KEY` 只认 authorization/cookie/token/api_key/secret/password，
+    // 扩名单要连下载直链与直播地址一起评（`sign` 作子串还会误伤 design/assigned 这类键名）
+    expect(json.favorites[0]?.posterUrl).toContain('sign=SECRET-SIGN');
+    expect(json.favorites[0]?.posterUrl).toContain('auth_key=SECRET-AUTH');
+    expect(json.favorites[0]?.posterUrl).not.toContain('SECRET-TOKEN');
   });
 });
