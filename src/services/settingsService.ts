@@ -76,6 +76,8 @@ const BACKUP_DEFAULTS: BackupSettings = {
   lastError: null,
   // BK-02 决策 U2：默认不带全量本地索引，见 `BackupSettings.localFullIndexEnabled`
   localFullIndexEnabled: false,
+  // BK-03 决策 D3：默认不排任何目录；这一格是本机偏好，导出时会被清空（见 `BackupSettings.excludedRootIds`）
+  excludedRootIds: [],
 };
 
 const BACKUP_RETENTION_MIN = 1;
@@ -118,6 +120,10 @@ function sanitizeBackup(input: unknown): BackupSettings {
   base.lastError = typeof input['lastError'] === 'string' && input['lastError'].length > 0 ? input['lastError'] : null;
   // 不显式带这一格，sanitize 每次都会把它抹回 false（它是从默认值重建的，不是原地改）
   base.localFullIndexEnabled = input['localFullIndexEnabled'] === true;
+  // 同上：非字符串项丢掉，空数组是合法值（表示「没排目录」）
+  base.excludedRootIds = Array.isArray(input['excludedRootIds'])
+    ? [...new Set(input['excludedRootIds'].filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
   return base;
 }
 

@@ -2624,6 +2624,15 @@ export interface BackupSettings {
    * 开启后受 `BACKUP_LOCAL_INDEX_MAX_FILES` 截断，截断会如实写进文档的 `truncated`。
    */
   localFullIndexEnabled: boolean;
+  /**
+   * BK-03 批次 B（决策 D3）：导出时整根排除的本地目录，口径「先只做整根」。
+   *
+   * 这是**本机偏好，不随备份走**：格子里装的是 `localRootIdOf(uri)`——根 uri 的哈希，
+   * 正是 BK-02 决策 U1 定死「一律不出门」的本机身份那一类。所以导出侧把它清成空数组、
+   * 导入侧连键一起跳过（`redactSettings` / `BACKUP_DEVICE_LOCAL_KEYS`），换机后重新勾选。
+   * 备份文件里的留痕用 `localLibrary.excludedRoots` 的名称 + 条数，不带 id。
+   */
+  excludedRootIds: string[];
 }
 
 /**
@@ -3024,6 +3033,19 @@ export interface BackupLocalLibrary {
   workMetadata: BackupLocalWorkMetadataNode[];
   progress: BackupLocalProgressNode[];
   kv: BackupLocalKvNode[];
+  /** BK-03 批次 B（决策 D5）：被整根排除的目录留痕，只有名称与条数，不带任何本机身份 */
+  excludedRoots: BackupLocalExcludedRoot[];
+}
+
+/**
+ * 排除留痕（BK-03 批次 B，决策 D5）。
+ *
+ * 备份里没有这个根的数据，用户必须能分清「我主动排的」和「导出漏了」——只有后者才是缺陷。
+ * 刻意不含 `rootId`：那是 uri 的哈希，属于 BK-02 决策 U1 禁止出门的本机身份面。
+ */
+export interface BackupLocalExcludedRoot {
+  displayName: string;
+  fileCount: number;
 }
 
 /** 暂存行的种类：一行 = 一个待重关联的对象（`relinkItems` store，DB v17） */
@@ -3330,6 +3352,24 @@ export interface KvBackupEntry {
   value: unknown;
 }
 
+/**
+ * 恢复报告的一步（BK-03 批次 C，需求 ③）。
+ *
+ * 导入不只是一句「已导入 源12/收藏30」：设置回落、快照、投影重建、旧格式标记搬表、提醒排期、
+ * 重关联暂存这六件都在导入之后发生，而且**失败是静默的**（今天全走 `.catch(logger.warn)`），
+ * 用户看到「恢复成功」时可能设置压根没回来。这一格把每步的结果如实念出来。
+ *
+ * `detail` 只在有话说时非空：不说「全部成功」这种无法验证的话，也不编造条数。
+ */
+export interface BackupReportStep {
+  key: 'snapshot' | 'settings' | 'workHistory' | 'skipMarks' | 'reminders' | 'relink';
+  label: string;
+  /** 本段落到本机的条数；快照与设置这两段没有「条」可数（1=做了 / 0=没做），无数可说时为 null */
+  count: number | null;
+  ok: boolean;
+  detail: string | null;
+}
+
 export interface BackupImportReport {
   sources: number;
   favorites: number;
@@ -3377,6 +3417,25 @@ export interface BackupImportReport {
    */
   snapshotTaken: boolean;
   settingsRestored: boolean;
+  /**
+   * BK-03 批次 C（需求 ③）：归一化时被丢弃的行数——结构不合校验、kv 键不在白名单、
+   * 本地片库节点缺便携键都算。此前这些行**静默消失**，「已导入」与实际写进去的条数对不上。
+   */
+  droppedRows: number;
+  /** 导入之后的六步结果（快照 / 设置 / 观看历史与进度 / 标记 / 提醒排期 / 重关联暂存） */
+  steps: BackupReportStep[];
+  /**
+   * 本机专属引用未随备份恢复的条数（BK-03 需求 ③）：下载记录、待重关联的本地进度、
+   * 提醒的原生排期、本地片库的文件与作品行。它和上面四格是同一份文档的两种问法——
+   * 「恢复了什么」与「恢复了但在这台机器上还不生效」。
+   */
+  signpost: BackupSignpost;
+}
+
+/** 「量级 + 一句话说明」的最小格：备份报告里不便拆成多格的读数用这个形态 */
+export interface BackupSignpost {
+  count: number;
+  detail: string | null;
 }
 
 /** 导入差异预览的单行（A6③：按集合给「新增 / 覆盖 / 删除」，删除仅在覆盖模式下有值） */
@@ -3410,6 +3469,8 @@ export interface BackupLocalLibrarySummary {
   kv: number;
   scope: 'referenced' | 'full';
   truncated: boolean;
+  /** BK-03 批次 B（决策 D5）：这份备份主动排掉了几个目录（0 = 没排过，不是「没带」） */
+  excluded: number;
 }
 
 /** 导入差异预览结果 */
@@ -3427,15 +3488,25 @@ export interface BackupDiff {
    * 混在一起会让用户以为「导入完本地片库就恢复了」，而真相是要再授权目录并扫一次。
    */
   localLibrary: BackupLocalLibrarySummary | null;
+  /**
+   * BK-03 需求 ③：这份文档里「导入了也不在这台机器上生效」的量级。
+   *
+   * 放在预览而不是只放在报告里：用户是在确认导入**之前**才有机会改主意的。
+   */
+  signpost: BackupSignpost;
 }
 
 /** 导入前自动快照的元信息（正文存在同一条 kv 里） */
 export interface BackupSnapshotInfo {
+  /** BK-03 批次 D（决策 D7）：双槽滚动的下标，0 = 最新一份；回退时按这个号选 */
+  slot: number;
   createdAt: Timestamp;
-  /** 正文字节数 */
+  /** 正文字节数（加密那一份念的是密文容量） */
   size: number;
   /** 来源：手动导入 / 恢复某条备份 */
   reason: string;
+  /** 正文是否随备份加密开关一起加密过 */
+  encrypted: boolean;
 }
 
 /* ---------- 界面状态 ---------- */

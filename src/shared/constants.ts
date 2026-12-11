@@ -313,9 +313,12 @@ export const MAX_SUBSCRIPTION_SOURCES = 500;
  * v7 起纳入本地片库的可移植快照 `localLibrary`（BK-02 决策 U2/U3）：只带根清单、便携文件键
  * 与被用户数据引用的文件，恢复后先进 `relinkItems` 暂存表，匹配上本机文件才落成正式行；
  * v8 起纳入片单 `collections`（HI-02）：条目里的本地作品引用是本机派生 id，同样走暂存重关联，
- * 匹配不上的条目保留但标「未关联」，不当丢弃
+ * 匹配不上的条目保留但标「未关联」，不当丢弃；
+ * v9 起 `localLibrary` 多带一格 `excludedRoots`（BK-03 批次 B，决策 D5）——「这个目录是我自己
+ * 排掉的」必须和「导出漏了」在文件里就能分开念。旧版本读不了 v9 是预期行为（`E_VERSION_UNSUPPORTED`），
+ * 而不是把留痕当成没数据
  */
-export const BACKUP_SCHEMA_VERSION = 8;
+export const BACKUP_SCHEMA_VERSION = 9;
 /**
  * 全量本地索引导出时的条目上限（BK-02 决策 U2 的闸门）。
  *

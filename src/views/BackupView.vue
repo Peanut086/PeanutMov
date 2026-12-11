@@ -42,19 +42,19 @@ import SegmentedControl from '@/components/common/SegmentedControl.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import BackupScheduleSettings from '@/components/backup/BackupScheduleSettings.vue';
 import BackupEncryptionSettings from '@/components/backup/BackupEncryptionSettings.vue';
+import { normalizeBackupFile, verifyBackupDigest } from '@/services/backupParse';
 import {
   backupService,
   describeEmbeddedCredentials,
   disableBackupEncryption,
   ensureBackupEncryptionKey,
-  normalizeBackupFile,
   scanBackupCredentials,
   scanExportCredentials,
   setupBackupEncryption,
-  verifyBackupDigest,
   type EmbeddedCredentialReport,
 } from '@/services/backupService';
 import { describeNextRun, startBackupScheduler } from '@/services/backupScheduler';
+import { listBindableRoots } from '@/services/backupRelinkService';
 import { WebDAVClient, validateWebDAVConfig } from '@/services/webdavService';
 import { appEvents } from '@/services/events';
 import { useFavoriteStore } from '@/stores/favoriteStore';
@@ -97,8 +97,11 @@ const lastExportName = ref<string | null>(null);
 const importDiff = ref<BackupDiff | null>(null);
 const diffLoading = ref(false);
 /** A6④：服务侧自动留的导入前快照 */
-const snapshot = ref<BackupSnapshotInfo | null>(null);
+const snapshot = ref<BackupSnapshotInfo[]>([]);
 const snapshotBusy = ref(false);
+/** BK-03 需求 ③：最近一次导入/回退的完整报告，与展开状态 */
+const lastReport = ref<{ title: string; report: BackupImportReport } | null>(null);
+const reportOpen = ref(true);
 /** HI-03 批次 B：合并预览里是否有「本机更新因而不会被覆盖」的进度行，没有就不开这列 */
 const diffHasKept = computed(() => (importDiff.value?.rows ?? []).some((row) => (row.kept ?? 0) > 0));
 
@@ -212,8 +215,9 @@ const previewCounts = computed(() => {
   };
 });
 
-/** 导入/恢复结果文案：直播域为 0 时不占位，避免旧备份显示一串 0 */
-function reportText(report: BackupImportReport, prefix: string): string {
+/** 导入/恢复结果文案（BK-03 需求 ③）：顺带把完整报告留在页面上——toast 会自己消失，失败段不能只响一声 */
+function showReport(report: BackupImportReport, prefix: string): string {
+  lastReport.value = { title: prefix, report };
   const live = [
     report.lives > 0 ? `直播源${report.lives}` : '',
     report.epgSources > 0 ? `EPG源${report.epgSources}` : '',
@@ -397,7 +401,7 @@ async function startImport(): Promise<void> {
     });
     // 导入后刷新相关 Store（sourceStore/historyStore/favoriteStore 也订阅了事件，这里显式刷新保证 UI 立刻反映）
     await Promise.all([sources.load(), favorites.load(), history.load()]);
-    toast.success(reportText(report, '已导入'));
+    toast.success(showReport(report, '已导入'));
     noteRelinkPending(report);
     parsed.value = null;
     selectedFile.value = null;
@@ -410,31 +414,36 @@ async function startImport(): Promise<void> {
   }
 }
 
-/** 读取导入前快照（无快照/已过期都显示为没有） */
+/** 读取导入前快照（BK-03 批次 D：双槽滚动，新→旧最多两份；无快照/已过期为空数组） */
 async function loadSnapshot(): Promise<void> {
   try {
     snapshot.value = await backupService.getPreImportSnapshot();
   } catch {
-    snapshot.value = null;
+    snapshot.value = [];
   }
 }
 
-async function rollbackSnapshot(): Promise<void> {
-  if (!snapshot.value || snapshotBusy.value) return;
+async function rollbackSnapshot(slot: number): Promise<void> {
+  const row = snapshot.value.find((item) => item.slot === slot);
+  if (!row || snapshotBusy.value) return;
   const ok = await ui.confirm({
     title: '回退到导入前？',
     message:
-      `把库恢复成 ${formatBackupTime(snapshot.value.createdAt)}（${snapshot.value.reason}）之前的状态，当前数据会被覆盖。` +
-      '快照不含密码与 Token，源凭据需重新填写。',
+      `把库恢复成 ${formatBackupTime(row.createdAt)}（${row.reason}）之前的状态，当前数据会被覆盖。` +
+      (row.encrypted
+        ? '这份快照已随备份加密一起加密，需要用同一把密钥（即当前备份密码配置）才能解开。'
+        : '快照不含密码与 Token，源凭据需重新填写。') +
+      // 决策 D7：回退走的是覆盖导入，本地片库域不在备份正式表里，说清它不会跟着回滚
+      '回退只还原源/收藏/历史/进度等正式表，本地片库域不受影响——重关联写回的结果要用迁移与重关联向导撤销。',
     confirmText: '回退',
     danger: true,
   });
   if (!ok) return;
   snapshotBusy.value = true;
   try {
-    const report = await backupService.restorePreImportSnapshot();
+    const report = await backupService.restorePreImportSnapshot(slot);
     await Promise.all([sources.load(), favorites.load(), history.load()]);
-    toast.success(reportText(report, '已回退到导入前'));
+    toast.success(showReport(report, '已回退到导入前'));
     await loadSnapshot();
   } catch (e) {
     toast.error(`回退失败：${toErrorShape(e, 'E_DB').message}`);
@@ -448,7 +457,7 @@ async function discardSnapshot(): Promise<void> {
   snapshotBusy.value = true;
   try {
     await backupService.discardPreImportSnapshot();
-    snapshot.value = null;
+    snapshot.value = [];
     toast.info('已丢弃导入前快照');
   } finally {
     snapshotBusy.value = false;
@@ -588,7 +597,7 @@ async function downloadFromWebDAV(file: WebDAVFileEntry): Promise<void> {
       snapshotReason: '云端导入备份',
     });
     await Promise.all([sources.load(), favorites.load(), history.load()]);
-    toast.success(reportText(report, '已导入'));
+    toast.success(showReport(report, '已导入'));
     noteRelinkPending(report);
     await loadSnapshot();
   } catch (e) {
@@ -677,6 +686,55 @@ async function onToggleLocalFullIndex(next: boolean): Promise<void> {
   if (!settings.ready) await settings.load();
   await settings.updateBackup({ localFullIndexEnabled: next });
   toast.success(next ? '下次备份会带上全量本地文件索引' : '下次备份只带被引用的本地文件');
+}
+
+/**
+ * BK-03 批次 B（决策 D3）：备份时整根排除本地目录。
+ *
+ * 清单来自 `listBindableRoots()`（本机已授权的根 + 条目数）。选择只存本机——`excludedRootIds`
+ * 装的是根 uri 的哈希，导出侧一律清空，所以换机后这里会是空的，需要重新勾选（界面上写清楚）。
+ */
+const localRoots = ref<Array<{ id: string; displayName: string; entryCount: number }>>([]);
+const excludeBusy = ref(false);
+
+async function loadLocalRoots(): Promise<void> {
+  try {
+    localRoots.value = await listBindableRoots();
+  } catch {
+    // 读不到根清单只意味着这一栏不出现，不该连带影响备份页其余功能
+    localRoots.value = [];
+  }
+}
+
+const excludedRootIds = computed<string[]>(() => settings.backup.excludedRootIds ?? []);
+const excludedCount = computed(() => excludedRootIds.value.length);
+
+function isRootExcluded(rootId: string): boolean {
+  return excludedRootIds.value.includes(rootId);
+}
+
+async function onToggleExcludedRoot(rootId: string): Promise<void> {
+  if (excludeBusy.value) return;
+  excludeBusy.value = true;
+  try {
+    if (!settings.ready) await settings.load();
+    const root = localRoots.value.find((item) => item.id === rootId);
+    const next = isRootExcluded(rootId)
+      ? excludedRootIds.value.filter((id) => id !== rootId)
+      : [...excludedRootIds.value, rootId];
+    await settings.updateBackup({ excludedRootIds: next });
+    toast.success(
+      root && isRootExcluded(rootId)
+        ? `下次备份不再包含「${root.displayName}」及其用户数据`
+        : isRootExcluded(rootId)
+          ? '下次备份不再包含该目录及其用户数据'
+          : '该目录已重新纳入备份',
+    );
+  } catch (e) {
+    toast.error(`保存排除目录失败：${toErrorShape(e).message}`);
+  } finally {
+    excludeBusy.value = false;
+  }
 }
 
 /** 导入只写暂存表，正式表要等迁移向导里的授权 + 匹配 + 写回 */
@@ -814,7 +872,7 @@ async function confirmRestore(): Promise<void> {
       mode,
     });
     await Promise.all([sources.load(), favorites.load(), history.load()]);
-    toast.success(reportText(report, `已从 ${record.fileName} 恢复`));
+    toast.success(showReport(report, `已从 ${record.fileName} 恢复`));
     noteRelinkPending(report);
     cancelRestore();
   } catch (e) {
@@ -853,6 +911,7 @@ onMounted(() => {
   // 直接进入备份页（刷新/深链）时设置可能尚未加载，这里补齐
   void settings.load();
   void loadManagedBackups();
+  void loadLocalRoots();
   void refreshKeyReady();
   void loadSnapshot();
   // App 未运行期间的漏跑在启动/回到前台时补执行；失败不影响页面
@@ -925,6 +984,31 @@ onUnmounted(() => {
             label="带全量本地文件索引"
             @update:model-value="onToggleLocalFullIndex"
           />
+        </div>
+
+        <!--
+          BK-03 决策 D3/D4/D5：整根排除。选择只存本机（根 id 是 uri 的哈希，属 BK-02 决策 U1
+          禁止出门的身份面），备份文件里只留名称与条数的痕迹，好让用户分清「我排的」和「漏了」。
+        -->
+        <div v-if="localRoots.length" class="backup-exclude">
+          <div class="backup-toggle__texts">
+            <span class="backup-toggle__label">
+              备份时排除指定目录<template v-if="excludedCount">（已排除 {{ excludedCount }} 个）</template>
+            </span>
+            <span class="backup-toggle__warn">
+              排掉的目录连同其进度、确认、封面、元数据一起不出备份；该选择只留在本机，换机后需重新勾选
+            </span>
+          </div>
+          <label v-for="root in localRoots" :key="root.id" class="backup-exclude__item">
+            <input
+              type="checkbox"
+              :checked="isRootExcluded(root.id)"
+              :disabled="excludeBusy"
+              @change="onToggleExcludedRoot(root.id)"
+            />
+            <span class="backup-exclude__name">{{ root.displayName }}</span>
+            <span class="backup-exclude__count">{{ root.entryCount }} 条</span>
+          </label>
         </div>
 
         <!--
@@ -1036,6 +1120,14 @@ onUnmounted(() => {
               importDiff.localLibrary.scope === 'full' ? '全量索引' : '仅被引用的文件'
             }}{{ importDiff.localLibrary.truncated ? ' · 已截断' : '' }}），导入后需授权目录才能接回
           </p>
+          <!-- BK-03 决策 D5：留痕要说得出「这几个目录是导出时主动排的」，否则空列表会被读成丢了数据 -->
+          <p v-if="importDiff?.localLibrary?.excluded" class="backup-preview__sub">
+            其中 {{ importDiff.localLibrary.excluded }} 个目录在导出时被排除，其用户数据不在这份备份里
+          </p>
+          <!-- BK-03 需求 ③：确认之前就得说清「恢复了也不在这台机器上生效」的量级 -->
+          <p v-if="importDiff?.signpost.count" class="backup-preview__sub">
+            {{ importDiff.signpost.detail }}
+          </p>
         </div>
 
         <div class="backup-mode">
@@ -1069,31 +1161,83 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div v-if="snapshot" class="backup-snapshot">
-          <div class="backup-snapshot__texts">
-            <span class="backup-snapshot__label">导入前快照（{{ snapshot.reason }}）</span>
-            <span class="backup-snapshot__hint">
-              {{ formatBackupTime(snapshot.createdAt) }} · {{ formatBytes(snapshot.size) }} · 7 天后自动清理
-            </span>
-          </div>
-          <div class="backup-snapshot__actions">
-            <button
-              class="btn btn--secondary btn--sm"
-              type="button"
-              :disabled="snapshotBusy"
-              @click="rollbackSnapshot"
-            >
-              <LoadingSpinner v-if="snapshotBusy" :size="13" />
-              回退
-            </button>
+        <!-- BK-03 需求 ③：toast 会自己消失，恢复报告要留在这儿，尤其要留失败的那几段 -->
+        <div v-if="lastReport" class="backup-report" role="status">
+          <div class="backup-report__head">
+            <span class="backup-report__title">{{ lastReport.title }}</span>
             <button
               class="btn btn--ghost btn--sm"
               type="button"
-              :disabled="snapshotBusy"
-              @click="discardSnapshot"
+              :aria-expanded="reportOpen ? 'true' : 'false'"
+              @click="reportOpen = !reportOpen"
             >
-              丢弃
+              {{ reportOpen ? '收起明细' : '展开明细' }}
             </button>
+          </div>
+          <p v-if="lastReport.report.signpost.count > 0" class="backup-report__signpost">
+            {{ lastReport.report.signpost.detail }}
+          </p>
+          <p v-if="lastReport.report.droppedRows > 0" class="backup-report__dropped">
+            {{ lastReport.report.droppedRows }} 行因结构不符或键不在白名单而未写入
+          </p>
+          <ul v-if="reportOpen" class="backup-report__steps">
+            <li
+              v-for="step in lastReport.report.steps"
+              :key="step.key"
+              class="backup-report__step"
+              :class="step.ok ? 'backup-report__step--ok' : 'backup-report__step--fail'"
+            >
+              <span class="backup-report__step-label">{{ step.label }}</span>
+              <span class="backup-report__step-count">{{
+                step.count === null ? '—' : step.count
+              }}</span>
+              <span class="backup-report__step-detail">{{ step.detail ?? '—' }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <!-- BK-03 批次 D（决策 D7）：双槽滚动，最新一份在前；两份都写「回退不回滚本地片库域」 -->
+        <div v-if="snapshot.length" class="backup-snapshot">
+          <div
+            v-for="row in snapshot"
+            :key="row.slot"
+            class="backup-snapshot__row"
+          >
+            <div class="backup-snapshot__texts">
+              <span class="backup-snapshot__label">
+                导入前快照{{ row.slot === 0 ? '' : '（更早一份）' }} · {{ row.reason }}
+              </span>
+              <span class="backup-snapshot__hint">
+                {{ formatBackupTime(row.createdAt) }} · {{ formatBytes(row.size) }}
+                {{ row.encrypted ? ' · 已随备份加密' : ' · 不含凭据' }} · 7 天后自动清理
+              </span>
+            </div>
+            <div class="backup-snapshot__actions">
+              <button
+                class="btn btn--secondary btn--sm"
+                type="button"
+                :disabled="snapshotBusy"
+                @click="rollbackSnapshot(row.slot)"
+              >
+                <LoadingSpinner v-if="snapshotBusy" :size="13" />
+                回退
+              </button>
+            </div>
+          </div>
+          <div class="backup-snapshot__row">
+            <span class="backup-snapshot__hint">
+              回退只还原正式表，本地片库域与重关联写回不受影响
+            </span>
+            <div class="backup-snapshot__actions">
+              <button
+                class="btn btn--ghost btn--sm"
+                type="button"
+                :disabled="snapshotBusy"
+                @click="discardSnapshot"
+              >
+                全部丢弃
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -1495,6 +1639,49 @@ onUnmounted(() => {
   color: var(--color-warning);
 }
 
+/* BK-03 批次 B：排除目录是一栏多选项，沿用 .backup-toggle 的卡片底，选项行紧凑可点 */
+.backup-exclude {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  border: var(--border-default);
+}
+
+.backup-exclude__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.backup-exclude__item input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--color-brand);
+  flex: none;
+}
+
+.backup-exclude__name {
+  font: var(--text-body);
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backup-exclude__count {
+  margin-left: auto;
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+  flex: none;
+}
+
 /* A4：不是一块错误，是「这份备份没你想的那么干净」的须知——用警示底色但保持可读段落 */
 .backup-notice {
   margin: 0;
@@ -1555,6 +1742,69 @@ onUnmounted(() => {
 
 .backup-file-input {
   display: none;
+}
+
+/* BK-03 需求 ③：报告留在页面上，失败段要一眼看出是哪一段 */
+.backup-report {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-brand-soft);
+  color: var(--color-text-primary);
+  font: var(--text-caption);
+  line-height: 1.6;
+}
+
+.backup-report__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.backup-report__title {
+  font: var(--text-label);
+}
+
+.backup-report__signpost,
+.backup-report__dropped {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.backup-report__dropped {
+  color: var(--color-warning);
+}
+
+.backup-report__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: var(--space-4);
+}
+
+.backup-report__step {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) 48px 1fr;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+
+.backup-report__step-count {
+  text-align: right;
+  color: var(--color-text-muted);
+}
+
+.backup-report__step--fail {
+  color: var(--color-danger);
+}
+
+.backup-report__step--fail .backup-report__step-label,
+.backup-report__step--fail .backup-report__step-detail {
+  color: var(--color-danger);
 }
 
 .backup-relink {
@@ -1658,13 +1908,21 @@ onUnmounted(() => {
 
 .backup-snapshot {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+  flex-direction: column;
+  gap: var(--space-2);
   padding: var(--space-3);
   border-radius: var(--radius-md);
   background-color: var(--color-bg-surface);
   border: var(--border-default);
+}
+
+/* 一行一份快照（双槽）：最新在前，更早那份用同一套版式，避免读成两块无关的卡片 */
+.backup-snapshot__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
 }
 
 .backup-snapshot__texts {

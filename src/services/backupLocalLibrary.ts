@@ -38,6 +38,7 @@ import { djb2, stableId } from '@/shared/id';
 import type {
   BackupCollectionItemNode,
   BackupCollections,
+  BackupLocalExcludedRoot,
   BackupLocalFileNode,
   BackupLocalKvFamily,
   BackupLocalKvNode,
@@ -133,13 +134,26 @@ interface FileRef {
  * 顺序是「先收用户数据引用的本机 id，再一次事务点查那些 id」——默认口径（`referenced`）的
  * 代价因此与片库总条数无关：20 万条索引里可能只有几十条被人改过识别结果。全量口径额外
  * 流式扫一遍 `localFiles` / `localWorks`，带上限与截断标记。
+ *
+ * `excludedRootIds`（BK-03 批次 B，决策 D3/D4）在**入口**就把根摘掉：下面每一趟用户数据都是
+ * 按 `roots` 遍历、或按 `rootIndexById` 反查根序号，查不到就自然落不进文档——进度、确认、
+ * 封面、元数据、kv 五类连带排除，不靠每处各写一个 `if`。
  */
 export async function collectLocalLibrary(options: {
   fullIndex: boolean;
+  /** 整根排除（决策 D3 只做整根，目录前缀留后续）；本机根 id 只在这里比对，不进文档 */
+  excludedRootIds?: string[];
 }): Promise<BackupLocalLibrary | null> {
-  const roots = (await localRootRepo.list()).sort((a, b) => a.addedAt - b.addedAt);
-  if (roots.length === 0) return null;
-  const rootIndexById = new Map(roots.map((root, i) => [root.id, i + 1]));
+  const allRoots = (await localRootRepo.list()).sort((a, b) => a.addedAt - b.addedAt);
+  if (allRoots.length === 0) return null;
+  // 根序号按**全部根**算：`fileKey = stableId('bk-file', rootIndex, path)`，重编号会让同一个
+  // 目录在「排除了别的根的备份」和「全量备份」里算出两套键，等于把排除做成了改身份
+  const ordinalByRootId = new Map(allRoots.map((root, i) => [root.id, i + 1]));
+  const excludedIds = new Set(options.excludedRootIds ?? []);
+  const roots = allRoots.filter((root) => !excludedIds.has(root.id));
+  const rootIndexById = new Map(
+    roots.map((root) => [root.id, ordinalByRootId.get(root.id) as number]),
+  );
 
   const rootNodes: BackupLocalRootNode[] = [];
   for (const root of roots) {
@@ -152,6 +166,29 @@ export async function collectLocalLibrary(options: {
       fileCount: await localFileRepo.countByRoot(root.id),
       state: root.state,
     });
+  }
+  // 留痕（决策 D5）：备份里要能说清「这几个目录是我排的」，只带名称与条数，不带 id 与路径
+  const excludedRoots: BackupLocalExcludedRoot[] = [];
+  for (const root of allRoots) {
+    if (!excludedIds.has(root.id)) continue;
+    excludedRoots.push({ displayName: root.displayName, fileCount: await localFileRepo.countByRoot(root.id) });
+  }
+  // 一个根都没留下时不再往下读：剩下的事只有一件，就是把排除清单写进文档
+  if (roots.length === 0) {
+    return {
+      scope: options.fullIndex ? 'full' : 'referenced',
+      truncated: false,
+      exportedAt: Date.now(),
+      roots: [],
+      files: [],
+      works: [],
+      parseOverrides: [],
+      posterOverrides: [],
+      workMetadata: [],
+      progress: [],
+      kv: [],
+      excludedRoots,
+    };
   }
 
   /* ---------- 第一趟：用户数据行（量级 = 用户动过多少次） ---------- */
@@ -395,6 +432,7 @@ export async function collectLocalLibrary(options: {
     workMetadata: metadataNodes,
     progress: progressNodes,
     kv: kvNodes,
+    excludedRoots,
   };
 }
 
@@ -770,9 +808,21 @@ export function normalizeLocalLibrary(raw: unknown): BackupLocalLibrary | null {
     })
     .filter((item): item is BackupLocalKvNode => item !== null)
     .slice(0, RELINK_MAX_ITEMS);
+  // 排除留痕（BK-03 决策 D5）：v7 及更早的备份没有这一格，读成空数组而不是「排了 0 个」以外的含义
+  const excludedRoots = asArray<unknown>(raw['excludedRoots'])
+    .map((item): BackupLocalExcludedRoot | null => {
+      if (!isRecord(item)) return null;
+      const displayName = strOr(item['displayName'], '');
+      if (!displayName) return null;
+      return { displayName, fileCount: Math.max(0, numOr(item['fileCount'], 0) ?? 0) };
+    })
+    .filter((item): item is BackupLocalExcludedRoot => item !== null)
+    .slice(0, RELINK_MAX_ITEMS);
 
-  if (roots.length + files.length + works.length + parseOverrides.length + posterOverrides.length +
-    workMetadata.length + progress.length + kv.length === 0) {
+  if (
+    roots.length + files.length + works.length + parseOverrides.length + posterOverrides.length +
+    workMetadata.length + progress.length + kv.length === 0 && excludedRoots.length === 0
+  ) {
     return null;
   }
   return {
@@ -787,6 +837,7 @@ export function normalizeLocalLibrary(raw: unknown): BackupLocalLibrary | null {
     workMetadata,
     progress,
     kv,
+    excludedRoots,
   };
 }
 
@@ -945,6 +996,7 @@ export function summarizeLocalLibrary(lib: BackupLocalLibrary | null | undefined
   kv: number;
   scope: 'referenced' | 'full';
   truncated: boolean;
+  excluded: number;
 } {
   return {
     roots: lib?.roots.length ?? 0,
@@ -957,5 +1009,7 @@ export function summarizeLocalLibrary(lib: BackupLocalLibrary | null | undefined
     kv: lib?.kv.length ?? 0,
     scope: lib?.scope ?? 'referenced',
     truncated: lib?.truncated ?? false,
+    // `?? []`：v7 及更早的文档没这一格，摘要拿的是**原始**节点而不是归一化结果
+    excluded: (lib?.excludedRoots ?? []).length,
   };
 }

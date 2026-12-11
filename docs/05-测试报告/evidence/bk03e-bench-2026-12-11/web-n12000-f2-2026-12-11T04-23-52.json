@@ -1,0 +1,253 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-11T04:24:16.481Z",
+    "target": "web",
+    "works": 12000,
+    "files": 2,
+    "seed": 20261211,
+    "rounds": 3,
+    "warmup": 2,
+    "bytes": 8670547,
+    "url": "http://127.0.0.1:5273/bench/backup-parse.html?works=12000&files=2&seed=20261211&rounds=3&warmup=2",
+    "runError": null,
+    "constants": {
+      "indexCap": 20000,
+      "schemaVersion": 8
+    },
+    "env": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 | deviceMemory=16"
+  },
+  "prepare": {
+    "ok": true,
+    "error": null,
+    "worksRequested": 12000,
+    "filesPerWork": 2,
+    "worksInStore": 12000,
+    "seedMs": 6733,
+    "fileRows": 18011,
+    "bytes": 8670547,
+    "digest": "d4edce92d1c6dfe21af665c127a5c9408f154b791636659e1b4981af91988038",
+    "libraryFiles": 17848,
+    "libraryWorks": 12000,
+    "libraryScope": "full",
+    "truncated": false,
+    "indexCap": 20000,
+    "schemaVersion": 8,
+    "exportMs": 2110
+  },
+  "report": {
+    "workerAvailable": true,
+    "equivalent": true,
+    "passes": [
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 0,
+        "totalMs": 264.6,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 1,
+        "longTaskMaxMs": 259,
+        "longTaskSumMs": 259,
+        "maxBlockMs": 244.7,
+        "ticks": 5
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 1,
+        "totalMs": 435.1,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 34.5,
+        "ticks": 24
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 2,
+        "totalMs": 392.3,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 11.9,
+        "ticks": 23
+      },
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 3,
+        "totalMs": 280.7,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 1,
+        "longTaskMaxMs": 275,
+        "longTaskSumMs": 275,
+        "maxBlockMs": 260.9,
+        "ticks": 4
+      },
+      {
+        "arm": "main",
+        "round": 2,
+        "order": 0,
+        "totalMs": 266,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 1,
+        "longTaskMaxMs": 260,
+        "longTaskSumMs": 260,
+        "maxBlockMs": 246.4,
+        "ticks": 5
+      },
+      {
+        "arm": "worker",
+        "round": 2,
+        "order": 1,
+        "totalMs": 447.1,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 26.5,
+        "ticks": 25
+      },
+      {
+        "arm": "worker",
+        "round": 2,
+        "order": 2,
+        "totalMs": 392.3,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 12.5,
+        "ticks": 23
+      },
+      {
+        "arm": "main",
+        "round": 2,
+        "order": 3,
+        "totalMs": 256.7,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 1,
+        "longTaskMaxMs": 250,
+        "longTaskSumMs": 250,
+        "maxBlockMs": 236.9,
+        "ticks": 5
+      },
+      {
+        "arm": "main",
+        "round": 3,
+        "order": 0,
+        "totalMs": 231.9,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 1,
+        "longTaskMaxMs": 227,
+        "longTaskSumMs": 227,
+        "maxBlockMs": 212,
+        "ticks": 5
+      },
+      {
+        "arm": "worker",
+        "round": 3,
+        "order": 1,
+        "totalMs": 536.7,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 15.5,
+        "ticks": 30
+      },
+      {
+        "arm": "worker",
+        "round": 3,
+        "order": 2,
+        "totalMs": 436.4,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 35.9,
+        "ticks": 24
+      },
+      {
+        "arm": "main",
+        "round": 3,
+        "order": 3,
+        "totalMs": 267.3,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+        "longTaskCount": 1,
+        "longTaskMaxMs": 261,
+        "longTaskSumMs": 261,
+        "maxBlockMs": 247.4,
+        "ticks": 5
+      }
+    ],
+    "totalMs": {
+      "main": {
+        "count": 6,
+        "mean": 261.2,
+        "median": 265.3,
+        "p95": 280.7,
+        "min": 231.9,
+        "max": 280.7,
+        "stdev": 14.893
+      },
+      "worker": {
+        "count": 6,
+        "mean": 439.983,
+        "median": 435.75,
+        "p95": 536.7,
+        "min": 392.3,
+        "max": 536.7,
+        "stdev": 48.285
+      }
+    },
+    "maxBlockMs": {
+      "main": {
+        "count": 6,
+        "mean": 241.383,
+        "median": 245.55,
+        "p95": 260.9,
+        "min": 212,
+        "max": 260.9,
+        "stdev": 14.926
+      },
+      "worker": {
+        "count": 6,
+        "mean": 22.8,
+        "median": 21,
+        "p95": 35.9,
+        "min": 11.9,
+        "max": 35.9,
+        "stdev": 10.003
+      }
+    },
+    "longTask": {
+      "main": {
+        "count": 6,
+        "sumMs": 1532,
+        "maxMs": 275
+      },
+      "worker": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      }
+    },
+    "signatures": {
+      "main": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6",
+      "worker": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/17848/12000/F|digd4edce92d1c6"
+    }
+  },
+  "logs": [
+    {
+      "level": "debug",
+      "text": "[vite] connecting..."
+    },
+    {
+      "level": "debug",
+      "text": "[vite] connected."
+    }
+  ]
+}

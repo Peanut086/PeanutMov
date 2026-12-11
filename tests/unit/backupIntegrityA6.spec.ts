@@ -1,18 +1,19 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { epgSourceRepo } from '@/db/repositories/epgSourceRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
-import { KV_KEY_BACKUP_PRE_IMPORT } from '@/db/kvKeys';
+import { KV_KEY_BACKUP_PRE_IMPORT, KV_KEY_BACKUP_PRE_IMPORT_PREV } from '@/db/kvKeys';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { subscriptionRepo } from '@/db/repositories/subscriptionRepo';
 import {
   BACKUP_PRE_IMPORT_TTL_MS,
   backupService,
-  normalizeBackupFile,
-  verifyBackupDigest,
+  setupBackupEncryption,
 } from '@/services/backupService';
+import { normalizeBackupFile, verifyBackupDigest } from '@/services/backupParse';
+import { isEncryptedBackup } from '@/services/backupEncryption';
 import { BACKUP_SCHEMA_VERSION, BUILTIN_EPG_SOURCE_ID } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
 import type {
@@ -40,6 +41,7 @@ import { readKv, resetAll } from './helpers';
 const NOW = 1_700_000_000_000;
 const PW = 'plain-text-password-should-not-leak';
 const TOKEN = 'plain-text-token-should-not-leak';
+const PASSWORD = 'backup-passphrase-123';
 
 function makeSource(id: string, withCredential = false): Source {
   return {
@@ -137,6 +139,11 @@ async function subscriptionIds(): Promise<string[]> {
 
 beforeEach(async () => {
   await resetAll();
+});
+
+// 批次 D 的用例会打桩 `kvRepo.set` 模拟写不进去，桩不能漏给下一条
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('A6① 订阅实体入备份（schemaVersion 5）', () => {
@@ -368,8 +375,11 @@ describe('A6④ 导入前快照', () => {
     expect(await sourceIds()).toEqual(['s-new']);
 
     const info = await backupService.getPreImportSnapshot();
-    expect(info).toMatchObject({ reason: '手动导入备份' });
-    expect(info?.size).toBeGreaterThan(0);
+    expect(info).toHaveLength(1);
+    expect(info[0]).toMatchObject({ slot: 0, reason: '手动导入备份', encrypted: false });
+    expect(info[0]?.size).toBeGreaterThan(0);
+    // 只导入过一次 → 第二槽不该凭空多出「更早一份」
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT_PREV)).toBeNull();
 
     // 快照走 collectBackup(false)：备份里可以有源 id，不能有明文口令/Token
     const stored = await readKv<{ createdAt: number; reason: string; text: string }>(KV_KEY_BACKUP_PRE_IMPORT);
@@ -382,10 +392,11 @@ describe('A6④ 导入前快照', () => {
     expect(await sourceIds()).toEqual(before);
     // 回退不再产生新快照：唯一的救命副本不能被坏状态替换
     const after = await backupService.getPreImportSnapshot();
-    expect(after?.createdAt).toBe(info?.createdAt);
+    expect(after).toHaveLength(1);
+    expect(after[0]?.createdAt).toBe(info[0]?.createdAt);
 
     await backupService.discardPreImportSnapshot();
-    expect(await backupService.getPreImportSnapshot()).toBeNull();
+    expect(await backupService.getPreImportSnapshot()).toEqual([]);
     expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT)).toBeNull();
   });
 
@@ -395,15 +406,126 @@ describe('A6④ 导入前快照', () => {
 
     const skipped = await backupService.importData(file, 'overwrite', { skipSnapshot: true });
     expect(skipped.snapshotTaken).toBe(false);
-    expect(await backupService.getPreImportSnapshot()).toBeNull();
+    expect(await backupService.getPreImportSnapshot()).toEqual([]);
 
     await kvRepo.set(KV_KEY_BACKUP_PRE_IMPORT, {
       createdAt: Date.now() - BACKUP_PRE_IMPORT_TTL_MS - 60_000,
       reason: '覆盖导入',
       text: JSON.stringify(file),
     });
-    expect(await backupService.getPreImportSnapshot()).toBeNull();
+    expect(await backupService.getPreImportSnapshot()).toEqual([]);
     // 不是"看不见"，是真的删掉了（不留一份回不去的历史占空间）
     expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT)).toBeNull();
+  });
+
+  it('BK-03 批次 D：连续两次导入留两份快照，槽位可指名回退且回退不消耗快照', async () => {
+    await sourceRepo.save(makeSource('s-0'));
+
+    const file = (await exportBackup()).file;
+    await backupService.importData(
+      { ...file, sources: [makeSource('s-1')] } as BackupFile,
+      'overwrite',
+      { snapshotReason: '第一次导入' },
+    );
+    await backupService.importData(
+      { ...file, sources: [makeSource('s-2')] } as BackupFile,
+      'overwrite',
+      { snapshotReason: '第二次导入' },
+    );
+
+    const list = await backupService.getPreImportSnapshot();
+    expect(list.map((row) => row.slot)).toEqual([0, 1]);
+    expect(list.map((row) => row.reason)).toEqual(['第二次导入', '第一次导入']);
+    // 各槽装的是各自那一刻的库：第二槽是第一次导入**之前**的状态，不是第一次导入之后
+    const newest = await readKv<{ text: string }>(KV_KEY_BACKUP_PRE_IMPORT);
+    const older = await readKv<{ text: string }>(KV_KEY_BACKUP_PRE_IMPORT_PREV);
+    expect(newest?.text).toContain('s-1');
+    expect(older?.text).toContain('s-0');
+
+    const rolled = await backupService.restorePreImportSnapshot(1);
+    expect(rolled.sources).toBe(1);
+    expect(await sourceIds()).toEqual(['s-0']);
+    // 两份都留着：退完还能再退，不至于把唯一的另一条退路换成刚退回来的状态
+    expect(await backupService.getPreImportSnapshot()).toHaveLength(2);
+
+    // 只丢最新一份 → 另一槽那份还在，界面上仍能回退
+    await backupService.discardPreImportSnapshot(0);
+    const rest = await backupService.getPreImportSnapshot();
+    expect(rest).toHaveLength(1);
+    expect(rest[0]?.reason).toBe('第一次导入');
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT)).toBeNull();
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT_PREV)).not.toBeNull();
+  });
+
+  it('BK-03 批次 D：TTL 只清过期那一格，剩下那份顶到序号 0 后丢弃也删对键位', async () => {
+    await sourceRepo.save(makeSource('s1'));
+    const { text } = await exportBackup();
+    const stamp = (days: number) => Date.now() - days * 24 * 60 * 60 * 1000;
+
+    await kvRepo.set(KV_KEY_BACKUP_PRE_IMPORT, {
+      createdAt: stamp(8),
+      reason: '过期的最新一份',
+      text,
+    });
+    await kvRepo.set(KV_KEY_BACKUP_PRE_IMPORT_PREV, {
+      createdAt: stamp(3),
+      reason: '还没过期的更早一份',
+      text,
+    });
+
+    const list = await backupService.getPreImportSnapshot();
+    expect(list.map((row) => row.reason)).toEqual(['还没过期的更早一份']);
+    expect(list[0]?.slot).toBe(0);
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT)).toBeNull();
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT_PREV)).not.toBeNull();
+
+    // 序号 0 现在指的是第二槽那份：按固定键位删就会删错对象（这里删的是空槽，旧行会留着）
+    await backupService.discardPreImportSnapshot(0);
+    expect(await backupService.getPreImportSnapshot()).toEqual([]);
+    expect(await kvRepo.get(KV_KEY_BACKUP_PRE_IMPORT_PREV)).toBeNull();
+  });
+
+  it('BK-03 批次 D：覆盖导入留不下快照就阻断，合并导入只记失败不拦人', async () => {
+    await sourceRepo.save(makeSource('s-keep'));
+    const { file } = await exportBackup();
+    const failing = new Error('存储配额用尽');
+
+    vi.spyOn(kvRepo, 'set').mockRejectedValueOnce(failing).mockRejectedValueOnce(failing);
+
+    // 决策 D7：覆盖是唯一不可逆的操作，没有退路就别动手
+    await expect(backupService.importData(file, 'overwrite')).rejects.toThrow('存储配额用尽');
+    // 阻断发生在写库之前：库里还是原样，不存在"半套状态"
+    expect(await sourceIds()).toEqual(['s-keep']);
+
+    // 合并导入可逆（本机更新仍在），快照留不下只把失败写进报告，不把用户挡在门外
+    const merged = await backupService.importData(file, 'merge');
+    expect(merged.snapshotTaken).toBe(false);
+    const step = merged.steps.find((row) => row.key === 'snapshot');
+    expect(step).toMatchObject({ ok: false, count: 0 });
+    // 失败原因取底层那句：折成"操作失败，请重试"就等于没报
+    expect(step?.detail).toContain('存储配额用尽');
+    expect(await sourceIds()).toEqual(['s-keep']);
+  });
+
+  it('BK-03 批次 D：开了备份加密时快照同样加密，回退仍解得开', async () => {
+    await sourceRepo.save(makeSource('s-secret'));
+    // 走真实开启链路：`settingsService` 会把缺 salt/校验块的 `encryptionEnabled` 归零，
+    // 直接 update 一个裸 flag 等于没开加密
+    await setupBackupEncryption(PASSWORD);
+
+    const { file } = await exportBackup();
+    await backupService.importData({ ...file, sources: [makeSource('s-after')] } as BackupFile, 'overwrite');
+
+    const stored = await readKv<{ text: string; encrypted?: boolean }>(KV_KEY_BACKUP_PRE_IMPORT);
+    expect(stored?.encrypted).toBe(true);
+    expect(isEncryptedBackup(stored?.text ?? '')).toBe(true);
+    // 密文里读不到源 id：明文快照等于给"已加密"的备份留了个后门
+    expect(stored?.text).not.toContain('s-secret');
+    expect((await backupService.getPreImportSnapshot())[0]?.encrypted).toBe(true);
+
+    expect(await sourceIds()).toEqual(['s-after']);
+    const rolled = await backupService.restorePreImportSnapshot();
+    expect(rolled.sources).toBe(1);
+    expect(await sourceIds()).toEqual(['s-secret']);
   });
 });

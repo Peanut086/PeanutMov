@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { backupService, normalizeBackupFile, summarizeBackup } from '@/services/backupService';
+import { backupService, summarizeBackup } from '@/services/backupService';
+import { normalizeBackupFile } from '@/services/backupParse';
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';

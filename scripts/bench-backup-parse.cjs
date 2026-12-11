@@ -1,0 +1,388 @@
+#!/usr/bin/env node
+/**
+ * BK-03 批次 E：备份解析卸载基准驱动（CDP）
+ *
+ * 把 `bench/backup-parse.html` 变成一条可重复执行的命令：开页 → `prepare()` → `run()` →
+ * 落 JSON + Markdown 到 `docs/05-测试报告/evidence/bk03e-bench-<date>/`。
+ *
+ * 用法（另开一个终端跑 dev 服务，端口以实际生效的那个为准）：
+ *   npx vite --port 5273 --strictPort
+ *   node scripts/bench-backup-parse.cjs --url http://127.0.0.1:5273 --works 10000 --files 2 --rounds 3
+ *   node scripts/bench-backup-parse.cjs --url http://127.0.0.1:5273 --works 1000 --files 1 --rounds 5
+ *
+ * 常用参数：
+ *   --url      dev 服务基址（默认 http://127.0.0.1:5173）
+ *   --port     CDP 端口（默认 9345，避开 SE-03 用的 9344 与本机其它会话的 9333）
+ *   --works    铺多少部合成作品；--files 每部几条文件行（备份正文由生产导出链现做）
+ *   --seed     数据集种子（默认 20261211，同种子 = 同一批标题）
+ *   --rounds   轮数（每轮 ABBA 四遍）；--warmup 预热遍数
+ *   --no-kill  复用已起的 Chrome，不代它启动/关闭
+ *
+ * 三条口径先说在前面，免得报告被读成别的：
+ * 1. 这是 **dev 服务下的 Web 读数**：未压缩产物、桌面 Chrome。手机 WebView 的 IndexedDB 实现、
+ *    CPU 与内存压力都不同，绝对值不外推；要手机数字得走真机那一轮。
+ * 2. 数据是合成的，只保证「同一 seed 同一批标题」，不代表任何真实片库的量级分布。
+ * 3. 判据是**主线程占用**（`maxBlockMs` / `longtask`），不是总耗时。卸载后 Worker 臂的总耗时
+ *    含结构化克隆往返，可能不降；只要主线程不再被整段解析占住，验收标准⑤就是达成了。
+ *
+ * 另有一笔不属于本报告、但读本报告时必须知道的实测（2026-12-11 本机，同一个 Chrome 起法）：
+ * 生产构建（`vite preview` 的 `dist`）里「建 Worker + 载模块 + 一个极小备份的完整往返」是
+ * 9.6–14.4ms/遍（8 遍），dev 服务下同法 82.5–101.3ms/遍。也就是说 Worker 臂多出来的墙钟里，
+ * 约 90ms 是 dev 未打包模块图的开销，APK 与 preview 产物里没有这一笔；剩下的主要是解析结果
+ * 回主线程的结构化克隆——那一笔没有单独量过，别把它算成 Worker 的固定成本。
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function arg(name, fallback = null) {
+  const i = process.argv.indexOf(`--${name}`);
+  if (i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) return process.argv[i + 1];
+  if (i >= 0) return true;
+  return fallback;
+}
+
+function numArg(name, fallback) {
+  const raw = arg(name);
+  if (raw === null || raw === true) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+const WORKS = numArg('works', numArg('n', 10_000));
+const FILES = numArg('files', 2);
+const ROUNDS = numArg('rounds', 3);
+const WARMUP = numArg('warmup', 1);
+const SEED = numArg('seed', 20261211);
+const PORT = numArg('port', 9345);
+const BASE = String(arg('url', `http://127.0.0.1:${numArg('dev', 5173)}`)).replace(/\/$/, '');
+const NO_KILL = arg('no-kill', false) === true;
+const BENCH_URL = `${BASE}/bench/backup-parse.html?works=${WORKS}&files=${FILES}&seed=${SEED}&rounds=${ROUNDS}&warmup=${WARMUP}`;
+
+const DAY = new Date().toISOString().slice(0, 10);
+const OUT_DIR = arg('out') || path.join('docs', '05-测试报告', 'evidence', `bk03e-bench-${DAY}`);
+const TS = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`,
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+];
+
+/**
+ * 跑之前先看一眼基址上真的是本页。
+ *
+ * 只判 HTTP 200 不够：SPA 的兜底路由对任何路径都回 `index.html`，200 也能来自
+ * 端口上另一个项目的 dev 服务（本机 5173 就被别的项目占着）。所以要认页面里的标记。
+ */
+async function devServerUp() {
+  try {
+    const res = await fetch(`${BASE}/bench/backup-parse.html`);
+    if (!res.ok) return false;
+    return (await res.text()).includes('backup-parse.ts');
+  } catch {
+    return false;
+  }
+}
+
+async function jsonUrl() {
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+      if (res.ok) return await res.json();
+    } catch (e) {
+      /* 还没起来 */
+    }
+    await sleep(500);
+  }
+  throw new Error(`CDP 端口无响应：${PORT}`);
+}
+
+async function pickPage(list) {
+  const page = list.find((p) => p.type === 'page' && p.url.includes('/bench/backup-parse.html'));
+  if (page) return page;
+  const any = list.find((p) => p.type === 'page');
+  if (any) return any;
+  const created = await fetch(`http://127.0.0.1:${PORT}/json/new?${encodeURIComponent(BENCH_URL)}`, { method: 'PUT' });
+  return created.json();
+}
+
+function launchChrome() {
+  const exe = CHROME_CANDIDATES.find((p) => p && fs.existsSync(p));
+  if (!exe) throw new Error('找不到 Chrome：设 CHROME_PATH，或用 --url 指向已起的服务并加 --no-kill');
+  // 每次跑分一个独立 profile：备份正文与合成根都跟着 IndexedDB 走，
+  // 复用上一次留下的数据集是最难看出来的一种基准污染
+  const profile = path.join(process.env.TEMP || '/tmp', `bk03e-bench-profile-${PORT}-${TS}`);
+  const child = spawn(
+    exe,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${PORT}`,
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--remote-allow-origins=*',
+      'about:blank',
+    ],
+    { detached: false, stdio: 'ignore' },
+  );
+  return { child, profile };
+}
+
+/** 与 `scripts/bench-local-search.cjs` 同一套最小 CDP 客户端：断线/超时都兜底 */
+async function connect(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => {
+    ws.addEventListener('open', res, { once: true });
+    ws.addEventListener('error', rej, { once: true });
+  });
+  let id = 0;
+  const pend = new Map();
+  const logs = [];
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id && pend.has(m.id)) {
+      pend.get(m.id)(m);
+      pend.delete(m.id);
+      return;
+    }
+    if (m.method === 'Runtime.exceptionThrown') {
+      const d = m.params.exceptionDetails;
+      logs.push({ level: 'exception', text: (d.exception && d.exception.description) || d.text });
+    }
+    if (m.method === 'Runtime.consoleAPICalled') {
+      logs.push({
+        level: m.params.type,
+        text: (m.params.args || []).map((a) => (a.value !== undefined ? String(a.value) : a.description || a.type)).join(' '),
+      });
+    }
+  });
+  const send = (method, params = {}, timeoutMs = 30000) =>
+    new Promise((res, rej) => {
+      if (ws.readyState !== 1) {
+        rej(new Error('CDP_DISCONNECTED'));
+        return;
+      }
+      const i = ++id;
+      const timer = setTimeout(() => {
+        pend.delete(i);
+        rej(new Error(`CDP_TIMEOUT: ${method}`));
+      }, timeoutMs);
+      pend.set(i, (msg) => {
+        clearTimeout(timer);
+        res(msg);
+      });
+      ws.send(JSON.stringify({ id: i, method, params }));
+    });
+  ws.addEventListener('close', () => {
+    for (const [, fn] of pend) fn({ error: { message: 'CDP_CLOSED' } });
+    pend.clear();
+  });
+  await send('Runtime.enable');
+  await send('Page.enable');
+
+  const ev = async (expression, timeoutMs = 1_800_000) => {
+    const r = await send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true, allowUnsafeEvalBlockedByCSP: true },
+      timeoutMs,
+    );
+    if (r.error) throw new Error(`CDP_ERR: ${r.error.message}`);
+    const detail = r.result && r.result.exceptionDetails;
+    if (detail) {
+      const d = detail.exception || {};
+      throw new Error(`PAGE_ERR: ${d.description || d.value || detail.text}`);
+    }
+    return r.result.result.value;
+  };
+  return { send, ev, logs, close: () => ws.close() };
+}
+
+function r3(v) {
+  return typeof v === 'number' ? Math.round(v * 1000) / 1000 : v;
+}
+
+function statRow(label, s) {
+  if (!s || !s.count) return `| ${label} | — | — | — | — | — | — |`;
+  return `| ${label} | ${s.count} | ${r3(s.mean)} | ${r3(s.median)} | ${r3(s.p95)} | ${r3(s.min)} | ${r3(s.max)} | ${r3(s.stdev)} |`;
+}
+
+function pct(a, b) {
+  if (!a || !Number.isFinite(a) || a === 0) return '—';
+  const v = ((b - a) / a) * 100;
+  return `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+}
+
+function buildMarkdown(meta, prepare, report, runError) {
+  const lines = [];
+  lines.push(`# BK-03 备份解析卸载基准报告（${WORKS} 部 × ${FILES} 条文件行 / web）`);
+  lines.push('');
+  lines.push(`- 生成时间：${meta.generatedAt}`);
+  lines.push(`- 数据集：合成 ${meta.works} 部作品、每部最多 ${meta.files} 条文件行，seed=${meta.seed}；正文 ${(meta.bytes / 1024 / 1024).toFixed(2)} MB`);
+  lines.push(`- 口径：${meta.rounds} 轮 × 每轮 4 遍（ABBA 交替「主线程 / Worker」），预热 ${meta.warmup} 遍`);
+  lines.push(`- 环境：${meta.env}`);
+  if (runError) lines.push(`- ⚠️ 跑分中断：${runError}（本报告只含已完成的部分）`);
+  lines.push('');
+  lines.push('> 三条不可外推的边界：dev 服务下的未压缩产物；桌面 Chrome ≠ 手机 WebView；');
+  lines.push('> 合成数据集只保证「同一 seed 同一批标题」，不代表真实片库的量级分布。');
+  lines.push('');
+  lines.push('## 1. 备份正文');
+  lines.push('');
+  lines.push('| 项 | 值 |');
+  lines.push('| --- | --- |');
+  lines.push(`| 库里作品数 | ${prepare.worksInStore}（请求 ${prepare.worksRequested}） |`);
+  lines.push(`| 文件行数 | ${prepare.fileRows} |`);
+  lines.push(`| 备份内文件节点 | ${prepare.libraryFiles}（作品 ${prepare.libraryWorks}，触 ${prepare.indexCap} 上限：${prepare.truncated ? '是' : '否'}） |`);
+  lines.push('| 备份口径 | ' + prepare.libraryScope + '（跑分页显式打开 `localFullIndexEnabled`，BK-02 决策 U2 默认是关的） |');
+  lines.push(`| 正文字节 | ${prepare.bytes}（${(prepare.bytes / 1024 / 1024).toFixed(2)} MB） |`);
+  lines.push(`| 摘要 | ${prepare.digest ? `${prepare.digest.slice(0, 16)}…` : '缺失'} |`);
+  lines.push(`| schemaVersion | ${prepare.schemaVersion} |`);
+  lines.push(`| 导出耗时（含 SHA-256） | ${prepare.exportMs} ms |`);
+  lines.push(`| 铺数据耗时 | ${prepare.seedMs} ms |`);
+  lines.push('');
+  lines.push('## 2. 两条臂的耗时（单位 ms；「波动」= 总体标准差）');
+  lines.push('');
+  lines.push('| 指标 | 样本 | 均值 | 中位 | p95 | 最小 | 最大 | 标准差 |');
+  lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
+  lines.push(statRow('主线程 totalMs', report?.totalMs?.main));
+  lines.push(statRow('Worker totalMs', report?.totalMs?.worker));
+  lines.push(statRow('主线程 最长占用 maxBlockMs', report?.maxBlockMs?.main));
+  lines.push(statRow('Worker 最长占用 maxBlockMs', report?.maxBlockMs?.worker));
+  lines.push('');
+  lines.push('主线程长任务（≥50ms 才计入，故与 `maxBlockMs` 不是一回事）：');
+  lines.push('');
+  lines.push('| 臂 | 条数 | 合计 ms | 单条最大 ms |');
+  lines.push('| --- | --- | --- | --- |');
+  lines.push(`| 主线程 | ${report?.longTask?.main?.count ?? '—'} | ${r3(report?.longTask?.main?.sumMs)} | ${r3(report?.longTask?.main?.maxMs)} |`);
+  lines.push(`| Worker | ${report?.longTask?.worker?.count ?? '—'} | ${r3(report?.longTask?.worker?.sumMs)} | ${r3(report?.longTask?.worker?.maxMs)} |`);
+  lines.push('');
+  lines.push('## 3. 逐遍明细');
+  lines.push('');
+  lines.push('| 轮 | 序 | 臂 | totalMs | 最长占用 | 采样拍数 | 长任务数 | 长任务合计 | 签名一致 |');
+  lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const p of report?.passes ?? []) {
+    lines.push(
+      `| ${p.round} | ${p.order} | ${p.arm === 'main' ? '主线程' : 'Worker'} | ${r3(p.totalMs)} | ${r3(p.maxBlockMs)} | ` +
+        `${p.ticks} | ${p.longTaskCount} | ${r3(p.longTaskSumMs)} | ${p.signature === report.signatures?.main ? '是' : '否'} |`,
+    );
+  }
+  lines.push('');
+  lines.push('> `采样拍数` 为 0 表示那一遍的定时器一次都没跑到，`最长占用` 就不作数（探针失效不等于没有阻塞）。');
+  lines.push('> 跑分页在每遍结束前会补等 60ms 让被推迟的定时器补跑，就是为了拿到这一格。');
+  lines.push('');
+  if (report) {
+    lines.push('## 4. A/B 汇总（Worker 相对主线程）');
+    lines.push('');
+    lines.push('| 指标 | 主线程（中位） | Worker（中位） | Worker 相对主线程 |');
+    lines.push('| --- | --- | --- | --- |');
+    lines.push(`| totalMs | ${r3(report.totalMs.main.median)} | ${r3(report.totalMs.worker.median)} | ${pct(report.totalMs.main.median, report.totalMs.worker.median)} |`);
+    lines.push(`| maxBlockMs | ${r3(report.maxBlockMs.main.median)} | ${r3(report.maxBlockMs.worker.median)} | ${pct(report.maxBlockMs.main.median, report.maxBlockMs.worker.median)} |`);
+    lines.push(`| maxBlockMs（最大） | ${r3(report.maxBlockMs.main.max)} | ${r3(report.maxBlockMs.worker.max)} | ${pct(report.maxBlockMs.main.max, report.maxBlockMs.worker.max)} |`);
+    lines.push('');
+    lines.push(`两条臂解析结果一致：**${report.equivalent ? '是' : '否'}**（签名 ${report.signatures?.main ?? '—'}）`);
+    lines.push('');
+    lines.push('> 判据：`maxBlockMs` 与长任务合计显著下降即达成验收标准⑤；`totalMs` 含一次结构化克隆往返，');
+    lines.push('> 持平或略升都在预期内——这一批买的是「主线程不再被整段解析占住」，不是端到端更快。');
+  }
+  lines.push('');
+  lines.push('## 5. 未覆盖面');
+  lines.push('');
+  lines.push('- [ ] 手机 WebView（华为/OPPO）同档读数——绝对值不可与本报告互比');
+  lines.push('- [ ] 真实用户备份（含 `playbackProgress`、`skipMarks` 大表）而非合成投影行');
+  lines.push('- [ ] 导入全程（解析只是第一段，写库仍在主线程事务里，§3.4）');
+  lines.push('');
+  return lines.join('\n');
+}
+
+async function main() {
+  if (!(await devServerUp())) {
+    throw new Error(`dev 服务没在跑或页面不可达：${BASE}（先在另一个终端跑 npx vite --port ${numArg('dev', 5173)}）`);
+  }
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const chrome = NO_KILL ? null : launchChrome();
+
+  const list = await jsonUrl();
+  const page = await pickPage(list);
+  const cdp = await connect(page.webSocketDebuggerUrl);
+  console.log(`· CDP 已连 → ${page.url}`);
+  await cdp.send('Page.navigate', { url: BENCH_URL });
+  for (let i = 0; i < 60; i += 1) {
+    const ok = await cdp.ev('!!window.__BK03E', 20000).catch(() => false);
+    if (ok) break;
+    await sleep(1000);
+  }
+  const constants = await cdp.ev('window.__BK03E.constants', 30000);
+  console.log(`· 页面就绪：文件行上限 ${constants.indexCap}，备份 schemaVersion ${constants.schemaVersion}`);
+
+  console.log(`· prepare：铺 ${WORKS} 部 × ${FILES} 条文件行 + 走生产导出（10k 档可能要一两分钟）…`);
+  const prepare = await cdp.ev('window.__BK03E.prepare()', 1_800_000);
+  if (!prepare.ok) {
+    console.log(`  准备失败：${prepare.error}`);
+  } else {
+    console.log(
+      `  文件节点 ${prepare.libraryFiles} / 作品 ${prepare.libraryWorks}（库里作品 ${prepare.worksInStore}），` +
+        `正文 ${(prepare.bytes / 1024 / 1024).toFixed(2)} MB，导出 ${prepare.exportMs}ms${prepare.truncated ? '（触上限）' : ''}`,
+    );
+  }
+
+  let report = null;
+  let runError = null;
+  if (prepare.ok) {
+    console.log(`· run：${ROUNDS} 轮 × 4 遍（ABBA）+ 预热 ${WARMUP} 遍`);
+    try {
+      // 页面被系统回收 / 渲染进程崩掉时，prepare 那半份证据也要留在盘上
+      report = await cdp.ev(`window.__BK03E.run(${JSON.stringify({ rounds: ROUNDS, warmup: WARMUP })})`, 1_800_000);
+    } catch (e) {
+      runError = e && e.message ? e.message : String(e);
+      console.log(`  跑分中断：${runError}`);
+    }
+  }
+  if (report) {
+    console.log(
+      `· 摘要：totalMs 中位 主线程 ${r3(report.totalMs.main.median)} / Worker ${r3(report.totalMs.worker.median)}；` +
+        `最长占用 主线程 ${r3(report.maxBlockMs.main.max)} / Worker ${r3(report.maxBlockMs.worker.max)}；` +
+        `结果一致=${report.equivalent ? '是' : '否'}`,
+    );
+  }
+  await cdp.ev('window.__BK03E.clear()', 120000).catch(() => null);
+
+  const meta = {
+    generatedAt: new Date().toISOString(),
+    target: 'web',
+    works: WORKS,
+    files: FILES,
+    seed: SEED,
+    rounds: ROUNDS,
+    warmup: WARMUP,
+    bytes: prepare.bytes,
+    url: BENCH_URL,
+    runError,
+    constants,
+    env: await cdp.ev('navigator.userAgent + " | deviceMemory=" + (navigator.deviceMemory || "?")', 30000).catch(() => 'unknown'),
+  };
+  const base = path.join(OUT_DIR, `web-n${WORKS}-f${FILES}-${TS}`);
+  fs.writeFileSync(`${base}.json`, JSON.stringify({ meta, prepare, report, logs: cdp.logs.slice(-200) }, null, 2), 'utf8');
+  fs.writeFileSync(`${base}.md`, buildMarkdown(meta, prepare, report, runError), 'utf8');
+  console.log(`· 产物：${base}.json`);
+  console.log(`        ${base}.md`);
+
+  cdp.close();
+  if (chrome) {
+    try {
+      chrome.child.kill('SIGTERM');
+    } catch (e) {
+      /* 已退出 */
+    }
+  }
+}
+
+main().catch((e) => {
+  console.error('基准跑失败：', e && e.message ? e.message : e);
+  process.exitCode = 1;
+});

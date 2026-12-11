@@ -241,6 +241,7 @@ function libraryFor(rootIndex: number, dir: string): BackupLocalLibrary {
     workMetadata: [metadata],
     progress: [progress],
     kv,
+    excludedRoots: [],
   };
 }
 

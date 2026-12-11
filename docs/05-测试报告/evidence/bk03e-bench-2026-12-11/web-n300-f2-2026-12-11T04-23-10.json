@@ -1,0 +1,157 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-11T04:23:13.326Z",
+    "target": "web",
+    "works": 300,
+    "files": 2,
+    "seed": 20261211,
+    "rounds": 1,
+    "warmup": 1,
+    "bytes": 219474,
+    "url": "http://127.0.0.1:5273/bench/backup-parse.html?works=300&files=2&seed=20261211&rounds=1&warmup=1",
+    "runError": null,
+    "constants": {
+      "indexCap": 20000,
+      "schemaVersion": 8
+    },
+    "env": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 | deviceMemory=16"
+  },
+  "prepare": {
+    "ok": true,
+    "error": null,
+    "worksRequested": 300,
+    "filesPerWork": 2,
+    "worksInStore": 300,
+    "seedMs": 133,
+    "fileRows": 449,
+    "bytes": 219474,
+    "digest": "009a2ebee8888eceb14cce85e0688721adfb1e90ff7d0b430fea0c75d7b41cd8",
+    "libraryFiles": 445,
+    "libraryWorks": 300,
+    "libraryScope": "full",
+    "truncated": false,
+    "indexCap": 20000,
+    "schemaVersion": 8,
+    "exportMs": 55
+  },
+  "report": {
+    "workerAvailable": true,
+    "equivalent": true,
+    "passes": [
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 0,
+        "totalMs": 10,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/445/300/F|dig009a2ebee888",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.1,
+        "ticks": 4
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 1,
+        "totalMs": 130.5,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/445/300/F|dig009a2ebee888",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1,
+        "ticks": 10
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 2,
+        "totalMs": 107,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/445/300/F|dig009a2ebee888",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 0.9,
+        "ticks": 9
+      },
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 3,
+        "totalMs": 6.1,
+        "signature": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/445/300/F|dig009a2ebee888",
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.1,
+        "ticks": 4
+      }
+    ],
+    "totalMs": {
+      "main": {
+        "count": 2,
+        "mean": 8.05,
+        "median": 8.05,
+        "p95": 10,
+        "min": 6.1,
+        "max": 10,
+        "stdev": 1.95
+      },
+      "worker": {
+        "count": 2,
+        "mean": 118.75,
+        "median": 118.75,
+        "p95": 130.5,
+        "min": 107,
+        "max": 130.5,
+        "stdev": 11.75
+      }
+    },
+    "maxBlockMs": {
+      "main": {
+        "count": 2,
+        "mean": 1.1,
+        "median": 1.1,
+        "p95": 1.1,
+        "min": 1.1,
+        "max": 1.1,
+        "stdev": 0
+      },
+      "worker": {
+        "count": 2,
+        "mean": 0.95,
+        "median": 0.95,
+        "p95": 1,
+        "min": 0.9,
+        "max": 1,
+        "stdev": 0.05
+      }
+    },
+    "longTask": {
+      "main": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "worker": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      }
+    },
+    "signatures": {
+      "main": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/445/300/F|dig009a2ebee888",
+      "worker": "v8|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|lib1/445/300/F|dig009a2ebee888"
+    }
+  },
+  "logs": [
+    {
+      "level": "debug",
+      "text": "[vite] connecting..."
+    },
+    {
+      "level": "debug",
+      "text": "[vite] connected."
+    }
+  ]
+}

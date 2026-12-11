@@ -412,6 +412,7 @@ describe('归一化与暂存摊行', () => {
       workMetadata: [],
       progress: [],
       kv: [],
+      excludedRoots: [],
     };
     const { items, dropped } = buildRelinkItems(big, 'sess-cap', T0);
     expect(items.length).toBe(RELINK_MAX_ITEMS);

@@ -107,6 +107,11 @@ export const KV_KEY_BACKUP_ENCRYPTION_KEY = 'backup-encryption-key';
 /** 导入前的库快照（原 `BACKUP_PRE_IMPORT_KV_KEY`；`collectBackup(false)` 产出，不含明文凭据） */
 export const KV_KEY_BACKUP_PRE_IMPORT = 'backup-pre-import';
 /**
+ * BK-03 批次 D（决策 D7）：快照双槽滚动的第二槽——写新快照时把上一份挤到这里。
+ * 只留最新一份等于「连手滑两次」没有回头路；这一格与主槽同样不得进备份白名单。
+ */
+export const KV_KEY_BACKUP_PRE_IMPORT_PREV = 'backup-pre-import:prev';
+/**
  * B6：「看完自动清理」的撤销记录数组（保留 7 天）。
  * 刻意不进备份白名单：它记的是本机产物被删的时间点，搬到另一台机器既无对应文件也无意义。
  */
@@ -298,6 +303,7 @@ export interface KvSchema {
   'backup-index': BackupRecord[];
   'backup-encryption-key': string;
   'backup-pre-import': PreImportSnapshot;
+  'backup-pre-import:prev': PreImportSnapshot;
   'auto-cleanup-undo': CleanupUndoEntry[];
   'relink-session': string;
   'playback-crash-streak': PlaybackCrashStreak;
@@ -351,6 +357,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_BACKUP_INDEX,
   KV_KEY_BACKUP_ENCRYPTION_KEY,
   KV_KEY_BACKUP_PRE_IMPORT,
+  KV_KEY_BACKUP_PRE_IMPORT_PREV,
   KV_KEY_AUTO_CLEANUP_UNDO,
   KV_KEY_PLAYBACK_CRASH_STREAK,
   KV_KEY_LOCAL_SEARCH_INDEX_VERSION,

@@ -151,6 +151,8 @@ const NODE_INTERFACES = [
   'BackupLocalWorkMetadataNode',
   'BackupLocalProgressNode',
   'BackupLocalKvNode',
+  // BK-03 批次 B：排除留痕也是一节导出文档，同样不许带本机身份
+  'BackupLocalExcludedRoot',
   'BackupLocalLibrary',
   'BackupCollections',
   'BackupCollectionNode',

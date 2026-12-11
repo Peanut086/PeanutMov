@@ -174,6 +174,7 @@ async function stage(files: BackupLocalFileNode[], extras: { works?: BackupLocal
     workMetadata: [],
     progress: extras.progress ?? [],
     kv: [],
+    excludedRoots: [],
   };
   const { items } = buildRelinkItems(lib, SESSION, T0);
   await relinkItemRepo.saveMany(items);

@@ -292,6 +292,7 @@ function localLibrarySection() {
       },
     ],
     kv: [],
+    excludedRoots: [],
   };
 }
 

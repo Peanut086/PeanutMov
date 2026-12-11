@@ -43,6 +43,8 @@ export const useSettingsStore = defineStore('settings', () => {
         lastError: null,
         // 与 `BACKUP_DEFAULTS` / `defaultBackupSettings()` 同口径：默认不带全量本地索引（BK-02 U2）
         localFullIndexEnabled: false,
+        // BK-03 D3：默认不排目录；这一格是本机偏好，不进备份
+        excludedRootIds: [],
       },
   );
 

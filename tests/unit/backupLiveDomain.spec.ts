@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { backupService, normalizeBackupFile, summarizeBackup } from '@/services/backupService';
+import { backupService, summarizeBackup } from '@/services/backupService';
+import { normalizeBackupFile } from '@/services/backupParse';
 import { channelPrefsRepo } from '@/db/repositories/channelPrefsRepo';
 import { epgSourceRepo } from '@/db/repositories/epgSourceRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';

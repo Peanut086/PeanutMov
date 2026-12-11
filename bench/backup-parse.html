@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BK-03 备份解析卸载基准</title>
+    <!--
+      BK-03 批次 E 的跑分页（与 SE-03 的 `local-search.html` 同一口径：dev-only、不进生产包）。
+      CSP 由 `build/csp.ts` 注入（script-src 'self'），因此这里只挂外链模块脚本，
+      不写内联 <script> 也不写 onclick= ——那是被策略挡掉的写法，不是可选风格。
+    -->
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        background: #0f1115;
+        color: #e6e8ee;
+        font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 15px;
+      }
+      #status {
+        margin-bottom: 12px;
+        padding: 8px 10px;
+        border: 1px solid #2a2f3a;
+        border-radius: 6px;
+        background: #151922;
+        white-space: pre-wrap;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      button {
+        padding: 6px 12px;
+        border: 1px solid #3a4152;
+        border-radius: 6px;
+        background: #1c2230;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: #6ea8fe;
+      }
+      pre {
+        margin: 0;
+        padding: 10px;
+        border: 1px solid #2a2f3a;
+        border-radius: 6px;
+        background: #12151c;
+        overflow: auto;
+      }
+      a {
+        color: #6ea8fe;
+      }
+    </style>
+    <script type="module" src="./backup-parse.ts"></script>
+  </head>
+  <body>
+    <h1>BK-03 备份解析卸载基准（合成片库，只影响本 profile）</h1>
+    <div id="status">boot</div>
+    <div class="row">
+      <button id="btn-prepare" type="button">prepare（铺万级文件行 + 走生产导出）</button>
+      <button id="btn-run" type="button">run（ABBA ×3）</button>
+      <button id="btn-clear" type="button">clear（连根清场）</button>
+      <a id="link-doc" href="../docs/02-%E6%96%B9%E6%A1%88/" target="_blank" rel="noreferrer">方案文档</a>
+    </div>
+    <p>
+      地址参数：<code>?works=1000|10000</code>、<code>&amp;files=</code>（每部几条文件行）、<code>&amp;seed=</code>、
+      <code>&amp;rounds=</code>、<code>&amp;warmup=</code>。机器可读结果请用
+      <code>node scripts/bench-backup-parse.cjs</code>，本页只是它的执行面。
+    </p>
+    <p>
+      两条臂都调生产代码：主线程 = <code>parseBackupText(await file.text())</code>（Worker 缺席时的回落路径），
+      Worker = <code>acquireBackupParseWorker() → parse(file) → dispose()</code>（真机走的路径）。
+      跑分页会登记一个合成根，因此它只应在一次性 profile 里打开；driver 每次用独立 profile，不复用上一轮数据集。
+    </p>
+    <pre id="report">{}</pre>
+  </body>
+</html>

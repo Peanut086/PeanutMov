@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { backupService } from '@/services/backupService';
 import { settingsService } from '@/services/settingsService';
+import { sourceService } from '@/services/sourceService';
 import { KV_KEY_IMPORT_RECORDS, KV_KEY_SETTINGS } from '@/shared/constants';
 import type { AppSettings, BackupFile } from '@/types';
 
@@ -85,6 +86,76 @@ describe('备份纳入全部设置与 kv 用户数据', () => {
     expect(maskedJson).not.toContain('dmVyaWZpZXI=');
 
     expect(JSON.stringify(await exportBackup(true))).toContain('secret-dav');
+  });
+
+  /**
+   * BK-03 批次 A（决策 D1）：加密三格属于本机，勾选「包含凭据」也不出备份。
+   *
+   * 校验串是口令的 PBKDF2 派生物（离线爆破面），而派生密钥根本不在备份里——带着它
+   * 换机只会把新机盖成「显示已加密、定时备份抛 E_INVALID_STATE」的假开启。
+   */
+  it('勾选包含凭据时也不导出备份加密三格', async () => {
+    await settingsService.update({
+      webdav: { serverUrl: 'https://dav.example.com', username: 'u', password: 'secret-dav', backupPath: '/bm' },
+      backup: { encryptionEnabled: true, encryptionSalt: 'local-salt', encryptionVerifier: 'local-verifier' },
+    });
+
+    const withCredentials = await exportBackup(true);
+    const json = JSON.stringify(withCredentials);
+    expect(json).toContain('secret-dav');
+    expect(json).not.toContain('local-salt');
+    expect(json).not.toContain('local-verifier');
+    expect(withCredentials.settings?.backup?.encryptionEnabled).toBe(false);
+    expect(withCredentials.settings?.backup?.encryptionSalt).toBeNull();
+    expect(withCredentials.settings?.backup?.encryptionVerifier).toBeNull();
+  });
+
+  /** 导入侧同样要挡：v7 及更早的备份文件里确实带着这三格，老文件导入新机不得顶掉本机口令 */
+  it('旧备份携带的加密三格不会盖掉本机加密设置', async () => {
+    await settingsService.update({
+      backup: { encryptionEnabled: true, encryptionSalt: 'local-salt', encryptionVerifier: 'local-verifier' },
+    });
+
+    const backup = await exportBackup();
+    const legacy = {
+      ...backup,
+      settings: {
+        ...backup.settings,
+        backup: {
+          ...backup.settings?.backup,
+          scheduleMode: 'weekly',
+          encryptionEnabled: true,
+          encryptionSalt: 'from-backup',
+          encryptionVerifier: 'from-backup',
+        },
+      },
+    } as unknown as BackupFile;
+
+    await backupService.importData(legacy, 'merge');
+
+    const got = await settingsService.get();
+    expect(got.backup?.scheduleMode).toBe('weekly');
+    expect(got.backup?.encryptionEnabled).toBe(true);
+    expect(got.backup?.encryptionSalt).toBe('local-salt');
+    expect(got.backup?.encryptionVerifier).toBe('local-verifier');
+  });
+
+  /** BK-03 批次 A（决策 D2）：源根地址的凭据参数与下载直链同一套口径 */
+  it('不含凭据时源根地址里的 token 参数一并剔除', async () => {
+    await sourceService.create({
+      key: 'site-token',
+      name: '带 token 的源',
+      type: 'site',
+      baseUrl: 'https://api.example.com/v3?token=abc123&lang=zh',
+    });
+
+    const clean = await exportBackup(false);
+    const exported = clean.sources.find((source) => source.key === 'site-token');
+    expect(exported?.baseUrl).toBe('https://api.example.com/v3?lang=zh');
+    expect(JSON.stringify(clean)).not.toContain('abc123');
+
+    const raw = await exportBackup(true);
+    expect(raw.sources.find((source) => source.key === 'site-token')?.baseUrl).toContain('token=abc123');
   });
 
   it('kv 用户数据随备份带走并在导入后落回原键', async () => {
