@@ -120,11 +120,16 @@ export function emptyScanStats(): LocalScanStats {
 
 /* ---------- 纯函数：路径、扩展名、分类 ---------- */
 
-/** 小写扩展名（不含点）；无扩展名返回空串。只看最后一个点，`a.tar.gz` 归 `gz` */
+/**
+ * 小写扩展名（不含点）；无扩展名返回空串。只看最后一个点，`a.tar.gz` 归 `gz`。
+ *
+ * 这里保留一次 `trim` 是有意的：MX-02 之后入库的名字不再被削（路径要跟真名一致），
+ * 但分类判据不能因为「`异形.mp4 ` 末尾有个空格」就把一个能播的文件认成不认识的扩展名。
+ */
 export function extOfName(name: string): string {
   const dot = name.lastIndexOf('.');
   if (dot <= 0 || dot === name.length - 1) return '';
-  return name.slice(dot + 1).toLowerCase();
+  return name.slice(dot + 1).trim().toLowerCase();
 }
 
 /** 扩展名 → 条目类别；白名单外返回 null（决策 V3：不认识就不入库） */
@@ -155,6 +160,27 @@ function classifyScanError(e: unknown): { code: string; message: string } {
   return message.includes('E_ROOT_UNAVAILABLE')
     ? { code: 'E_ROOT_UNAVAILABLE', message }
     : { code: 'E_PERMISSION_REQUIRED', message };
+}
+
+/**
+ * 扫描撞到权限类失败时，请根状态机自己核验一次（MX-02）。
+ *
+ * 分工要说清：扫描只有权说「这条路读不动」，而「点一下就换得回」与「得重选目录」这两档
+ * 只有探针拿得到（Web 的 `queryPermission` 决策 / 原生的持久授权台账）。把判定抄进扫描链
+ * 就会有两套口径，迟早漂移。每轮至多核验一次，出错也只记日志——核验失败不该让扫描背锅。
+ */
+async function refreshRootOnce(rootId: string): Promise<void> {
+  try {
+    // 动态 import 与 `localRootService.remove()` 反向调 `purgeRoot` 同因：两者互相引用，
+    // 静态 import 会构成环（分层守卫与打包 chunk 都靠这条规矩）。
+    const { localRootService } = await import('@/services/localRootService');
+    await localRootService.refresh(rootId);
+  } catch (e) {
+    logger.warn('扫描期间核验目录根失败', {
+      rootId,
+      error: String((e as Error)?.message ?? e),
+    });
+  }
 }
 
 /** 一批的记账增量（在事务外算好，事务里只做加法，避免把分类逻辑卷进事务） */
@@ -250,8 +276,11 @@ function planPage(dir: LocalScanCursorDir, page: LocalListResult, collectIssues:
   const issues: IssueDraft[] = [];
   const delta = emptyDelta();
   for (const entry of page.entries) {
-    const name = (entry.name ?? '').trim();
-    if (!name || name === '.' || name === '..') continue;
+    // MX-02 决策 U6：名字照 provider 给的原样用来拼路径，`trim` 只用来判空。
+    // 削掉首尾空格的话 `relativePath` 就跟目录里的真名对不上——Web 端的 `documentId` 是按原名
+    // 拼的，读取面按 trim 后的名字找，于是「扫得到、读不到」，最后还被归成一档「要重新授权」。
+    const name = entry.name ?? '';
+    if (!name.trim() || name === '.' || name === '..') continue;
     if (entry.isDirectory) {
       const path = joinRelPath(dir.path, name);
       if (depthOfPath(path) > LOCAL_SCAN_MAX_DEPTH) {
@@ -932,6 +961,9 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
   // 采样预算跨批复用（`beginRun` 起轮时铺满）。用完之后 stat 变化仍然涨代次，只是不再采样，
   // 差额记进 `hashSkipped`，界面能说清「有几条没来得及验」。
   const budget = { left: hashBudgets.get(rootId) ?? LOCAL_SCAN_HASH_BUDGET_PER_RUN, skipped: 0 };
+  // MX-02：整轮至多因权限类失败核验一次根状态。再多来几次只会把首页卡片与目录面板刷成幻灯片，
+  // 而「该点一下确认还是该重选目录」这件事问一次就有答案了。
+  let rootRefreshed = false;
 
   for (;;) {
     const control = controls.get(rootId);
@@ -990,6 +1022,13 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
       list = await provider.listChildren(target, dir, { offset: run.cursor.offset, limit: LOCAL_SCAN_BATCH_SIZE });
     } catch (failure) {
       const classified = classifyScanError(failure);
+      // MX-02：读不动究竟是不是授权问题，只有探针有权定档（`decision` 只在桥的 probe 里给）。
+      // 撞见权限类失败就去核验一次，让根卡片上的那颗按钮与扫描报告说的是同一件事——
+      // 否则会出现「索引被标成需重新授权，根却还显示可访问」这种自相矛盾的画面。
+      if (classified.code === 'E_PERMISSION_REQUIRED' && !rootRefreshed) {
+        rootRefreshed = true;
+        await refreshRootOnce(rootId);
+      }
       if (dir.path === '') {
         // 根目录都读不动，整轮没有继续的意义——把码留着，界面据此给「重新授权」
         await settleRun(rootId, runId, 'failed', classified.code, classified.message);

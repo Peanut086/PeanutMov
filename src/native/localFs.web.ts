@@ -11,6 +11,10 @@
  *    由界面上的按钮去触发点击（不能替用户点，也不能后台偷偷问）。
  * 3. **系统没有"已持久化授权清单"这个概念**。Web 侧的真相就是我们存过的那条记录，
  *    `listPersisted()` 因此返回空表，由服务层用自己的记录补齐。
+ * 4. **授权是"句柄"级别的，且可以在用户不经意的时刻没掉**（关掉浏览器 / 站点设置里撤销）。
+ *    MX-02 因此定了两条：每个读取面动手前先 `queryPermission`（能问出 `prompt` 还是 `denied`，
+ *    对应界面的"点一下就好"与"得重选目录"），以及旧句柄作废后走 `rebindHandle` 重新指认——
+ *    换绑只换句柄，根的 `id` / `uri` 一律不动，动了就等于清空用户的片库索引。
  */
 import { logger } from '@/shared/logger';
 import { newId } from '@/shared/id';
@@ -24,7 +28,7 @@ import {
   LOCAL_POSTER_MAX_EDGE,
   LOCAL_POSTER_MAX_SOURCE_BYTES,
 } from '@/shared/constants';
-import { normalizeList, type LocalFsProvider } from '@/native/localFs';
+import { normalizeList, type LocalFsProvider, type LocalRebindResult } from '@/native/localFs';
 import { mimeOfName } from '@/shared/mediaMime';
 import type {
   LocalDirectoryHandle,
@@ -400,6 +404,52 @@ function sampleErrorCode(e: unknown): string {
   return 'E_ROOT_UNAVAILABLE';
 }
 
+/**
+ * 读取面的错误归一，五个面（枚举 / 采样 / 读图 / 整读 / 起播）共用同一套。
+ *
+ * 已经自带错误码前缀的原样透传，只有浏览器抛的 `DOMException` 才翻译：`NotAllowedError` 是
+ * 授权问题（重新授权有解），`NotFoundError` / `PathExistsError` 是「这个路径现在到不了」
+ * （重新授权没解）。分错档的代价不是难看一条日志，而是界面把「重选目录」的用户按在
+ * 「重新授权」按钮上反复试——MX-02 要收的就是这个。
+ */
+function rethrowAsCode(e: unknown): never {
+  const message = String((e as { message?: string })?.message ?? e ?? '');
+  if (
+    message.startsWith('E_PERMISSION_REQUIRED:')
+    || message.startsWith('E_ROOT_UNAVAILABLE:')
+    || message.startsWith('E_TOO_LARGE:')
+  ) {
+    throw e;
+  }
+  // DOMException 的 `name` 才是有用信息（NotFoundError / NotAllowedError），自造的哨兵错误
+  // 只有 message（handle_not_readable），而普通 Error 的 name 恒为 'Error'、毫无信息量。
+  const name = String((e as { name?: string })?.name ?? '');
+  throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+}
+
+/**
+ * MX-02 具体修改 ③：**动手读之前先问一次权限**，而不是等浏览器报错再反推。
+ *
+ * 报错反推只能给出「有/没有」，问一次能给出 `prompt` 还是 `denied`——前者点一下就回来，
+ * 后者必须重新指认目录。这两档在 `LocalRootState` 里是 `needs_action` 与 `revoked`，
+ * 差别就是界面上那颗按钮能不能救回用户，所以值得每个读取面多付一次 `queryPermission`
+ * （纯内存问答，不碰磁盘）。
+ *
+ * 句柄没有 `queryPermission` 时**照常放行**：桩句柄与只带名字的残缺记录由各自的
+ * `handle_invalid` / 后续 IO 报错去管，这里不能因为问不动就把能读的目录挡死。
+ */
+async function assertReadable(handle: LocalDirectoryHandle): Promise<void> {
+  if (typeof handle.queryPermission !== 'function') return;
+  let decision: LocalPermissionDecision;
+  try {
+    decision = await handle.queryPermission({ mode: 'read' });
+  } catch (e) {
+    logger.warn('Web 端查询目录权限失败，按需要重新授权处理', e);
+    throw new Error('E_PERMISSION_REQUIRED:permission_query_failed');
+  }
+  if (decision !== 'granted') throw new Error(`E_PERMISSION_REQUIRED:permission_${decision}`);
+}
+
 export const webLocalFsProvider: LocalFsProvider = {
   capability: webCapability,
 
@@ -466,71 +516,61 @@ export const webLocalFsProvider: LocalFsProvider = {
   async listChildren(target, dir, opts): Promise<LocalListResult> {
     const handle = target.handle ?? null;
     if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
-    return listChildren(handle, dir, opts);
+    await assertReadable(handle);
+    // 根句柄自己缺方法 = 这枚记录被削空了，重新指认才有解（口径同 `probe`）；
+    // 子目录到不了才是「这条路现在走不通」，交给下面的归一。
+    if (typeof handle.values !== 'function') throw new Error('E_PERMISSION_REQUIRED:handle_not_iterable');
+    if (dir.path && typeof handle.getDirectoryHandle !== 'function') {
+      throw new Error('E_PERMISSION_REQUIRED:handle_not_descendable');
+    }
+    try {
+      return await listChildren(handle, dir, opts);
+    } catch (e) {
+      // 改前这里是五个读取面里唯一没有错误归一的：浏览器抛的 `NotFoundError`（目录中途没了）
+      // 带着原文回到服务层，撞上 `classifyScanError`「认不出就按缺权限」的兜底，于是「这个目录
+      // 没了」被报成「你去重新授权」——用户在错的按钮上反复点，就是这个格子的来历。
+      rethrowAsCode(e);
+    }
   },
 
   async readSample(target, file, opts): Promise<LocalFileSample> {
     const handle = target.handle ?? null;
     if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    await assertReadable(handle);
     try {
       return await readSample(handle, file, opts);
     } catch (e) {
-      // 已经在下面几个 throw 里带了错误码前缀的原样透传，浏览器抛的 DOMException 才翻译。
       // 「目录中途没了」与「授权掉了」必须分开报：前者该标条目缺失，后者该问用户重新授权。
-      const message = String((e as { message?: string })?.message ?? e ?? '');
-      if (
-        message.startsWith('E_PERMISSION_REQUIRED:')
-        || message.startsWith('E_ROOT_UNAVAILABLE:')
-        || message.startsWith('E_TOO_LARGE:')
-      ) {
-        throw e;
-      }
-      // DOMException 的 `name` 才是有用信息（NotFoundError / NotAllowedError），自造的哨兵错误
-      // 只有 message（handle_not_readable），而普通 Error 的 name 恒为 'Error'、毫无信息量。
-      const name = String((e as { name?: string })?.name ?? '');
-      throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+      rethrowAsCode(e);
     }
   },
 
   async readImage(target, file, opts): Promise<Uint8Array | null> {
     const handle = target.handle ?? null;
     if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    await assertReadable(handle);
     try {
       return await readImage(handle, file, opts);
     } catch (e) {
-      // 与 readSample 同一套透传规则：已经带码的原样走，浏览器抛的才翻译。
-      const message = String((e as { message?: string })?.message ?? e ?? '');
-      if (message.startsWith('E_PERMISSION_REQUIRED:') || message.startsWith('E_ROOT_UNAVAILABLE:')) {
-        throw e;
-      }
-      const name = String((e as { name?: string })?.name ?? '');
-      throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+      rethrowAsCode(e);
     }
   },
 
   async readFileBytes(target, file, opts): Promise<Uint8Array> {
     const handle = target.handle ?? null;
     if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    await assertReadable(handle);
     try {
       return await readFileBytes(handle, file, opts);
     } catch (e) {
-      // 与 readSample 同一套归一：自带的错误码前缀原样透传，浏览器抛的 DOMException 才翻译
-      const message = String((e as { message?: string })?.message ?? e ?? '');
-      if (
-        message.startsWith('E_PERMISSION_REQUIRED:')
-        || message.startsWith('E_ROOT_UNAVAILABLE:')
-        || message.startsWith('E_TOO_LARGE:')
-      ) {
-        throw e;
-      }
-      const name = String((e as { name?: string })?.name ?? '');
-      throw new Error(`${sampleErrorCode(e)}:${name && name !== 'Error' ? name : message}`);
+      rethrowAsCode(e);
     }
   },
 
   async resolvePlayableUri(target, file): Promise<LocalPlayableUri> {
     const handle = target.handle ?? null;
     if (!handle || typeof handle.name !== 'string') throw new Error('E_PERMISSION_REQUIRED:handle_invalid');
+    await assertReadable(handle);
     try {
       const dirHandle = await resolveDir(handle, parentPath(file.relativePath));
       if (typeof dirHandle.getFileHandle !== 'function') throw new Error('handle_not_readable');
@@ -547,8 +587,7 @@ export const webLocalFsProvider: LocalFsProvider = {
         revoke: () => URL.revokeObjectURL(url),
       };
     } catch (e) {
-      const name = String((e as { name?: string })?.name ?? '');
-      throw new Error(`${sampleErrorCode(e)}:${name || String(e)}`);
+      rethrowAsCode(e);
     }
   },
 
@@ -560,6 +599,31 @@ export const webLocalFsProvider: LocalFsProvider = {
     } catch (e) {
       logger.warn('Web 端申请目录权限失败', e);
       return 'denied';
+    }
+  },
+
+  /**
+   * MX-02 具体修改 ③ 的另一半：站点权限被撤销后，旧句柄永久作废，`requestPermission`
+   * 问不出任何东西——唯一走得通的动作是在用户的点击里重新指认同一个目录。
+   *
+   * 这里刻意**不生成新 uri**：`uriOfHandle` 带 nonce，重新挑一次同一个目录会得到一个新根 id，
+   * 于是该根的索引、扫描台账、作品投影、用户手里的深链全部变成孤儿。换绑只换句柄，
+   * 「挑到的到底是不是原来那个目录」由服务层的重合度抽检定（见 `localRootService.ensureRootAccess`）。
+   */
+  async rebindHandle(): Promise<LocalRebindResult> {
+    const win = pickerWindow();
+    if (typeof win?.showDirectoryPicker !== 'function') return { decision: 'denied', handle: null };
+    try {
+      const handle = await win.showDirectoryPicker({ id: 'peanutmov-local-root', mode: 'read' });
+      if (!handle?.name) return { decision: 'denied', handle: null };
+      // 选择器本身就是授权：能返回句柄说明用户刚刚当场指认过，不再追问 `requestPermission`
+      // （临时激活额度已经消耗在这次点击上，再问一次是白要一个可能弹不出来的框）。
+      return { decision: 'granted', handle };
+    } catch (e) {
+      // AbortError = 用户取消，NotAllowedError = 不在手势里；两者都不是故障，照实回 denied
+      const name = (e as { name?: string })?.name ?? '';
+      if (name !== 'AbortError' && name !== 'NotAllowedError') logger.warn('Web 端重新指认目录失败', e);
+      return { decision: 'denied', handle: null };
     }
   },
 

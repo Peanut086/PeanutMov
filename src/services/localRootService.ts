@@ -17,11 +17,19 @@
  *    首页卡片和设置面板刷成幻灯片；`checking` 不广播，界面自己按缓存显示。
  *
  * `rootId = null` 的语义沿用仓内其它 `*:changed`（见 `historyService`）：结构变了，订阅方重取整表。
+ *
+ * MX-02 在这台状态机上补两条，都不新增状态格：
+ * - **`revoked` 在 Web 端不再是死路**：追问没用就在同一手势里重新指认同一目录、只换句柄，
+ *   `id` / `uri` / 扫描进度不动（换 id 等于清空用户片库，见 `tryRebindHandle`）；
+ * - **系统台账对账**：`listOrphanGrants()` / `dropOrphanGrants()` 把「库里删了、系统里还留着」
+ *   这条残留显形并给一键清理。原生端的 `needs_action` 仍然不可达——SAF 撤销后必须重新指认目录，
+ *   那按定义就是 `revoked`。
  */
 import { shallowRef } from 'vue';
 
+import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
-import { getLocalFsProvider } from '@/native/localFs';
+import { getLocalFsProvider, type LocalFsProvider, type LocalRebindResult } from '@/native/localFs';
 import { appEvents } from '@/services/events';
 import { LOCAL_ROOT_MAX_COUNT, LOCAL_ROOT_STALE_CHECK_MS } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
@@ -29,7 +37,9 @@ import { stableId } from '@/shared/id';
 import { logger } from '@/shared/logger';
 import { isNative } from '@/shared/platform';
 import type {
+  LocalDirectoryHandle,
   LocalFsCapability,
+  LocalRootPersistedEntry,
   LocalRootPlatform,
   LocalRootProbeResult,
   LocalRootRecord,
@@ -121,6 +131,104 @@ async function ensureLoaded(): Promise<void> {
       });
   }
   await loadPromise;
+}
+
+/* ---------- MX-02：换绑一条根的句柄，与系统台账对账 ---------- */
+
+/** 换绑抽检的样本条数（与 BK-02 的重合度抽检同量级，见 `backupRelinkService.estimateRootOverlap`） */
+const REBIND_OVERLAP_SAMPLE = 60;
+/**
+ * 命中率低于这条就不接回。
+ *
+ * 0.5 不是算出来的，是「宁可让用户再点一次」的位置：接错根等于把 A 目录的索引、进度、作品投影
+ * 挂到 B 目录上，用户看到的是一整片「文件丢失」，且几乎不可能自己联想到刚才那一下挑错了；
+ * 拒接的代价只是再点一次按钮。抽检按已入库的 `relativePath` 逐条下钻，所以「重选时挑到了上层
+ * 目录」同样落在这条线以下——那也不该接：路径口径一变，整根索引就对不上号。
+ */
+const REBIND_MIN_RATIO = 0.5;
+
+/**
+ * 沿相对路径下钻到文件句柄，只问句柄、不读内容（一次 `getDirectoryHandle` 一段）。
+ * 任一段拿不到就算「到不了」，不在这里区分「没有这个文件」与「这句柄不会下钻」——
+ * 两者的处置是同一件事：这枚新句柄不像原来那个目录。
+ */
+async function pathReachable(handle: LocalDirectoryHandle, relativePath: string): Promise<boolean> {
+  const segments = relativePath.split('/').filter(Boolean);
+  if (segments.length === 0) return false;
+  let current = handle;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    if (typeof current.getDirectoryHandle !== 'function') return false;
+    try {
+      current = await current.getDirectoryHandle(segments[i], { mode: 'read' });
+    } catch {
+      return false;
+    }
+  }
+  if (typeof current.getFileHandle !== 'function') return false;
+  try {
+    return (await current.getFileHandle(segments[segments.length - 1], { mode: 'read' })) != null;
+  } catch {
+    return false;
+  }
+}
+
+/** 新句柄能摸到多少条已入库的路径。`sampled=0` 表示这根还没扫过，没东西可对 */
+async function sampleHandleOverlap(
+  rootId: string,
+  handle: LocalDirectoryHandle,
+): Promise<{ sampled: number; hit: number }> {
+  const entries = await localFileRepo.listByRoot(rootId, REBIND_OVERLAP_SAMPLE);
+  let hit = 0;
+  for (const entry of entries) {
+    if (await pathReachable(handle, entry.relativePath)) hit += 1;
+  }
+  return { sampled: entries.length, hit };
+}
+
+/**
+ * 用用户刚指认的句柄换掉失效的那一枚，**`id` / `uri` / 扫描进度与代次闸门一律不动**。
+ *
+ * 为什么不干脆新增一条根：`localRootIdOf(uri)` 决定了根身份，而 Web 端每次挑目录都会
+ * 生成带 nonce 的新 uri（见 `uriOfHandle`）——重新添加等于换一个根，旧根的索引、台账、
+ * 作品投影、用户手里的深链全成孤儿，还要白占 10 个名额之一（MX-02 缺口 G2）。
+ */
+async function tryRebindHandle(
+  provider: LocalFsProvider,
+  record: LocalRootRecord,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!provider.rebindHandle) return { ok: false, reason: 'rebind_unsupported' };
+  const picked: LocalRebindResult = await provider.rebindHandle({
+    uri: record.uri,
+    handle: record.handle ?? null,
+  });
+  const handle = picked?.handle ?? null;
+  if (picked?.decision !== 'granted' || !handle || typeof handle.name !== 'string') {
+    // 用户取消选择器不是故障（口径同 `add()`）：什么都不改，照原样核验一次就回来
+    return { ok: false, reason: 'rebind_canceled' };
+  }
+  const overlap = await sampleHandleOverlap(record.id, handle);
+  if (overlap.sampled > 0 && overlap.hit / overlap.sampled < REBIND_MIN_RATIO) {
+    return { ok: false, reason: `rebind_mismatch:${overlap.hit}/${overlap.sampled}` };
+  }
+  // 与 `probeAndSettle` 同一条规矩：落库前按主键重读，只覆盖要改的那格，
+  // 免得换绑这一等就把正在跑的那轮扫描的代次闸门挤掉（扫描会停在「扫描中」不动）。
+  const fresh = (await localRootRepo.get(record.id)) ?? record;
+  const next: LocalRootRecord = { ...fresh, handle, updatedAt: Date.now() };
+  await localRootRepo.save(next);
+  replaceInCache(next);
+  logger.info('本地目录根已换绑新句柄', {
+    rootId: record.id,
+    sampled: overlap.sampled,
+    hit: overlap.hit,
+  });
+  return { ok: true };
+}
+
+/** 系统台账 − 库内记录 = 残留授权。台账读不到时桥自己兜成空表，这里不再叠一层猜测 */
+async function orphanGrants(provider: LocalFsProvider): Promise<LocalRootPersistedEntry[]> {
+  const persisted = await provider.listPersisted();
+  const known = new Set(roots.value.map((r) => r.uri));
+  return persisted.filter((item) => typeof item?.uri === 'string' && !!item.uri && !known.has(item.uri));
 }
 
 /** 核验一个根并把结论落库（不经过 `inflight`，只给内部调用） */
@@ -265,14 +373,59 @@ export const localRootService = {
    * 「重新授权」按钮：必须在用户手势里调用。
    * 先向系统要到权限，再走一遍探针定状态——不靠 `requestPermission` 的返回值下结论，
    * 因为原生端"拿到"与"能用"是两件事。
+   *
+   * MX-02 补上第二条路：追问没用时（Web 端站点权限被撤销，旧句柄永久作废），就在同一次手势里
+   * 让用户重新指认**同一个目录**并换回新句柄，根的 `id` 不变。抽检不过会抛错说明原因——
+   * 静默接错根的后果是整片「文件丢失」，比多一次报错难解释得多。
    */
   async ensureRootAccess(id: string): Promise<LocalRootRecord | null> {
     await ensureLoaded();
     const record = cached(id);
     if (!record) return null;
     const provider = await getLocalFsProvider();
-    await provider.requestAccess({ uri: record.uri, handle: record.handle ?? null });
+    const decision = await provider.requestAccess({ uri: record.uri, handle: record.handle ?? null });
+    if (decision !== 'granted') {
+      const rebound = await tryRebindHandle(provider, record);
+      if (!rebound.ok && rebound.reason.startsWith('rebind_mismatch')) {
+        logger.warn('本地目录根换绑被拒：新句柄与已索引路径对不上', { rootId: id, reason: rebound.reason });
+        throw new AppError('E_INVALID_STATE', '新选的目录和原来的对不上，已保持原样未接回');
+      }
+    }
     return localRootService.refresh(id);
+  },
+
+  /**
+   * MX-02 决策 V2：系统里还留着、但库里已经没有记录的目录授权（原生端专有，Web 端恒空表）。
+   *
+   * 移除根时会尽力放开授权，但那一步在部分 ROM 上会失败且只记日志——失败之后这条授权就再没人管：
+   * 库里没记录、系统里还挂着，用户看不出任何区别，也没法自己清。这里只做**显形**，不自动动手。
+   */
+  async listOrphanGrants(): Promise<LocalRootPersistedEntry[]> {
+    await ensureLoaded();
+    return orphanGrants(await getLocalFsProvider());
+  },
+
+  /**
+   * 清理系统侧的残留授权。返回真的放开了几条。
+   *
+   * 只放系统侧，不碰库里的任何记录：库里没记录才叫残留，有记录的那条是用户正在用的根。
+   */
+  async dropOrphanGrants(): Promise<number> {
+    await ensureLoaded();
+    const provider = await getLocalFsProvider();
+    const orphans = await orphanGrants(provider);
+    let dropped = 0;
+    for (const item of orphans) {
+      try {
+        await provider.release({ uri: item.uri, handle: null });
+        dropped += 1;
+      } catch (e) {
+        // 放开失败继续下一条：这一条链的失败面是"授权还留在系统里"，不是数据损坏
+        logger.warn('清理残留的目录授权失败', item.uri, e);
+      }
+    }
+    if (dropped > 0) logger.info('已清理残留的目录授权', { count: dropped });
+    return dropped;
   },
 
   /** 移除一个根，同时尽力放开系统侧授权。返回是否真的删掉了 */

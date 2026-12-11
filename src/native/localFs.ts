@@ -133,8 +133,26 @@ export interface LocalFsProvider {
    * 返回最终决策，调用方紧接着再 probe 一次定状态。
    */
   requestAccess(target: LocalRootTarget): Promise<LocalPermissionDecision>;
+  /**
+   * MX-02：`requestAccess` 追问无用时的第二条路——在用户手势里重新指认**同一个目录**，
+   * 换回一枚可用的新句柄。
+   *
+   * 只有 Web 端实现（可选方法）：浏览器的撤销是「站点权限没了」，旧句柄永久作废，
+   * `requestPermission` 问不出任何东西，只能重新挑一次。而根的 `id` 与 `uri` 在这里
+   * **保持不变**——索引、扫描台账、作品投影、用户手里的深链全挂在 id 上，换 id 等于把
+   * 用户的片库清掉重登记（这也是原生端不做改绑的原因：SAF 换 tree 就是换 uri，见
+   * `LocalRootsPlugin.requestAccess` 的注释与方案 MX-02 的决策 C1）。
+   * 服务层拿到句柄后必须自己抽检重合度再决定接不接，桥只负责「挑到了什么」。
+   */
+  rebindHandle?(target: LocalRootTarget): Promise<LocalRebindResult>;
   /** 放开授权。失败只记日志：记录已经要删了，不能因为撤销失败把删除卡住 */
   release(target: LocalRootTarget): Promise<void>;
+}
+
+/** {@link LocalFsProvider.rebindHandle} 的结果。`handle` 只有 Web 端会给 */
+export interface LocalRebindResult {
+  decision: LocalPermissionDecision;
+  handle?: LocalDirectoryHandle | null;
 }
 
 /* ---------- 原生桥接口（批次 B 的 Java 侧契约） ---------- */
@@ -258,8 +276,12 @@ export function normalizeList(
 ): LocalListResult {
   const out: LocalEntry[] = [];
   for (const raw of entries) {
-    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
-    if (!name) continue;
+    // MX-02 决策 U6：**名字照原样留，trim 只用来判空**。首尾带空格的真实文件名一旦被削掉，
+    // 服务层拼出来的相对路径就跟目录里的名字对不上——「扫得到、读不到」就是这么来的：
+    // Web 端的 `documentId` 按原名拼（见 `localFs.web.ts` 的 `childPath`），读取面却拿 trim
+    // 过的名字去找句柄，两边必然错开，最后还被归成「要重新授权」。
+    const name = typeof raw?.name === 'string' ? raw.name : '';
+    if (!name.trim()) continue;
     out.push({
       documentId: typeof raw?.documentId === 'string' && raw.documentId ? raw.documentId : null,
       name,

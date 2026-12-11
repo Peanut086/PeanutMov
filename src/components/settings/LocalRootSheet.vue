@@ -6,6 +6,10 @@
  * （重新核验 / 重新授权 / 移除）+ 一个跳转（行内「去扫描」进扫描控制页，决策 V7：
  * 这一层不摆进度，否则就有两份"扫描到哪了"）。
  *
+ * MX-02 在这一层加了两件小事，都不新开状态机：按钮文案按端与状态分档（Web 的 `revoked`
+ * 只能重新指认目录，写「重新授权」等于骗用户点了没反应），以及把系统侧残留的授权显形
+ * 并提供清理（库里删掉但 ROM 拒绝放开的情况，之前没有任何入口能看见）。
+ *
  * 三条界面约束来自方案本身：
  * - **能力缺失不是错误**。浏览器没有 File System Access API、或安装包还没接原生桥时，
  *   给的是一段解释 + 可用的替代路径，而不是红色报错（探针也如实标 `unsupported`）。
@@ -16,7 +20,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import type { LocalRootRecord, LocalRootState } from '@/types';
+import type { LocalRootPersistedEntry, LocalRootRecord, LocalRootState } from '@/types';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
@@ -68,12 +72,27 @@ const supported = ref(true);
 const capabilityReason = ref<string | null>(null);
 /** 二次确认只针对一行：`null` 表示没有待确认的移除 */
 const pendingRemoveId = ref<string | null>(null);
+/**
+ * MX-02 决策 V2：系统台账里还留着、但库里已经没有记录的授权。
+ * 只有原生端会有值（Web 没有「已持久化授权清单」这个概念，桥自己回空表）。
+ */
+const orphans = ref<LocalRootPersistedEntry[]>([]);
 
 const atLimit = computed(() => roots.value.length >= LOCAL_ROOT_MAX_COUNT);
 const nowTick = ref(Date.now());
 
 function stateLabel(record: LocalRootRecord): string {
   return STATE_META[record.state]?.label ?? record.state;
+}
+
+/**
+ * 「重新授权」这一颗按钮在不同端做的是两件不同的事，文案要照实说（MX-02）：
+ * Web 的 `needs_action` 是在原句柄上追问一下，`revoked` 却必须重新指认目录（旧句柄已作废）；
+ * 原生两端都是拉起选择器重新指认。之前一律写「重新授权」，用户在 Web 上点了却发现
+ * 什么弹窗都没有——因为浏览器认定那句柄已经没有资格再弹框。
+ */
+function reauthorizeLabel(record: LocalRootRecord): string {
+  return record.platform === 'web' && record.state === 'revoked' ? '重新选择该目录' : '重新授权';
 }
 
 function checkText(record: LocalRootRecord): string {
@@ -93,6 +112,7 @@ async function load(): Promise<void> {
     supported.value = cap.supported;
     capabilityReason.value = cap.reason;
     await localRootService.list();
+    orphans.value = await localRootService.listOrphanGrants().catch(() => []);
   } catch (e) {
     errorText.value = toErrorShape(e).message;
   } finally {
@@ -136,7 +156,19 @@ function removeRoot(record: LocalRootRecord): void {
     return;
   }
   pendingRemoveId.value = null;
-  void run(() => localRootService.remove(record.id));
+  void run(async () => {
+    await localRootService.remove(record.id);
+    // 移除时放开授权可能失败（ROM 上真会），当场就把残留显形出来，别等用户自己发现
+    orphans.value = await localRootService.listOrphanGrants().catch(() => orphans.value);
+  });
+}
+
+/** 残留授权只做显形 + 一键清理，绝不在 `load()` 里自动放开：那一步不可逆，且没有确认面 */
+function clearOrphans(): void {
+  void run(async () => {
+    await localRootService.dropOrphanGrants();
+    orphans.value = await localRootService.listOrphanGrants();
+  });
 }
 
 watch(
@@ -201,6 +233,10 @@ onMounted(() => {
           <p v-if="record.stateReason && record.state !== 'granted'" class="local-root__reason">
             原因：{{ record.stateReason }}
           </p>
+          <!-- MX-02：Web 端换绑只换句柄，索引与进度跟着根 id 走，不会因为这一下重选而清空 -->
+          <p v-if="record.state === 'revoked' && record.platform === 'web'" class="local-root__hint">
+            重新选择同一个目录即可接回来，已扫描出的索引、播放进度与作品归组都会保留。
+          </p>
 
           <div class="local-root__actions">
             <button
@@ -210,7 +246,7 @@ onMounted(() => {
               :disabled="busy"
               @click="reauthorize(record)"
             >
-              重新授权
+              {{ reauthorizeLabel(record) }}
             </button>
             <button
               class="btn btn--ghost btn--sm"
@@ -235,6 +271,20 @@ onMounted(() => {
           </div>
         </li>
       </ul>
+
+      <!-- MX-02：库里删掉了、系统里还挂着的授权。只显形与一键清理，不自动动手 -->
+      <div v-if="orphans.length > 0" class="local-root__orphans">
+        <p class="local-root__unsupported-title">
+          系统里还留着 {{ orphans.length }} 条已移除目录的授权
+        </p>
+        <p class="local-root__hint">
+          这些目录不在下面的列表里，但当初「移除」时系统没有接受放开授权，于是留在了系统侧。
+          清理只会收回这条授权，不会改动任何还在用的目录与它们的索引。
+        </p>
+        <button class="btn btn--ghost btn--sm" type="button" :disabled="busy" @click="clearOrphans">
+          清理残留授权
+        </button>
+      </div>
 
       <button
         class="btn btn--secondary btn--md local-root__add"
@@ -296,6 +346,17 @@ onMounted(() => {
 .local-root__unsupported-title {
   font: var(--text-label-strong);
   color: var(--color-text-primary);
+}
+
+.local-root__orphans {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  border: var(--border-default);
+  align-items: flex-start;
 }
 
 .local-root__hint {

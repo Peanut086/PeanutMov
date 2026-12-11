@@ -9,6 +9,9 @@
  * - `needs_action` / `revoked` 才给「重新授权」——它在 Web 端要弹系统框，给了也没用的地方不能给；
  * - 移除必须二次确认（删的是用户自己选的目录）；
  * - 达到上限时按钮文案带具体数字。
+ *
+ * MX-02 再加两条：同一格状态在两端的文案是两件事（Web 的 `revoked` 只能重新指认目录），
+ * 以及系统侧残留授权要显形 + 一键清理——清理是不可逆动作，所以只给按钮、绝不自动执行。
  */
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +24,9 @@ const h = vi.hoisted(() => ({
   pickCalls: 0,
   pickCancel: false,
   accessCalls: 0,
+  /** MX-02 决策 V2：系统台账里残留的授权（真机上 Web 端恒空表，靠这个桩才能画出这一格） */
+  persisted: [] as Array<{ uri: string; displayName: string }>,
+  releaseCalls: 0,
 }));
 
 // 只替 provider：能力文案（LOCAL_FS_CAPABILITY_HINT）必须用真模块那一份，
@@ -41,7 +47,12 @@ vi.mock('@/native/localFs', async (importOriginal) => {
           if (h.pickCancel) return null;
           return { uri: h.pickUri, displayName: '片库', handle: null };
         },
-        listPersisted: async () => [],
+        listPersisted: async () => h.persisted,
+        release: async (target: { uri: string }) => {
+          h.releaseCalls += 1;
+          // 放开成功要从台账里消失，否则「清完自己收起来」这条界面结论就没被测到
+          h.persisted = h.persisted.filter((item) => item.uri !== target.uri);
+        },
         probe: async () =>
           h.probeOk
             ? { ok: true, sampleCount: 5 }
@@ -50,7 +61,6 @@ vi.mock('@/native/localFs', async (importOriginal) => {
           h.accessCalls += 1;
           return h.probeOk ? 'granted' : 'denied';
         },
-        release: async () => undefined,
       }),
   };
 });
@@ -139,6 +149,8 @@ beforeEach(async () => {
   h.pickCalls = 0;
   h.pickCancel = false;
   h.accessCalls = 0;
+  h.persisted = [];
+  h.releaseCalls = 0;
   routerPush.mockReset();
 });
 
@@ -167,7 +179,7 @@ describe('LocalRootSheet（IM-01）', () => {
     expect(wrapper.find('.local-root__add').attributes('disabled')).toBeDefined();
   });
 
-  it('按状态出徽标与动作：granted 不给「重新授权」，revoked 给', async () => {
+  it('按状态出徽标与动作：granted 不给救回按钮，revoked 给', async () => {
     // addedAt 递增：列表按添加时间升序，别靠 IndexedDB 的主键顺序碰运气
     await seed('local-fs:Movies#ok', 'granted', { addedAt: 10 });
     await seed('local-fs:Download#bad', 'revoked', { displayName: 'Download', addedAt: 20 });
@@ -181,8 +193,23 @@ describe('LocalRootSheet（IM-01）', () => {
     expect(rows[0]!.find('.local-root__badge--ok').exists()).toBe(true);
     expect(rows[0]!.text()).not.toContain('重新授权');
     expect(rows[1]!.find('.local-root__badge--bad').exists()).toBe(true);
-    expect(rows[1]!.text()).toContain('重新授权');
+    expect(rows[1]!.text()).toContain('重新选择该目录');
     expect(rows[1]!.text()).toContain('上次扫描：未扫描');
+  });
+
+  it('MX-02：同一格 revoked 在两端的文案是两件事，Web 还说明数据不会丢', async () => {
+    await seed('local-fs:Web#web', 'revoked', { platform: 'web', addedAt: 10 });
+    await seed('local-fs:Native#and', 'revoked', { platform: 'android', addedAt: 20 });
+    const wrapper = mountSheet();
+    await until(() => expect(wrapper.findAll('.local-root__row')).toHaveLength(2));
+    const rows = wrapper.findAll('.local-root__row');
+
+    // 原生端 SAF 撤销后只能重新指认目录，本来就没有「点一下就换得回」这档
+    expect(rows[1]!.text()).toContain('重新授权');
+    expect(rows[1]!.text()).not.toContain('重新选择该目录');
+    // Web 端换绑只换句柄：不写这句，用户会以为重选目录等于重来一遍
+    expect(rows[0]!.text()).toContain('重新选择该目录');
+    expect(rows[0]!.text()).toContain('已扫描出的索引、播放进度与作品归组都会保留');
   });
 
   it('核验超过 24 小时才提示"可能已过期"，且原因只在非 granted 时显示', async () => {
@@ -213,8 +240,11 @@ describe('LocalRootSheet（IM-01）', () => {
     expect((await localRootRepo.get(record.id))?.state).toBe('granted');
   });
 
-  it('「重新授权」先向系统要到权限再核验', async () => {
-    await seed('local-fs:Download#reauth', 'revoked', { displayName: 'Download' });
+  it('「重新授权」先向系统要到权限再核验（原生端的措辞）', async () => {
+    await seed('local-fs:Download#reauth', 'revoked', {
+      displayName: 'Download',
+      platform: 'android',
+    });
     const wrapper = mountSheet();
     await until(() => expect(wrapper.findAll('.local-root__row')).toHaveLength(1));
     const row = wrapper.findAll('.local-root__row')[0]!;
@@ -222,6 +252,17 @@ describe('LocalRootSheet（IM-01）', () => {
     await until(() => expect(h.accessCalls).toBe(1));
     await until(() => expect(row.find('.local-root__badge--ok').exists()).toBe(true));
     expect(row.text()).toContain('Download');
+  });
+
+  it('MX-02：Web 端那颗「重新选择该目录」走的还是同一条救回链', async () => {
+    await seed('local-fs:Movies#webreauth', 'revoked', { platform: 'web' });
+    const wrapper = mountSheet();
+    await until(() => expect(wrapper.findAll('.local-root__row')).toHaveLength(1));
+    const row = wrapper.findAll('.local-root__row')[0]!;
+    await row.findAll('button').find((b) => b.text() === '重新选择该目录')!.trigger('click');
+    // 文案换了，链路没换：还是 ensureRootAccess（追问 → 换绑 → 核验），不是另开一套
+    await until(() => expect(h.accessCalls).toBe(1));
+    await until(() => expect(row.find('.local-root__badge--ok').exists()).toBe(true));
   });
 
   it('移除需要两次点击，第二次才真的删（记录从库里消失）', async () => {
@@ -279,6 +320,35 @@ describe('LocalRootSheet（IM-01）', () => {
     expect(wrapper.find('.local-root__error').exists()).toBe(false);
     expect(wrapper.findAll('.local-root__row')).toHaveLength(0);
     expect(await localRootRepo.count()).toBe(0);
+  });
+
+  it('MX-02：系统侧残留授权会显形，且挂载时不会自己动手清理', async () => {
+    await seed('local-fs:Movies#ok', 'granted', { addedAt: 10 });
+    h.persisted = [
+      { uri: 'local-fs:Movies#ok', displayName: 'Movies' },
+      { uri: 'local-fs:Old#ghost', displayName: 'Old' },
+    ];
+    const wrapper = mountSheet();
+    await until(() => expect(wrapper.findAll('.local-root__row')).toHaveLength(1));
+
+    const block = wrapper.find('.local-root__orphans');
+    expect(block.exists()).toBe(true);
+    expect(block.text()).toContain('还留着 1 条已移除目录的授权');
+    // 打开面板不等于放授权：这一步不可逆，必须有确认面
+    expect(h.releaseCalls).toBe(0);
+  });
+
+  it('MX-02：正在用的根不会被算进残留，点「清理残留授权」才放开', async () => {
+    await seed('local-fs:Movies#ok', 'granted', { addedAt: 10 });
+    h.persisted = [{ uri: 'local-fs:Old#ghost', displayName: 'Old' }];
+    const wrapper = mountSheet();
+    await until(() => expect(wrapper.find('.local-root__orphans').exists()).toBe(true));
+
+    await wrapper.find('.local-root__orphans button').trigger('click');
+    await until(() => expect(h.releaseCalls).toBe(1));
+    // 清完后台账空了 → 区块自己消失（不靠手工隐藏，读的是重新取回的结果）
+    await until(() => expect(wrapper.find('.local-root__orphans').exists()).toBe(false));
+    expect(await localRootRepo.count()).toBe(1);
   });
 
   it('IM-02 批次 D：行内只给扫描入口，点击后收起面板并跳到控制页', async () => {

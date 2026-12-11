@@ -18,7 +18,7 @@ import {
   kindOfExt,
   localScanService,
 } from '@/services/localScanService';
-import { localRootIdOf } from '@/services/localRootService';
+import { __resetLocalRootService, localRootIdOf, localRootService } from '@/services/localRootService';
 import { localWorkIdOf } from '@/services/localWorkProjectionService';
 import { downloadProgressKeyOf, localFileVersionKeyOf, recordProgress } from '@/services/playbackProgressService';
 import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_ISSUE_CAP, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
@@ -57,6 +57,9 @@ interface FakeState {
   /** 命中一条就执行一次并等它完成（用来在批中间改库，模拟接管/取消） */
   onCall: ((index: number) => void | Promise<void>) | null;
   supported: boolean;
+  /** MX-02：根状态核验的次数与最后一次结论（扫描撞到权限类失败时会去核验一次） */
+  probeCalls: number;
+  probeOk: boolean;
 }
 
 const h = vi.hoisted(() => ({
@@ -67,6 +70,8 @@ const h = vi.hoisted(() => ({
     calls: [],
     onCall: null,
     supported: true,
+    probeCalls: 0,
+    probeOk: true,
   } as unknown as FakeState,
 }));
 
@@ -107,6 +112,13 @@ vi.mock('@/native/localFs', () => ({
           mtimeMs: null,
         }));
         return { entries, nextOffset };
+      },
+      // MX-02：扫描撞到权限类失败时会请根状态机核验一次，探针就是那次核验的落点
+      probe: async () => {
+        h.state.probeCalls += 1;
+        return h.state.probeOk
+          ? { ok: true, sampleCount: 5 }
+          : { ok: false, code: 'E_PERMISSION_REQUIRED', reason: 'permission_denied', decision: 'denied' };
       },
     }),
 }));
@@ -149,12 +161,16 @@ async function drain(rootId: string): Promise<void> {
 beforeEach(async () => {
   await resetAll();
   __resetLocalScanService();
+  // 根状态机是进程内缓存：不清的话，上一例留下的 `roots` 会让本例的核验读到已经不存在的根
+  __resetLocalRootService();
   h.state.dirs = {};
   h.state.failPaths = new Set();
   h.state.failMessage = 'E_ROOT_UNAVAILABLE';
   h.state.calls = [];
   h.state.onCall = null;
   h.state.supported = true;
+  h.state.probeCalls = 0;
+  h.state.probeOk = true;
 });
 
 describe('纯函数：路径与扩展名分类', () => {
@@ -524,6 +540,60 @@ describe('故障与闸门', () => {
     expect(run?.state).toBe('completed');
     expect(run?.stats).toMatchObject({ dirs: 2, failedDirs: 1 });
     expect(await localFileRepo.countByRoot(rootId)).toBe(1);
+  });
+
+  /* ---------- MX-02：撞到权限类失败时请根状态机核验一次 ---------- */
+
+  it('权限类失败只核验一次根状态，多个坏目录不会把首页刷成幻灯片', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [dir('a'), dir('b'), file('x.mp4')], a: [], b: [] };
+    h.state.failPaths = new Set(['a', 'b']);
+    h.state.failMessage = 'E_PERMISSION_REQUIRED';
+    h.state.probeOk = false;
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('completed');
+    expect(h.state.probeCalls).toBe(1);
+    // 核验的结论要落到根记录上：报告与根卡片必须说同一件事
+    expect((await localRootRepo.get(rootId))?.state).toBe('revoked');
+  });
+
+  it('根级权限失败同样核验一次，之后整轮判失败', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['']);
+    h.state.failMessage = 'E_PERMISSION_REQUIRED';
+    h.state.probeOk = false;
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('failed');
+    expect(h.state.probeCalls).toBe(1);
+  });
+
+  it('目录消失（E_ROOT_UNAVAILABLE）不去核验根：那不是授权问题', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [dir('a'), file('x.mp4')], a: [] };
+    h.state.failPaths = new Set(['a']);
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('completed');
+    expect(h.state.probeCalls).toBe(0);
+    expect((await localRootRepo.get(rootId))?.state).toBe('granted');
+  });
+
+  it('核验本身炸了也不影响扫描结论（探针失败不该让扫描背锅）', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [dir('a'), file('x.mp4')], a: [] };
+    h.state.failPaths = new Set(['a']);
+    h.state.failMessage = 'E_PERMISSION_REQUIRED';
+    const spy = vi.spyOn(localRootService, 'refresh').mockRejectedValue(new Error('probe blew up'));
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const run = localScanService.get(rootId);
+    expect(run?.state).toBe('completed');
+    expect(run?.stats).toMatchObject({ failedDirs: 1 });
+    spy.mockRestore();
   });
 
   it('每个目录都读不动时不谎报完成', async () => {
