@@ -484,8 +484,8 @@ describe('backupService · 海报直链脱敏（BK-03 批次 A 补充收口）',
     expect((await collectionItemRepo.listAll())[0]?.posterUrl).toBe(STRIPPED);
   });
 
-  it('已知边界：`sign=` / `auth_key=` 不在凭据键名名单里，剔除够不到（三域与直链同此）', async () => {
-    const signed = 'https://img.example.com/p.jpg?sign=SECRET-SIGN&auth_key=SECRET-AUTH&token=SECRET-TOKEN';
+  it('签名类参数一起剔除（扩名单后），残余边界只剩 `key=` 这类非凭据形态', async () => {
+    const signed = 'https://img.example.com/p.jpg?sign=SECRET-SIGN&auth_key=SECRET-AUTH&token=SECRET-TOKEN&key=KEEP&quality=80';
     await favoriteRepo.save({
       id: 'src-1:m1',
       sourceId: 'src-1',
@@ -499,11 +499,14 @@ describe('backupService · 海报直链脱敏（BK-03 批次 A 补充收口）',
     });
 
     const json = await exportJson(false);
+    const poster = json.favorites[0]?.posterUrl ?? '';
 
-    // 锁定现状：`SENSITIVE_META_KEY` 只认 authorization/cookie/token/api_key/secret/password，
-    // 扩名单要连下载直链与直播地址一起评（`sign` 作子串还会误伤 design/assigned 这类键名）
-    expect(json.favorites[0]?.posterUrl).toContain('sign=SECRET-SIGN');
-    expect(json.favorites[0]?.posterUrl).toContain('auth_key=SECRET-AUTH');
-    expect(json.favorites[0]?.posterUrl).not.toContain('SECRET-TOKEN');
+    // 凭据本身与「凭据的签名」都掉：`sign` / `auth_key` 拿到即可访问资源，与 `token` 同性质
+    for (const secret of ['SECRET-SIGN', 'SECRET-AUTH', 'SECRET-TOKEN']) {
+      expect(poster, secret).not.toContain(secret);
+    }
+    // 已知残余边界：`key=` 在网盘与站点里既可能是凭据也可能是内容标识，剔了只会让恢复出来的源取不到图
+    expect(poster).toContain('key=KEEP');
+    expect(poster).toContain('quality=80');
   });
 });

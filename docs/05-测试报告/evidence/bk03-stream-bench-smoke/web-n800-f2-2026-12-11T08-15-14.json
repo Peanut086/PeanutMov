@@ -1,0 +1,273 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-11T08:15:19.114Z",
+    "target": "web",
+    "works": 800,
+    "files": 2,
+    "seed": 20261211,
+    "rounds": 1,
+    "warmup": 2,
+    "bytes": 587069,
+    "chunkBytes": 262144,
+    "streamMinBytes": 2097152,
+    "chromeFlags": [
+      "--headless=new",
+      "--enable-precise-memory-info",
+      "--js-flags=--expose-gc"
+    ],
+    "url": "http://127.0.0.1:5291/bench/backup-parse.html?works=800&files=2&seed=20261211&rounds=1&warmup=2",
+    "runError": null,
+    "constants": {
+      "indexCap": 20000,
+      "schemaVersion": 9,
+      "chunkBytes": 262144,
+      "streamMinBytes": 2097152
+    },
+    "env": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 | deviceMemory=16"
+  },
+  "prepare": {
+    "ok": true,
+    "error": null,
+    "worksRequested": 800,
+    "filesPerWork": 2,
+    "worksInStore": 800,
+    "seedMs": 422,
+    "fileRows": 1215,
+    "bytes": 587069,
+    "digest": "c8ca0a2dd283d5ec31f97ed8cca639b9013b474c69038afdd5bef6256a4dd42c",
+    "libraryFiles": 1206,
+    "libraryWorks": 800,
+    "libraryScope": "full",
+    "truncated": false,
+    "indexCap": 20000,
+    "schemaVersion": 9,
+    "exportMs": 120
+  },
+  "report": {
+    "workerAvailable": true,
+    "equivalent": true,
+    "passes": [
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 0,
+        "totalMs": 20.8,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+        "heapBaseMb": 5.75,
+        "heapPeakMb": 15.24,
+        "heapGrowMb": 9.5,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.3,
+        "ticks": 4
+      },
+      {
+        "arm": "stream",
+        "round": 1,
+        "order": 1,
+        "totalMs": 107.7,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+        "heapBaseMb": 6.24,
+        "heapPeakMb": 14.9,
+        "heapGrowMb": 8.7,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 21.4,
+        "ticks": 8
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 2,
+        "totalMs": 136,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+        "heapBaseMb": 7.58,
+        "heapPeakMb": 9.16,
+        "heapGrowMb": 1.6,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1,
+        "ticks": 10
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 3,
+        "totalMs": 142,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+        "heapBaseMb": 5.77,
+        "heapPeakMb": 7.49,
+        "heapGrowMb": 1.7,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.2,
+        "ticks": 10
+      },
+      {
+        "arm": "stream",
+        "round": 1,
+        "order": 4,
+        "totalMs": 111.9,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+        "heapBaseMb": 5.78,
+        "heapPeakMb": 14.66,
+        "heapGrowMb": 8.9,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 18.9,
+        "ticks": 8
+      },
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 5,
+        "totalMs": 19.4,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+        "heapBaseMb": 7.6,
+        "heapPeakMb": 15.83,
+        "heapGrowMb": 8.2,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.8,
+        "ticks": 4
+      }
+    ],
+    "totalMs": {
+      "main": {
+        "count": 2,
+        "mean": 20.1,
+        "median": 20.1,
+        "p95": 20.8,
+        "min": 19.4,
+        "max": 20.8,
+        "stdev": 0.7
+      },
+      "stream": {
+        "count": 2,
+        "mean": 109.8,
+        "median": 109.8,
+        "p95": 111.9,
+        "min": 107.7,
+        "max": 111.9,
+        "stdev": 2.1
+      },
+      "worker": {
+        "count": 2,
+        "mean": 139,
+        "median": 139,
+        "p95": 142,
+        "min": 136,
+        "max": 142,
+        "stdev": 3
+      }
+    },
+    "maxBlockMs": {
+      "main": {
+        "count": 2,
+        "mean": 1.55,
+        "median": 1.55,
+        "p95": 1.8,
+        "min": 1.3,
+        "max": 1.8,
+        "stdev": 0.25
+      },
+      "stream": {
+        "count": 2,
+        "mean": 20.15,
+        "median": 20.15,
+        "p95": 21.4,
+        "min": 18.9,
+        "max": 21.4,
+        "stdev": 1.25
+      },
+      "worker": {
+        "count": 2,
+        "mean": 1.1,
+        "median": 1.1,
+        "p95": 1.2,
+        "min": 1,
+        "max": 1.2,
+        "stdev": 0.1
+      }
+    },
+    "heapGrowMb": {
+      "main": {
+        "count": 2,
+        "mean": 8.85,
+        "median": 8.85,
+        "p95": 9.5,
+        "min": 8.2,
+        "max": 9.5,
+        "stdev": 0.65
+      },
+      "stream": {
+        "count": 2,
+        "mean": 8.8,
+        "median": 8.8,
+        "p95": 8.9,
+        "min": 8.7,
+        "max": 8.9,
+        "stdev": 0.1
+      },
+      "worker": {
+        "count": 2,
+        "mean": 1.65,
+        "median": 1.65,
+        "p95": 1.7,
+        "min": 1.6,
+        "max": 1.7,
+        "stdev": 0.05
+      }
+    },
+    "longTask": {
+      "main": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "stream": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "worker": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      }
+    },
+    "signatures": {
+      "main": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+      "stream": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283",
+      "worker": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|digc8ca0a2dd283"
+    },
+    "bodyMb": 0.65,
+    "chunkBytes": 262144,
+    "memoryProbe": {
+      "ok": true,
+      "error": null,
+      "bodyBytes": 681805,
+      "utf16Mb": 1.12,
+      "heapBeforeMb": 7.56,
+      "heapAfterMb": 7.56,
+      "heapGrowMb": 0,
+      "gcAvailable": true
+    }
+  },
+  "logs": [
+    {
+      "level": "debug",
+      "text": "[vite] connecting..."
+    },
+    {
+      "level": "debug",
+      "text": "[vite] connected."
+    }
+  ]
+}

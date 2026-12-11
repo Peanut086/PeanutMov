@@ -66,18 +66,23 @@
     <div id="status">boot</div>
     <div class="row">
       <button id="btn-prepare" type="button">prepare（铺万级文件行 + 走生产导出）</button>
-      <button id="btn-run" type="button">run（ABBA ×3）</button>
+      <button id="btn-run" type="button">run（三臂镜像序 ×3）</button>
+      <button id="btn-probe" type="button">memoryProbe（一次性读正文的堆增量）</button>
       <button id="btn-clear" type="button">clear（连根清场）</button>
       <a id="link-doc" href="../docs/02-%E6%96%B9%E6%A1%88/" target="_blank" rel="noreferrer">方案文档</a>
     </div>
     <p>
       地址参数：<code>?works=1000|10000</code>、<code>&amp;files=</code>（每部几条文件行）、<code>&amp;seed=</code>、
-      <code>&amp;rounds=</code>、<code>&amp;warmup=</code>。机器可读结果请用
+      <code>&amp;rounds=</code>、<code>&amp;warmup=</code>、<code>&amp;chunk=</code>（分块臂一次补多少字节）。机器可读结果请用
       <code>node scripts/bench-backup-parse.cjs</code>，本页只是它的执行面。
     </p>
     <p>
-      两条臂都调生产代码：主线程 = <code>parseBackupText(await file.text())</code>（Worker 缺席时的回落路径），
-      Worker = <code>acquireBackupParseWorker() → parse(file) → dispose()</code>（真机走的路径）。
+      三条臂都调生产代码，且都是 <code>parseBackupFile</code> 这一个入口：一次性 = <code>{ minStreamBytes: Infinity }</code>
+      （Worker 缺席时的回落路径），流式 = <code>{ minStreamBytes: 0 }</code>（同一入口、同一尾部，只把取正文换成按字节分块），
+      Worker = <code>acquireBackupParseWorker() → parse(file) → dispose()</code>（真机走的路径；分块门槛自 2026-12-11 起不可达，故 Worker 内部也走一次性读正文）。
+      前两条臂只差一个门槛参数，所以它们的差值只可能来自分块本身。
+      堆读数需要 Chrome 带 <code>--enable-precise-memory-info</code> 与 <code>--js-flags=--expose-gc</code>；
+      两者缺席时相关字段报 <code>null</code>，页面不会拿估算充数。
       跑分页会登记一个合成根，因此它只应在一次性 profile 里打开；driver 每次用独立 profile，不复用上一轮数据集。
     </p>
     <pre id="report">{}</pre>

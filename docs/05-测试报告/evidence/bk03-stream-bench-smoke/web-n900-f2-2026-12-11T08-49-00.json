@@ -1,0 +1,558 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-11T08:49:05.641Z",
+    "target": "web",
+    "works": 900,
+    "files": 2,
+    "seed": 20261211,
+    "rounds": 2,
+    "warmup": 1,
+    "bytes": 762898,
+    "chunkBytes": 262144,
+    "streamMinBytes": 2097152,
+    "chromeFlags": [
+      "--headless=new",
+      "--enable-precise-memory-info",
+      "--js-flags=--expose-gc"
+    ],
+    "rss": {
+      "intervalMs": 20,
+      "samples": 33,
+      "rows": [
+        {
+          "arm": "main",
+          "round": 1,
+          "order": 0,
+          "totalMs": 25.5,
+          "baseMb": null,
+          "peakMb": 125.34,
+          "growMb": null,
+          "peakTotalMb": 609.82,
+          "growTotalMb": null
+        },
+        {
+          "arm": "stream",
+          "round": 1,
+          "order": 1,
+          "totalMs": 22.8,
+          "baseMb": 125.34,
+          "peakMb": 126.27,
+          "growMb": 0.93,
+          "peakTotalMb": 593.85,
+          "growTotalMb": -15.97
+        },
+        {
+          "arm": "worker",
+          "round": 1,
+          "order": 2,
+          "totalMs": 133.7,
+          "baseMb": 126.27,
+          "peakMb": 134.14,
+          "growMb": 7.87,
+          "peakTotalMb": 602.14,
+          "growTotalMb": 8.29
+        },
+        {
+          "arm": "worker",
+          "round": 1,
+          "order": 3,
+          "totalMs": 172.5,
+          "baseMb": 129.11,
+          "peakMb": 133.47,
+          "growMb": 4.36,
+          "peakTotalMb": 602.37,
+          "growTotalMb": 4.92
+        },
+        {
+          "arm": "stream",
+          "round": 1,
+          "order": 4,
+          "totalMs": 26.7,
+          "baseMb": 130.11,
+          "peakMb": 132.23,
+          "growMb": 2.12,
+          "peakTotalMb": 601.67,
+          "growTotalMb": 2.54
+        },
+        {
+          "arm": "main",
+          "round": 1,
+          "order": 5,
+          "totalMs": 28.8,
+          "baseMb": 132.23,
+          "peakMb": 132.05,
+          "growMb": -0.18,
+          "peakTotalMb": 602.57,
+          "growTotalMb": 0.9
+        },
+        {
+          "arm": "main",
+          "round": 2,
+          "order": 0,
+          "totalMs": 25,
+          "baseMb": 132.05,
+          "peakMb": 132.06,
+          "growMb": 0.01,
+          "peakTotalMb": 602.77,
+          "growTotalMb": 0.2
+        },
+        {
+          "arm": "stream",
+          "round": 2,
+          "order": 1,
+          "totalMs": 26.8,
+          "baseMb": 132.06,
+          "peakMb": 132.35,
+          "growMb": 0.29,
+          "peakTotalMb": 603.14,
+          "growTotalMb": 0.37
+        },
+        {
+          "arm": "worker",
+          "round": 2,
+          "order": 2,
+          "totalMs": 144.6,
+          "baseMb": 132.35,
+          "peakMb": 140.8,
+          "growMb": 8.45,
+          "peakTotalMb": 609.07,
+          "growTotalMb": 8.83
+        },
+        {
+          "arm": "worker",
+          "round": 2,
+          "order": 3,
+          "totalMs": 155,
+          "baseMb": 130.78,
+          "peakMb": 135.02,
+          "growMb": 4.24,
+          "peakTotalMb": 603.12,
+          "growTotalMb": 4.52
+        },
+        {
+          "arm": "stream",
+          "round": 2,
+          "order": 4,
+          "totalMs": 26.2,
+          "baseMb": 130.85,
+          "peakMb": 132.96,
+          "growMb": 2.11,
+          "peakTotalMb": 601.48,
+          "growTotalMb": 2.43
+        },
+        {
+          "arm": "main",
+          "round": 2,
+          "order": 5,
+          "totalMs": 22.6,
+          "baseMb": 132.96,
+          "peakMb": 133.53,
+          "growMb": 0.57,
+          "peakTotalMb": 602.22,
+          "growTotalMb": 0.74
+        }
+      ],
+      "unavailable": null,
+      "note": "渲染进程工作集（working set），来自 OS 级采样；页面 performance.memory 看不见 File.text() 那份正文串（Blink 挂在 V8 堆外），故内存这一格以本表为准。工作集是高位水标，回收后不一定立刻回落，所以读「同一轮内各臂的峰值差」比读绝对值可靠。"
+    },
+    "url": "http://127.0.0.1:5291/bench/backup-parse.html?works=900&files=2&seed=20261211&rounds=2&warmup=1",
+    "runError": null,
+    "constants": {
+      "indexCap": 20000,
+      "schemaVersion": 9,
+      "chunkBytes": 262144,
+      "streamMinBytes": 2097152
+    },
+    "env": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 | deviceMemory=16"
+  },
+  "prepare": {
+    "ok": true,
+    "error": null,
+    "worksRequested": 900,
+    "filesPerWork": 2,
+    "worksInStore": 900,
+    "seedMs": 415,
+    "fileRows": 1359,
+    "bytes": 762898,
+    "digest": "ae9b271466539d9b11314d0bc84f46214a70725ab3343d1d328e27331dd95e31",
+    "libraryFiles": 1348,
+    "libraryWorks": 900,
+    "libraryScope": "full",
+    "truncated": false,
+    "indexCap": 20000,
+    "schemaVersion": 9,
+    "exportMs": 136
+  },
+  "report": {
+    "workerAvailable": true,
+    "equivalent": true,
+    "passes": [
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 0,
+        "totalMs": 25.5,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.67,
+        "heapPeakMb": 16.98,
+        "heapGrowMb": 10.3,
+        "wallStartMs": 1796978943272,
+        "wallEndMs": 1796978943374,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 5.5,
+        "ticks": 5
+      },
+      {
+        "arm": "stream",
+        "round": 1,
+        "order": 1,
+        "totalMs": 22.8,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.35,
+        "heapPeakMb": 16.96,
+        "heapGrowMb": 10.6,
+        "wallStartMs": 1796978943376,
+        "wallEndMs": 1796978943459,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 2.9,
+        "ticks": 4
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 2,
+        "totalMs": 133.7,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.62,
+        "heapPeakMb": 8.25,
+        "heapGrowMb": 1.6,
+        "wallStartMs": 1796978943461,
+        "wallEndMs": 1796978943662,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 0.9,
+        "ticks": 10
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 3,
+        "totalMs": 172.5,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 5.84,
+        "heapPeakMb": 7.68,
+        "heapGrowMb": 1.8,
+        "wallStartMs": 1796978943665,
+        "wallEndMs": 1796978943906,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.1,
+        "ticks": 12
+      },
+      {
+        "arm": "stream",
+        "round": 1,
+        "order": 4,
+        "totalMs": 26.7,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 5.86,
+        "heapPeakMb": 17.13,
+        "heapGrowMb": 11.3,
+        "wallStartMs": 1796978943909,
+        "wallEndMs": 1796978944010,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 6.8,
+        "ticks": 5
+      },
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 5,
+        "totalMs": 28.8,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.65,
+        "heapPeakMb": 16.7,
+        "heapGrowMb": 10,
+        "wallStartMs": 1796978944014,
+        "wallEndMs": 1796978944115,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 8.9,
+        "ticks": 5
+      },
+      {
+        "arm": "main",
+        "round": 2,
+        "order": 0,
+        "totalMs": 25,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.41,
+        "heapPeakMb": 16.77,
+        "heapGrowMb": 10.4,
+        "wallStartMs": 1796978944118,
+        "wallEndMs": 1796978944219,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 5.1,
+        "ticks": 5
+      },
+      {
+        "arm": "stream",
+        "round": 2,
+        "order": 1,
+        "totalMs": 26.8,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.41,
+        "heapPeakMb": 17.37,
+        "heapGrowMb": 11,
+        "wallStartMs": 1796978944222,
+        "wallEndMs": 1796978944322,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 6.9,
+        "ticks": 5
+      },
+      {
+        "arm": "worker",
+        "round": 2,
+        "order": 2,
+        "totalMs": 144.6,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.67,
+        "heapPeakMb": 8.42,
+        "heapGrowMb": 1.8,
+        "wallStartMs": 1796978944325,
+        "wallEndMs": 1796978944546,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 3.9,
+        "ticks": 11
+      },
+      {
+        "arm": "worker",
+        "round": 2,
+        "order": 3,
+        "totalMs": 155,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 5.89,
+        "heapPeakMb": 7.7,
+        "heapGrowMb": 1.8,
+        "wallStartMs": 1796978944549,
+        "wallEndMs": 1796978944770,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1,
+        "ticks": 11
+      },
+      {
+        "arm": "stream",
+        "round": 2,
+        "order": 4,
+        "totalMs": 26.2,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 5.89,
+        "heapPeakMb": 15.7,
+        "heapGrowMb": 9.8,
+        "wallStartMs": 1796978944773,
+        "wallEndMs": 1796978944875,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 6.3,
+        "ticks": 5
+      },
+      {
+        "arm": "main",
+        "round": 2,
+        "order": 5,
+        "totalMs": 22.6,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+        "heapBaseMb": 6.69,
+        "heapPeakMb": 15.78,
+        "heapGrowMb": 9.1,
+        "wallStartMs": 1796978944877,
+        "wallEndMs": 1796978944962,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 2.8,
+        "ticks": 4
+      }
+    ],
+    "totalMs": {
+      "main": {
+        "count": 4,
+        "mean": 25.475,
+        "median": 25.25,
+        "p95": 28.8,
+        "min": 22.6,
+        "max": 28.8,
+        "stdev": 2.211
+      },
+      "stream": {
+        "count": 4,
+        "mean": 25.625,
+        "median": 26.45,
+        "p95": 26.8,
+        "min": 22.8,
+        "max": 26.8,
+        "stdev": 1.647
+      },
+      "worker": {
+        "count": 4,
+        "mean": 151.45,
+        "median": 149.8,
+        "p95": 172.5,
+        "min": 133.7,
+        "max": 172.5,
+        "stdev": 14.298
+      }
+    },
+    "maxBlockMs": {
+      "main": {
+        "count": 4,
+        "mean": 5.575,
+        "median": 5.3,
+        "p95": 8.9,
+        "min": 2.8,
+        "max": 8.9,
+        "stdev": 2.179
+      },
+      "stream": {
+        "count": 4,
+        "mean": 5.725,
+        "median": 6.55,
+        "p95": 6.9,
+        "min": 2.9,
+        "max": 6.9,
+        "stdev": 1.647
+      },
+      "worker": {
+        "count": 4,
+        "mean": 1.725,
+        "median": 1.05,
+        "p95": 3.9,
+        "min": 0.9,
+        "max": 3.9,
+        "stdev": 1.258
+      }
+    },
+    "heapGrowMb": {
+      "main": {
+        "count": 4,
+        "mean": 9.95,
+        "median": 10.15,
+        "p95": 10.4,
+        "min": 9.1,
+        "max": 10.4,
+        "stdev": 0.512
+      },
+      "stream": {
+        "count": 4,
+        "mean": 10.675,
+        "median": 10.8,
+        "p95": 11.3,
+        "min": 9.8,
+        "max": 11.3,
+        "stdev": 0.563
+      },
+      "worker": {
+        "count": 4,
+        "mean": 1.75,
+        "median": 1.8,
+        "p95": 1.8,
+        "min": 1.6,
+        "max": 1.8,
+        "stdev": 0.087
+      }
+    },
+    "longTask": {
+      "main": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "stream": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "worker": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      }
+    },
+    "signatures": {
+      "main": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+      "stream": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653",
+      "worker": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1348/900/F|fSum2292138592942016|tSum408873453|digae9b27146653"
+    },
+    "bodyMb": 0.73,
+    "phases": {
+      "ok": false,
+      "error": "流式解析需要回退一次性读取：键后面不是冒号",
+      "repeats": 0,
+      "readTextMs": null,
+      "jsonParseMs": null,
+      "streamMs": null,
+      "normalizeMs": null,
+      "canonicalMs": null,
+      "digestMs": null,
+      "canonicalChars": null,
+      "streamReads": null,
+      "streamReadBytes": null,
+      "streamSignatureMatches": null
+    },
+    "chunkBytes": 262144,
+    "memoryProbe": {
+      "ok": true,
+      "error": null,
+      "bodyBytes": 762898,
+      "utf16Mb": 1.25,
+      "heapBeforeMb": 6.35,
+      "heapAfterMb": 6.35,
+      "heapGrowMb": 0,
+      "gcAvailable": true
+    }
+  },
+  "logs": [
+    {
+      "level": "debug",
+      "text": "[vite] connecting..."
+    },
+    {
+      "level": "debug",
+      "text": "[vite] connected."
+    },
+    {
+      "level": "debug",
+      "text": "[app] 备份流式解析交回一次性读取 {\"name\":\"BackupStreamFallback\",\"message\":\"流式解析需要回退一次性读取：键后面不是冒号\",\"stack\":\"BackupStreamFallback: 流式解析需要回退一次性读取：键后面不是冒号\\n    at fallback (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:24:10)\\n    at readMembers (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:212:55)\\n    at async readJsonStream (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:240:21)\\n    at async parseBackupFile (http://127.0.0.1:5291/src/services/backupParse.ts?t=1796978871801:339:19)\\n    at async runArm (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:205:29)\\n    at async Object.run (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:352:62)\"}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 备份流式解析交回一次性读取 {\"name\":\"BackupStreamFallback\",\"message\":\"流式解析需要回退一次性读取：键后面不是冒号\",\"stack\":\"BackupStreamFallback: 流式解析需要回退一次性读取：键后面不是冒号\\n    at fallback (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:24:10)\\n    at readMembers (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:212:55)\\n    at async readJsonStream (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:240:21)\\n    at async parseBackupFile (http://127.0.0.1:5291/src/services/backupParse.ts?t=1796978871801:339:19)\\n    at async runArm (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:205:29)\\n    at async Object.run (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:352:62)\"}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 备份流式解析交回一次性读取 {\"name\":\"BackupStreamFallback\",\"message\":\"流式解析需要回退一次性读取：键后面不是冒号\",\"stack\":\"BackupStreamFallback: 流式解析需要回退一次性读取：键后面不是冒号\\n    at fallback (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:24:10)\\n    at readMembers (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:212:55)\\n    at async readJsonStream (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:240:21)\\n    at async parseBackupFile (http://127.0.0.1:5291/src/services/backupParse.ts?t=1796978871801:339:19)\\n    at async runArm (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:205:29)\\n    at async Object.run (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:352:62)\"}"
+    },
+    {
+      "level": "debug",
+      "text": "[app] 备份流式解析交回一次性读取 {\"name\":\"BackupStreamFallback\",\"message\":\"流式解析需要回退一次性读取：键后面不是冒号\",\"stack\":\"BackupStreamFallback: 流式解析需要回退一次性读取：键后面不是冒号\\n    at fallback (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:24:10)\\n    at readMembers (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:212:55)\\n    at async readJsonStream (http://127.0.0.1:5291/src/services/backupStream.ts?t=1796978871801:240:21)\\n    at async parseBackupFile (http://127.0.0.1:5291/src/services/backupParse.ts?t=1796978871801:339:19)\\n    at async runArm (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:205:29)\\n    at async Object.run (http://127.0.0.1:5291/bench/backup-parse.ts?t=1796978871801:352:62)\"}"
+    }
+  ]
+}

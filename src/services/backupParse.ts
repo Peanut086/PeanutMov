@@ -9,8 +9,14 @@
  * 摘要算法（`canonicalizeJson`）一旦改动，旧备份的校验块就对不上，改前务必想清楚。
  *
  * 一条必须知道的约束：这里从 service 侧只 import **纯函数**（键位派生、标题归组、片单段归一化），
- * Worker 产物靠 tree-shaking 把这些模块的其余部分收敛掉（实测 31.5 KB、无 IndexedDB / 原生插件）。
+ * Worker 产物靠 tree-shaking 把这些模块的其余部分收敛掉。
  * 一旦这里改用带 IO 的入口，Worker 就会把整个数据层拖进它的上下文——写库该只发生在主线程。
+ *
+ * 「收敛到什么程度」不写死在注释里，因为那会变；每次改完看这两格（`dist/assets/backupParse.worker-*.js`）：
+ * 体积与「有没有真正打开数据库的语句」。2026-12-11 收口树的实测：36,143 字节（批次 E 交付时 29,199），
+ * `indexedDB` / `openDB` / `onupgradeneeded` / `Capacitor` / `window.` / `document.` 各 0 次命中；
+ * 但 `IDBDatabase` 这类**标识符**仍有 2 处命中——它们来自 `idb` 包自带的运行时类型守卫（惰性求值、
+ * 无打开路径），所以「产物里没有 IndexedDB 字样」从来不是判据，「没有打开数据库的语句」才是。
  */
 import { isBackupKvKey } from '@/db/kvKeys';
 import { normalizeCollections } from '@/services/backupCollections';
@@ -18,6 +24,14 @@ import { normalizeLocalLibrary } from '@/services/backupLocalLibrary';
 import { sha256Hex } from '@/services/backupEncryption';
 import { showRefOfIdentity, webProgressKeyOf } from '@/services/playbackProgressService';
 import { EPISODE_ANY, skipMarkIdOf } from '@/services/skipProjection';
+import {
+  BACKUP_STREAM_CHUNK_BYTES,
+  BACKUP_STREAM_MIN_BYTES,
+  BackupStreamFallback,
+  byteSourceOf,
+  canStreamFile,
+  readJsonStream,
+} from '@/services/backupStream';
 import { BACKUP_SCHEMA_VERSION } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
@@ -436,6 +450,58 @@ export async function parseBackupText(text: string): Promise<BackupFile> {
   }
   await verifyBackupDigest(raw, 'file');
   return normalizeBackupFile(raw);
+}
+
+/** 取备份文件正文：读盘失败要说清是「读不到」，不是「格式不支持」 */
+async function readBackupFileText(file: File): Promise<string> {
+  try {
+    return await file.text();
+  } catch (e) {
+    throw new AppError('E_PARSE', undefined, { detail: '无法读取备份文件', cause: e });
+  }
+}
+
+export interface ParseBackupFileOptions {
+  /**
+   * 走流式路径的体积门槛（字节）。基准与用例用它强制某一臂：传 0 必走分块，
+   * 传 `Infinity` 必走一次性读取。生产调用不给，用 {@link BACKUP_STREAM_MIN_BYTES}——
+   * 那个数现在是不可达值，即**默认走一次性读正文**（分块臂的实测代价见该文件头）。
+   */
+  minStreamBytes?: number;
+  /** 一次补块的字节数，默认 {@link BACKUP_STREAM_CHUNK_BYTES} */
+  chunkBytes?: number;
+}
+
+/**
+ * 备份文件 → 归一化文档。BK-03 第 5 条的分块臂挂在这里，但门槛默认不可达（一次性读正文），
+ * 因为 2026-12-11 的三臂基准量到分块既慢又更吃内存——细节见 `backupStream.ts` 文件头。
+ *
+ * 选路只看两件事：体积够不够（小文件分块是净亏损）与这个 `File` 能不能分块读。
+ * 两条臂共用 `parseBackupText` 的尾部（摘要 → 归一化），所以「从哪个线程、按哪条路读进来」
+ * 不会改变对同一份备份的结论。
+ *
+ * 交回一次性读取的两种情形，代价不同：
+ * - 扫描器看不懂（{@link BackupStreamFallback}）：本来就该由 `JSON.parse` 定性，重读一遍是正解；
+ * - 摘要不符：**流式臂里要重读**。宁可多付一遍成本，也不能把「我的解析与 V8 有一格不同」
+ *   报成「文件被改动过」——这句报错会让用户丢掉一份好备份。真被改动的文件两条臂都不放行。
+ *
+ * 其余错误（版本过新、结构不合规）照抛，回落只会把同一个错再算一遍。
+ */
+export async function parseBackupFile(file: File, opts: ParseBackupFileOptions = {}): Promise<BackupFile> {
+  const min = opts.minStreamBytes ?? BACKUP_STREAM_MIN_BYTES;
+  if (Number.isFinite(min) && file.size >= min && canStreamFile(file)) {
+    try {
+      const raw = await readJsonStream(byteSourceOf(file), opts.chunkBytes ?? BACKUP_STREAM_CHUNK_BYTES);
+      await verifyBackupDigest(raw, 'file');
+      return normalizeBackupFile(raw);
+    } catch (e) {
+      const retryable =
+        e instanceof BackupStreamFallback || (e instanceof AppError && e.code === 'E_PARSE');
+      if (!retryable) throw e;
+      logger.debug('备份流式解析交回一次性读取', e);
+    }
+  }
+  return parseBackupText(await readBackupFileText(file));
 }
 
 function validateSubscription(value: unknown): Subscription | null {

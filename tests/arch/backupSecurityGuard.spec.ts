@@ -26,6 +26,8 @@ const BACKUP_SOURCE = 'src/services/backupService.ts';
 const KV_KEYS_SOURCE = 'src/db/kvKeys.ts';
 const WORKER_SOURCE = 'src/workers/backupParse.worker.ts';
 const WORKER_CLIENT_SOURCE = 'src/services/backupParseWorkerClient.ts';
+const PARSE_SOURCE = 'src/services/backupParse.ts';
+const STREAM_SOURCE = 'src/services/backupStream.ts';
 const TYPES_SOURCE = 'src/types/index.ts';
 
 function sourceOf(rel: string): string {
@@ -301,27 +303,43 @@ describe('备份安全守卫（BK-03 批次 A）', () => {
   });
 
   /**
-   * BK-03 批次 E（决策 D8 档 1）：解析卸载到 Worker，但只许存在一份实现。
+   * BK-03 批次 E（决策 D8 档 1）+ 第 5 条（分块读取）：解析卸载到 Worker，但只许存在一份实现。
    *
    * Worker 里再写一遍 `JSON.parse` + 摘要 + 归一化，就是给同一份备份准备了两套判据——
    * 主线程放行、Worker 拒收（或反之）这种分裂只有在这条链被写出来的那天才会被发现。
-   * 另一半约束是「Worker 不许把数据层拖进它的上下文」：写库永远在主线程的事务里（§3.4）。
+   * 另一半约束是「Worker 不许把数据层拖进它的上下文」：写库永远发生在主线程的事务里（§3.4）。
+   *
+   * 分块臂另加的四条都指向同一个失效形态「代码照样跑、备份却换了一种判法」：尾部（摘要 +
+   * 归一化）只许留在 `backupParse` 一处；体积门槛与「能不能分块」两道闸要在；扫描器读不懂时
+   * 要交回一次性读取而不是自己下结论；摘要不符要在流式臂里重读一遍。
    */
   it('⑨ 备份解析走 Worker，主线程留同一份兜底，Worker 不许带数据层', () => {
     const worker = withoutComments(sourceOf(WORKER_SOURCE));
     const client = withoutComments(sourceOf(WORKER_CLIENT_SOURCE));
-    expect(worker).toContain('parseBackupText');
+    const parse = withoutComments(sourceOf(PARSE_SOURCE));
+    const stream = withoutComments(sourceOf(STREAM_SOURCE));
+    expect(worker).toContain('parseBackupFile');
     expect(worker).not.toMatch(/JSON\.parse\s*\(/);
     for (const forbidden of ['@/db/index', '@/db/repositories/', '@/native/', '@capacitor/']) {
       expect(worker, `Worker 引入了 ${forbidden}`).not.toContain(forbidden);
       expect(client, `Worker 客户端引入了 ${forbidden}`).not.toContain(forbidden);
+      expect(stream, `分块扫描器引入了 ${forbidden}`).not.toContain(forbidden);
     }
     // 拿不到 Worker 的环境（happy-dom、旧 WebView、构造被 CSP 挡下）必须给 null 而不是抛
     expect(client).toMatch(/typeof Worker === 'undefined'\)\s*return null/);
     // 接线三件：派发、Worker 自身故障时回落主线程、用完释放（一次导入一个 Worker，不留常驻）
     expect(source).toMatch(/acquireBackupParseWorker\(\)/);
-    expect(source).toMatch(/parseBackupText\(await readBackupFileText\(file\)\)/);
+    expect(source).toMatch(/parseBackupFile\(file\)/);
     expect(source).toMatch(/worker\.dispose\(\)/);
+    // 两条臂收在同一个入口里，Worker 与主线程不可能各走一路；小文件与读不了块的文件走老路
+    expect(parse).toMatch(/await readJsonStream\(byteSourceOf\(file\)/);
+    expect(parse).toMatch(/return parseBackupText\(await readBackupFileText\(file\)\)/);
+    expect(parse).toMatch(/file\.size >= min && canStreamFile\(file\)/);
+    // 摘要不符在流式臂里必须重读：把解析器的问题报成「文件被改动过」，用户就白丢一份好备份
+    expect(parse).toMatch(/e instanceof BackupStreamFallback \|\| \(e instanceof AppError && e\.code === 'E_PARSE'\)/);
+    // 扫描器只管定界与取值；尾部若被复制一份，两条臂就会各有各的判法
+    expect(stream).not.toMatch(/verifyBackupDigest|normalizeBackupFile|digestInputOf/);
+    expect(stream).toMatch(/Object\.defineProperty\(target, key/);
   });
 
   it('正控制：Worker 里自带一套解析 / 引进数据层，会被抓到', () => {
@@ -329,6 +347,16 @@ describe('备份安全守卫（BK-03 批次 A）', () => {
     const cleaned = withoutComments(fake);
     expect(/JSON\.parse\s*\(/.test(cleaned)).toBe(true);
     expect(cleaned).toContain('@/db/repositories/');
+  });
+
+  it('正控制：分块臂漏掉门槛、或自己复制一份尾部，会被抓到', () => {
+    const noGate = 'async function parseBackupFile(file) { return finish(await readJsonStream(byteSourceOf(file))); }';
+    expect(/file\.size >= min && canStreamFile\(file\)/.test(noGate)).toBe(false);
+    const tailDuplicated =
+      "async function readJsonStream(src) { await verifyBackupDigest(raw, 'file'); return normalizeBackupFile(raw); }";
+    expect(/verifyBackupDigest|normalizeBackupFile/.test(tailDuplicated)).toBe(true);
+    const noRetry = 'try { await readJsonStream(src); } catch (e) { if (e instanceof BackupStreamFallback) fallback(); }';
+    expect(/e instanceof BackupStreamFallback \|\| \(e instanceof AppError && e\.code === 'E_PARSE'\)/.test(noRetry)).toBe(false);
   });
 
   it('正控制：把快照改成明文常存 / 吃全量索引 / 失败不阻断，会被抓到', () => {

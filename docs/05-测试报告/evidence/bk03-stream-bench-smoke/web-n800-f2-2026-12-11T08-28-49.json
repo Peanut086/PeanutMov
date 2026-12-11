@@ -1,0 +1,359 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-11T08:28:54.346Z",
+    "target": "web",
+    "works": 800,
+    "files": 2,
+    "seed": 20261211,
+    "rounds": 1,
+    "warmup": 1,
+    "bytes": 587069,
+    "chunkBytes": 262144,
+    "streamMinBytes": 2097152,
+    "chromeFlags": [
+      "--headless=new",
+      "--enable-precise-memory-info",
+      "--js-flags=--expose-gc"
+    ],
+    "rss": {
+      "intervalMs": 20,
+      "samples": 15,
+      "rows": [
+        {
+          "arm": "main",
+          "round": 1,
+          "order": 0,
+          "totalMs": 30.9,
+          "baseMb": null,
+          "peakMb": null,
+          "growMb": null,
+          "peakTotalMb": null,
+          "growTotalMb": null
+        },
+        {
+          "arm": "stream",
+          "round": 1,
+          "order": 1,
+          "totalMs": 114.9,
+          "baseMb": null,
+          "peakMb": 133.88,
+          "growMb": null,
+          "peakTotalMb": 591.06,
+          "growTotalMb": null
+        },
+        {
+          "arm": "worker",
+          "round": 1,
+          "order": 2,
+          "totalMs": 304.5,
+          "baseMb": 133.88,
+          "peakMb": 141.24,
+          "growMb": 7.36,
+          "peakTotalMb": 596.9,
+          "growTotalMb": 5.84
+        },
+        {
+          "arm": "worker",
+          "round": 1,
+          "order": 3,
+          "totalMs": 231.5,
+          "baseMb": 141.24,
+          "peakMb": 145.01,
+          "growMb": 3.77,
+          "peakTotalMb": 601.28,
+          "growTotalMb": 4.66
+        },
+        {
+          "arm": "stream",
+          "round": 1,
+          "order": 4,
+          "totalMs": 108.5,
+          "baseMb": 139.22,
+          "peakMb": 145.47,
+          "growMb": 6.25,
+          "peakTotalMb": 601.89,
+          "growTotalMb": 6.35
+        },
+        {
+          "arm": "main",
+          "round": 1,
+          "order": 5,
+          "totalMs": 35,
+          "baseMb": 145.47,
+          "peakMb": 141.45,
+          "growMb": -4.02,
+          "peakTotalMb": 597.87,
+          "growTotalMb": -4.02
+        }
+      ],
+      "unavailable": null,
+      "note": "渲染进程工作集（working set），来自 OS 级采样；页面 performance.memory 看不见 File.text() 那份正文串（Blink 挂在 V8 堆外），故内存这一格以本表为准。工作集是高位水标，回收后不一定立刻回落，所以读「同一轮内各臂的峰值差」比读绝对值可靠。"
+    },
+    "url": "http://127.0.0.1:5291/bench/backup-parse.html?works=800&files=2&seed=20261211&rounds=1&warmup=1",
+    "runError": null,
+    "constants": {
+      "indexCap": 20000,
+      "schemaVersion": 9,
+      "chunkBytes": 262144,
+      "streamMinBytes": 2097152
+    },
+    "env": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 | deviceMemory=16"
+  },
+  "prepare": {
+    "ok": true,
+    "error": null,
+    "worksRequested": 800,
+    "filesPerWork": 2,
+    "worksInStore": 800,
+    "seedMs": 461,
+    "fileRows": 1215,
+    "bytes": 587069,
+    "digest": "2d178233bf3208082db5cc5ea239a506f848ce382706fb589f7ca5228e6bc95b",
+    "libraryFiles": 1206,
+    "libraryWorks": 800,
+    "libraryScope": "full",
+    "truncated": false,
+    "indexCap": 20000,
+    "schemaVersion": 9,
+    "exportMs": 164
+  },
+  "report": {
+    "workerAvailable": true,
+    "equivalent": true,
+    "passes": [
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 0,
+        "totalMs": 30.9,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+        "heapBaseMb": 5.73,
+        "heapPeakMb": 15.24,
+        "heapGrowMb": 9.5,
+        "wallStartMs": 1796977732532,
+        "wallEndMs": 1796977732632,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 11.2,
+        "ticks": 5
+      },
+      {
+        "arm": "stream",
+        "round": 1,
+        "order": 1,
+        "totalMs": 114.9,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+        "heapBaseMb": 6.2,
+        "heapPeakMb": 8.42,
+        "heapGrowMb": 2.2,
+        "wallStartMs": 1796977732635,
+        "wallEndMs": 1796977732816,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 14.5,
+        "ticks": 8
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 2,
+        "totalMs": 304.5,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+        "heapBaseMb": 7.35,
+        "heapPeakMb": 8.94,
+        "heapGrowMb": 1.6,
+        "wallStartMs": 1796977732823,
+        "wallEndMs": 1796977733205,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 4,
+        "ticks": 19
+      },
+      {
+        "arm": "worker",
+        "round": 1,
+        "order": 3,
+        "totalMs": 231.5,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+        "heapBaseMb": 5.77,
+        "heapPeakMb": 7.33,
+        "heapGrowMb": 1.6,
+        "wallStartMs": 1796977733209,
+        "wallEndMs": 1796977733510,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 1.3,
+        "ticks": 15
+      },
+      {
+        "arm": "stream",
+        "round": 1,
+        "order": 4,
+        "totalMs": 108.5,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+        "heapBaseMb": 5.77,
+        "heapPeakMb": 18.33,
+        "heapGrowMb": 12.6,
+        "wallStartMs": 1796977733513,
+        "wallEndMs": 1796977733694,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 14.2,
+        "ticks": 8
+      },
+      {
+        "arm": "main",
+        "round": 1,
+        "order": 5,
+        "totalMs": 35,
+        "signature": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+        "heapBaseMb": 7.36,
+        "heapPeakMb": 15.45,
+        "heapGrowMb": 8.1,
+        "wallStartMs": 1796977733702,
+        "wallEndMs": 1796977733803,
+        "longTaskCount": 0,
+        "longTaskMaxMs": 0,
+        "longTaskSumMs": 0,
+        "maxBlockMs": 15.1,
+        "ticks": 5
+      }
+    ],
+    "totalMs": {
+      "main": {
+        "count": 2,
+        "mean": 32.95,
+        "median": 32.95,
+        "p95": 35,
+        "min": 30.9,
+        "max": 35,
+        "stdev": 2.05
+      },
+      "stream": {
+        "count": 2,
+        "mean": 111.7,
+        "median": 111.7,
+        "p95": 114.9,
+        "min": 108.5,
+        "max": 114.9,
+        "stdev": 3.2
+      },
+      "worker": {
+        "count": 2,
+        "mean": 268,
+        "median": 268,
+        "p95": 304.5,
+        "min": 231.5,
+        "max": 304.5,
+        "stdev": 36.5
+      }
+    },
+    "maxBlockMs": {
+      "main": {
+        "count": 2,
+        "mean": 13.15,
+        "median": 13.15,
+        "p95": 15.1,
+        "min": 11.2,
+        "max": 15.1,
+        "stdev": 1.95
+      },
+      "stream": {
+        "count": 2,
+        "mean": 14.35,
+        "median": 14.35,
+        "p95": 14.5,
+        "min": 14.2,
+        "max": 14.5,
+        "stdev": 0.15
+      },
+      "worker": {
+        "count": 2,
+        "mean": 2.65,
+        "median": 2.65,
+        "p95": 4,
+        "min": 1.3,
+        "max": 4,
+        "stdev": 1.35
+      }
+    },
+    "heapGrowMb": {
+      "main": {
+        "count": 2,
+        "mean": 8.8,
+        "median": 8.8,
+        "p95": 9.5,
+        "min": 8.1,
+        "max": 9.5,
+        "stdev": 0.7
+      },
+      "stream": {
+        "count": 2,
+        "mean": 7.4,
+        "median": 7.4,
+        "p95": 12.6,
+        "min": 2.2,
+        "max": 12.6,
+        "stdev": 5.2
+      },
+      "worker": {
+        "count": 2,
+        "mean": 1.6,
+        "median": 1.6,
+        "p95": 1.6,
+        "min": 1.6,
+        "max": 1.6,
+        "stdev": 0
+      }
+    },
+    "longTask": {
+      "main": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "stream": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      },
+      "worker": {
+        "count": 0,
+        "sumMs": 0,
+        "maxMs": 0
+      }
+    },
+    "signatures": {
+      "main": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+      "stream": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32",
+      "worker": "v9|src0|sub0|his0|fav0|skip0|kv0|live0|dl0|fSum0|tSum0|hSum0|tSum0|lib1/1206/800/F|fSum2050681913809229|tSum2060079696|dig2d178233bf32"
+    },
+    "bodyMb": 0.65,
+    "chunkBytes": 262144,
+    "memoryProbe": {
+      "ok": true,
+      "error": null,
+      "bodyBytes": 681805,
+      "utf16Mb": 1.12,
+      "heapBeforeMb": 6.2,
+      "heapAfterMb": 6.21,
+      "heapGrowMb": 0,
+      "gcAvailable": true
+    }
+  },
+  "logs": [
+    {
+      "level": "debug",
+      "text": "[vite] connecting..."
+    },
+    {
+      "level": "debug",
+      "text": "[vite] connected."
+    }
+  ]
+}

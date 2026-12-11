@@ -24,8 +24,25 @@ import { redactUrl } from '@/shared/url';
  * 结构级：备份导出用的「按键名剔除整项」
  * ------------------------------------------------------------------ */
 
-/** 凭据类 header / query 参数名（导出脱敏时命中即剔除整项） */
-export const SENSITIVE_META_KEY = /authorization|cookie|token|api[-_]?key|secret|password|passwd/i;
+/**
+ * 凭据类 header / query 参数名（导出脱敏时命中即剔除整项）。
+ *
+ * 两组口径不同，不是历史遗留：
+ * - 前半**无边界**（`token` 命中 `accessToken`）——A4 立名单时的六类键名一直这么认的，
+ *   加边界会把驼峰连写的 `accessToken` / `XCookie` 这类放出去，是回归；
+ * - 后半**带分隔符边界**（`sign` 必须自成一段）——签名类键名都是短词，无边界会把
+ *   `design`、`assigned`、`signal`、`signature-algorithm` 之外的正常配置键一起误杀。
+ *
+ * 收进来的理由是备份侧此前只认「凭据本身」，不认「凭据的签名」：`auth_key=`（阿里系防盗链）、
+ * `sign=`（腾讯系 / B 站直链，见 `sources/site/playPageResolver.ts` 头部那条真实 m3u8 样例）
+ * 与 `q-signature` 都是拿到即可访问资源的串，日志侧的 `CREDENTIAL_KEY` 早就把它们算成凭据了，
+ * 备份侧不算就是同一份内容「日志里打码、备份里原样出门」。
+ *
+ * 刻意仍未收 `key` / `ak` / `sk` / `e` / `t`：`?key=` 在网盘与站点里既可能是凭据也可能是内容标识，
+ * 单字母键是有效期与时间戳，剔了只会让恢复出来的源必然取不到图，换不来安全。
+ */
+export const SENSITIVE_META_KEY =
+  /authorization|cookie|token|api[-_]?key|secret|password|passwd|(?:^|[^0-9a-zA-Z])(?:sign|signature|sig|msign|qsign|auth[-_]?key|access[-_]?key|accesskey)(?:[^0-9a-zA-Z]|$)/i;
 
 /** 请求头 map：命中凭据名的条目整条丢弃（不写空值占位，占位本身会误导排障） */
 export function redactHeaders(headers: Record<string, string>): Record<string, string> {

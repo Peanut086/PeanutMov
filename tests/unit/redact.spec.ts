@@ -25,10 +25,51 @@ describe('结构级：按键名剔除整项（备份导出用）', () => {
     expect(SENSITIVE_META_KEY.test('Accept')).toBe(false);
   });
 
+  /**
+   * 签名类键名（BK-03 收口扩名单）：备份侧此前只认凭据本身、不认凭据的签名，
+   * 日志侧的 `CREDENTIAL_KEY` 却早就把它们当凭据打码了——同一份内容两边口径不能相反。
+   */
+  it('SENSITIVE_META_KEY 覆盖 CDN 防盗链与站点签名的常见键名', () => {
+    for (const key of [
+      'sign',
+      'Sign',
+      'signature',
+      'X-Signature',
+      'q-signature',
+      'q-sign-algorithm',
+      'sig',
+      'msign',
+      'qsign',
+      'auth_key',
+      'AuthKey',
+      'access_key',
+      'accesskey',
+    ]) {
+      expect(SENSITIVE_META_KEY.test(key), key).toBe(true);
+    }
+  });
+
+  /**
+   * 带分隔符边界是为了不误杀：签名类键名都是短词，无边界会把含 `sign` 的正常配置键一起剔掉。
+   * 反向也要钉住——驼峰连写的凭据不能因为「加了边界」而漏出去，所以前半始终无边界。
+   */
+  it('扩名单带分隔符边界：含 sign 的正常键名不误伤，连写的凭据仍命中', () => {
+    for (const key of ['design', 'assigned', 'signal', 'designation', 'designer', 'unsigned', 'resign', 'markup']) {
+      expect(SENSITIVE_META_KEY.test(key), key).toBe(false);
+    }
+    for (const key of ['accessToken', 'XCookie', 'X-Amz-Security-Token', 'apikey', 'SECRET_KEY']) {
+      expect(SENSITIVE_META_KEY.test(key), key).toBe(true);
+    }
+    // 组合词按段命中：`signature-count` / `X-Signature-Algorithm` 说的都是同一枚签名
+    expect(SENSITIVE_META_KEY.test('X-Signature-Algorithm')).toBe(true);
+    expect(SENSITIVE_META_KEY.test('signature-count')).toBe(true);
+  });
+
   it('redactHeaders 丢弃凭据条目整条，且不写空值占位', () => {
     const out = redactHeaders({
       Authorization: 'Bearer abc',
       Cookie: 'a=1',
+      'X-Signature': 'abcdef123456',
       'User-Agent': 'PeanutMov/0.1.9',
       Accept: '*/*',
     });
@@ -38,7 +79,7 @@ describe('结构级：按键名剔除整项（备份导出用）', () => {
 
   it('redactExt 同口径剔顶层键，非敏感配置留着', () => {
     expect(
-      redactExt({ cookie: 'x', token: 'y', name: '夸克', proxy: true, initExt: '{"a":1}' }),
+      redactExt({ cookie: 'x', token: 'y', sign: 'z', auth_key: 'w', name: '夸克', proxy: true, initExt: '{"a":1}' }),
     ).toEqual({ name: '夸克', proxy: true, initExt: '{"a":1}' });
     expect(redactExt(null)).toBeNull();
   });
@@ -49,6 +90,21 @@ describe('结构级：按键名剔除整项（备份导出用）', () => {
     expect(out).not.toContain('***');
     expect(stripSensitiveQuery('vod/1.m3u8?token=x')).toBe('vod/1.m3u8?token=x');
     expect(stripSensitiveQuery('https://a.com/d.m3u8?id=7')).toBe('https://a.com/d.m3u8?id=7');
+  });
+
+  /** 扩名单在 URL 侧的实际效果：防盗链签名与站点签名一起掉，时间戳留着才好排障 */
+  it('stripSensitiveQuery 剔掉签名类参数（`sign=` / `auth_key=` / `q-signature=`）', () => {
+    expect(stripSensitiveQuery('https://a.com/1.m3u8?sign=SECRET-SIGN&t=1764000000')).toBe(
+      'https://a.com/1.m3u8?t=1764000000',
+    );
+    expect(stripSensitiveQuery('https://a.com/p.jpg?auth_key=1764-0-0-abc&x=1')).toBe(
+      'https://a.com/p.jpg?x=1',
+    );
+    expect(stripSensitiveQuery('https://a.com/p.jpg?sig=SECRET&q-signature=SECRET&q-sign-algorithm=sha1&ak=keep')).toBe(
+      'https://a.com/p.jpg?ak=keep',
+    );
+    // 已知残余边界：`key=` / 单字母键刻意不收，剔了只会让恢复出来的源取不到图
+    expect(stripSensitiveQuery('https://a.com/d.mp4?key=ABC&path=/a/b')).toBe('https://a.com/d.mp4?key=ABC&path=/a/b');
   });
 });
 

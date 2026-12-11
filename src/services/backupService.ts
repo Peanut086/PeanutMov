@@ -67,8 +67,9 @@
  *
  * 海报直链同样剔除凭据参数（BK-03 批次 A 的补充收口）：收藏、历史、片单条目三域的 `posterUrl`
  * 是源给的 CDN 图地址，此前原样出门。这三域每条只有这一个 URL 字段（`nav` 是 id 不是地址），
- * 所以按同一把 `stripSensitiveQuery` 过一遍——剔除按键名命中，故 `token=` 会掉、`sign=` 与
- * `auth_key=` 不在 `SENSITIVE_META_KEY` 名单里仍会留下（下载直链与直播地址同此边界）。
+ * 所以按同一把 `stripSensitiveQuery` 过一遍。剔除按键名命中，且名单分两组：凭据本身无边界
+ * （`token` 连命中 `accessToken`），签名类带分隔符边界（`sign` / `signature` / `sig` / `auth_key`
+ * / `access_key` 命中，`design` / `signal` 不误伤）——下载直链、直播地址与源根地址同此口径。
  * 换机后这张图取不到是可接受的：签名本就短命，而凭据不该躺在分享出去的备份里。
  *
  * 排除指定目录（BK-03 批次 B，决策 D3/D4/D5）：`settings.backup.excludedRootIds` 让整根不进
@@ -142,7 +143,7 @@ import {
   type BackupDownloadMeta,
   normalizeBackupFile,
   normalizeBackupFileWithStats,
-  parseBackupText,
+  parseBackupFile,
   verifyBackupDigest,
 } from '@/services/backupParse';
 import { acquireBackupParseWorker } from '@/services/backupParseWorkerClient';
@@ -817,15 +818,6 @@ function redactPosterUrls<T extends { posterUrl: string | null }>(rows: T[], inc
   return rows.map((row) => ({ ...row, posterUrl: row.posterUrl ? stripSensitiveQuery(row.posterUrl) : row.posterUrl }));
 }
 
-/** 取备份文件正文：读盘失败要说清是「读不到」，不是「格式不支持」 */
-async function readBackupFileText(file: File): Promise<string> {
-  try {
-    return await file.text();
-  } catch (e) {
-    throw new AppError('E_PARSE', undefined, { detail: '无法读取备份文件', cause: e });
-  }
-}
-
 /** 备份正文序列化：先算摘要再落到顶层字段（失败不阻断导出，退化成"无摘要"备份） */
 async function serializeBackup(payload: BackupFile): Promise<string> {
   let digest: string | null = null;
@@ -1255,8 +1247,8 @@ export const backupService: BackupService = {
 
   async parseBackup(file: File): Promise<BackupFile> {
     if (file.size === 0) throw new AppError('E_INVALID_INPUT', '备份文件为空');
-    // BK-03 批次 E（决策 D8 档 1）：整段解析（JSON.parse + 摘要 + 归一化）交给 Worker。
-    // Worker 起不来时回主线程跑同一份 `parseBackupText`，语义一字不差；文档本身不合格
+    // BK-03 批次 E（决策 D8 档 1）：整段解析（正文 + 摘要 + 归一化）交给 Worker。
+    // Worker 起不来时回主线程跑同一份 `parseBackupFile`，语义一字不差；文档本身不合格
     // 就直接把错抛回来——主线程重跑只会得到同一个错误，白付一遍成本。
     const worker = acquireBackupParseWorker();
     if (worker) {
@@ -1273,7 +1265,7 @@ export const backupService: BackupService = {
         worker.dispose();
       }
     }
-    return parseBackupText(await readBackupFileText(file));
+    return parseBackupFile(file);
   },
 
   async previewImport(backup: BackupFile, mode: BackupMode): Promise<BackupDiff> {
