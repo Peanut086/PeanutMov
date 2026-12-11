@@ -153,13 +153,22 @@ export function depthOfPath(path: string): number {
   return path.split('/').filter(Boolean).length;
 }
 
-/** 桥错误 → 两个码之一。口径同 IM-01 的 probe：认不出的一律按缺权限处理，不谎报"目录不存在" */
+/**
+ * 桥错误 → 三个码之一。认不出的一律按缺权限处理，不谎报"目录不存在"（口径同 IM-01 的 probe）。
+ *
+ * 路径过长单独一档（BUG-05）：判据与 `native/fs.ts` 的 `isNameTooLong` 同源。它和授权无关——
+ * 归成 `E_PERMISSION_REQUIRED` 会把用户支去重选目录、重新授权，回来还是同一个失败，
+ * 而且这一档的目录还会被报告页念成「授权问题」。
+ */
 function classifyScanError(e: unknown): { code: string; message: string } {
   const raw = e as { code?: unknown; message?: unknown };
+  const code = String(raw?.code ?? '');
   const message = String(raw?.message ?? raw?.code ?? e ?? '枚举本地目录失败');
-  return message.includes('E_ROOT_UNAVAILABLE')
-    ? { code: 'E_ROOT_UNAVAILABLE', message }
-    : { code: 'E_PERMISSION_REQUIRED', message };
+  if (message.includes('E_ROOT_UNAVAILABLE')) return { code: 'E_ROOT_UNAVAILABLE', message };
+  if (code === 'OS-PLUG-FILE-0013' || /name too long|ENAMETOOLONG/i.test(message)) {
+    return { code: 'E_NAME_TOO_LONG', message: '本地路径过长，这一层读不动，请把目录分层变浅或缩短名称' };
+  }
+  return { code: 'E_PERMISSION_REQUIRED', message };
 }
 
 /**

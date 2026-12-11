@@ -130,6 +130,19 @@ class EventBus {
     this.handlers.get(event)?.delete(handler as (payload: never) => void);
   }
 
+  /**
+   * 在册订阅数：省略 `event` 时是全部事件的总数。
+   *
+   * 存在的理由是让「订阅必须随组件释放」这件事可断言——守卫扫源码只能看出没写取消函数，
+   * 看不出运行时到底留下了几个。用例把它当泄漏读数用，别拿它做业务判断。
+   */
+  listenerCount(event?: AppEventName): number {
+    if (event) return this.handlers.get(event)?.size ?? 0;
+    let total = 0;
+    for (const set of this.handlers.values()) total += set.size;
+    return total;
+  }
+
   emit<K extends AppEventName>(event: K, payload: AppEventMap[K]): void {
     const set = this.handlers.get(event);
     if (!set) return;

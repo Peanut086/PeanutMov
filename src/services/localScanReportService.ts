@@ -262,6 +262,7 @@ function issueItems(
 /** 目录读失败的说明：权限那类给固定话术，其余念分类器留下的原文（截断到一句能看完的长度） */
 function dirFailureNote(row: LocalScanIssue): string {
   if (row.code === 'E_PERMISSION_REQUIRED') return '授权问题';
+  if (row.code === 'E_NAME_TOO_LONG') return '路径过长';
   const raw = row.detail || row.code || '';
   if (!raw) return '目录读不到';
   return raw.length > 60 ? `${raw.slice(0, 60)}…` : raw;

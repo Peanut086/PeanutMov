@@ -118,8 +118,24 @@ function interfaceBodyOf(text: string, name: string): string {
   throw new Error(`${name} 的声明没有闭合`);
 }
 
-/** 本机身份 / 绝对路径类字段：出现在导出文档里即缺陷 */
-const NON_PORTABLE = ['uri', 'handle', 'documentId', 'rootId', 'fileId', 'workId'];
+/**
+ * 本机身份 / 绝对路径类字段：出现在导出文档里即缺陷。
+ *
+ * 路径那三个键（BUG-04）与 `relativePath` / `dirPath` / `nfoPath` / `pathDigest` 不冲突——
+ * 正则要求键名前面是 `{`、`,`、`(` 或空白，`relativePath` 那种拼在一块的词根本匹配不到，
+ * 于是「备份里只许带根内相对路径」这条口径也从人工自觉变成了守卫。
+ */
+const NON_PORTABLE = [
+  'uri',
+  'handle',
+  'documentId',
+  'rootId',
+  'fileId',
+  'workId',
+  'path',
+  'filePath',
+  'absolutePath',
+];
 const KEY_LITERAL = new RegExp(`(?:^|[{,(,\\s])(${NON_PORTABLE.join('|')})\\s*:`, 'g');
 /** 接口里的字段声明（`fileId: string;`）与对象里的键写字面量同一条正则够用 */
 
@@ -212,6 +228,10 @@ describe('备份重关联守卫（BK-02）', () => {
   it('正控制：人造的导出节点带 fileId / uri 会被抓到', () => {
     const fake = 'function toFileNode(entry) { return { fileKey: k, fileId: entry.id, uri: entry.uri }; }';
     expect(nonPortableKeysOf(fake).sort()).toEqual(['fileId', 'uri']);
+    // 绝对路径同样是缺陷（BUG-04），而根内相对路径必须放行——否则规则 ① 会被当成误报绕过
+    const withPaths =
+      'function toFileNode(entry) { return { relativePath: p, path: entry.path, filePath: f, absolutePath: a, dirPath: d, nfoPath: n, pathDigest: h }; }';
+    expect(nonPortableKeysOf(withPaths).sort()).toEqual(['absolutePath', 'filePath', 'path']);
     // 内部引用表摘掉后不该再报（规则不能把「为剥离 id 而读 id」判成缺陷）
     const internal = 'async function collectLocalLibrary() { refs.push({ fileId: row.fileId, rootIndex: 1, fallbackPath: null }); return { roots: [] }; }';
     expect(nonPortableKeysOf(withoutInternalRefs(internal))).toEqual([]);

@@ -52,6 +52,8 @@ interface FakeState {
   failPaths: Set<string>;
   /** 抛错时带的原文（真机上桥的错误码就在这个串里） */
   failMessage: string;
+  /** 抛错时附在 Error 上的 `code`（原生插件的 OS 错误码走这条，不在文案里） */
+  failCode: string | null;
   /** 每次 listChildren 的入参，用于断言分页与下钻顺序 */
   calls: { path: string; offset: number | null; limit: number | undefined }[];
   /** 命中一条就执行一次并等它完成（用来在批中间改库，模拟接管/取消） */
@@ -67,6 +69,7 @@ const h = vi.hoisted(() => ({
     dirs: {},
     failPaths: new Set<string>(),
     failMessage: 'E_ROOT_UNAVAILABLE',
+    failCode: null,
     calls: [],
     onCall: null,
     supported: true,
@@ -95,7 +98,11 @@ vi.mock('@/native/localFs', () => ({
         h.state.calls.push({ path: dir.path, offset: opts?.offset ?? null, limit: opts?.limit });
         await h.state.onCall?.(index);
         if (h.state.failPaths.has(dir.path)) {
-          throw new Error(`${h.state.failMessage}：cannot read ${dir.path}`);
+          const error = new Error(`${h.state.failMessage}：cannot read ${dir.path}`) as Error & {
+            code?: string;
+          };
+          if (h.state.failCode) error.code = h.state.failCode;
+          throw error;
         }
         const all = (h.state.dirs[dir.path] ?? []) as LocalEntry[];
         const offset = opts?.offset ?? 0;
@@ -166,6 +173,7 @@ beforeEach(async () => {
   h.state.dirs = {};
   h.state.failPaths = new Set();
   h.state.failMessage = 'E_ROOT_UNAVAILABLE';
+  h.state.failCode = null;
   h.state.calls = [];
   h.state.onCall = null;
   h.state.supported = true;
@@ -528,6 +536,38 @@ describe('故障与闸门', () => {
     await localScanService.scan(rootId);
     await drain(rootId);
     expect(localScanService.get(rootId)?.errorCode).toBe('E_PERMISSION_REQUIRED');
+  });
+
+  /**
+   * BUG-05：路径过长不是授权问题。旧口径把它并成 `E_PERMISSION_REQUIRED`，界面于是
+   * 引导用户去重选目录、重新授权——回来还是同一个失败，而且报告页会念成「授权问题」。
+   */
+  it('路径过长（ENAMETOOLONG）单列一档，不再冒充缺权限', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['']);
+    h.state.failMessage = 'File name too long';
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const run = localScanService.get(rootId);
+    expect(run?.errorCode).toBe('E_NAME_TOO_LONG');
+    expect(run?.errorMessage).toContain('路径过长');
+    // 缺权限才会去核验根状态；路径过长是确定性失败，核验一次纯属误导
+    expect(h.state.probeCalls).toBe(0);
+  });
+
+  it('原生插件的 OS-PLUG-FILE-0013 走 code 通道，子目录只记账且证据行留对码', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    h.state.failPaths = new Set(['MovieA']);
+    h.state.failMessage = 'readChildren failed';
+    h.state.failCode = 'OS-PLUG-FILE-0013';
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    expect(localScanService.get(rootId)?.state).toBe('completed');
+    const row = (await localScanIssueRepo.listByRoot(rootId)).find((r) => r.kind === 'dir_failed');
+    expect(row?.code).toBe('E_NAME_TOO_LONG');
+    expect(row?.relativePath).toBe('MovieA');
   });
 
   it('子目录读不动只记账，整轮仍能 completed', async () => {

@@ -46,7 +46,7 @@ import {
 import { localRootService } from '@/services/localRootService';
 import { useUiStore } from '@/stores/uiStore';
 import { useToast } from '@/composables/useToast';
-import { appEvents } from '@/services/events';
+import { useEventSubscriptions } from '@/composables/useEventSubscriptions';
 import { toErrorShape } from '@/shared/errors';
 import { BACKUP_LOCAL_INDEX_MAX_FILES, LOCAL_SCAN_HASH_BUDGET_PER_RUN, RELINK_MAX_ITEMS } from '@/shared/constants';
 
@@ -164,8 +164,13 @@ async function load(): Promise<void> {
 
 onMounted(() => {
   void load();
-  // 别处（备份页）导入完成时，这一页要自己把新会话捡起来，不依赖跳转顺序
-  appEvents.on('relink:pending', () => {
+});
+
+// 别处（备份页）导入完成时，这一页要自己把新会话捡起来，不依赖跳转顺序。
+// 走 `useEventSubscriptions` 而不是裸 `appEvents.on`：这个页面是路由级组件，
+// 离开时不销毁订阅等于每进一次就多留一个 `load`，切回来还会并发跑两份。
+useEventSubscriptions((on) => {
+  on('relink:pending', () => {
     void load();
   });
 });
