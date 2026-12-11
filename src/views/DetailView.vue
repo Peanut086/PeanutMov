@@ -10,7 +10,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
-import type { Episode, HistoryRecord, MediaItem, MediaOverlay, PlayLine } from '@/types';
+import type { CollectionItemInput, Episode, HistoryRecord, MediaItem, MediaOverlay, PlayLine } from '@/types';
 import { formatClock } from '@/shared/time';
 import { IMG_W_BLUR, IMG_W_POSTER, sizedImage } from '@/shared/imageSize';
 
@@ -77,6 +77,7 @@ import { buildSourceCandidates } from '@/components/media/sourceCandidates';
 // B9：手动合并 / 自定义元数据弹层（组件是纯视图，服务调用与提示留在本页）
 import MergeSourcesSheet from '@/components/media/MergeSourcesSheet.vue';
 import MetaOverrideSheet from '@/components/media/MetaOverrideSheet.vue';
+import CollectionSheet from '@/components/collections/CollectionSheet.vue';
 import { mediaMergeService } from '@/services/mediaMerge';
 import { mediaOverlayService } from '@/services/mediaOverlay';
 
@@ -1145,6 +1146,35 @@ async function onEpisodeSelect(ep: Episode): Promise<void> {
   await playEpisode(ep, false);
 }
 
+/**
+ * 「加入片单」带过去的是这一屏此刻说得出话的那几格（HI-02 批次 D）。
+ *
+ * 线索只留在线族：`sourceId / mediaId` 由订阅与源派生，换设备照旧有效；`fileId / taskId`
+ * 是本机身份，写进条目就等于给片单挂一个只有这台机器按得动的按钮（备份导出侧同样会剥掉它，
+ * 决策 U1）。线路取当前选中的那条——用户点「播放」时走的也是这条。
+ */
+const collectionSheetOpen = ref(false);
+const collectionTarget = computed<CollectionItemInput | null>(() => {
+  const it = item.value;
+  if (!it) return null;
+  return {
+    title: it.title,
+    posterUrl: it.posterUrl,
+    type: it.type,
+    year: it.year,
+    nav: {
+      origin: 'web',
+      sourceId: it.sourceId,
+      mediaId: it.id,
+      episodeId: null,
+      lineId: currentLineId.value,
+      taskId: null,
+      fileId: null,
+    },
+    sourceIds: [it.sourceId],
+  };
+});
+
 async function toggleFavorite(): Promise<void> {
   const it = item.value;
   if (!it || favoritePending.value) return;
@@ -1763,6 +1793,7 @@ async function splitMergeClass(): Promise<void> {
         <li><button class="sheet-list__item" type="button" @click="copyTitle">复制标题</button></li>
         <li><button class="sheet-list__item" type="button" @click="moreOpen = false">在源中查看</button></li>
         <li><button class="sheet-list__item" type="button" @click="openMetaSheet">自定义名称与封面…</button></li>
+        <li><button class="sheet-list__item" type="button" @click="moreOpen = false; collectionSheetOpen = true">加入片单…</button></li>
         <li><button class="sheet-list__item" type="button" @click="openMergeSheet">与其它作品合并…</button></li>
         <li v-if="mergeFoldedInto">
           <button class="sheet-list__item" type="button" @click="splitMerge(rawItem?.title ?? '')">
@@ -1772,6 +1803,9 @@ async function splitMergeClass(): Promise<void> {
         <li><button class="sheet-list__item sheet-list__item--danger" type="button" @click="clearCache">删除本地缓存</button></li>
       </ul>
     </BottomSheet>
+
+    <!-- HI-02：片单归属（与收藏各自记账，决策 D4） -->
+    <CollectionSheet v-model="collectionSheetOpen" :target="collectionTarget" />
 
     <!-- B9②：自定义片名 / 封面 / 分集名 -->
     <MetaOverrideSheet

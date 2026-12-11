@@ -14,6 +14,10 @@
  * 整行不冒泡点击（识别确认 / 换封面两个按钮的落点要清楚）：PL-01 起标题是可点按钮，
  * 打开「选集 + 选版本」面板，由面板决定是给出一个具体文件还是直接起播。
  *
+ * 「收进片单」是第三个按钮（HI-02 批次 D），借同一套外观但语义不同：它不要面板参数，弹层要的是
+ * 作品快照本身，所以 `collect` 把整行 `item` 原样交出去，线索由调用方拼——`workId` 是本机身份，
+ * 只在当前设备的路由里有效，跨设备由备份导出侧剥掉（决策 U1）。
+ *
  * 缺字段就说缺：`mediaKind` / `year` / `episodeCount` / `versionCount` 为 `null` 时
  * 不猜默认值——`0` 或 `'其它'` 会把「没接入」渲染成「这片子没有集数/不是任何类型」。
  */
@@ -37,6 +41,7 @@ const emit = defineEmits<{
   (e: 'review', target: LocalParseReviewTarget): void;
   (e: 'poster', target: LocalPosterTarget): void;
   (e: 'versions', target: { workId: string; title: string }): void;
+  (e: 'collect', item: LocalWorkListItem): void;
 }>();
 
 /** 没有可用封面时的字形：与「这一格没有图」这件事对齐，不放假海报 */
@@ -121,6 +126,16 @@ const rows = computed(() =>
             @click="emit('poster', { rootId: item.rootIds[0] ?? '', dirPath: item.dirPath, title: item.title })"
           >
             {{ posterManual ? '改封面' : '换封面' }}
+          </button>
+          <!-- 片单入口放这里而不是详情页：这一行才是「本机有这部、我确认它就是我要的」那个现场，
+               而本地目录在源侧详情页压根不存在 -->
+          <button
+            class="work-tag work-tag--collect"
+            type="button"
+            :aria-label="`把 ${item.title} 收进片单，选择归到哪张单`"
+            @click="emit('collect', item)"
+          >
+            收进片单
           </button>
         </div>
       </div>
@@ -236,9 +251,10 @@ const rows = computed(() =>
   font: var(--text-caption);
 }
 
-/* 这两个徽标是这一行仅有的可点元素：外观与其它标签同级，但要有按压反馈和 44 的命中区（规范 §12.1） */
+/* 这三个徽标是这一行仅有的可点元素：外观与其它标签同级，但要有按压反馈和 44 的命中区（规范 §12.1） */
 .work-tag--review,
-.work-tag--poster {
+.work-tag--poster,
+.work-tag--collect {
   position: relative;
   border: 1px solid var(--color-border-strong);
   background-color: var(--color-bg-elevated);
@@ -247,14 +263,16 @@ const rows = computed(() =>
 }
 
 .work-tag--review::after,
-.work-tag--poster::after {
+.work-tag--poster::after,
+.work-tag--collect::after {
   content: '';
   position: absolute;
   inset: -8px 0;
 }
 
 .work-tag--review:active,
-.work-tag--poster:active {
+.work-tag--poster:active,
+.work-tag--collect:active {
   background-color: var(--color-brand-soft);
   border-color: var(--color-brand);
   color: var(--color-brand-text);

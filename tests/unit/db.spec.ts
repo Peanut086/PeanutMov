@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：29 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues）与全部索引均存在', async () => {
+  it('建表：31 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues / collections / collectionItems）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -49,6 +49,8 @@ describe('DB 表结构与事务（AC-14）', () => {
         'blobs',
         'categories',
         'channelPrefs',
+        'collectionItems',
+        'collections',
         'danmakuCache',
         'downloads',
         'epgCache',
@@ -102,6 +104,8 @@ describe('DB 表结构与事务（AC-14）', () => {
         'workHistory',
         'relinkItems',
         'localScanIssues',
+        'collections',
+        'collectionItems',
       ],
       'readonly',
     );
@@ -175,6 +179,15 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 族过滤与排序在报告层内存里做；`by-run` 没有消费面（续扫换轮刻意不做键）所以不建
     expect([...tx.objectStore('localScanIssues').indexNames].sort()).toEqual(['by-root']);
     expect(tx.objectStore('localScanIssues').keyPath).toBe('id');
+    // v19（HI-02）新增 collections：只有 by-updated。片单列表就一个读法（最近更新在前），
+    // 重名校验与「哪张单刚动过」都在这一批行里内存比（上限 COLLECTIONS_MAX=100），不预留 by-name
+    expect([...tx.objectStore('collections').indexNames].sort()).toEqual(['by-updated']);
+    expect(tx.objectStore('collections').keyPath).toBe('id');
+    // v19（HI-02）新增 collectionItems：只有 [collectionId, sortOrder] 复合。同单同作品的唯一性
+    // 由主键保证（不需要 by-root 去重），「这个作品进了哪些片单」由 fold 在全表 ≤2000 行里现数——
+    // 根标题会被手动合并边改写，按它建索引迟早对不上，而建了又删不掉（升级规则 1）
+    expect([...tx.objectStore('collectionItems').indexNames].sort()).toEqual(['by-collection']);
+    expect(tx.objectStore('collectionItems').keyPath).toBe('id');
     await tx.done;
   });
 

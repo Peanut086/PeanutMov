@@ -922,6 +922,89 @@ export interface FavoriteInput {
   year: number | null;
 }
 
+/* ---------- 片单（HI-02） ---------- */
+
+/**
+ * 片单（`collections` store，DB v19）：用户手工维护的一组作品，回答「我想看/值得推荐的这批片子」。
+ *
+ * 与收藏的区别是**有无意图**：收藏是「这一条我 mark 过」（按源条目 `sourceId:mediaId` 一行，
+ * 跨源同一部作品会散成好几条），片单是「这一批是一件事」（按作品根标题一行，跨源天然聚成一条）。
+ * 因此片单不与收藏双向同步（决策 D4）——两个方向都建就会有两处真值，谁后写谁赢。
+ */
+export interface CollectionRecord {
+  /** `stableId('col', name, createdAt)` */
+  id: string;
+  name: string;
+  note: string | null;
+  createdAt: Timestamp;
+  /** 条目增删改与重排都要刷新：片单列表按它倒序（唯一的索引键） */
+  updatedAt: Timestamp;
+}
+
+/** 建片单/改片单的入参 */
+export interface CollectionInput {
+  name: string;
+  note?: string | null;
+}
+
+/**
+ * 片单条目（`collectionItems` store，DB v19）：一行 = 一个作品在这一张片单里。
+ *
+ * **绑的是根标题，不是任何 id**（决策 D3）：`localWorks.workId` 是派生投影键，schema 明令
+ * 「不许被用户数据引用」；`mediaId` 跨源不相等，用它做键等于把「跨源同作品只出现一个主条目」
+ * 这条验收标准实现不了。根标题（`normalizeMediaRoot` 的产物）与 HI-01 的作品卡、片头片尾标记、
+ * 下载归组共用同一把身份，所以并一次合并边在这几处同时生效。
+ *
+ * `root` 存的是**未折叠合并边**的根：有效作品键在读取时用当前边表折叠出来（`collectionFold`）。
+ * 存折叠后的键会让「取消合并」退不回独立成组——边是后来才建的，写侧算的那一次折不回去。
+ * 标题快照解析不出根（`m:` 那条兜底路径）时 `root` 为空串，此时以 `fallbackKey` 为准。
+ */
+export interface CollectionItemRecord {
+  /** `stableId('colitem', collectionId, 有效作品键)`：同单同作品天然唯一 */
+  id: string;
+  collectionId: string;
+  /** 归一化根标题（未折叠手动合并边）；解析不出根时为空串 */
+  root: string;
+  /** `root` 为空时的替代键（`m:<mediaId>` 那类兜底身份，同 `workKeyOf` 的孤儿口径） */
+  fallbackKey: string | null;
+  /** 加入时的条目快照标题（源侧原名，用于展示「原始名」与回溯年份/季号写法） */
+  title: string;
+  posterUrl: string | null;
+  type: MediaType;
+  year: number | null;
+  /** 用户给这一条写的备注（决策 D2：一句话短评，上限 `COLLECTION_ITEM_NOTE_MAX_LENGTH`） */
+  note: string | null;
+  /** 起播线索（与 HI-01 的 `WorkHistoryNav` 同一形状）；指不出可播目标时为 null */
+  nav: WorkHistoryNav | null;
+  /**
+   * 加入时见过的源 id 快照。**线索不是外键**：源删了这些 id 就成了历史，
+   * 「现在有几个源」由读取侧的 fold 现算，不靠这里计数。
+   */
+  sourceIds: string[];
+  /**
+   * 备份恢复后的「还没接上本机内容」标记（决策 D5，语义同 BK-02 的 pending）。
+   *
+   * 片单条目本体是根标题，跨设备照旧成立；不照旧的是 `nav` 里那些本机 id。
+   * 所以整条不丢，只把这条标成未关联，重关联上（或用户自己点开一次）即清。
+   */
+  pendingRelink: boolean;
+  /** 手动序（密集整数，同单内唯一）；重排走整单重写，规模受 `COLLECTION_ITEMS_PER_COLLECTION_MAX` */
+  sortOrder: number;
+  addedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+/** 往片单里加条目的入参（快照字段可缺，缺则不落该行） */
+export interface CollectionItemInput {
+  title: string;
+  posterUrl?: string | null;
+  type?: MediaType;
+  year?: number | null;
+  note?: string | null;
+  nav?: WorkHistoryNav | null;
+  sourceIds?: string[];
+}
+
 /* ---------- 下载 ---------- */
 export type DownloadStatus =
   | 'queued'
@@ -2954,7 +3037,16 @@ export type RelinkKind =
   | 'progress'
   | 'localProgress'
   | 'versionPref'
-  | 'subtitleBinding';
+  | 'subtitleBinding'
+  /**
+   * HI-02 批次 C：片单条目在本机还没接上起播线索。
+   *
+   * 片单条目绑的是作品根标题，跨机天然成立；会失效的只有 `nav` 里那格本机身份
+   * （本地族的 `workId` / `fileId`）。所以这一类暂存行**不是**「条目没恢复」，
+   * 是「条目在、线索对不上，等目录授权后把线索拼回来」。载荷带 `fileKey`，
+   * 于是匹配结论由文件行镜像过来（`propagateDependents`），不另立一套判定。
+   */
+  | 'collectionItem';
 
 /**
  * 一行的匹配结论（BK-02 验收清单里的五类 + 两档补充）。
@@ -3062,6 +3154,13 @@ export interface RelinkApplyJournal {
   posterDirs: Array<{ rootId: string; dirPath: string; before: LocalPosterOverride[] }>;
   /** NFO 元数据：按 workId 留 apply 前那一行（撤销走整根替换，所以带上 rootId） */
   workMetadata: Array<{ rootId: string; workId: string; prev: LocalWorkMetadata | null }>;
+  /**
+   * 片单条目（HI-02 批次 C）：按条目主键留 apply 前那一行。
+   *
+   * 写回只改 `nav` 与 `pendingRelink` 两格，但留整行而不是留那两格：撤销那一刻
+   * 用户可能已经改过备注或顺序，整行放回才是「apply 之前的样子」的原口径。
+   */
+  collectionItems: Array<{ itemId: string; prev: CollectionItemRecord | null }>;
   /** kv 三族：按本机键留整行（含 `updatedAt`，恢复后与 apply 前逐字节一致） */
   kv: Array<{ key: string; prev: { key: string; value: unknown; updatedAt: number } | null }>;
   /**
@@ -3070,7 +3169,14 @@ export interface RelinkApplyJournal {
    */
   staged: RelinkItem[];
   /** 各界面的「会撤掉 N 条」计数（撤销范围 = 本会话累计写回的每一个根） */
-  counts: { progress: number; parseOverride: number; posterOverride: number; workMetadata: number; kv: number };
+  counts: {
+    progress: number;
+    parseOverride: number;
+    posterOverride: number;
+    workMetadata: number;
+    kv: number;
+    collectionItem: number;
+  };
 }
 
 /** 用户手工指认的一条绑定（决策 V3：只允许在 `missing` / `conflict` 上做，且要二次确认） */
@@ -3148,7 +3254,74 @@ export interface BackupFile {
    * 导入时不符即拒绝——截断/手改/传输损坏在落库前就被挡下。缺字段（旧备份或摘要生成时
    * Web Crypto 不可用）只告警不拒。
    */
+  /**
+   * v8：片单域（HI-02 批次 C）。**可选**——v7 及更早的备份没有这一节，读出 `undefined`
+   * 即「这份备份没带片单」，走老链路，不当错误，也不清空本机片单。
+   */
+  collections?: BackupCollections | null;
   digest?: string;
+}
+
+/**
+ * 备份里的片单域（HI-02 批次 C，备份 v8）。
+ *
+ * 与片库快照同一套纪律：文档里不许出现任何本机身份。片单本体与条目的**作品键**（根标题）
+ * 本来就跨机成立，唯一会失效的是条目 `nav` 里指向本机文件/下载任务那几格。
+ */
+export interface BackupCollections {
+  exportedAt: number;
+  collections: BackupCollectionNode[];
+  items: BackupCollectionItemNode[];
+}
+
+/** 片单本体一行（`collections` store） */
+export interface BackupCollectionNode {
+  /** `stableId('col', 片单名, 建立时刻)`：用户数据主键，只被同文档的条目引用，不是本机身份 */
+  id: string;
+  name: string;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * 片单条目一行（`collectionItems` store）。
+ *
+ * 与库内记录的差集只有一格：`nav` 里**只保留在线族**的线索。本地族那几格是
+ * `localWorks.workId` / `localFiles.id`，下载族那格是 `taskId`，三者都由本机生成，
+ * 搬到另一台设备必然指到别的内容上——宁可剥掉，等重关联再拼回来。
+ */
+export interface BackupCollectionItemNode {
+  /** 归属片单（对应 `BackupCollectionNode.id`） */
+  collectionId: string;
+  /** 未折叠的作品根标题；洗不出根时为 `~...` 孤儿键 */
+  root: string;
+  fallbackKey: string | null;
+  title: string;
+  posterUrl: string | null;
+  type: MediaType;
+  year: number | null;
+  note: string | null;
+  sourceIds: string[];
+  sortOrder: number;
+  addedAt: number;
+  updatedAt: number;
+  /** 剥掉本机身份之后的起播线索：在线族原样，本地/下载族为 null */
+  nav: WorkHistoryNav | null;
+  /** 本地族线索的便携形态；没有本地线索时为 null */
+  localRef: BackupCollectionLocalRef | null;
+}
+
+/**
+ * 本地线索的便携形态（决策 U1 同一把键）：备份根序号 + 条目相对路径。
+ *
+ * `fileKey` 是 `backupFileKeyOf(rootIndex, relativePath)` 的重算值——暂存行靠它镜像文件行的
+ * 匹配结论（`propagateDependents` 认的就是 `fileKey` 这一格），于是四级匹配不必重写一遍。
+ */
+export interface BackupCollectionLocalRef {
+  rootIndex: number;
+  fileKey: string;
+  relativePath: string;
 }
 
 /** 备份里的一条 kv 用户数据（值原样存取，由归属模块自己解释） */
@@ -3181,6 +3354,15 @@ export interface BackupImportReport {
    * 界面必须这么念，否则用户以为本地续播已经好了，实际一条都没生效。
    */
   relinkItems: number;
+  /** v8：随备份恢复的片单张数（HI-02 批次 C） */
+  collections: number;
+  /** v8：随备份恢复的片单条目行数 */
+  collectionItems: number;
+  /**
+   * v8：本次导入挂着「待重关联」的条目行数——条目的起播线索指向导出那台机器的本地文件，
+   * 本机还没接上。它们同时进了重关联暂存表，接上之前**卡片照旧在片单里**，只是标「未关联」。
+   */
+  collectionItemsPendingRelink: number;
   /**
    * 合并模式里「本机比备份新，因而没被覆盖」的进度行数（HI-03 批次 B，决策 V2）。
    *

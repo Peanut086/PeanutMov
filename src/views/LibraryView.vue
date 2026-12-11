@@ -9,7 +9,7 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, nextTick } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
-import type { LibraryFilters, LocalRootRecord, MediaItem } from '@/types';
+import type { CollectionItemInput, LibraryFilters, LocalRootRecord, MediaItem } from '@/types';
 import { isDerivableKind, localFacetFilterActive, localIdentityFilterActive } from '@/types/libraryQuery';
 import type {
   LibraryAvailabilityFilter,
@@ -17,6 +17,7 @@ import type {
   LibraryVersionFilter,
   LocalParseReviewTarget,
   LocalPosterTarget,
+  LocalWorkListItem,
 } from '@/types/libraryQuery';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
@@ -38,6 +39,7 @@ import VersionSheet from '@/components/library/VersionSheet.vue';
 import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
 import LocalPosterSheet from '@/components/library/LocalPosterSheet.vue';
 import LibraryFilterSheet from '@/components/library/LibraryFilterSheet.vue';
+import CollectionSheet from '@/components/collections/CollectionSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
 import IconRefresh from '@/components/icons/IconRefresh.vue';
@@ -212,6 +214,9 @@ const localPosterTarget = ref<LocalPosterTarget | null>(null);
 /** PL-01：选集 + 选版本面板。目录还不是播放通道，面板先把它降维成一个具体文件 */
 const versionOpen = ref(false);
 const versionTarget = ref<{ workId: string; title: string } | null>(null);
+/** HI-02 批次 D：把这一行收进片单。弹层自己认片单，这里只递作品快照 */
+const collectionSheetOpen = ref(false);
+const collectionTarget = ref<CollectionItemInput | null>(null);
 /** 目录名只在本地模式用得着，进页/回页时补拉一次；拉不到就留空，chip 会退回「未命名目录」 */
 const localRoots = ref<LocalRootRecord[]>([]);
 
@@ -227,6 +232,39 @@ function openLocalPoster(target: LocalPosterTarget): void {
   if (!target.rootId) return;
   localPosterTarget.value = target;
   localPosterOpen.value = true;
+}
+
+/**
+ * 本地作品收进片单（HI-02 批次 D）。
+ *
+ * 三处刻意的「不给」：
+ * - **封面留空**：这一行的图是 `localPosterCache` 现算的会话级 `blob:`，写进条目就是存一个
+ *   换页即失效的地址，卡上会裂一个洞；宁缺。
+ * - **只给单文件正片起播线索**：`episodeId` 缺省时播放页按 `'movie'` 解析，多集目录没有这一组，
+ *   点了只会得到「文件已不在索引里」这种误导性报错。要知道播哪一集得读整目录的文件，
+ *   而那正是版本面板该做的事——所以剧集卡不挂线索，点它只说清「去媒体库选集」。
+ * - **`fileId` 为空**：本机身份不进片单（决策 U1），跨设备时条目仍在，只是不起播。
+ */
+function collectLocalWork(work: LocalWorkListItem): void {
+  collectionTarget.value = {
+    title: work.title,
+    posterUrl: null,
+    type: work.mediaKind ?? 'other',
+    year: work.year,
+    nav: work.mediaKind === 'movie'
+      ? {
+        origin: 'local',
+        sourceId: null,
+        mediaId: work.workId,
+        episodeId: 'movie',
+        lineId: 'local',
+        taskId: null,
+        fileId: null,
+      }
+      : null,
+    sourceIds: [],
+  };
+  collectionSheetOpen.value = true;
 }
 
 function onVersionSelected(target: { workId: string; episodeKey: string; versionId: string }): void {
@@ -1501,6 +1539,7 @@ function openSettings(): void {
               @review="openLocalReview"
               @poster="openLocalPoster"
               @versions="(target) => { versionTarget = target; versionOpen = true; }"
+              @collect="collectLocalWork"
             />
 
             <p class="library-local-tip">
@@ -1765,6 +1804,9 @@ function openSettings(): void {
       :title="versionTarget?.title ?? ''"
       @select="onVersionSelected"
     />
+
+    <!-- HI-02：收进片单。只由作品行的按钮打开，片单归属由弹层自己记账 -->
+    <CollectionSheet v-if="library.localMode" v-model="collectionSheetOpen" :target="collectionTarget" />
 
     <!-- 长按快捷 -->
     <BottomSheet v-model="quickSheetOpen" :title="quickItem?.title ?? '操作'">

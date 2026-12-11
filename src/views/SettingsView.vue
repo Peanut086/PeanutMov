@@ -41,6 +41,7 @@ import ErrorState from '@/components/common/ErrorState.vue';
 import { formatBytes } from '@/components/common/format';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
+import { useCollectionStore } from '@/stores/collectionStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useCacheStore } from '@/stores/cacheStore';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -66,6 +67,7 @@ const route = useRoute();
 const settings = useSettingsStore();
 const sources = useSourceStore();
 const favorites = useFavoriteStore();
+const collections = useCollectionStore();
 const history = useHistoryStore();
 const downloads = useDownloadStore();
 const cache = useCacheStore();
@@ -250,7 +252,7 @@ const autoCleanupLabel = computed(() => {
 
 onMounted(async () => {
   try {
-    await Promise.all([settings.load(), sources.load(), favorites.load(), history.load(), downloads.load()]);
+    await Promise.all([settings.load(), sources.load(), favorites.load(), collections.load(), history.load(), downloads.load()]);
     if (settings.error) loadError.value = settings.error.message;
     theme.setMode(settings.settings?.theme ?? 'system');
   } catch (e) {
@@ -657,7 +659,7 @@ async function resetAll(): Promise<void> {
     // OPT-02：先停队列 + 删真实文件，再清表——否则在飞下载会把已删任务写回，且磁盘遗留孤儿大文件
     const { filesLeftBehind } = await downloads.stopAndDeleteFiles();
     await settings.resetAllData(keepDemo.value);
-    await Promise.all([sources.load(), favorites.load(), history.load(), downloads.load()]);
+    await Promise.all([sources.load(), favorites.load(), collections.load(), history.load(), downloads.load()]);
     clearDataOpen.value = false;
     toast.success(
       filesLeftBehind > 0
@@ -816,6 +818,13 @@ async function exportLogs(): Promise<void> {
             @click="go('/report')"
           />
           <SettingsRow label="我的收藏" :value="`${favorites.items.length} 个`" chevron @click="go('/favorites')" />
+          <SettingsRow
+            label="片单"
+            description="想看的、在看的、看完的各自归一堆；与收藏互不同步"
+            :value="`${collections.items.length} 张 · ${collections.totalItems} 个条目`"
+            chevron
+            @click="go('/collections')"
+          />
           <SettingsRow label="网盘账号" description="支持 8 家网盘登录，夸克可校验账号，其余保存登录态" chevron @click="go('/settings/netdisk')" />
           <SettingsRow
             label="搜索超时预算"

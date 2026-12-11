@@ -176,6 +176,7 @@ vi.mock('@/services/libraryService', async (importOriginal) => {
 import LibraryView from '@/views/LibraryView.vue';
 import LocalParseReviewSheet from '@/components/library/LocalParseReviewSheet.vue';
 import LocalPosterSheet from '@/components/library/LocalPosterSheet.vue';
+import CollectionSheet from '@/components/collections/CollectionSheet.vue';
 import { buildReviewItems, type LocalIdentityReviewItem } from '@/services/localIdentityService';
 import { localParseReviewService } from '@/services/localParseReviewService';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -534,14 +535,16 @@ describe('LibraryView HM-02B 索引四屏', () => {
     await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(2));
 
     expect(wrapper.findAll('.work-row a')).toHaveLength(0);
-    // PL-01 起每行两个按钮：作品名开版本面板，「换封面」开指定封面面板
+    // PL-01 起每行两个按钮：作品名开版本面板，「换封面」开指定封面面板；
+    // HI-02 起再加「收进片单」，于是每行三个入口
     const buttons = wrapper.findAll('.work-row button');
-    expect(buttons).toHaveLength(4);
+    expect(buttons).toHaveLength(6);
     expect(buttons.filter((b) => b.classes().includes('work-row__title--action'))).toHaveLength(2);
     await wrapper.find('.work-row').trigger('click');
     await settle();
     expect(routerMocks.push).not.toHaveBeenCalled();
     expect(wrapper.findComponent(LocalPosterSheet).props('modelValue')).toBe(false);
+    expect(wrapper.findComponent(CollectionSheet).props('modelValue')).toBe(false);
     expect(wrapper.text()).toContain('选择集数与文件版本');
   });
 
@@ -568,13 +571,59 @@ describe('LibraryView HM-02B 索引四屏', () => {
     // `'user'` 那档要说「按你的确认」，但不能反过来冒出待确认按钮——徽标只念待确认数
     expect(rows[1].text()).toContain('已按你的确认显示');
     expect(rows[1].find('.work-tag--review').exists()).toBe(false);
-    // 每行两个入口：作品名开版本面板、换封面开指定封面面板；徽标只念待确认数
-    expect(rows[2].findAll('button')).toHaveLength(2);
+    // 每行三个入口：作品名开版本面板、换封面开指定封面面板、收进片单开归属面板；徽标只念待确认数
+    expect(rows[2].findAll('button')).toHaveLength(3);
     expect(rows[2].findAll('button')[0]?.classes()).toContain('work-row__title--action');
     expect(rows[2].findAll('button')[1]?.classes()).toContain('work-tag--poster');
+    expect(rows[2].findAll('button')[2]?.classes()).toContain('work-tag--collect');
     // 用户指定过封面的行要说「封面由你指定」，按钮文案也跟着改成「改封面」
     expect(rows[3].text()).toContain('封面由你指定');
     expect(rows[3].find('.work-tag--poster').text()).toBe('改封面');
+  });
+
+  it('点「收进片单」只开归属面板：线索按识别结果给，认不出集数的作品不给起播线索', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue({
+      items: [
+        makeWork('沙丘', { mediaKind: 'movie' }),
+        makeWork('士兵突击', { mediaKind: 'series', episodeCount: 4 }),
+      ],
+      nextCursor: null,
+      hasMore: false,
+      scanTruncated: false,
+    });
+    goLibrary({ mode: 'local' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(wrapper.findAll('.work-row')).toHaveLength(2));
+    const sheet = () => wrapper.findComponent(CollectionSheet);
+
+    await wrapper.findAll('.work-row')[0].find('.work-tag--collect').trigger('click');
+    await settle();
+    // 单文件正片才带线索：`fileId` 留空（本机身份不进片单，决策 U1），播哪一集由播放页自己定
+    expect(sheet().props('modelValue')).toBe(true);
+    expect(sheet().props('target')).toMatchObject({
+      title: '沙丘',
+      type: 'movie',
+      posterUrl: null,
+      nav: {
+        origin: 'local',
+        sourceId: null,
+        mediaId: 'lw:沙丘',
+        episodeId: 'movie',
+        lineId: 'local',
+        fileId: null,
+      },
+    });
+
+    // 多集目录不带线索：缺 `ep` 时播放页按 `'movie'` 解析，剧集目录没这一组，
+    // 点了只会得到「文件已不在索引里」这种误导性报错
+    sheet().vm.$emit('update:modelValue', false);
+    await settle();
+    await wrapper.findAll('.work-row')[1].find('.work-tag--collect').trigger('click');
+    await settle();
+    expect(sheet().props('modelValue')).toBe(true);
+    expect(sheet().props('target')).toMatchObject({ title: '士兵突击', type: 'series', nav: null });
+    expect(routerMocks.push).not.toHaveBeenCalled();
   });
 
   it('点「换封面」只开换封面面板：读的是那一格的根 + 目录，且不跳详情', async () => {

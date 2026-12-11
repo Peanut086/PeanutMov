@@ -34,6 +34,14 @@ export type AppEventMap = {
    */
   'work-history:changed': { workId: string | null };
   'favorites:changed': { id: string | null };
+  /**
+   * HI-02：片单域变化。`id` 是**片单** id，`null` 沿用仓内 `*:changed` 口径 = 整域重取
+   * （清空全部、备份导入、级联删除都走 null）。
+   *
+   * 条目的增删重排也发这一条而不是另立事件：详情页订的是「这张单变了」，条目级 id
+   * 对它没有额外含义，多一个事件只会多一处漏发的地方。
+   */
+  'collections:changed': { id: string | null };
   'downloads:changed': { id: string | null };
   /** 已下载任务但本地文件/Blob 丢失（AC-78 / REV-23）：UI 提示并提供「重新下载」 */
   'local:missing': { taskId: string; mediaId: string; episodeId: string; text: string };

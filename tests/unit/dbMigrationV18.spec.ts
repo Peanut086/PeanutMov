@@ -138,8 +138,9 @@ describe('DB v18：localScanIssues（扫描逐条证据）', () => {
     })();
     await tick();
 
-    // 本代是最新一代，精确钉住；v17 那份用例只钉「至少到 17」
-    expect(DB_VERSION).toBe(18);
+    // 钉「至少到 18」而不是字面 18：v19（HI-02 片单）之后 DB_VERSION 还会走，
+    // 本代只保证「升得到 18」，最新一代的精确钉法在 v19 那份
+    expect(DB_VERSION).toBeGreaterThanOrEqual(18);
     expect(shape.hasIssues).toBe(true);
     // 主键是路径派生的稳定串（决策：续扫换轮不能把证据变成孤儿）
     expect(shape.keyPath).toBe('id');
@@ -175,7 +176,8 @@ describe('DB v18：localScanIssues（扫描逐条证据）', () => {
     resetDbConnection();
 
     const db = await getDb();
-    expect(db.version).toBe(18);
+    // 同上面那条：升到的是「当前代」而不是字面 18
+    expect(db.version).toBe(DB_VERSION);
     expect(await localScanIssueRepo.listByRoot('root-a')).toEqual([]);
     expect(await historyRepo.count()).toBe(1);
   });

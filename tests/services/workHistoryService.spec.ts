@@ -20,8 +20,8 @@ import {
   restoreWorks,
   touchHistoryRecord,
   touchVersionProgress,
-  workKeyOf,
 } from '@/services/workHistoryService';
+import { workKeyOf } from '@/services/workKey';
 import { dirOfPath } from '@/shared/localPaths';
 import type { HistoryRecord, LocalFileEntry, PlaybackProgressRecord } from '@/types';
 

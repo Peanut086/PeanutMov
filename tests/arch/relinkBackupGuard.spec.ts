@@ -67,6 +67,41 @@ function bodyOf(text: string, name: string): string {
   throw new Error(`找不到 ${name} 的函数体`);
 }
 
+/**
+ * 按**唯一锚点**取函数体：`bodyOf` 取同名首个匹配，方法名撞上接口声明时改用锚点定位。
+ * 锚点须以 `(` 结尾；参数表按括号配平整段跳过后才找函数体——
+ * `async importData(..., opts?: { skipSnapshot?: boolean })` 的第一个花括号是参数里的类型，
+ * 不跳过的话取到的「函数体」只有那一小段，事务扫描会静默空跑。
+ */
+function bodyAfter(text: string, anchor: string): string {
+  const at = text.indexOf(anchor);
+  if (at < 0) throw new Error(`找不到锚点 ${anchor}`);
+  const openParen = at + anchor.length - 1;
+  let depth = 0;
+  let from = openParen;
+  for (let i = openParen; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        from = i + 1;
+        break;
+      }
+    }
+  }
+  const open = text.indexOf('{', from);
+  if (open < 0) throw new Error(`${anchor} 之后没有函数体`);
+  depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1;
+    else if (text[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(open, i + 1);
+    }
+  }
+  throw new Error(`${anchor} 的函数体没有闭合`);
+}
+
 /** 取接口/类型声明的花括号内容 */
 function interfaceBodyOf(text: string, name: string): string {
   const matched = new RegExp(`\\b${name}\\s*(?:<[^>]*>)?\\s*\\{`).exec(text);
@@ -102,6 +137,8 @@ function withoutInternalRefs(body: string): string {
 }
 
 const EXPORT_SOURCE = 'src/services/backupLocalLibrary.ts';
+/** HI-02 批次 C：片单域快照是第二个导出侧，规则 ① 同样适用（条目里那格 `nav` 是本机身份的宿主） */
+const COLLECTIONS_EXPORT_SOURCE = 'src/services/backupCollections.ts';
 const PURGE_SOURCE = 'src/services/localScanService.ts';
 /** 备份文档里本地片库那部分的类型定义（结构与导出实现分处两文件，两条都要扫） */
 const TYPES_SOURCE = 'src/types/index.ts';
@@ -115,6 +152,10 @@ const NODE_INTERFACES = [
   'BackupLocalProgressNode',
   'BackupLocalKvNode',
   'BackupLocalLibrary',
+  'BackupCollections',
+  'BackupCollectionNode',
+  'BackupCollectionItemNode',
+  'BackupCollectionLocalRef',
 ];
 
 /** 允许碰暂存表的文件：仓储自身、迁移/模式、写入侧（导出摊行 + 匹配应用）、事件与常量、以及只念条数的备份页/向导 */
@@ -139,6 +180,7 @@ describe('备份重关联守卫（BK-02）', () => {
   it('扫到了源码文件（防目录移动后静默空跑）', () => {
     expect(FILES.length).toBeGreaterThan(300);
     expect(FILES).toContain(EXPORT_SOURCE);
+    expect(FILES).toContain(COLLECTIONS_EXPORT_SOURCE);
     expect(FILES).toContain(PURGE_SOURCE);
   });
 
@@ -151,6 +193,12 @@ describe('备份重关联守卫（BK-02）', () => {
     }
     for (const fn of ['toFileNode', 'toOrphanFileNode', 'toWorkNode', 'toProgressNode', 'summarizeLocalLibrary']) {
       for (const key of nonPortableKeysOf(bodyOf(source, fn))) hits.push(`${fn} -> ${key}`);
+    }
+    // 片单侧的导出构造：`nav` 只留在线族，本地族换成 `localRef` 锚点（`normalizeNav` 在导入侧，
+    // 它写 `fileId: null` 是**强制清空**那一格，不是往文档里塞本机身份，故不在扫描面内）
+    const collectionsSource = sourceOf(COLLECTIONS_EXPORT_SOURCE);
+    for (const fn of ['collectCollections', 'toItemNode']) {
+      for (const key of nonPortableKeysOf(bodyOf(collectionsSource, fn))) hits.push(`${fn} -> ${key}`);
     }
     const types = sourceOf(TYPES_SOURCE);
     for (const name of NODE_INTERFACES) {
@@ -241,6 +289,8 @@ const REPO_STORE: Record<string, string> = {
   relinkItemRepo: 'relinkItems',
   historyRepo: 'history',
   kvRepo: 'kv',
+  collectionRepo: 'collections',
+  collectionItemRepo: 'collectionItems',
 };
 
 /** 取 `name(...)` 的实参文本（按括号深度配平，嵌套调用不会被截断） */
@@ -301,6 +351,21 @@ describe('事务范围与 store 清单（BK-02 批次 F）', () => {
     const declared = withTxStoresOf(body);
     expect(txStoresOf(body).filter((store) => !declared.includes(store))).toEqual([]);
     expect(declared).toContain('kv');
+  });
+
+  it('backupService.importData 的事务清单覆盖片单两表（REV-02 同款缺陷的静态防线）', () => {
+    // 锚点取实现而不是接口声明：`bodyOf(source,'importData')` 会先命中 `BackupService` 里那行签名
+    const body = bodyAfter(sourceOf('src/services/backupService.ts'), 'async importData(');
+    const used = txStoresOf(body);
+    const declared = withTxStoresOf(body);
+    // 扫描确实看见了事务内的片单调用（否则下面两条是永真断言）
+    expect(used).toContain('collectionItems');
+    expect(used).toContain('collections');
+    expect(used.filter((store) => !declared.includes(store))).toEqual([]);
+    // 少写一个 store，覆盖模式那句 `clear(tx)` 就在事务外自开事务，外层事务提前提交 →
+    // 「清了一半库」——正是 REV-02 当年那个 `InvalidStateError` 的形态
+    expect(declared).toContain('collections');
+    expect(declared).toContain('collectionItems');
   });
 
   it('正控制：清单漏掉 localFiles 而事务里读它，会被抓到', () => {

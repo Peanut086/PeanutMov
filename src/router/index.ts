@@ -130,6 +130,19 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresLayout: false, depth: 1, title: '收藏' },
   },
   {
+    // HI-02：片单（与收藏、历史各自记账，不做双向同步 —— 决策 D4）
+    path: '/collections',
+    name: 'collections',
+    component: () => import('@/views/CollectionsView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '片单' },
+  },
+  {
+    path: '/collections/:id',
+    name: 'collection-detail',
+    component: () => import('@/views/CollectionDetailView.vue'),
+    meta: { requiresLayout: false, depth: 2, title: '片单' },
+  },
+  {
     path: '/settings',
     name: 'settings',
     component: () => import('@/views/SettingsView.vue'),

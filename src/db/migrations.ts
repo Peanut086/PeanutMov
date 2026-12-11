@@ -119,6 +119,21 @@
  *   回滚方式：`git revert` 后 v17 及以下客户端忽略多出的 store，修复队列退回批次 A 的
  *   「知道有几条、不知道是哪条」；装过 v18 的设备装回 v17 包走 `E_VERSION_UNSUPPORTED`
  *   （db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v19（2026-12-11，HI-02）：新增 `collections` / `collectionItems` 两张 store（片单本体 +
+ *   条目，主键分别 = `stableId('col', ...)` / `stableId('colitem', collectionId, 作品键)`，
+ *   索引 `by-updated` 与 `[collectionId, sortOrder]`）。纯新增 store，迁移内**不回填**：
+ *   片单是用户在界面上建出来的，versionchange 窗口里既没有片单也没有可归拢的对象——
+ *   「把收藏自动变成一张片单」看着贴心，实际是拿一批按源条目散着的行去猜用户的意图，
+ *   猜错了那张单就再也删不干净（同 v7/v8/v12/v13 的口径）。
+ *   **进备份**（`BACKUP_SCHEMA_VERSION` 7→8）：这是本仓第一张随备份进出的用户手工本地域表。
+ *   条目绑的是根标题（可移植），只有 `nav` 里的本机 id 不可移植，那部分走 BK-02 的暂存重关联，
+ *   匹配不上就整条留着标 `pendingRelink`，不当丢弃（决策 D5）。
+ *   回滚方式：`git revert` 后 v18 及以下客户端忽略多出的 store，片单入口整块消失，收藏/历史
+ *   照旧（读的直接是既有表，不会读到脏数据）。备份那一头**不兼容**：`normalizeBackupFile`
+ *   对 `schemaVersion > BACKUP_SCHEMA_VERSION` 直接抛 `E_VERSION_UNSUPPORTED`（不是忽略节点），
+ *   所以回滚后老客户端连这份 v8 备份整体都导不进来——要回滚得连备份一起回，别指望
+ *   「老 App 导新备份只是少了片单」；装过 v19 的设备装回 v18 包同样走 `E_VERSION_UNSUPPORTED`
+ *   （db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -377,5 +392,25 @@ export function upgrade(
   if (oldVersion < 18) {
     const issues = db.createObjectStore('localScanIssues', { keyPath: 'id' });
     issues.createIndex('by-root', 'rootId');
+  }
+  // v19（HI-02）：collections / collectionItems（片单本体 + 条目）。纯新增 store，迁移内**不回填**：
+  // 片单只能由用户在界面上建出来，老库没有「待归拢的片单」这种东西。把收藏自动转成一张片单
+  // 看着省事，实际是按源条目散行猜用户意图——收藏一条 `sourceId:mediaId`，同一部作品在三个源
+  // 上就是三条，照搬进片单会把「跨源同作品只出现一个主条目」这条要求当场实现反。
+  // `collections` 只建 `by-updated`（列表按最近使用排序 + 条目写入刷新父行同一个口子）；
+  // `collectionItems` 只建 `[collectionId, sortOrder]` 复合（唯一的列表读法，删单级联清行也走它）：
+  // 「这个作品进了哪些片单」在 ≤COLLECTION_ITEMS_MAX 行里现数，不建 by-root——根标题会被手动
+  // 合并边改写，按它建索引等于把一批迟早对不上的键焊进库里（升级规则 1：索引建了删不掉）。
+  // 进备份（BACKUP_SCHEMA_VERSION 7→8）：条目本体绑根标题可移植，只有 nav 里的本机 id 不可移植，
+  // 那部分进 BK-02 的暂存重关联，匹配不上留 pendingRelink 标记，不丢条目。
+  // 回滚方式：git revert 后 v18 及以下客户端忽略多出的 store，片单入口整块消失；老客户端导
+  // v8 备份会整体被 E_VERSION_UNSUPPORTED 挡下（normalizeBackupFile 是拒绝不是忽略节点），
+  // 要回滚得连备份一起回；装过 v19 的设备装回 v18 包走 E_VERSION_UNSUPPORTED
+  // （db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 19) {
+    const collections = db.createObjectStore('collections', { keyPath: 'id' });
+    collections.createIndex('by-updated', 'updatedAt');
+    const collectionItems = db.createObjectStore('collectionItems', { keyPath: 'id' });
+    collectionItems.createIndex('by-collection', ['collectionId', 'sortOrder']);
   }
 }

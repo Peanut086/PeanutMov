@@ -1,12 +1,12 @@
 /**
  * 应用根部的退出收口（PL-04 批次 E + HM-03B）
  *
- * 7 个 store 都写了 `$dispose`（取消订阅、abort 在飞请求、清定时器），但应用根部只调过
- * `library` 那一份——其余 6 份契约写完就没被履行过：退出与 HMR 重建时订阅仍在、请求仍在飞，
+ * 各 store 都写了 `$dispose`（取消订阅、abort 在飞请求、清定时器），但应用根部只调过
+ * `library` 那一份——其余几份契约写完就没被履行过：退出与 HMR 重建时订阅仍在、请求仍在飞，
  * 测试里还会跨例串状态。这里把它们一次接上。
  *
  * 三条口径：
- * - **逐个隔离**：一个 store 抛错不能带走其他 6 个。退出路径上没人接异常，抛出来只会把
+ * - **逐个隔离**：一个 store 抛错不能带走其他的。退出路径上没人接异常，抛出来只会把
  *   后面的收口全部跳过，那正是本批次要治的形态。
  * - **缺方法当问题上报**：登记表里的 store 没有 `$dispose` 时计入 `missing` 并记日志，
  *   而不是静默跳过——「新加的 store 忘了接」必须看得见（守卫用例见 `tests/arch/lifecycleGuards`）。
@@ -25,6 +25,7 @@
  */
 import { clearSessionCaches } from '@/services/libraryService';
 import { useCacheStore } from '@/stores/cacheStore';
+import { useCollectionStore } from '@/stores/collectionStore';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -40,6 +41,7 @@ const DISPOSAL_TARGETS: ReadonlyArray<readonly [string, () => DisposableStore]> 
   ['library', useLibraryStore],
   ['history', useHistoryStore],
   ['favorite', useFavoriteStore],
+  ['collection', useCollectionStore],
   ['settings', useSettingsStore],
   ['download', useDownloadStore],
   ['cache', useCacheStore],
@@ -81,7 +83,7 @@ export function disposeAllStores(): StoreDisposalReport {
       logger.warn(`store 退出收口失败：${id}`, error);
     }
   }
-  // 服务层的会话缓存与 store 同批收口，但要单独套一层：上面 7 个 store 里谁抛错都不该影响它，
+  // 服务层的会话缓存与 store 同批收口，但要单独套一层：登记表里那些 store 谁抛错都不该影响它，
   // 反过来它抛错也不该回头影响 store（store 循环已经跑完了）
   try {
     clearSessionCaches();

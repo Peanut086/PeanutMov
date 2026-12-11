@@ -30,9 +30,9 @@ import { KV_KEY_HI_WORK_HISTORY_REBUILT } from '@/db/kvKeys';
 import { appEvents } from '@/services/events';
 import { localEpisodeInfoOf } from '@/services/localEpisodeKey';
 import { mediaMergeService } from '@/services/mediaMerge';
-import { resolveMergeRoot } from '@/services/searchAggregate';
 import { localWorkIdOf } from '@/services/localWorkProjectionService';
 import { EPISODE_ANY, showRefOf } from '@/services/skipProjection';
+import { workKeyOf } from '@/services/workKey';
 import { dirOfPath } from '@/shared/localPaths';
 import { logger } from '@/shared/logger';
 import type {
@@ -66,30 +66,9 @@ interface Fact {
   updatedAt: number;
 }
 
-/** 认不出根标题的作品键（`m:<mediaId>` 那族）自成一卡时用的命名空间前缀 */
-const ORPHAN_PREFIX = '~';
-
 /**
- * 从作品键取出用于聚合的根标题。
- *
- * `showRefOf` 的键形如 `s:<根>#<季号>` / `x:<根>` / `m:<mediaId>`。季号在最后一个 `#` 之后
- * 而不是第一个：根标题本身带 `#` 的片子存在（少数源会写「片名 #1」），按第一个切会把两部并成一部。
+ * 从作品键取出用于聚合的根标题、以及孤儿键前缀，都在 `workKey`（HI-02 起片单共用同一把键）。
  */
-function rootOfShowKey(showKey: string): string | null {
-  if (showKey.startsWith('s:')) {
-    const at = showKey.lastIndexOf('#');
-    return at > 2 ? showKey.slice(2, at) : showKey.slice(2);
-  }
-  if (showKey.startsWith('x:')) return showKey.slice(2) || null;
-  return null;
-}
-
-/** 作品主键（决策 W1）：折叠手动合并后的根标题；认不出根就自成一张卡 */
-export function workKeyOf(showKey: string, mergeTable: Record<string, string> = {}): string {
-  const root = rootOfShowKey(showKey);
-  if (!root) return `${ORPHAN_PREFIX}${showKey}`;
-  return resolveMergeRoot(root, mergeTable);
-}
 
 function mergeTable(): Record<string, string> {
   return mediaMergeService.table.value;

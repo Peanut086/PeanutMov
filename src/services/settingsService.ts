@@ -9,6 +9,8 @@
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { blobRepo } from '@/db/repositories/blobRepo';
 import { categoryRepo } from '@/db/repositories/categoryRepo';
+import { collectionItemRepo } from '@/db/repositories/collectionItemRepo';
+import { collectionRepo } from '@/db/repositories/collectionRepo';
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { episodeRepo } from '@/db/repositories/episodeRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
@@ -584,7 +586,7 @@ export const settingsService = {
       [
         'sources', 'media', 'lines', 'episodes', 'categories', 'history', 'favorites',
         'downloads', 'blobs', 'danmakuCache', 'epgCache', 'reminders', 'playbackProgress',
-        'workHistory',
+        'workHistory', 'collections', 'collectionItems',
       ],
       'readwrite',
       async (tx) => {
@@ -600,6 +602,9 @@ export const settingsService = {
         await playbackProgressRepo.clear(tx);
         // HI-01 决策 W4 的第三面：投影跟着事实表同事务清掉，否则「清空全部」之后历史页还留着卡
         await workHistoryRepo.clear(tx);
+        // HI-02：片单是手工数据，「清空全部」不含它的话，用户清完换订阅还会看见旧单
+        await collectionRepo.clear(tx);
+        await collectionItemRepo.clear(tx);
         // blobs / 缓存 / 提醒也在此事务内（tx 已包含这些 store）
         await tx.objectStore('blobs').clear();
         await tx.objectStore('danmakuCache').clear();
@@ -626,6 +631,7 @@ export const settingsService = {
     appEvents.emit('sources:changed', { reason: 'remove' });
     appEvents.emit('history:changed', { id: null });
     appEvents.emit('favorites:changed', { id: null });
+    appEvents.emit('collections:changed', { id: null });
     appEvents.emit('downloads:changed', { id: null });
     appEvents.emit('work-history:changed', { workId: null });
   },

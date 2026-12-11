@@ -15,6 +15,7 @@ import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { STORE_NAMES, type ChannelPrefsRecord, type DanmakuCacheRecord, type EpgSourceRecord, type ReminderRecord, type StoreName } from '@/db/schema';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
 import { DEMO_ITEM_COUNT } from '@/data/demo/demoCatalog';
+import { collectionService } from '@/services/collectionService';
 import { downloadService } from '@/services/downloadService';
 import { recordProgress } from '@/services/playbackProgressService';
 import { settingsService } from '@/services/settingsService';
@@ -36,12 +37,15 @@ import { resetAll } from './helpers';
  * 失败时不留半清空状态。
  *
  * PL-02 决策 V2 追加 `playbackProgress`：它与 `history` 同属「看到哪」，只清历史会留下
- * 「清空了但还记着位置」——于是清单变成 10 张，前置与断言一起跟着走。
+ * 「清空了但还记着位置」——于是清单变成 11 张，前置与断言一起跟着走。
+ *
+ * HI-02 追加 `collections` / `collectionItems`：片单是用户手工攒的，「清空全部」漏掉它的话，
+ * 用户清完换订阅还会看见旧片单，而片单条目里存的是本机派生的作品引用——旧片的引用会错指新片。
  */
 
 const NOW = 1_700_000_000_000;
 
-/** 10 张业务表（不含 kv：设置与合规状态需要保留） */
+/** 12 张业务表（不含 kv：设置与合规状态需要保留） */
 const BUSINESS_STORES: StoreName[] = [
   STORE_NAMES.sources,
   STORE_NAMES.media,
@@ -50,6 +54,8 @@ const BUSINESS_STORES: StoreName[] = [
   STORE_NAMES.categories,
   STORE_NAMES.history,
   STORE_NAMES.favorites,
+  STORE_NAMES.collections,
+  STORE_NAMES.collectionItems,
   STORE_NAMES.downloads,
   STORE_NAMES.blobs,
   STORE_NAMES.playbackProgress,
@@ -208,6 +214,10 @@ async function seedBusinessData(): Promise<void> {
   ]);
   await historyRepo.save(makeHistory('custom-src', 'm1'));
   await favoriteRepo.save(makeFavorite('custom-src', 'm1'));
+  // HI-02：走服务层正门攒一张单两条目——「有片单可清」得是真的写出来的行，不是硬塞进 store 的假数据
+  const collection = await collectionService.create({ name: '周末看' });
+  await collectionService.addItem(collection.id, { title: '琅琊榜' });
+  await collectionService.addItem(collection.id, { title: '士兵突击' });
   await downloadRepo.save(makeTask('task-1'));
   await blobRepo.put({
     key: 'task-1',
@@ -238,14 +248,14 @@ describe('REV-02 settingsService.resetAllData', () => {
     await seedBusinessData();
   });
 
-  it('前置：10 张业务表都有数据（否则清空断言无意义）', async () => {
+  it('前置：12 张业务表都有数据（否则清空断言无意义）', async () => {
     const counts = await storeCounts();
     for (const name of BUSINESS_STORES) {
       expect(counts[name], `${name} 应有数据`).toBeGreaterThan(0);
     }
   });
 
-  it('keepDemo=false：10 张表全部清空，且不抛 E_DB', async () => {
+  it('keepDemo=false：12 张表全部清空，且不抛 E_DB', async () => {
     await expect(settingsService.resetAllData({ keepDemo: false })).resolves.toBeUndefined();
 
     const counts = await storeCounts();
@@ -257,6 +267,8 @@ describe('REV-02 settingsService.resetAllData', () => {
       categories: 0,
       history: 0,
       favorites: 0,
+      collections: 0,
+      collectionItems: 0,
       downloads: 0,
       blobs: 0,
       playbackProgress: 0,
@@ -289,6 +301,9 @@ describe('REV-02 settingsService.resetAllData', () => {
     expect(await mediaRepo.countBySource('custom-src')).toBe(0);
     expect(await historyRepo.listAllRaw()).toHaveLength(0);
     expect(await favoriteRepo.listAll()).toHaveLength(0);
+    // HI-02：片单本体与条目都归零（补种演示数据不该造出片单，所以这里期望的是 0 而不是「恢复一张」）
+    expect(await collectionService.list()).toHaveLength(0);
+    expect(await collectionService.itemCount()).toBe(0);
     expect(await downloadRepo.listAll()).toHaveLength(0);
     expect(await blobRepo.count()).toBe(0);
     expect(await categoryRepo.listBySource('custom-src')).toHaveLength(0);
@@ -301,7 +316,7 @@ describe('REV-02 settingsService.resetAllData', () => {
     expect(await episodeRepo.listByMedia(demoMedia?.id ?? '')).not.toHaveLength(0);
   });
 
-  it('失败时无半清空状态：事务内任一清除抛错 → 10 张表保持原样', async () => {
+  it('失败时无半清空状态：事务内任一清除抛错 → 12 张表保持原样', async () => {
     const before = await storeCounts();
     const sourcesBefore = (await sourceRepo.list()).map((row) => row.id).sort();
 

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { withTx } from '@/db/index';
+import { collectionItemRepo } from '@/db/repositories/collectionItemRepo';
+import { collectionRepo } from '@/db/repositories/collectionRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { kvRepo } from '@/db/repositories/kvRepo';
@@ -8,10 +10,19 @@ import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { backupFileKeyOf } from '@/services/backupLocalLibrary';
 import { backupService } from '@/services/backupService';
+import { collectionItemIdOf, collectionItemKeyOf } from '@/services/collectionService';
 import { KV_KEY_RELINK_SESSION } from '@/db/kvKeys';
 import { AppError } from '@/shared/errors';
 import { BACKUP_SCHEMA_VERSION } from '@/shared/constants';
-import type { BackupFile, FavoriteRecord, HistoryRecord, RelinkItem, Source } from '@/types';
+import type {
+  BackupFile,
+  CollectionItemRecord,
+  CollectionRecord,
+  FavoriteRecord,
+  HistoryRecord,
+  RelinkItem,
+  Source,
+} from '@/types';
 
 import { resetAll } from './helpers';
 
@@ -357,5 +368,174 @@ describe('BK-02 暂存写入的事务原子性（决策 U6）', () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.sessionId === sessionId && row.match === 'pending')).toBe(true);
     expect(new Set(rows.map((row) => row.rootId))).toEqual(new Set(['']));
+  });
+});
+
+/* ---------- HI-02（批次 C，备份 v8）：片单两张表跟着同一笔事务走 ---------- */
+
+const DOC_COL_ID = 'col-doc';
+
+/** 文档里的条目节点形状（不是库内记录：没有 `id`，线索只有 `nav` / `localRef` 两格） */
+function docItem(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    collectionId: DOC_COL_ID,
+    root: '士兵突击',
+    fallbackKey: null,
+    title: '士兵突击',
+    posterUrl: null,
+    type: 'series',
+    year: 2006,
+    note: '第九集那段',
+    sourceIds: ['src-a'],
+    sortOrder: 1024,
+    addedAt: NOW - 5000,
+    updatedAt: NOW - 1000,
+    nav: null,
+    localRef: null,
+    ...over,
+  };
+}
+
+function collectionsSection(items: Array<Record<string, unknown>>): Record<string, unknown> {
+  return {
+    exportedAt: NOW,
+    collections: [
+      { id: DOC_COL_ID, name: '想看', note: null, createdAt: NOW - 9000, updatedAt: NOW - 1000 },
+    ],
+    items,
+  };
+}
+
+/** 库内那条片单记录（本机侧现况，用于断言「没带段就不动」与「新者胜」） */
+function localCollection(over: Partial<CollectionRecord> = {}): CollectionRecord {
+  return {
+    id: 'col-local',
+    name: '本机想看',
+    note: null,
+    createdAt: NOW - 20_000,
+    updatedAt: NOW - 20_000,
+    ...over,
+  };
+}
+
+function localItemRow(over: Partial<CollectionItemRecord> = {}): CollectionItemRecord {
+  return {
+    id: collectionItemIdOf(DOC_COL_ID, collectionItemKeyOf({ root: '士兵突击', fallbackKey: null, title: '士兵突击' })),
+    collectionId: DOC_COL_ID,
+    root: '士兵突击',
+    fallbackKey: null,
+    title: '士兵突击',
+    posterUrl: null,
+    type: 'series',
+    year: 2006,
+    note: '本机刚改的备注',
+    nav: null,
+    sourceIds: [],
+    pendingRelink: false,
+    sortOrder: 1024,
+    addedAt: NOW - 20_000,
+    updatedAt: NOW - 20_000,
+    ...over,
+  };
+}
+
+function v8Backup(tag: string, items: Array<Record<string, unknown>>): BackupFile {
+  // 片单段刻意按「未经校验的原始 JSON」传：类型只能经 `unknown` 落地，那正是被测的防线
+  return { ...localBackup(tag), collections: collectionsSection(items) } as unknown as BackupFile;
+}
+
+describe('HI-02 片单域导入（备份 v8）', () => {
+  beforeEach(async () => {
+    await resetAll();
+  });
+
+  it('没带片单段的备份不动本机片单，覆盖模式也不清（决策 U2 的边界）', async () => {
+    await collectionRepo.save(localCollection());
+    await collectionItemRepo.save(localItemRow());
+
+    const report = await backupService.importData(localBackup('v7'), 'overwrite');
+
+    expect(report.collections).toBe(0);
+    expect(report.collectionItems).toBe(0);
+    expect((await collectionRepo.list()).map((row) => row.id)).toEqual(['col-local']);
+    expect(await collectionItemRepo.countAll()).toBe(1);
+  });
+
+  it('带段即事实：覆盖模式先清两张表，再按备份写回', async () => {
+    await collectionRepo.save(localCollection());
+    await collectionItemRepo.save(localItemRow({ collectionId: 'col-local', root: '本机那条' }));
+
+    const report = await backupService.importData(v8Backup('v8', [docItem()]), 'overwrite');
+
+    expect(report).toMatchObject({ collections: 1, collectionItems: 1, collectionItemsPendingRelink: 0 });
+    expect((await collectionRepo.list()).map((row) => row.id)).toEqual([DOC_COL_ID]);
+    const rows = await collectionItemRepo.listAll();
+    expect(rows.map((row) => row.collectionId)).toEqual([DOC_COL_ID]);
+    expect(rows[0]).toMatchObject({ note: '第九集那段', year: 2006, sortOrder: 1024, pendingRelink: false });
+  });
+
+  it('锚点接得回来的条目才标 pending，并摊出一条 collectionItem 暂存行', async () => {
+    const items = [
+      docItem(),
+      docItem({
+        root: '凡人修仙传',
+        title: '凡人修仙传',
+        localRef: { rootIndex: 1, fileKey: backupFileKeyOf(1, '凡人修仙传/ep01.mkv'), relativePath: '凡人修仙传/ep01.mkv' },
+      }),
+      docItem({
+        root: '没有那个根',
+        title: '没有那个根',
+        localRef: { rootIndex: 7, fileKey: backupFileKeyOf(7, 'x/y.mkv'), relativePath: 'x/y.mkv' },
+      }),
+    ];
+
+    const report = await backupService.importData(v8Backup('v8', items), 'merge');
+
+    // 报告念的是「真标了几条待重关联」：rootIndex 7 不在快照的根里，标了就是条消不掉的告警
+    expect(report).toMatchObject({ collectionItems: 3, collectionItemsPendingRelink: 1 });
+    const rows = await collectionItemRepo.listAll();
+    expect(rows).toHaveLength(3);
+    const pendingByTitle = new Map(rows.map((row) => [row.title, row.pendingRelink]));
+    expect(pendingByTitle.get('士兵突击')).toBe(false);
+    expect(pendingByTitle.get('凡人修仙传')).toBe(true);
+    expect(pendingByTitle.get('没有那个根')).toBe(false);
+
+    const sessionId = await kvRepo.get<string>(KV_KEY_RELINK_SESSION);
+    const staging = (await relinkItemRepo.listBySession(sessionId!)).filter((row) => row.kind === 'collectionItem');
+    expect(staging).toHaveLength(1);
+    expect(staging[0]).toMatchObject({ rootIndex: 1, match: 'pending', rootId: '', fileId: null });
+    expect((staging[0].payload as { title?: string }).title).toBe('凡人修仙传');
+  });
+
+  it('merge 新者胜：本机改得更晚的条目不被备份盖回旧备注', async () => {
+    await collectionRepo.save(localCollection({ id: DOC_COL_ID, updatedAt: NOW - 3000 }));
+    await collectionItemRepo.save(localItemRow({ updatedAt: NOW + 10_000 }));
+
+    const report = await backupService.importData(v8Backup('v8', [docItem()]), 'merge');
+
+    expect(report).toMatchObject({ collections: 1, collectionItems: 0 });
+    expect((await collectionItemRepo.listAll())[0].note).toBe('本机刚改的备注');
+  });
+
+  it('正控制：本机更旧时同一条 merge 导入确实会写回备份内容', async () => {
+    await collectionItemRepo.save(localItemRow({ updatedAt: NOW - 30_000 }));
+
+    const report = await backupService.importData(v8Backup('v8', [docItem()]), 'merge');
+
+    expect(report.collectionItems).toBe(1);
+    expect((await collectionItemRepo.listAll())[0].note).toBe('第九集那段');
+  });
+
+  it('条目主键由备份算出（幂等）：同一份备份连导两次不攒重复行', async () => {
+    const backup = v8Backup('v8', [docItem()]);
+    await backupService.importData(backup, 'merge');
+    const first = await collectionItemRepo.listAll();
+    await backupService.importData(backup, 'merge');
+    const second = await collectionItemRepo.listAll();
+
+    expect(second.map((row) => row.id)).toEqual(first.map((row) => row.id));
+    expect(second).toHaveLength(1);
+    // 主键口径与写侧完全一致：重关联就是拿这个 id 去接那条暂存行
+    expect(second[0].id).toBe(collectionItemIdOf(DOC_COL_ID, collectionItemKeyOf(second[0])));
   });
 });

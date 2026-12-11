@@ -26,6 +26,7 @@
  *    撤销覆盖全部这些根，不会只留最后一个。
  */
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { collectionItemRepo } from '@/db/repositories/collectionItemRepo';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
@@ -52,7 +53,10 @@ import { hashLocalSample, revisionOf } from '@/services/localFingerprint';
 import { backupFileKeyOf, backupWorkKeyOf, dirOfRelativePath, posterPathOf } from '@/services/backupLocalLibrary';
 import { localFileVersionKeyOf } from '@/services/playbackProgressService';
 import { localWorkIdOf } from '@/services/localWorkProjectionService';
+import { localEpisodeInfoOf } from '@/services/localEpisodeKey';
+import { collectionItemIdOf, collectionItemKeyOf } from '@/services/collectionService';
 import type {
+  BackupCollectionItemNode,
   BackupLocalFileNode,
   BackupLocalKvNode,
   BackupLocalParseOverrideNode,
@@ -775,8 +779,11 @@ function payloadPortableFileKey(item: RelinkItem): string | null {
     | BackupLocalProgressNode
     | BackupLocalKvNode
     | BackupLocalWorkMetadataNode
+    | BackupCollectionItemNode
     | null;
   if (!payload) return null;
+  // 片单条目把锚点嵌在 `localRef` 里（它还得带着片单 id 与标题，不像其余几族只有一格文件引用）
+  if ('localRef' in payload) return payload.localRef?.fileKey ?? null;
   if ('fileKey' in payload) return payload.fileKey ?? null;
   if ('nfoFileKey' in payload) return payload.nfoFileKey ?? null;
   return null;
@@ -849,6 +856,8 @@ export interface RelinkApplyResult {
   posterOverrides: number;
   workMetadata: number;
   kv: number;
+  /** HI-02：把起播线索接回本机文件的片单条目数（条目本体在导入那一步就已落库，这里只补线索） */
+  collectionItems: number;
   /** 因本机已有更新的同类数据而没写的行数（新者胜） */
   keptNewer: number;
   /** 被代次闸门拦下（扫描并发跑过），整批未写 */
@@ -865,8 +874,9 @@ function emptyJournal(sessionId: string): RelinkApplyJournal {
     posterDirs: [],
     workMetadata: [],
     kv: [],
+    collectionItems: [],
     staged: [],
-    counts: { progress: 0, parseOverride: 0, posterOverride: 0, workMetadata: 0, kv: 0 },
+    counts: { progress: 0, parseOverride: 0, posterOverride: 0, workMetadata: 0, kv: 0, collectionItem: 0 },
   };
 }
 
@@ -910,6 +920,7 @@ export async function applyRelinkRoot(
     posterOverrides: 0,
     workMetadata: 0,
     kv: 0,
+    collectionItems: 0,
     keptNewer: 0,
     fenced: false,
     journal,
@@ -935,6 +946,9 @@ export async function applyRelinkRoot(
       'localPosterOverrides',
       'workMetadata',
       'playbackProgress',
+      // HI-02：片单条目的线索回写要读改 `collectionItems`——正式行在导入那一步已落库，
+      // 这一趟只补 `nav` 并摘掉 `pendingRelink`，不新增也不删除任何条目
+      'collectionItems',
       'relinkItems',
       'kv',
     ],
@@ -1198,6 +1212,47 @@ export async function applyRelinkRoot(
         }
       }
 
+      /* ---- 片单条目的起播线索（HI-02 决策 D5） ---- */
+      // 只补 `nav` 与 `pendingRelink`：条目本体（标题、备注、手动序）在「恢复片单」那一步
+      // 已经落库，这一趟既不新增也不删行。本机查不到那一行（用户导完自己删了这条）就跳过——
+      // 重关联不该把用户明确删掉的东西凭空造回来
+      const journaledColItem = new Set(journal.collectionItems.map((entry) => entry.itemId));
+      for (const item of applicable) {
+        if (item.kind !== 'collectionItem') continue;
+        const node = payloadAs<BackupCollectionItemNode>(item);
+        if (!node?.localRef || !item.fileId) continue;
+        const rowId = collectionItemIdOf(node.collectionId, collectionItemKeyOf(node));
+        if (journaledColItem.has(rowId)) continue;
+        const existing = await collectionItemRepo.get(rowId, tx);
+        if (!existing) continue;
+        const entry = await localFileRepo.get(item.fileId, tx);
+        if (!entry) continue;
+        const override = await localParseOverrideRepo.get(entry.id, tx);
+        const info = localEpisodeInfoOf(entry, override ?? null);
+        // 线索按**本机当前文件行**现算（`workId` 是 (rootId, dirPath) 的函数、集号走用户的解析修正），
+        // 口径同 `workHistoryService.localNavOf`。备份里那格 fileId 是导出机器的身分，从来就没带出来
+        await collectionItemRepo.save({
+          ...existing,
+          nav: {
+            origin: 'local',
+            sourceId: null,
+            mediaId: localWorkIdOf(entry.rootId, dirOfRelativePath(entry.relativePath)),
+            episodeId: info.episodeKey,
+            lineId: 'local',
+            taskId: null,
+            fileId: entry.id,
+          },
+          pendingRelink: false,
+          updatedAt: now,
+        }, tx);
+        result.collectionItems += 1;
+        appliedIds.push(item.id);
+        // 不顺手 bump 本体 `collections.updatedAt`：留痕只覆盖条目行，动了本体就撤不回 apply 前的值，
+        // 而列表排序本来按「条目写入时刷新」，补一条线索不构成用户意义上的「改过这张单」
+        journaledColItem.add(rowId);
+        journal.collectionItems.push({ itemId: rowId, prev: existing });
+      }
+
       /* ---- 已应用的暂存行退场 ---- */
       // 只有真写进去的行才退场：被新者胜判掉（`keptNewer`）的那些留在表里，
       // 报告页要继续念出它们，否则用户以为「导入的这批数据凭空少了几条」
@@ -1239,6 +1294,7 @@ export async function applyRelinkRoot(
     posterOverride: journal.posterDirs.length,
     workMetadata: journal.workMetadata.length,
     kv: journal.kv.length,
+    collectionItem: journal.collectionItems.length,
   };
   await kvRepo.set(relinkJournalKeyOf(sessionId), journal);
   return result;
@@ -1268,7 +1324,7 @@ export async function undoRelinkApply(sessionId: string): Promise<RelinkApplyJou
   const journal = await loadApplyJournal(sessionId);
   if (!journal) return null;
   await withTx(
-    ['playbackProgress', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'relinkItems', 'kv'],
+    ['playbackProgress', 'localParseOverrides', 'localPosterOverrides', 'workMetadata', 'collectionItems', 'relinkItems', 'kv'],
     'readwrite',
     async (tx) => {
       const kvStore = tx.objectStore(STORE_NAMES.kv);
@@ -1314,6 +1370,12 @@ export async function undoRelinkApply(sessionId: string): Promise<RelinkApplyJou
           else byWork.delete(entry.workId);
         }
         await workMetadataRepo.replaceRoot(rootId, [...byWork.values()], tx);
+      }
+
+      // 片单条目：写回只是给一行已存在的条目补线索（`prev` 必是导入后那条待重关联的原样），
+      // 所以撤销是放回原行而不是删行——删掉会把用户片单里那条一起抹了
+      for (const entry of journal.collectionItems) {
+        if (entry.prev) await collectionItemRepo.save(entry.prev, tx);
       }
 
       for (const entry of journal.kv) {

@@ -11,9 +11,10 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
-import type { HistoryRecord, LoadState, WorkHistoryNav, WorkHistoryRecord } from '@/types';
+import type { HistoryRecord, LoadState, WorkHistoryRecord } from '@/types';
 import type { WorkHistorySnapshot } from '@/services/workHistoryService';
 import { historyGroupOf } from '@/shared/time';
+import { routeOfNav } from '@/shared/workHistoryRoute';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
 import EmptyState from '@/components/common/EmptyState.vue';
@@ -88,36 +89,8 @@ function isSourceRemoved(sourceId: string | null): boolean {
 }
 
 /**
- * 卡面起播按重播线索分派三条链路。键的口径与播放页一致：
- * 本地片库要 `?work=&ep=&file=`，下载要 `?local=1`（本地文件缺失才退回在线），在线只带线路。
+ * 卡面起播按重播线索分派三条链路，键的口径见 `routeOfNav`（与片单条目卡共用一份）。
  */
-function routeOfNav(nav: WorkHistoryNav): Parameters<typeof router.push>[0] {
-  if (nav.origin === 'local') {
-    return {
-      name: 'player',
-      params: { mediaId: nav.mediaId ?? '' },
-      query: {
-        local: '1',
-        work: nav.mediaId ?? '',
-        ...(nav.episodeId ? { ep: nav.episodeId } : {}),
-        ...(nav.fileId ? { file: nav.fileId } : {}),
-      },
-    };
-  }
-  if (nav.origin === 'download') {
-    return {
-      name: 'player',
-      params: { mediaId: nav.mediaId ?? '', ...(nav.episodeId ? { episodeId: nav.episodeId } : {}) },
-      query: { local: '1', ...(nav.lineId ? { lineId: nav.lineId } : {}) },
-    };
-  }
-  return {
-    name: 'player',
-    params: { mediaId: nav.mediaId ?? '', ...(nav.episodeId ? { episodeId: nav.episodeId } : {}) },
-    query: nav.lineId ? { lineId: nav.lineId } : {},
-  };
-}
-
 function playWork(card: WorkHistoryRecord, origin?: HTMLElement): void {
   const nav = card.nav;
   if (!nav?.mediaId) {

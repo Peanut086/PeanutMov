@@ -131,8 +131,8 @@ describe('会话缓存快照与收口（HM-03B）', () => {
     expect(sessionCacheStats().candidate.entries).toBe(0);
     expect(sessionCacheStats().aggregate.entries).toBe(0);
     expect(sessionCacheStats().resolvedPlay.entries).toBe(0);
-    // 7 个 store 的收口结论不受这一步影响：登记表仍是 store 全集，没混进服务层的名字
-    expect(report.disposed).toHaveLength(7);
+    // 8 个 store 的收口结论不受这一步影响：登记表仍是 store 全集，没混进服务层的名字
+    expect(report.disposed).toHaveLength(8);
     expect(report.failed).toEqual([]);
     expect(report.missing).toEqual([]);
     searchSpy.mockRestore();

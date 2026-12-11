@@ -252,6 +252,14 @@ function makeOverview(rootId: string, overrides: Partial<LocalRootOverview> = {}
   };
 }
 
+/**
+ * 「最近入库」的排序键是 `firstSeenAt` 倒序、同值再按路径升序（`localLibraryOverviewService.summarize`）。
+ * 逐条现取 `Date.now()` 会让这一批 fixture 的先后取决于造这 8 个对象花了多久：跨过一毫秒就把
+ * 「前 6 条」换一批人，满载的全量套件里必红（单跑三次也未必绿）。整份文件共用一个戳，
+ * 顺序就成了排序口径的结果而不是时钟的运气，「刚刚」那类相对时间也照旧成立。
+ */
+const RECENT_STAMP = Date.now();
+
 function makeRecent(
   rootId: string,
   name: string,
@@ -263,8 +271,8 @@ function makeRecent(
     name,
     relativePath: `子目录/${name}`,
     size: 1_500_000_000,
-    mtimeMs: Date.now(),
-    firstSeenAt: Date.now(),
+    mtimeMs: RECENT_STAMP,
+    firstSeenAt: RECENT_STAMP,
     hasSubtitle: false,
     ...overrides,
   };

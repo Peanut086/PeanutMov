@@ -36,6 +36,8 @@ import {
 import { BACKUP_LOCAL_INDEX_MAX_FILES, RELINK_MAX_ITEMS } from '@/shared/constants';
 import { djb2, stableId } from '@/shared/id';
 import type {
+  BackupCollectionItemNode,
+  BackupCollections,
   BackupLocalFileNode,
   BackupLocalKvFamily,
   BackupLocalKvNode,
@@ -860,11 +862,16 @@ function toRelinkItem(
  * 一次导入的全部行共享 `sessionId`：报告页按会话聚合，下一次导入只清上一会话的行
  * （决策 U6——覆盖模式清的是暂存表，本地域正式表一条都不动）。超 `RELINK_MAX_ITEMS`
  * 截断并在**最后一行的 `note`** 上留痕，界面据此念「另有 N 条未带入」而不是「全在这」。
+ *
+ * `collections` 是 HI-02 批次 C 带进来的第二份快照：片单条目的**线索**依赖本地文件行，
+ * 与 `parseOverride` 同一种「依附某个文件」的关系，因此也摊暂存行——但它不落正式表，
+ * 正式行在恢复片单那一步就写好了，这一行的作用只是「等文件配上后把 nav 拼回来」。
  */
 export function buildRelinkItems(
   lib: BackupLocalLibrary,
   sessionId: string,
   now = Date.now(),
+  collections?: BackupCollections | null,
 ): { items: RelinkItem[]; dropped: number } {
   const rootNameByIndex = new Map(lib.roots.map((root) => [root.rootIndex, root.displayName]));
   const items: RelinkItem[] = [];
@@ -898,10 +905,32 @@ export function buildRelinkItems(
     const key = `${row.family}|${row.workKey ?? ''}|${row.episodeKey ?? ''}|${row.fileKey ?? ''}`;
     push(kind, row.rootIndex, key, row);
   }
+  const relinkableItems = (collections?.items ?? []).filter((node) => collectionItemRelinkable(node, lib));
+  for (const node of relinkableItems) {
+    const key = `${node.collectionId}|${node.root || node.fallbackKey || node.title}|${node.localRef?.fileKey ?? ''}`;
+    push('collectionItem', node.localRef?.rootIndex ?? 0, key, node);
+  }
   const total =
     lib.roots.length + lib.files.length + lib.works.length + lib.parseOverrides.length +
-    lib.posterOverrides.length + lib.workMetadata.length + lib.progress.length + lib.kv.length;
+    lib.posterOverrides.length + lib.workMetadata.length + lib.progress.length + lib.kv.length +
+    relinkableItems.length;
   return { items, dropped: Math.max(0, total - items.length) };
+}
+
+/**
+ * 一条片单条目的锚点在这份快照里到底接不接得回来。
+ *
+ * 判据只有「它依赖的那个根在不在快照里」：锚点指向 `rootIndex` 不存在，重关联永远配不上，
+ * 于是导入侧就不该把这条标成待重关联——那会在报告页挂一条消不掉的黄色提示，
+ * 用户点进去只有一句「请先选择这个目录备份自本机哪个片库」，而那个目录根本没有记录。
+ */
+export function collectionItemRelinkable(
+  node: BackupCollectionItemNode,
+  lib: BackupLocalLibrary | null | undefined,
+): boolean {
+  if (!node.localRef) return false;
+  const index = node.localRef.rootIndex;
+  return lib?.roots.some((root) => root.rootIndex === index) ?? false;
 }
 
 /** 备份预览/摘要用的计数（不含任何本机身份，纯条数） */

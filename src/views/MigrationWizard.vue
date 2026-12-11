@@ -312,7 +312,7 @@ async function applyRoot(rootIndex: number): Promise<void> {
     title: '把这些记录写回本机片库？',
     message:
       `当前共 ${plan.items.length} 条已配上的记录（其中该目录 ${mine} 条）。`
-      + '写入只动进度、解析确认、封面与元数据，不会移动或删除任何文件。',
+      + '写入只动进度、解析确认、封面、元数据与片单起播线索，不会移动或删除任何文件。',
     confirmText: '写回',
   });
   if (!ok) return;
@@ -329,7 +329,7 @@ async function applyRoot(rootIndex: number): Promise<void> {
     const bound = views.value.find((row) => row.rootIndex === rootIndex)?.boundRootId;
     if (bound) keptMissing.value = { ...keptMissing.value, [bound]: await countMissingProgressByRoot(bound) };
     journalCount.value = (await loadApplyJournal(sessionId.value))?.progress.length ?? 0;
-    toast.success(`该目录已写回 进度${result.progress} / 确认${result.parseOverrides} / 封面${result.posterOverrides} / 元数据${result.workMetadata} / 记录${result.kv}`);
+    toast.success(`该目录已写回 进度${result.progress} / 确认${result.parseOverrides} / 封面${result.posterOverrides} / 元数据${result.workMetadata} / 记录${result.kv}${result.collectionItems > 0 ? ` / 片单线索${result.collectionItems}` : ''}`);
   } catch (e) {
     errorText.value = toErrorShape(e).message;
   } finally {
@@ -349,7 +349,9 @@ async function undoApply(): Promise<void> {
     message:
       `按写回留痕逐条恢复：进度 ${journal.progress.length} 条（本机原有的放回原值，这批新建的才删）、`
       + `识别确认 ${journal.parseOverrides.length} 条、封面 ${journal.posterDirs.length} 个目录、`
-      + `元数据 ${journal.workMetadata.length} 条、记录 ${journal.kv.length} 格。`
+      + `元数据 ${journal.workMetadata.length} 条、记录 ${journal.kv.length} 格`
+      // 撤销只把条目退回「待接回本机文件」那一样，不会把片单里的条目删掉
+      + (journal.collectionItems.length > 0 ? `、片单起播线索 ${journal.collectionItems.length} 条` : '') + '。'
       + `这次写回用掉的 ${journal.staged.length} 条待接记录会回到报告里，可以重新匹配再写；`
       + `文件已配上，「文件不在」的标记不会翻回去。`,
     confirmText: '撤销',
@@ -673,6 +675,10 @@ const reportCells = computed(() => {
             进度 {{ applyResults[row.rootIndex].progress }} · 确认 {{ applyResults[row.rootIndex].parseOverrides }} ·
             封面 {{ applyResults[row.rootIndex].posterOverrides }} · 元数据 {{ applyResults[row.rootIndex].workMetadata }} ·
             记录 {{ applyResults[row.rootIndex].kv }} ·
+            <!-- 片单线索只在真补了的时候念：0 是常态（多数备份没带片单），挂着「片单线索 0」只会让人找这是哪件事 -->
+            <template v-if="applyResults[row.rootIndex].collectionItems > 0">
+              片单线索 {{ applyResults[row.rootIndex].collectionItems }} ·
+            </template>
             本机更新保留 {{ applyResults[row.rootIndex].keptNewer }}
             <template v-if="applyResults[row.rootIndex].fenced">（被扫描代次闸门拦下，未写入）</template>
           </p>

@@ -110,7 +110,8 @@ describe('收口出口本身（幂等 + 真的清账）', () => {
     const second = runExitDisposal();
     const third = runExitDisposal();
 
-    expect(first?.disposed).toHaveLength(7);
+    // 登记表是 8 个 store（HI-02 起含 `collection`）：数量写死是有意的，新增 store 必须在这里显式认账
+    expect(first?.disposed).toHaveLength(8);
     expect(first?.failed).toEqual([]);
     expect(first?.missing).toEqual([]);
     expect(second).toBeNull();

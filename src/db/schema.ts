@@ -11,6 +11,8 @@ import type { DBSchema, IDBPTransaction } from 'idb';
 import type {
   Category,
   ChannelGroupDef,
+  CollectionItemRecord,
+  CollectionRecord,
   DanmakuMatch,
   DownloadTask,
   Episode,
@@ -87,6 +89,10 @@ export const STORE_NAMES = {
   relinkItems: 'relinkItems',
   /** v18（IM-04）：扫描逐条证据（扩展名跳过 / 目录读失败），可整根重建的派生数据 */
   localScanIssues: 'localScanIssues',
+  /** v19（HI-02）：片单本体（用户手工数据，随备份 v8 进出） */
+  collections: 'collections',
+  /** v19（HI-02）：片单条目（一行 = 一个作品在这一张片单里，按根标题绑） */
+  collectionItems: 'collectionItems',
 } as const;
 
 /** Web 端下载内容（技术方案 5.1） */
@@ -404,6 +410,38 @@ export interface CinemaDB extends DBSchema {
     value: LocalScanIssue;
     indexes: {
       'by-root': string;
+    };
+  };
+  /**
+   * v19（HI-02）：片单本体。一行 = 一张片单，主键 = `stableId('col', name, createdAt)`。
+   *
+   * 只建 `by-updated`：片单列表就一个读法——「最近在用的排前面」，条目写入会刷新父行的
+   * `updatedAt`，所以这一个索引同时服务排序和「哪张单刚动过」。
+   * **不建** `by-name`：片单数量受 `COLLECTIONS_MAX`（100）封顶，重名校验是内存里比一遍，
+   * 排序也不按名走；索引建了删不掉（升级规则 1），没人查的键不占这个位置。
+   */
+  collections: {
+    key: string;
+    value: CollectionRecord;
+    indexes: {
+      'by-updated': number;
+    };
+  };
+  /**
+   * v19（HI-02）：片单条目。一行 = 一个作品在一张片单里，主键见 `CollectionItemRecord`——
+   * 「同单同作品唯一」由主键本身保证，加重复条目是点查命中后并线索，不靠索引去重。
+   *
+   * 只建 `by-collection`（`[collectionId, sortOrder]` 复合）：它是本表唯一的列表读法
+   * （按单取全条目且天然有序，省掉一次内存排序），删片单级联清行也走它。
+   * **不建** `by-root` / `by-ref`——「这个作品进了哪些片单」由 fold 在 ≤`COLLECTION_ITEMS_MAX`
+   * （2000）行里现数，而根标题会被手动合并边改写：按它建索引，边一变索引就成一堆指向旧根的死行，
+   * 那张表还得跟着维护（升级规则 1：索引建了删不掉，所以宁可现数）。
+   */
+  collectionItems: {
+    key: string;
+    value: CollectionItemRecord;
+    indexes: {
+      'by-collection': [string, number];
     };
   };
 }

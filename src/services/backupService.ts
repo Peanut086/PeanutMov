@@ -1,9 +1,9 @@
 /**
  * 备份服务（API-13）
  *
- * - 导出：`schemaVersion = 6`，默认脱敏 `auth.password` / `auth.token`；
+ * - 导出：`schemaVersion = 8`（v7 起含本地片库快照，v8 起含片单域），默认脱敏 `auth.password` / `auth.token`；
  * - 导入：校验 `schemaVersion`（缺失/过高 → `E_VERSION_UNSUPPORTED`），
- *   单事务写 sources/favorites/history + 直播域四表 + skipMarks + subscriptions + playbackProgress + 设置 + 用户数据 kv，失败全回滚。
+ *   单事务写 sources/favorites/history + 直播域四表 + skipMarks + subscriptions + playbackProgress + collections/collectionItems + 设置 + 用户数据 kv，失败全回滚。
  *
  * 直播域（v2）：`lives` / `epgSources` / `channelPrefs` / `reminders` 一并备份——
  * 这四张表是换机后最难手工重建的数据（订阅地址、分组排序、节目提醒）。
@@ -36,6 +36,18 @@
  * 前两族的主键是本机随机 id（fileId 由扫描生成、taskId 由下载生成），换台设备指不到任何文件，
  * 带过去只会让陌生位置冒充本机进度。覆盖模式因此**也不整表清空**：本机那两族没参与导入。
  *
+ * 本地片库用户数据（v7，BK-02）：`localLibrary` 节点带的是「便携键 + 用户数据」，
+ * 里面**没有任何本机身份**（`uri` / SAF `documentId` / `rootId` / `fileId` / `workId` 一律不出门）。
+ * 导入只落 `relinkItems` 暂存表，正式表一条不动——恢复那一刻用户还没授权目录，
+ * 写进去的行没有能指向的本机事实。授权并重关联之后由 `backupRelinkService` 重放（决策 U6/U8）。
+ *
+ * 片单域（v8，HI-02 决策 D2/D5）：`collections` 节点带片单本体与条目。条目绑的是作品根标题，
+ * 跨设备天然成立，所以单名、条目、备注、手动序、加入时间**照搬即恢复**；会失效的只有条目里那格
+ * 起播线索——在线族（`sourceId`/`mediaId`）随订阅与源一起走，有效；本地族与下载族的 id 是本机派生的，
+ * 导出时剥掉，本地族另留一个便携锚点（`localRef`），导入侧标 `pendingRelink` 并摊一条重关联暂存行，
+ * 用户授权目录后线索由文件行现算回来。下载任务不随备份恢复（见 `BackupFile.downloads`），
+ * 所以那族线索直接放弃：宁可少一个起播按钮，不能给一个会播错片的按钮。
+ *
  * 正文摘要（v5）：`digest` 是剔除本字段后规范化 JSON 的 SHA-256，读原文的两条入口
  * （`parseBackup` 文件导入、`restoreBackup` 恢复记录）都在解析后、落库前校验，不符即拒——
  * 截断、改动、传输损坏不该静默变成"恢复成功但数据少了"。缺字段只告警（v4 及更早的备份、
@@ -49,6 +61,8 @@ import { toRaw } from 'vue';
 import { withTx } from '@/db/index';
 import { STORE_NAMES } from '@/db/schema';
 import { channelPrefsRepo } from '@/db/repositories/channelPrefsRepo';
+import { collectionItemRepo } from '@/db/repositories/collectionItemRepo';
+import { collectionRepo } from '@/db/repositories/collectionRepo';
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { epgSourceRepo } from '@/db/repositories/epgSourceRepo';
 import { favoriteRepo } from '@/db/repositories/favoriteRepo';
@@ -67,9 +81,15 @@ import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
 import {
   buildRelinkItems,
   collectLocalLibrary,
+  collectionItemRelinkable,
   normalizeLocalLibrary,
   summarizeLocalLibrary,
 } from '@/services/backupLocalLibrary';
+import {
+  collectCollections,
+  normalizeCollections,
+} from '@/services/backupCollections';
+import { collectionItemIdOf, collectionItemKeyOf } from '@/services/collectionService';
 import { kvRepo } from '@/db/repositories/kvRepo';
 import { liveRepo } from '@/db/repositories/liveRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
@@ -120,6 +140,7 @@ import { isNative } from '@/shared/platform';
 import { deleteFile, readTextFile, toShareUrl, writeTextFile } from '@/native/fs';
 import type {
   AppSettings,
+  BackupCollectionItemNode,
   BackupDiff,
   BackupDiffRow,
   BackupFile,
@@ -130,6 +151,7 @@ import type {
   BackupSnapshotInfo,
   BackupSource,
   ChannelPrefs,
+  CollectionItemRecord,
   DeepPartial,
   DownloadTask,
   EpgSource,
@@ -1161,16 +1183,20 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
   // 原来「三样全缺就判格式不支持」会把这种文件挡在门口。仍要求至少有一样是数组/对象形状，
   // 免得一个 `{}` 或纯文本被当成备份导进来。
   const hasLocalLibrary = isRecord(raw['localLibrary']);
+  // HI-02：只带片单的文档同理合法——片单是纯结构数据，不需要任何别的域陪它
+  const hasCollections = isRecord(raw['collections']);
   if (
     !Array.isArray(raw['sources']) &&
     !Array.isArray(raw['favorites']) &&
     !Array.isArray(raw['history']) &&
-    !hasLocalLibrary
+    !hasLocalLibrary &&
+    !hasCollections
   ) {
     throw new AppError('E_PARSE', '备份文件格式不支持');
   }
   // 只归一化一次：这一节在全量口径下是万级行，跑两遍就是把校验开销翻倍付在预览+导入两条链上
   const localLibrary = normalizeLocalLibrary(raw['localLibrary']);
+  const collections = normalizeCollections(raw['collections']);
 
   return {
     schemaVersion,
@@ -1225,6 +1251,8 @@ export function normalizeBackupFile(raw: unknown): BackupFile {
     // BK-02：v6 及更早没有这一节 → 归一化后是 `undefined`，下游一律按「没带本地数据」处理。
     // 归一化本身就把 `uri` / `fileId` / `workId` 那类本机字段挡在外面（见 backupLocalLibrary）。
     ...(localLibrary ? { localLibrary } : {}),
+    // HI-02：v7 及更早同理没有片单节。归一化会把条目里那些指不到本机的线索清成 `null`
+    ...(collections ? { collections } : {}),
   };
 }
 
@@ -1279,6 +1307,7 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     skipMarks,
     subscriptions,
     playbackProgress,
+    collections,
   ] = await Promise.all([
     sourceRepo.list(),
     favoriteRepo.listByCreated(),
@@ -1294,6 +1323,9 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     subscriptionRepo.list(),
     // PL-02 决策 V4：过滤（只留 `origin === 'web'`）在服务层做，本层不再判族
     listExportableProgress(),
+    // HI-02：片单域快照。与本地片库共用同一份根列表口径（`addedAt` 升序）算根序号，
+    // 所以必须在同一次导出里读，不能拿上一轮的缓存
+    collectCollections(),
   ]);
 
   // BK-02：本地片库的可移植快照。单独一趟读，因为它要复用上面已经拿到的设置项，
@@ -1325,6 +1357,42 @@ async function collectBackup(includeCredentials: boolean): Promise<BackupFile> {
     playbackProgress,
     // 没有本地根 = 这台机器没用过本地片库，节点整个不写，而不是写一个空壳让预览念「0 条待重关联」
     ...(localLibrary ? { localLibrary } : {}),
+    // 片单同理：没用过片单就不写这一节，「没带」与「带了一张都没有」是两回事（覆盖模式下后者会清空）
+    ...(collections ? { collections } : {}),
+  };
+}
+
+/* ---------- HI-02：片单域入库 ---------- */
+
+/**
+ * 备份条目 → 库内主键。与写侧共用 `collectionService` 那两个算子，
+ * 预览数出来的键、导入写下去的行、重关联回查的那一条才是同一行（主键即去重）。
+ */
+function backupItemIdOf(node: BackupCollectionItemNode): string {
+  return collectionItemIdOf(node.collectionId, collectionItemKeyOf(node));
+}
+
+/**
+ * 备份条目 → 库内行。`nav` 只有在线族留得下来（归一化时已把本地/下载族的 id 清空），
+ * `pendingRelink` 由调用方按「这份快照能不能把它接回来」判定，不是一律标上等用户处理。
+ */
+function toCollectionItemRecord(node: BackupCollectionItemNode, pendingRelink: boolean): CollectionItemRecord {
+  return {
+    id: backupItemIdOf(node),
+    collectionId: node.collectionId,
+    root: node.root,
+    fallbackKey: node.fallbackKey,
+    title: node.title,
+    posterUrl: node.posterUrl,
+    type: node.type,
+    year: node.year,
+    note: node.note,
+    nav: node.nav,
+    sourceIds: [...node.sourceIds],
+    pendingRelink,
+    sortOrder: node.sortOrder,
+    addedAt: node.addedAt,
+    updatedAt: node.updatedAt,
   };
 }
 
@@ -1485,6 +1553,8 @@ export const backupService: BackupService = {
       skipMarks,
       subscriptions,
       localProgress,
+      localCollections,
+      localCollectionItems,
     ] = await Promise.all([
       sourceRepo.list(),
       favoriteRepo.listAll(),
@@ -1497,6 +1567,9 @@ export const backupService: BackupService = {
       subscriptionRepo.list(),
       // 只比在线那族：本机另两族的行根本不会进备份，算进「删除」就是虚报
       playbackProgressRepo.listExportable().then((rows) => rows.filter((r) => r.origin === 'web')),
+      // 备份没带片单时下面两行也不参与比较——不带 = 不动本机片单，虚报一片「删除」比少一列更糟
+      collectionRepo.list(),
+      collectionItemRepo.listAll(),
     ]);
     const rows: BackupDiffRow[] = [
       diffRow('媒体源', normalized.sources.map((s) => s.id), sources.map((s) => s.id)),
@@ -1519,6 +1592,22 @@ export const backupService: BackupService = {
       diffRow('节目提醒', normalized.reminders.map((r) => r.id), reminders.map((r) => r.id)),
       diffRow('片头/片尾标记', normalized.skipMarks.map((m) => m.id), skipMarks.map((m) => m.id)),
       diffProgressRow('逐版本续播', normalized.playbackProgress, localProgress, mode === 'merge'),
+      // HI-02：只在备份**带了**片单时参与比较。没带 = 这一轮不动本机片单，
+      // 按空数组比较会把满库念成「全部删除」，那是预览里最恶劣的一种虚报
+      ...(normalized.collections
+        ? [
+          diffRow(
+            '片单',
+            normalized.collections.collections.map((row) => row.id),
+            localCollections.map((row) => row.id),
+          ),
+          diffRow(
+            '片单条目',
+            normalized.collections.items.map(backupItemIdOf),
+            localCollectionItems.map((row) => row.id),
+          ),
+        ]
+        : []),
     ];
     // BK-02：本地片库不进上面任何一行——它写的不是正式表，是暂存表。
     // 与 `importData` 用同一套判定（`buildRelinkItems` 的截断口径），预览才不会虚报条数。
@@ -1538,6 +1627,20 @@ export const backupService: BackupService = {
       rows.push({
         label: '本地片库（待重关联）',
         added: Math.min(RELINK_MAX_ITEMS, total),
+        overwritten: 0,
+        removed: 0,
+      });
+    }
+    // HI-02：片单条目的起播线索走同一条重关联链路（暂存行同批写入）。单列一行才念得出
+    // 「片单里有几条要接回本机文件」——混进上面那行会让用户以为少掉的那些是本地片库的事。
+    // 判据与 `importData` 完全一致（锚点依赖的根必须在快照里），否则预览与报告对不上账
+    const pendingCollectionItems = (normalized.collections?.items ?? []).filter(
+      (node) => collectionItemRelinkable(node, normalized.localLibrary),
+    ).length;
+    if (pendingCollectionItems > 0) {
+      rows.push({
+        label: '片单条目（待重关联）',
+        added: pendingCollectionItems,
         overwritten: 0,
         removed: 0,
       });
@@ -1594,11 +1697,18 @@ export const backupService: BackupService = {
     let keptHistory = 0;
     let keptProgress = 0;
 
+    // HI-02：片单域三个写入计数（同样是「真落库多少」而不是「备份带了多少」——
+    //        合并模式的新者胜会让这两个数不同，念成备份条数就是虚报恢复量）。
+    //        声明在事务外：`withTx` 回调里的局部量传不出去。
+    let collectionsRestored = 0;
+    let collectionItemsRestored = 0;
+    let collectionItemsPending = 0;
+
     // BK-02（决策 U6）：一次导入 = 一个重关联会话。会话 id 在事务外生成，
     // 因为它只是这一批暂存行的批次号，不参与任何库内判定；写进 kv 让重关联页刷新后还认得它。
     const relinkSessionId = `rs-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const relinkItems = normalized.localLibrary
-      ? buildRelinkItems(normalized.localLibrary, relinkSessionId, now)
+      ? buildRelinkItems(normalized.localLibrary, relinkSessionId, now, normalized.collections)
       : { items: [], dropped: 0 };
     // 上一次导入的暂存会话（若有）。在事务外读：事务里再开一个自读事务就是 REV-01 那条禁令。
     // 清它是因为「重关联」天然是最近一批事——留着上批只会让报告页把两次导入混着数。
@@ -1619,6 +1729,8 @@ export const backupService: BackupService = {
           'skipMarks',
           'subscriptions',
           'playbackProgress',
+          'collections',
+          'collectionItems',
           'relinkItems',
           'kv',
         ],
@@ -1635,6 +1747,13 @@ export const backupService: BackupService = {
             await skipMarkRepo.clear(tx);
             // 订阅同理：备份里的订阅就是全部订阅，留着旧的会让订阅页多出没了源的空条目
             await tx.objectStore(STORE_NAMES.subscriptions).clear();
+            // HI-02：片单**只在备份带了这一节时**才清空。没带 = 这份备份不负责片单（v7 及更早全是这种），
+            // 清掉等于拿一份旧备份抹掉用户手工攒的单——与本地域「不带就不动」同一条口径
+            if (normalized.collections) {
+              // 先清条目再清单体：同一事务内两步，中途抛错整体回滚，不会留下没了本体只剩条目的孤儿
+              await collectionItemRepo.clear(tx);
+              await collectionRepo.clear(tx);
+            }
             // 播放进度**不能整表清空**（决策 V4）：本机本地/下载那两族的版本键根本不在备份里，
             // 清掉等于让「覆盖导入」顺手删掉没参与导入的数据。只清在线那族。
             await playbackProgressRepo.deleteByOrigin('web', tx);
@@ -1684,6 +1803,35 @@ export const backupService: BackupService = {
           const kvStore = tx.objectStore(STORE_NAMES.kv);
           for (const entry of normalized.kvEntries) {
             await kvStore.put({ key: entry.key, value: entry.value, updatedAt: now });
+          }
+          /* ---- 片单域（HI-02 批次 C，备份 v8） ---- */
+          if (normalized.collections) {
+            // 覆盖模式下上一段已清空，本机现况必然是空集，不必再整表读一遍
+            const prevCollections = mode === 'overwrite'
+              ? new Map<string, number>()
+              : new Map((await collectionRepo.list(tx)).map((row) => [row.id, row.updatedAt]));
+            const prevItems = mode === 'overwrite'
+              ? new Map<string, number>()
+              : new Map((await collectionItemRepo.listAll(tx)).map((row) => [row.id, row.updatedAt]));
+            for (const node of normalized.collections.collections) {
+              const prev = prevCollections.get(node.id);
+              // 合并模式新者胜（决策 U2 的同一把尺）：本机改名/写备注更晚就留着本机的，
+              // 备份不该把这次导入之前用户刚改的那句话盖回旧版
+              if (prev !== undefined && prev > node.updatedAt) continue;
+              await collectionRepo.save({ ...node }, tx);
+              collectionsRestored += 1;
+            }
+            for (const node of normalized.collections.items) {
+              const id = backupItemIdOf(node);
+              const prev = prevItems.get(id);
+              if (prev !== undefined && prev > node.updatedAt) continue;
+              // 待重关联的判据是「锚点依赖的那个根在这份快照里」，不是「有没有锚点」：
+              // 根不在就永远配不上，标 pending 等于挂一条消不掉的告警
+              const pending = collectionItemRelinkable(node, normalized.localLibrary);
+              await collectionItemRepo.save(toCollectionItemRecord(node, pending), tx);
+              collectionItemsRestored += 1;
+              if (pending) collectionItemsPending += 1;
+            }
           }
           // BK-02（决策 U6）：本地片库只落**暂存表**，一条都不进 `localFiles` / `playbackProgress`。
           // 恢复这一刻用户还没授权目录，正式表那些行没有能指向的本机身份，插进去就是死行。
@@ -1745,6 +1893,10 @@ export const backupService: BackupService = {
     appEvents.emit('sources:changed', { reason: 'import' });
     appEvents.emit('favorites:changed', { id: null });
     appEvents.emit('history:changed', { id: null });
+    if (normalized.collections) {
+      // `id: null` = 整域重取：一次导入可能动了很多张单，逐张派发没有意义（服务层的口径）
+      appEvents.emit('collections:changed', { id: null });
+    }
     if (relinkItems.items.length > 0) {
       // 重关联引导页订这个：导入只写了暂存行，用户得先授权目录才会真正常恢复
       appEvents.emit('relink:pending', {
@@ -1789,6 +1941,10 @@ export const backupService: BackupService = {
       playbackProgress: normalized.playbackProgress.length,
       // BK-02：写进暂存表的重关联行数（0 = 这份备份没带本地片库，或本机没有本地根）
       relinkItems: relinkItems.items.length,
+      // HI-02：本次真落库的片单条数。合并模式里「本机更新故没盖」的那些不算恢复
+      collections: collectionsRestored,
+      collectionItems: collectionItemsRestored,
+      collectionItemsPendingRelink: collectionItemsPending,
       // 合并模式的「本机更新未覆盖」计数；覆盖模式两个累加量恒为 0
       keptNewerRows: keptHistory + keptProgress,
       snapshotTaken,

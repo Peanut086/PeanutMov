@@ -44,9 +44,12 @@ export const DB_NAME = 'cinema-db';
  * v17（BK-02）：relinkItems store（备份恢复出来的本地域**暂存行**，一行 = 一个待重关联的对象；
  *    本机没有对应文件时它不该污染 `localFiles` / `playbackProgress`，所以另立一张表暂存）；
  * v18（IM-04 批次 B）：localScanIssues store（扫描逐条证据：扩展名跳过的文件、读失败的目录；
- *    整表可由重扫重建，不进备份，条数受 `LOCAL_SCAN_ISSUE_CAP` 约束）。
+ *    整表可由重扫重建，不进备份，条数受 `LOCAL_SCAN_ISSUE_CAP` 约束）；
+ * v19（HI-02）：collections / collectionItems 两张 store（片单本体 + 片单条目）。
+ *    条目绑的是「作品身份引用」而不是 `localWorks.workId`——后者是派生投影键，
+ *    换语义即凭空丢数据；两张都是用户手工数据，随备份 v8 进出。
  */
-export const DB_VERSION = 18;
+export const DB_VERSION = 19;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -308,9 +311,11 @@ export const MAX_SUBSCRIPTION_SOURCES = 500;
  * v6 起纳入逐版本播放进度 `playbackProgress`，且只带 `origin === 'web'` 那些行——决策 V4：
  * 本地/下载的版本键是本机随机 id，搬到另一台设备指不到任何东西，带过去只会互相冒充）；
  * v7 起纳入本地片库的可移植快照 `localLibrary`（BK-02 决策 U2/U3）：只带根清单、便携文件键
- * 与被用户数据引用的文件，恢复后先进 `relinkItems` 暂存表，匹配上本机文件才落成正式行
+ * 与被用户数据引用的文件，恢复后先进 `relinkItems` 暂存表，匹配上本机文件才落成正式行；
+ * v8 起纳入片单 `collections`（HI-02）：条目里的本地作品引用是本机派生 id，同样走暂存重关联，
+ * 匹配不上的条目保留但标「未关联」，不当丢弃
  */
-export const BACKUP_SCHEMA_VERSION = 7;
+export const BACKUP_SCHEMA_VERSION = 8;
 /**
  * 全量本地索引导出时的条目上限（BK-02 决策 U2 的闸门）。
  *
@@ -723,6 +728,37 @@ export const LOCAL_SAVED_VIEWS_MAX = 20;
  * 上限存在的理由是让工具栏那一行不必为超长名字做省略——超长的直接截断而不是拒绝保存。
  */
 export const LOCAL_SAVED_VIEW_NAME_MAX_LEN = 24;
+
+/* ---------- 片单（HI-02） ---------- */
+/**
+ * 片单数量上限（决策 D1）。
+ *
+ * 片单是「一个想法一张清单」，百来张已经是重度整理型用户的量级；再往上界面也排不下。
+ * 设界的直接理由是冷启动：`collectionStore` 开机要整表读一遍做计数与角标，
+ * 无界等于让用户自己把启动耗时线性拉长（口径同 `LOCAL_ROOT_MAX_COUNT`）。
+ */
+export const COLLECTIONS_MAX = 100;
+/**
+ * 单个片单的条目上限（决策 D1）。
+ *
+ * 条目顺序是密集整数（见 `collectionService` 的重排口径），一次移动最多重写本单全部行——
+ * 这个上限就是那次重写的事务规模上限，500 行在 IndexedDB 里是一个可控的批量 put。
+ */
+export const COLLECTION_ITEMS_PER_COLLECTION_MAX = 500;
+/**
+ * 全部片单合计条目上限（决策 D1）。
+ *
+ * 与上一个上限各自成立：单张 500 条但建 20 张就绕过它了，而备份是把条目整节
+ * `JSON.stringify` 成串的，合计量必须有界（口径同 `BACKUP_LOCAL_INDEX_MAX_FILES`）。
+ * 触顶时写入明确拒绝并说明是哪个上限，不静默丢弃。
+ */
+export const COLLECTION_ITEMS_MAX = 2_000;
+/** 片单名长度上限（比源名宽一档：片单名是一句话，不是标签） */
+export const COLLECTION_NAME_MAX_LENGTH = 40;
+/** 片单备注长度上限 */
+export const COLLECTION_NOTE_MAX_LENGTH = 200;
+/** 片单条目备注长度上限（决策 D2：备注是给用户自己看的短评，不需要长文） */
+export const COLLECTION_ITEM_NOTE_MAX_LENGTH = 200;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
