@@ -16,6 +16,7 @@ import { kvRepo } from '@/db/repositories/kvRepo';
 import { localSearchIndexRepo } from '@/db/repositories/localSearchIndexRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { libraryService } from '@/services/libraryService';
+import { localSearchIndexService } from '@/services/localSearchIndexService';
 import { tokenizeWork } from '@/services/localSearchTokenizer';
 import { LOCAL_SEARCH_INDEX_VER } from '@/shared/constants';
 import { stableId } from '@/shared/id';
@@ -58,6 +59,9 @@ async function seedIndex(rows: LocalWorkRecord[]): Promise<void> {
     }).rows,
   );
   await localSearchIndexRepo.replaceRoot(ROOT, out);
+  // SE-03 把 `available()` 的结果按状态写入口缓存，测试直写 repo 不经过 `setStatus`，
+  // 不显式作废就会一直拿着上一轮（建索引之前那次查询）的「不可用」。同 `resetAll()` 的处理。
+  localSearchIndexService.__reset();
 }
 
 /** 片名相同、目录不同的三行：token 完全一致 ⇒ 相关度必然并列，次级键说了算 */
