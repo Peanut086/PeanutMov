@@ -146,20 +146,35 @@ function buildAdb(serial, remote) {
   return { created, failed };
 }
 
-/** 取证：把设备上枚举到的名字与清单逐条比，打印哪些丢了、哪些被变形了 */
+/** 取证：把设备上枚举到的名字与清单逐条比，打印哪些丢了、哪些被 ROM 归一了 */
 function verifyAdb(serial, remote) {
   const listing = adb(serial, ['shell', 'ls', '-1', '-R', remote]);
-  const onDevice = new Set(
-    listing
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean),
-  );
+  // 名字一律按盘上字面参与比较：`ls -1` 一行一个条目，行里的空格就是这一格的考点本身。
+  // 这里原先对每行做了 trim()，结果「前导空格」那格恒被判成变形、「尾随空格」那格靠 trim 相等的
+  // 兜底冒充命中——分不清是 ROM 归一还是脚本读歪（2026-12-14 批次 D 实测到该缺陷）。
+  const lines = listing.split(/\r?\n/).filter((l) => l.length > 0);
+  // `ls -R` 的目录标题行是「绝对路径 + 冒号收尾」，夹具名不含 `/` 也不会以 ASCII `:` 收尾（全角：是 U+FF1A），
+  // 所以这两条足以只剔标题而不误伤任何被考的名字
+  const names = lines.filter((l) => !(l.startsWith('/') && l.endsWith(':')));
+  const seen = new Set(names);
+  const byTrim = new Map();
+  names.forEach((n) => {
+    const key = n.trim();
+    if (!byTrim.has(key)) byTrim.set(key, []);
+    byTrim.get(key).push(n);
+  });
   const rows = FIXTURES.map((f) => {
     const base = f.name.split('/').pop();
-    const hit = onDevice.has(base) || onDevice.has(`${base.trim()}`) || onDevice.has(`${base} `);
-    const exact = onDevice.has(base);
-    return { name: f.name, where: f.where, exact, loose: hit };
+    const exact = seen.has(base);
+    // 字面不命中时，把 trim 后同形的盘上真名带出来：只有「盘上叫什么」才算得出是谁改的名
+    const alt = exact ? null : byTrim.get(base.trim()) || null;
+    return {
+      name: f.name,
+      where: f.where,
+      exact,
+      loose: exact || !!alt,
+      actual: exact ? base : alt ? alt.join(' / ') : null,
+    };
   });
   return { listing, rows };
 }
@@ -195,7 +210,7 @@ function main() {
     const missing = rows.filter((r) => !r.loose);
     const warped = rows.filter((r) => !r.exact && r.loose);
     process.stdout.write(`原样命中 ${rows.filter((r) => r.exact).length} / ${rows.length}\n`);
-    warped.forEach((r) => process.stdout.write(`  变形 ${r.name}\n`));
+    warped.forEach((r) => process.stdout.write(`  归一 ${r.name} → 盘上是 ${JSON.stringify(r.actual)}（ROM 改的名，不是读本改的）\n`));
     missing.forEach((r) => process.stdout.write(`  丢失 ${r.name}（${r.where === 'device' ? '需人工确认是否被 ROM 拒绝' : '本应能造'}）\n`));
     process.stdout.write(`读数已存 ${out}\n`);
     return;

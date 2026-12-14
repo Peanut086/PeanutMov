@@ -34,7 +34,20 @@ $ md5sum android/app/build/outputs/apk/debug/app-debug.apk
 - 可备份：导出成功，`scope = referenced`（2 目录 / 6 条被引用文件 / 2 条逐版本进度），整包摘要
   `0e989028f6aed06a7349db53dc5d03518073f324574eacfabbecbb569efadb26`。导出走应用私有目录，不受 `MANAGE_EXTERNAL_STORAGE` 状态影响。
 - 可恢复：见 `backup-import.md`。
-- **夹具读数缺陷（本轮未修，属批次 D 禁改代码的约束）**：`scripts/permission-matrix-fixture.cjs` 的 `verifyAdb` 对 `ls -1` 逐行做了 `.trim()`，所以「前导/尾随空格」两格在脚本里必然被判成「变形」。设备侧真名以本目录的字节级清单为准，脚本产物 `ls-1-R.json` 那两格读数作废。
+- **夹具读数缺陷（已修，见下节）**：`scripts/permission-matrix-fixture.cjs` 的 `verifyAdb` 曾对 `ls -1` 逐行做了 `.trim()`，所以「前导/尾随空格」两格在脚本里必然被判成「变形」。设备侧真名以本目录的字节级清单为准，`ls-1-R.json` 那两格读数作废。
+
+## 2b. 夹具修复后的复验（同日，`ls-1-R-postfix-*.json`）
+
+`verifyAdb` 改为**按盘上字面比对**：只剥行尾 CR、剔掉 `ls -R` 的「绝对路径 + 冒号」标题行，不再 `trim()`；`loose` 的 trim 兜底保留为**诊断**而不是命中，字面不中时新增 `actual` 字段把盘上真名带出来，控制台那句从「变形」改成「归一 …（ROM 改的名，不是读本改的）」。
+
+两棵树各跑一轮，读数一致（`原样命中 12 / 15`）：
+
+| 产物 | 远端 | 字面命中 | 与修复前的差异 |
+| --- | --- | --- | --- |
+| `ls-1-R-postfix-download.json` | `/storage/emulated/0/Download/MX02` | 12 / 15（修复前 11） | `首尾空格/  前后带空格 .mp4` 由假「变形」翻成字面命中，`actual` = `"  前后带空格 .mp4"` |
+| `ls-1-R-postfix-safroot.json` | `/storage/emulated/0/Movies/PeanutAC/MX02`（已授权 SAF 根） | 12 / 15 | 同上 |
+
+修复后剩下的三条非字面命中全是设备侧真实行为，不再是脚本读歪：`扩展名后面还有空格.mp4 ` → 盘上 `扩展名后面还有空格.mp4`（ROM 创建时归一，`loose` 仍为真）；`a.mp4`、`引号/双引号"和单引号'.mp4` → 盘上没有（`loose` 为假，即「丢失」）。`loose` 总数修复前后都是 13，说明改动只翻了「字面是否相等」这一判，没有放宽命中口径。
 
 ## 3. Android `revoked` 文案与行为
 

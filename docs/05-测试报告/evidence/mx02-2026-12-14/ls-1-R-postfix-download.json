@@ -1,0 +1,111 @@
+{
+  "remote": "/storage/emulated/0/Download/MX02",
+  "listing": "/storage/emulated/0/Download/MX02:\r\nemoji\r\n中文目录\r\n同尺寸\r\n大小写\r\n嵌套\r\n引号\r\n特殊字符\r\n真片\r\n超长名\r\n首尾空格\r\n\r\n/storage/emulated/0/Download/MX02/emoji:\r\n🎬电影🍿.mp4\r\n\r\n/storage/emulated/0/Download/MX02/中文目录:\r\n全角：测试〔第01集〕.mkv\r\n士兵突击 01.mp4\r\n\r\n/storage/emulated/0/Download/MX02/同尺寸:\r\nsame-size-a.mp4\r\nsame-size-b.mp4\r\n\r\n/storage/emulated/0/Download/MX02/大小写:\r\n同名不同大小写\r\n\r\n/storage/emulated/0/Download/MX02/大小写/同名不同大小写:\r\nA.mp4\r\n\r\n/storage/emulated/0/Download/MX02/嵌套:\r\n一层\r\n\r\n/storage/emulated/0/Download/MX02/嵌套/一层:\r\n二层\r\n\r\n/storage/emulated/0/Download/MX02/嵌套/一层/二层:\r\n三层\r\n\r\n/storage/emulated/0/Download/MX02/嵌套/一层/二层/三层:\r\nx.mp4\r\n\r\n/storage/emulated/0/Download/MX02/引号:\r\n\r\n/storage/emulated/0/Download/MX02/特殊字符:\r\n井号#百分号%与&号.mp4\r\n加号+与@at.mp4\r\n\r\n/storage/emulated/0/Download/MX02/真片:\r\n长津湖.2021.1080p.mp4\r\n\r\n/storage/emulated/0/Download/MX02/超长名:\r\n很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名.mp4\r\n\r\n/storage/emulated/0/Download/MX02/首尾空格:\r\n  前后带空格 .mp4\r\n尾随点.也要留下 .mp4\r\n扩展名后面还有空格.mp4\r\n",
+  "rows": [
+    {
+      "name": "中文目录/士兵突击 01.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "士兵突击 01.mp4"
+    },
+    {
+      "name": "中文目录/全角：测试〔第01集〕.mkv",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "全角：测试〔第01集〕.mkv"
+    },
+    {
+      "name": "特殊字符/井号#百分号%与&号.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "井号#百分号%与&号.mp4"
+    },
+    {
+      "name": "特殊字符/加号+与@at.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "加号+与@at.mp4"
+    },
+    {
+      "name": "emoji/🎬电影🍿.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "🎬电影🍿.mp4"
+    },
+    {
+      "name": "嵌套/一层/二层/三层/x.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "x.mp4"
+    },
+    {
+      "name": "同尺寸/same-size-a.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "same-size-a.mp4"
+    },
+    {
+      "name": "同尺寸/same-size-b.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "same-size-b.mp4"
+    },
+    {
+      "name": "首尾空格/  前后带空格 .mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "  前后带空格 .mp4"
+    },
+    {
+      "name": "首尾空格/尾随点.也要留下 .mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "尾随点.也要留下 .mp4"
+    },
+    {
+      "name": "首尾空格/扩展名后面还有空格.mp4 ",
+      "where": "device",
+      "exact": false,
+      "loose": true,
+      "actual": "扩展名后面还有空格.mp4"
+    },
+    {
+      "name": "大小写/同名不同大小写/a.mp4",
+      "where": "device",
+      "exact": false,
+      "loose": false,
+      "actual": null
+    },
+    {
+      "name": "大小写/同名不同大小写/A.mp4",
+      "where": "device",
+      "exact": true,
+      "loose": true,
+      "actual": "A.mp4"
+    },
+    {
+      "name": "引号/双引号\"和单引号'.mp4",
+      "where": "device",
+      "exact": false,
+      "loose": false,
+      "actual": null
+    },
+    {
+      "name": "超长名/很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名.mp4",
+      "where": "common",
+      "exact": true,
+      "loose": true,
+      "actual": "很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名.mp4"
+    }
+  ]
+}
