@@ -1,0 +1,138 @@
+{
+ "localProgCount": 2,
+ "localProg": [
+  {
+   "id": "local:8127433d-3bb0-464a-9df0-284b9d4fef83~1vvf9sk",
+   "pos": 0,
+   "scn": "",
+   "upd": 1796791015061
+  },
+  {
+   "id": "local:bde8488e-0571-45dd-88fb-3be7b66a33fb~1v4ft3i",
+   "pos": 0,
+   "scn": "",
+   "upd": 1797217606243
+  }
+ ],
+ "relinkAll": [
+  {
+   "kind": "file",
+   "root": "PeanutAC",
+   "rp": "MX02/真片/长津湖.2021.1080p.mp4",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "file",
+   "root": "PeanutAC",
+   "rp": "坏文件/伪装成mp4的网页.mp4",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "file",
+   "root": "PeanutAC",
+   "rp": "士兵突击 S01/tvshow.nfo",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "file",
+   "root": "PeanutAC",
+   "rp": "士兵突击 S01/士兵突击 S01E12 [中文 空格 emoji 🔥 方括号].mp4",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "file",
+   "root": "PeanutAC",
+   "rp": "士兵突击 S01/士兵突击 第10集 [1080P].mp4",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "file",
+   "root": "PeanutAC",
+   "rp": "士兵突击 S01/士兵突击.S01E11.1080p.x264.WEB-DL.DD5.1.一个非常长的中文文件名用来测试长名称与显示截断.mp4",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "localProgress",
+   "root": "PeanutAC",
+   "rp": "local-progress|bk-work:1:mx02/真片~1d2a3r7|movie|bk-file:1:mx02/真片/长津湖.2021.1080p.mp4~jny3z6",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "progress",
+   "root": "PeanutAC",
+   "rp": "bk-file:1:mx02/真片/长津湖.2021.1080p.mp4~jny3z6",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "progress",
+   "root": "PeanutAC",
+   "rp": "bk-file:1:士兵突击 s01/士兵突击 第10集 [1080p].mp4~km7w0y",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "root",
+   "root": "PeanutAC",
+   "rp": "root:1",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "root",
+   "root": "PeanutStress",
+   "rp": "root:2",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "versionPref",
+   "root": "PeanutAC",
+   "rp": "local-version-pref|bk-work:1:mx02/真片~1d2a3r7|movie|bk-file:1:mx02/真片/长津湖.2021.1080p.mp4~jny3z6",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "versionPref",
+   "root": "PeanutAC",
+   "rp": "local-version-pref|bk-work:1:坏文件~23b0kz|movie|bk-file:1:坏文件/伪装成mp4的网页.mp4~18j3xiw",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "work",
+   "root": "PeanutAC",
+   "rp": "bk-work:1:mx02/真片~1d2a3r7",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "work",
+   "root": "PeanutAC",
+   "rp": "bk-work:1:坏文件~23b0kz",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "work",
+   "root": "PeanutAC",
+   "rp": "bk-work:1:士兵突击 s01~gc8gbb",
+   "match": "pending",
+   "mk": null
+  },
+  {
+   "kind": "workMetadata",
+   "root": "PeanutAC",
+   "rp": "bk-work:1:士兵突击 s01~gc8gbb",
+   "match": "pending",
+   "mk": null
+  }
+ ]
+}

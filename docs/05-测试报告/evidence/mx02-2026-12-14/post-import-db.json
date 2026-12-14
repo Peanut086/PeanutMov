@@ -1,0 +1,229 @@
+{
+ "counts": {
+  "relink": 17,
+  "files": 1931,
+  "prog": 87,
+  "roots": 2,
+  "works": 15
+ },
+ "rootStates": [
+  {
+   "state": "granted"
+  },
+  {
+   "state": "granted"
+  }
+ ],
+ "mx02Rows": [
+  {
+   "rp": "MX02/中文目录/士兵突击 01.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/中文目录/士兵突击 01.mp4"
+  },
+  {
+   "rp": "MX02/嵌套/一层/二层/三层/x.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/嵌套/一层/二层/三层/x.mp4"
+  },
+  {
+   "rp": "MX02/特殊字符/井号#百分号%与&号.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/特殊字符/井号#百分号%与&号.mp4"
+  },
+  {
+   "rp": "MX02/同尺寸/same-size-a.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/同尺寸/same-size-a.mp4"
+  },
+  {
+   "rp": "MX02/同尺寸/same-size-b.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/同尺寸/same-size-b.mp4"
+  },
+  {
+   "rp": "MX02/首尾空格/尾随点.也要留下 .mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/首尾空格/尾随点.也要留下 .mp4"
+  },
+  {
+   "rp": "MX02/emoji/🎬电影🍿.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/emoji/🎬电影🍿.mp4"
+  },
+  {
+   "rp": "MX02/首尾空格/扩展名后面还有空格.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/首尾空格/扩展名后面还有空格.mp4"
+  },
+  {
+   "rp": "MX02/超长名/很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/超长名/很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名很长的中文目录名.mp4"
+  },
+  {
+   "rp": "MX02/特殊字符/加号+与@at.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/特殊字符/加号+与@at.mp4"
+  },
+  {
+   "rp": "MX02/真片/长津湖.2021.1080p.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/真片/长津湖.2021.1080p.mp4"
+  },
+  {
+   "rp": "MX02/中文目录/全角：测试〔第01集〕.mkv",
+   "doc": "primary:Movies/PeanutAC/MX02/中文目录/全角：测试〔第01集〕.mkv"
+  },
+  {
+   "rp": "MX02/大小写/同名不同大小写/A.mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/大小写/同名不同大小写/A.mp4"
+  },
+  {
+   "rp": "MX02/首尾空格/  前后带空格 .mp4",
+   "doc": "primary:Movies/PeanutAC/MX02/首尾空格/  前后带空格 .mp4"
+  }
+ ],
+ "relinkSample": [
+  {
+   "k": "file",
+   "rp": "MX02/真片/长津湖.2021.1080p.mp4",
+   "t": 1797218118272
+  },
+  {
+   "k": "file",
+   "rp": "坏文件/伪装成mp4的网页.mp4",
+   "t": 1797218118272
+  },
+  {
+   "k": "file",
+   "rp": "士兵突击 S01/tvshow.nfo",
+   "t": 1797218118272
+  },
+  {
+   "k": "file",
+   "rp": "士兵突击 S01/士兵突击 S01E12 [中文 空格 emoji 🔥 方括号].mp4",
+   "t": 1797218118272
+  },
+  {
+   "k": "file",
+   "rp": "士兵突击 S01/士兵突击 第10集 [1080P].mp4",
+   "t": 1797218118272
+  },
+  {
+   "k": "file",
+   "rp": "士兵突击 S01/士兵突击.S01E11.1080p.x264.WEB-DL.DD5.1.一个非常长的中文文件名用来测试长名称与显示截断.mp4",
+   "t": 1797218118272
+  },
+  {
+   "k": "localProgress",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "progress",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "progress",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "root",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "root",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "versionPref",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "versionPref",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "work",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "work",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "work",
+   "rp": "",
+   "t": 1797218118272
+  },
+  {
+   "k": "workMetadata",
+   "rp": "",
+   "t": 1797218118272
+  }
+ ],
+ "latestProgress": [
+  {
+   "id": "local:bde8488e-0571-45dd-88fb-3be7b66a33fb~1v4ft3i",
+   "key": "",
+   "pos": 0,
+   "upd": 1797217606243
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-66440-1frsskl:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-66440-1frsskl-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-66440-1frsskl-0-1916lzn-1-111315t~1q5sqb9",
+   "key": "",
+   "pos": 321.871,
+   "upd": 1796868849206
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy-22-45eb5c~fm3nq7",
+   "key": "",
+   "pos": 772.353,
+   "upd": 1796796536332
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy-21-45eb5b~l3b2f1",
+   "key": "",
+   "pos": 0,
+   "upd": 1796795756922
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy-20-45eb5a~qkih3v",
+   "key": "",
+   "pos": 2.689,
+   "upd": 1796793013337
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy-19-45eb4m~fz85pq",
+   "key": "",
+   "pos": 3.289,
+   "upd": 1796793005029
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy-18-45eb4l~lgfkek",
+   "key": "",
+   "pos": 2.479,
+   "upd": 1796792995523
+  },
+  {
+   "id": "web:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2:2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-2fc43c51-7ad8-488e-94f8-8b6e6a9f4e6a-90305-1ftseg2-0-kbeldy-17-45eb4k~qxmz3e",
+   "key": "",
+   "pos": 2.078,
+   "upd": 1796792987505
+  }
+ ],
+ "relinkKeys": [
+  "id",
+  "sessionId",
+  "kind",
+  "rootIndex",
+  "portableKey",
+  "rootName",
+  "rootId",
+  "fileId",
+  "workId",
+  "match",
+  "matchLevel",
+  "payload",
+  "note",
+  "createdAt",
+  "updatedAt"
+ ]
+}
