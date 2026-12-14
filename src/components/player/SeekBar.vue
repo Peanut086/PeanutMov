@@ -2,7 +2,7 @@
 /**
  * 进度簇（设计稿 ⑤ timeline：时间行在上、轨道贴画面底缘）
  *
- * - 视觉层用 scaleX 推进（不动 width，逐 tick 不触发重排）；轨道拖动时 scaleY(1.7)
+ * - 视觉层用 scaleX 推进（不动 width，逐 tick 不触发重排）；拖动或键盘聚焦时 scaleY(2.14)
  * - 命中区 44px（透明包裹层，粗指针加高到 64），与视觉层解耦
  * - 拖动中只更新本地预览值，松手才 `seek`（AC-43：误差 ≤2s）
  * - 拖动/hover 时在指针位置上方显示帧预览 + 时间
@@ -589,15 +589,6 @@ const ariaText = computed(() =>
           aria-hidden="true"
         />
         <div class="seekbar__played" :style="{ '--p': playedScale }" />
-        <!-- 边界刻度高出轨道，轨道再细也看得出「片头到这里结束」 -->
-        <div
-          v-for="zone in zones"
-          :key="`edge-${zone.kind}`"
-          class="seekbar__zone-edge"
-          :class="{ 'seekbar__zone-edge--pending': zone.pending }"
-          :style="{ left: `${zone.kind === 'intro' ? zone.to : zone.from}%` }"
-          aria-hidden="true"
-        />
         <!-- hover 指示线（非拖动时显示） -->
         <div
           v-if="
@@ -606,6 +597,19 @@ const ariaText = computed(() =>
           class="seekbar__hover-line"
           :style="{ left: `${hoverPercent}%` }"
           aria-hidden="true"
+        />
+      </div>
+      <!--
+        边界刻度独立一层：轨道自身要 overflow:hidden 裁圆角，刻线留在里面就永远只能
+        和轨面等高。挪到外层才能真正高出轨道，细轨上也读得出「片头到这里结束」。
+      -->
+      <div v-if="zones.length > 0" class="seekbar__edges" aria-hidden="true">
+        <div
+          v-for="zone in zones"
+          :key="`edge-${zone.kind}`"
+          class="seekbar__zone-edge"
+          :class="{ 'seekbar__zone-edge--pending': zone.pending }"
+          :style="{ left: `${zone.kind === 'intro' ? zone.to : zone.from}%` }"
         />
       </div>
       <div class="seekbar__thumb" :style="{ '--p': playedScale }" />
@@ -733,9 +737,14 @@ const ariaText = computed(() =>
   transition: transform var(--d-fast, 150ms) linear;
 }
 
-/* 拖动时轨道加高、进度不再补间（跟手优先） */
-.seekbar[data-scrub="1"] .seekbar__track {
-  transform: scaleY(1.7);
+/*
+ * 交互态（拖动 / 键盘聚焦）轨体加高、进度不再补间（跟手优先）。
+ * 1.7 → 2.14 是设计稿 02·进度轨的 0.28em → 0.6em；只改 transform，不动 `--track-h`，
+ * 避免逐帧重排，也让直播回看那类没有 chrome 层的宿主按各自档位等比放大。
+ */
+.seekbar[data-scrub="1"] .seekbar__track,
+.seekbar__hit:focus-visible .seekbar__track {
+  transform: scaleY(2.14);
 }
 
 .seekbar[data-scrub="1"] .seekbar__played {
@@ -762,23 +771,36 @@ const ariaText = computed(() =>
   );
 }
 
-/* 端点刻线：轨道再细也看得出「片头到这里结束」 */
+/*
+ * 端点刻线层：与轨道同级而不是同级之内——轨道要 overflow:hidden 裁圆角，
+ * 刻线留在里面就只能和轨面等高，3px 档上等于没画。
+ */
+.seekbar__edges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* 高出轨道的刻线：轨道再细也看得出「片头到这里结束」（设计稿 mark 高 1.05em ≈ 轨体 3.2 倍） */
 .seekbar__zone-edge {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: 50%;
   width: 2px;
+  height: calc(var(--track-h, 4px) * 3.4);
   margin-left: -1px;
-  background: var(--ov-solid, #ffffff);
-  opacity: 0.7;
+  border-radius: 2px;
+  background: var(--brand-line, rgba(240, 168, 46, 0.5));
+  transform: translateY(-50%);
 }
 
 /* P1：低置信沿用来的边界画虚线——实线是用户标过的事实，虚线是投影的推测，不能一个长相 */
 .seekbar__zone-edge--pending {
-  width: 0;
-  background: none;
-  border-left: 2px dashed var(--ov-solid, #ffffff);
-  opacity: 0.42;
+  background: repeating-linear-gradient(
+    180deg,
+    var(--tx-2, #9ba3af) 0 3px,
+    transparent 3px 6px
+  );
+  opacity: 0.72;
 }
 
 .seekbar__zone--pending {
@@ -849,6 +871,15 @@ const ariaText = computed(() =>
   align-items: flex-end;
   gap: 1px;
   pointer-events: none;
+  /* 设计稿 02·进度轨：节奏带只在交互态浮现，静置时把注意力还给画面 */
+  opacity: 0;
+  transition: opacity var(--d-base, 200ms)
+    var(--ease, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.seekbar[data-scrub="1"] .seekbar__rhythm,
+.seekbar__hit:focus-visible .seekbar__rhythm {
+  opacity: 0.5;
 }
 
 /* 斜纹垫底 = "这一段还没播过"；柱子盖在它上面 = "读过了" */
@@ -886,7 +917,7 @@ const ariaText = computed(() =>
   opacity: 0.85;
 }
 
-/* ---------- 滑块：视觉 12 → 拖动 16 / hover 14，只改 scale ---------- */
+/* ---------- 滑块：视觉 12 → 交互态 19.2 / hover 14.4，只改 scale ---------- */
 
 .seekbar__thumb {
   position: absolute;
@@ -903,8 +934,10 @@ const ariaText = computed(() =>
   pointer-events: none;
 }
 
-.seekbar[data-scrub="1"] .seekbar__thumb {
-  --thumb-s: 1.35;
+/* 交互态滑块放大（设计稿 0.7 → 1.15，即 1.64 倍），与加高的轨体一起把落点读清楚 */
+.seekbar[data-scrub="1"] .seekbar__thumb,
+.seekbar__hit:focus-visible .seekbar__thumb {
+  --thumb-s: 1.6;
 }
 
 @media (hover: hover) and (pointer: fine) {

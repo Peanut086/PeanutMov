@@ -494,8 +494,8 @@ onBeforeUnmount(() => {
   border-color: var(--color-brand);
   background-color: var(--color-brand-soft);
   color: var(--color-brand-text);
-  /* E3：选中态翻转 150ms（每次进入选中播一遍） */
-  animation: chip-flip 150ms var(--ease-standard);
+  /* E3：选中态翻转一档 fast（每次进入选中播一遍） */
+  animation: chip-flip var(--duration-fast) var(--ease-standard);
 }
 
 @keyframes chip-flip {

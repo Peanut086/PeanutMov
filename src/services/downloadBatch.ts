@@ -122,6 +122,28 @@ export interface CompletedMediaGroup {
 export type DownloadRecordFilter = 'all' | 'active' | 'completed' | 'failed' | 'suspect';
 export type DownloadRecordSort = 'recent' | 'title';
 
+/**
+ * `?filter=` 接受的词表（D-F）。
+ *
+ * 页签的档位会随「不完整」有没有货而增减（`FILTER_OPTIONS`），参数词表却是固定的五档——
+ * 两处都从 `DownloadRecordFilter` 这一个类型出发，不再各抄一份字符串。
+ */
+export const DOWNLOAD_RECORD_FILTER_VALUES: readonly DownloadRecordFilter[] = [
+  'all',
+  'active',
+  'completed',
+  'failed',
+  'suspect',
+];
+
+/** 路由参数解析：认得回来的值，不认得就什么也不改（不能因为一个错参数把列表筛空） */
+export function parseDownloadRecordFilter(raw: unknown): DownloadRecordFilter | null {
+  if (typeof raw !== 'string') return null;
+  return (DOWNLOAD_RECORD_FILTER_VALUES as readonly string[]).includes(raw)
+    ? (raw as DownloadRecordFilter)
+    : null;
+}
+
 export interface DownloadRecordBatch {
   key: string;
   batchId: string;
@@ -158,11 +180,18 @@ export interface DownloadRecordOptions {
   now?: number;
 }
 
+/** 一条批次完成提示：文案 + 这一条覆盖到的任务（D-F 的「查看」据此滚到行） */
+export interface CompletionNotice {
+  text: string;
+  taskIds: string[];
+}
+
 function compareDownloadText(a: string, b: string): number {
   return a.localeCompare(b, 'zh-CN', { numeric: true });
 }
 
-function compareCompletedTasks(a: DownloadTask, b: DownloadTask): number {
+/** 已完成任务的组内排序口径（集号升序，无集号退到完成时间）——视图侧算「最近两集」预览时复用同一把尺 */
+export function compareCompletedTasks(a: DownloadTask, b: DownloadTask): number {
   const left = a.episodeNumber ?? Number.MAX_SAFE_INTEGER;
   const right = b.episodeNumber ?? Number.MAX_SAFE_INTEGER;
   if (left !== right) return left - right;
@@ -251,11 +280,43 @@ function normalizeRecordQuery(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, '');
 }
 
-function matchesRecordStatus(task: DownloadTask, filter: DownloadRecordFilter): boolean {
+/**
+ * 状态页签的命中口径（UI-D-A）。
+ *
+ * `failed` 页签念「需处理」，与组内 `attentionCount` 同为 `failed + canceled`：按旧口径
+ * 已取消的任务在任何页签都筛不到，只在组内小节露一下。页签计数与列表过滤必须走这同一个
+ * 函数，否则「同名不同数」。
+ */
+export function matchesRecordStatus(task: DownloadTask, filter: DownloadRecordFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'active') return task.status === 'downloading' || task.status === 'queued' || task.status === 'paused';
   if (filter === 'suspect') return isSuspectTask(task);
+  if (filter === 'failed') return task.status === 'failed' || task.status === 'canceled';
   return task.status === filter;
+}
+
+/** 状态页签与汇总卡共用的计数口径（UI-D-A：同名必须同数） */
+export interface DownloadRecordCounts {
+  all: number;
+  active: number;
+  completed: number;
+  failed: number;
+  suspect: number;
+  /** 不是页签：汇总卡把「已暂停」从「进行中」里单列出来 */
+  paused: number;
+}
+
+export function countDownloadRecords(tasks: DownloadTask[]): DownloadRecordCounts {
+  const counts: DownloadRecordCounts = { all: 0, active: 0, completed: 0, failed: 0, suspect: 0, paused: 0 };
+  for (const task of tasks) {
+    counts.all += 1;
+    if (matchesRecordStatus(task, 'active')) counts.active += 1;
+    if (matchesRecordStatus(task, 'completed')) counts.completed += 1;
+    if (matchesRecordStatus(task, 'failed')) counts.failed += 1;
+    if (matchesRecordStatus(task, 'suspect')) counts.suspect += 1;
+    if (task.status === 'paused') counts.paused += 1;
+  }
+  return counts;
 }
 
 export function downloadRecordGroupKey(task: DownloadTask): string {
@@ -373,7 +434,7 @@ function episodeLabelOf(task: DownloadTask): string {
 }
 
 /**
- * 把「刚完成的任务」压成提示文案（P2-4）
+ * 把「刚完成的任务」压成提示（P2-4 + D-F）
  *
  * 旧口径逐项各弹一条 `「片名」下载完成`：真机实测 13 集的批次里两集完成就弹了两条一模一样的
  * 「绝命毒师 第四季」下载完成——看不出是哪一集，也把真正需要单独通知的下载淹掉了。
@@ -383,10 +444,13 @@ function episodeLabelOf(task: DownloadTask): string {
  * - 同批多集：`「剧名」第 1 集、第 2 集、第 3 集等已下载（共 5 集）`
  * - 没有分集概念的单文件：维持 `「片名」下载完成`
  *
+ * D-F 给每条提示带上 `taskIds`：提示上的「查看」要滚到那一行，而「哪一集属于这一条」
+ * 只有分组现场知道——在调用方按文案反查任务会造出第二个分组口径。
+ *
  * @param fresh 本提示窗口内新完成的任务
- * @returns 至多「分组数」条文案
+ * @returns 至多「分组数」条提示，按 `completionGroupKey` 的先后
  */
-export function planCompletionToasts(fresh: DownloadTask[]): string[] {
+export function planCompletionNotices(fresh: DownloadTask[]): CompletionNotice[] {
   const groups = new Map<string, DownloadTask[]>();
   for (const task of fresh) {
     const key = completionGroupKey(task);
@@ -395,23 +459,31 @@ export function planCompletionToasts(fresh: DownloadTask[]): string[] {
     else groups.set(key, [task]);
   }
 
-  const lines: string[] = [];
+  const notices: CompletionNotice[] = [];
+  const push = (text: string, items: DownloadTask[]): void => {
+    notices.push({ text, taskIds: items.map((task) => task.id) });
+  };
   for (const items of groups.values()) {
     const title = items[0]?.title?.trim() || '下载';
     const labels = items.map((task) => episodeLabelOf(task));
     if (labels.some((label) => label === '')) {
       // 单文件下载（无集号）维持原话术；混着有集号的批次按项数报
-      lines.push(items.length === 1 ? `「${title}」下载完成` : `「${title}」${items.length} 项下载完成`);
+      push(items.length === 1 ? `「${title}」下载完成` : `「${title}」${items.length} 项下载完成`, items);
       continue;
     }
     if (items.length === 1) {
-      lines.push(`「${title}」${labels[0]}已下载`);
+      push(`「${title}」${labels[0]}已下载`, items);
       continue;
     }
     const head = labels.slice(0, 3).join('、');
-    lines.push(`「${title}」${head}${labels.length > 3 ? '等' : ''}已下载（共 ${items.length} 集）`);
+    push(`「${title}」${head}${labels.length > 3 ? '等' : ''}已下载（共 ${items.length} 集）`, items);
   }
-  return lines;
+  return notices;
+}
+
+/** 只要文案的一层（既有调用与断言的口径不变） */
+export function planCompletionToasts(fresh: DownloadTask[]): string[] {
+  return planCompletionNotices(fresh).map((notice) => notice.text);
 }
 
 /**

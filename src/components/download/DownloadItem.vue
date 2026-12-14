@@ -7,10 +7,12 @@ import { burstSparks } from '@/services/sparkField';
 import { formatBytes, formatEta, formatSpeed, toPercent } from '@/components/common/format';
 import { downloadTaskQuality } from '@/services/downloadBatch';
 import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
+import { downloadStatusLabel } from '@/shared/downloadLabels';
 import IconPlay from '@/components/icons/IconPlay.vue';
 import IconPause from '@/components/icons/IconPause.vue';
 import IconRefresh from '@/components/icons/IconRefresh.vue';
 import IconCheck from '@/components/icons/IconCheck.vue';
+import IconDanmaku from '@/components/icons/IconDanmaku.vue';
 
 const props = defineProps<{
   task: DownloadTask;
@@ -19,6 +21,8 @@ const props = defineProps<{
   selected?: boolean;
   batchLabel?: string;
   celebrate?: boolean;
+  /** D-F：外部（路由参数 / 完成提示的「查看」）把这一行认出来时短暂描边 */
+  located?: boolean;
   postprocess?: { stage: 'remux' | 'subtitles'; state: 'start' | 'progress' | 'done' | 'skipped' | 'failed' } | null;
 }>();
 
@@ -51,28 +55,15 @@ const sizeText = computed(() => {
 const quality = computed(() => downloadTaskQuality(props.task));
 const integrityNote = computed(() => integrityLabelOf(props.task.integrity));
 const isSuspect = computed(() => isSuspectTask(props.task));
+// D-H：只有「存下过」才亮角标。缺字段（历史数据）与写 null 都归入不显示，不是「预取失败」
+const danmakuStored = computed(() => (props.task.danmakuPrefetch?.count ?? 0) > 0);
 const remuxing = computed(() => props.postprocess?.stage === 'remux'
   && props.postprocess.state === 'start'
   && (props.task.status === 'downloading' || props.task.status === 'queued'));
 
-const statusLabel = computed(() => {
-  switch (props.task.status) {
-    case 'queued':
-      return props.offline ? '等待网络' : '等待中';
-    case 'downloading':
-      return remuxing.value ? '转封装中' : '下载中';
-    case 'paused':
-      return props.offline ? '等待网络' : '已暂停';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return '失败';
-    case 'canceled':
-      return '已取消';
-    default:
-      return '';
-  }
-});
+const statusLabel = computed(() =>
+  downloadStatusLabel(props.task, { offline: props.offline, remuxing: remuxing.value }),
+);
 
 const statusTone = computed(() => {
   if (props.task.status === 'completed') return 'success';
@@ -179,6 +170,7 @@ function runAction(): void {
       'download-item--batch': batchMode,
       'download-item--selected': selected,
       'download-item--celebrate': celebrate,
+      'download-item--located': located,
     }"
     :data-status="task.status"
     :data-task-row="task.id"
@@ -213,6 +205,7 @@ function runAction(): void {
           >疑似不完整</span>
           <span>{{ sizeText }}</span>
           <span v-if="quality !== '—'" class="download-item__quality">{{ quality }}</span>
+          <span v-if="danmakuStored" class="danmaku-chip" data-test="danmaku-chip"><IconDanmaku :size="9" />弹幕已存</span>
           <span class="download-item__batch">{{ batchLabel || '单独下载' }}</span>
         </span>
         <span
@@ -224,7 +217,10 @@ function runAction(): void {
           aria-valuemax="100"
           :aria-label="`${episodeLabel}下载进度 ${percent}%`"
         >
-          <span :class="`download-item__progress-fill--${progressTone}`" :style="{ width: `${Math.max(2, percent)}%` }" />
+          <span
+            :class="`download-item__progress-fill--${progressTone}`"
+            :style="{ '--p': Math.max(2, percent) / 100 }"
+          />
         </span>
         <span v-if="task.status === 'downloading'" class="download-item__foot">
           <span class="download-item__speed">{{ formatSpeed(task.speedBps) }}</span>
@@ -237,6 +233,22 @@ function runAction(): void {
           转封装失败，文件仍为 TS
         </span>
       </span>
+    </button>
+
+    <!-- D-D①：批量态整行点击归给「选择」，详情入口只能另给一颗键（现状批量模式下完全进不去详情）。
+         视觉 32、命中区靠 ::after 撑到 44，免得两颗圆键把窄屏的正文挤没 -->
+    <button
+      v-if="batchMode"
+      class="download-item__more"
+      type="button"
+      :aria-label="`查看${episodeLabel}详情`"
+      @click.stop="emit('details', task)"
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+        <circle cx="5.5" cy="12" r="1.7" />
+        <circle cx="12" cy="12" r="1.7" />
+        <circle cx="18.5" cy="12" r="1.7" />
+      </svg>
     </button>
 
     <button
@@ -269,6 +281,12 @@ function runAction(): void {
 
 <style scoped>
 .download-item {
+  /* 庆祝/定位是一次性编舞，时长不套 --duration-* 响应档；集中命名，动画声明处不再裸写毫秒 */
+  --pop-dur: 380ms;
+  --wave-dur: 520ms;
+  --wave-delay: 120ms;
+  --locate-dur: 1500ms;
+
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
@@ -400,7 +418,7 @@ function runAction(): void {
   gap: var(--space-1) var(--space-2);
   margin-top: var(--space-1);
   color: var(--color-text-tertiary);
-  font-size: 9.5px;
+  font-size: var(--font-size-10);
 }
 
 .status-chip {
@@ -411,7 +429,7 @@ function runAction(): void {
   border-radius: var(--radius-full);
   background-color: var(--color-overlay-neutral);
   color: var(--color-text-secondary);
-  font-size: 9px;
+  font-size: var(--font-size-10);
   font-weight: var(--font-weight-semibold);
   line-height: 1.55;
 }
@@ -452,7 +470,7 @@ function runAction(): void {
   border-radius: var(--radius-full);
   background-color: var(--color-warning-soft);
   color: var(--color-warning);
-  font-size: 9px;
+  font-size: var(--font-size-10);
   font-weight: var(--font-weight-semibold);
   line-height: 1.55;
 }
@@ -469,6 +487,21 @@ function runAction(): void {
   color: var(--color-text-secondary);
 }
 
+/* D-H：设计稿的「弹幕已存」是中性角标（无状态色、无圆点），与同排的「疑似不完整」同尺寸 */
+.danmaku-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-overlay-neutral);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-10);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
 .download-item__batch {
   padding-left: var(--space-2);
   border-left: 1px solid var(--color-border-strong);
@@ -482,12 +515,16 @@ function runAction(): void {
   background-color: var(--color-overlay-track);
 }
 
+/* 进度走 scaleX 而非 width：合成层动画，逐 tick 不触发布局（与播放器 HUD 进度条同一口径） */
 .download-item__progress > span {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background-color: var(--color-brand);
-  transition: width var(--duration-base) var(--ease-standard);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p, 0));
+  transition: transform var(--duration-base) var(--ease-standard);
 }
 
 .download-item__progress-fill--danger {
@@ -505,7 +542,7 @@ function runAction(): void {
   gap: var(--space-2);
   margin-top: var(--space-1);
   color: var(--color-text-tertiary);
-  font-size: 9px;
+  font-size: var(--font-size-10);
 }
 
 .download-item__speed {
@@ -517,14 +554,44 @@ function runAction(): void {
   margin-top: var(--space-1);
   overflow: hidden;
   color: var(--color-danger);
-  font-size: 9.5px;
+  font-size: var(--font-size-10);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.download-item__more {
+  position: relative;
+  width: 32px;
+  height: var(--touch-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-top: var(--space-1);
+  border: none;
+  border-radius: var(--radius-full);
+  color: var(--color-text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.download-item__more::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  transform: translate(-50%, -50%);
+}
+
+.download-item__more:active {
+  transform: scale(0.92);
+  color: var(--color-text-primary);
+}
+
 .download-item__action {
-  width: 44px;
-  height: 44px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -561,7 +628,7 @@ function runAction(): void {
 }
 
 .download-item--celebrate .download-item__check {
-  animation: check-pop 380ms var(--ease-decelerate);
+  animation: check-pop var(--pop-dur) var(--ease-decelerate);
 }
 
 .download-item--celebrate .download-item__check::after {
@@ -570,7 +637,21 @@ function runAction(): void {
   inset: -1px;
   border: 1px solid var(--color-success);
   border-radius: var(--radius-full);
-  animation: check-wave 520ms var(--ease-decelerate) 120ms both;
+  animation: check-wave var(--wave-dur) var(--ease-decelerate) var(--wave-delay) both;
+}
+
+.download-item--located {
+  animation: locate-flash var(--locate-dur) var(--ease-decelerate);
+}
+
+@keyframes locate-flash {
+  0%,
+  55% {
+    box-shadow: 0 0 0 2px var(--color-brand);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
 }
 
 @keyframes check-pop {
@@ -592,6 +673,11 @@ function runAction(): void {
   .download-item--celebrate .download-item__check,
   .download-item--celebrate .download-item__check::after {
     animation: none;
+  }
+
+  .download-item--located {
+    animation: none;
+    box-shadow: 0 0 0 2px var(--color-brand);
   }
 }
 </style>

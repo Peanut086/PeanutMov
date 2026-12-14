@@ -62,6 +62,10 @@ export interface PlayerTracks {
   activeAudioTrack: ComputedRef<EmbeddedTrackState['audio'][number] | null>;
   /** 沉浸态浮动音轨入口文案：有选中轨时带名称 */
   audioChipLabel: ComputedRef<string>;
+  /** 字幕当前生效值（轨名优先，退化成「开 / 关」）：顶栏 chip 与竖屏参数带共用 */
+  subtitleTrackText: ComputedRef<string>;
+  /** 音轨当前生效值（无选中轨 = 「默认」）：竖屏参数带与抽屉行共用 */
+  audioTrackText: ComputedRef<string>;
   bindEmbeddedTracks(): void;
   refreshEmbeddedTracks(): Promise<void>;
   openEmbeddedAudioMenu(): Promise<void>;
@@ -126,6 +130,23 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
   const audioChipLabel = computed(() =>
     activeAudioTrack.value ? `音轨 · ${activeAudioTrack.value.label}` : '音轨',
   );
+  /**
+   * 字幕的当前生效值：认得轨名就写轨名，认不出才退成开关态。
+   *
+   * 顶栏 chip 与竖屏参数带共用这一个口径（此前 chip 的 `subtitleLabel` 视图从没传过，
+   * 抽屉那行又自己写了「已开启 / 未开启」，同一个事实三套说法）。取值通道与
+   * `subtitleOn` 严格一致：原生引擎看内嵌轨，WebView 引擎看外挂字幕。
+   */
+  const subtitleTrackText = computed(() => {
+    const active = deps.engineIsNative()
+      ? embeddedTracks.value.text.find(
+          (t) => t.id === embeddedTracks.value.activeTextId,
+        )
+      : player.subtitles.find((s) => s.id === player.activeSubtitleId);
+    return active?.label || (subtitleOn.value ? '开' : '关');
+  });
+  /** 音轨的当前生效值；引擎未回报选中轨（播放器自选）时按「默认」口径 */
+  const audioTrackText = computed(() => activeAudioTrack.value?.label ?? '默认');
 
   /** 订阅控制器轨道状态（控制器在 onMounted 里创建，创建后调用一次） */
   function bindEmbeddedTracks(): void {
@@ -369,6 +390,8 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
     subtitleOn,
     activeAudioTrack,
     audioChipLabel,
+    subtitleTrackText,
+    audioTrackText,
     bindEmbeddedTracks,
     refreshEmbeddedTracks,
     openEmbeddedAudioMenu,

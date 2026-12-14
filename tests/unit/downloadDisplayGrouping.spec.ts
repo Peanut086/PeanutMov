@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildDownloadRecordGroups,
+  countDownloadRecords,
   downloadBatchLabel,
   downloadRecordGroupKey,
   downloadTaskQuality,
   groupCompletedByMedia,
+  matchesRecordStatus,
+  parseDownloadRecordFilter,
 } from '@/services/downloadBatch';
 import type { DownloadTask } from '@/types';
 
@@ -199,7 +202,7 @@ describe('buildDownloadRecordGroups', () => {
     ]);
   });
 
-  it('状态筛选不混入其它状态，失败筛选不包含已取消', () => {
+  it('状态筛选不混入其它状态，「需处理」含已取消（UI-D-A）', () => {
     const rows = [
       task({ id: 'active', status: 'downloading' }),
       task({ id: 'paused', episodeNumber: 2, status: 'paused' }),
@@ -215,9 +218,29 @@ describe('buildDownloadRecordGroups', () => {
       ]).map((row) => row.id);
 
     expect(idsFor('active')).toEqual(['active', 'paused']);
-    expect(idsFor('failed')).toEqual(['failed']);
+    // 断言的是成员关系（需处理含已取消），批次顺序由时间戳决定，不在本条口径内
+    expect(idsFor('failed').slice().sort()).toEqual(['canceled', 'failed']);
     expect(idsFor('completed')).toEqual(['done']);
     expect(idsFor('all')).toEqual(['active', 'paused', 'canceled', 'failed', 'done']);
+  });
+
+  it('页签计数与筛选共用同一口径，已暂停单列（UI-D-A）', () => {
+    const rows = [
+      task({ id: 'active', status: 'downloading' }),
+      task({ id: 'paused', episodeNumber: 2, status: 'paused' }),
+      task({ id: 'failed', episodeNumber: 3, status: 'failed' }),
+      task({ id: 'canceled', episodeNumber: 4, status: 'canceled' }),
+      task({ id: 'done', episodeNumber: 5 }),
+    ];
+    expect(countDownloadRecords(rows)).toMatchObject({
+      all: 5,
+      active: 2,
+      completed: 1,
+      // 需处理 = failed + canceled，与组内 attentionCount 同数
+      failed: 2,
+      paused: 1,
+    });
+    expect(countDownloadRecords([])).toMatchObject({ all: 0, active: 0, completed: 0, failed: 0, paused: 0 });
   });
 
   it('搜索匹配剧名、集数、分集标题、批次日期、批次 ID 与清晰度', () => {
@@ -315,5 +338,33 @@ describe('下载记录展示标签', () => {
     expect(labelAt(sameYear)).toBe('11 月 29 日');
     expect(labelAt(lastYear)).toBe('2025 年 11 月 30 日');
     expect(downloadBatchLabel(task({ batchId: undefined }), today)).toBe('单独下载');
+  });
+});
+
+/**
+ * D-F：`?filter=` 是外部可控输入（通知、回执、手敲地址都可能送来），
+ * 解析只认得档位、不认得就交回 null 让调用方「什么都不改」。
+ */
+describe('parseDownloadRecordFilter（?filter= 解析）', () => {
+  it('五档全认，且与列表谓词同源', () => {
+    for (const value of ['all', 'active', 'completed', 'failed', 'suspect'] as const) {
+      expect(parseDownloadRecordFilter(value)).toBe(value);
+    }
+  });
+
+  it('认不得的值、非字符串、数组形态的重复参数都交回 null', () => {
+    expect(parseDownloadRecordFilter('downloaded')).toBeNull();
+    expect(parseDownloadRecordFilter('ACTIVE')).toBeNull();
+    expect(parseDownloadRecordFilter('')).toBeNull();
+    expect(parseDownloadRecordFilter(undefined)).toBeNull();
+    expect(parseDownloadRecordFilter(['active', 'failed'])).toBeNull();
+  });
+
+  it('「进行中」档与页签计数共用同一个谓词（角标与列表不会两套口径）', () => {
+    expect(matchesRecordStatus(task({ status: 'downloading' }), 'active')).toBe(true);
+    expect(matchesRecordStatus(task({ status: 'queued' }), 'active')).toBe(true);
+    expect(matchesRecordStatus(task({ status: 'paused' }), 'active')).toBe(true);
+    expect(matchesRecordStatus(task({ status: 'completed' }), 'active')).toBe(false);
+    expect(matchesRecordStatus(task({ status: 'failed' }), 'active')).toBe(false);
   });
 });

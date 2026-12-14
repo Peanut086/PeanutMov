@@ -101,6 +101,14 @@ export type DownloadEvent = {
   type: 'integrity';
   task: DownloadTask;
 } | {
+  /**
+   * D-H：弹幕预取只往记录上加一个「已存」标记，既不改 `status` 也不算后处理阶段
+   * （`postprocess` 的 stage 只有 remux/subtitles）。单列一类让列表立刻拿到新行，
+   * 取值方式与 `integrity` 同例。
+   */
+  type: 'danmaku';
+  task: DownloadTask;
+} | {
   type: 'queue';
   summary: DownloadSummary;
 } | {
@@ -2378,27 +2386,45 @@ export const downloadService = {
     }
 
     // 功能扩展-3：预取弹幕（离线可用）
+    let danmakuPrefetch: DownloadTask['danmakuPrefetch'] = null;
     if (input.title && input.episodeNumber) {
       try {
         const mediaItem = await mediaRepo.get(input.mediaId);
         const year = mediaItem?.year ?? null;
-        await danmakuService.prefetch(input.title, year, input.episodeNumber);
-        logger.debug('弹幕已预取', { title: input.title, year, episode: input.episodeNumber });
+        const outcome = await danmakuService.prefetch(input.title, year, input.episodeNumber);
+        if (outcome) {
+          danmakuPrefetch = { ...outcome, at: Date.now() };
+          logger.debug('弹幕已预取', {
+            title: input.title,
+            year,
+            episode: input.episodeNumber,
+            count: outcome.count,
+            provider: outcome.provider,
+          });
+        } else {
+          // 与「预取过但没命中」同路：不写任务字段，界面上也就没有角标（D-H）
+          logger.debug('弹幕预取无结果', { title: input.title, year, episode: input.episodeNumber });
+        }
       } catch (e) {
         logger.warn('弹幕预取失败（忽略）', { error: toAppError(e).message });
       }
     }
 
     // 更新任务记录
-    if (subtitlePaths.length > 0 || coverPath) {
+    if (subtitlePaths.length > 0 || coverPath || danmakuPrefetch) {
       const updated = await downloadRepo.get(task.id);
       if (updated) {
-        await downloadRepo.save({
+        const next: DownloadTask = {
           ...updated,
           subtitlePaths: subtitlePaths.length > 0 ? subtitlePaths : null,
           coverPath,
+          // 只存下过才写键：缺键 = 从未预取，与「预取失败」在读取侧是同一个「不显示角标」，
+          // 但显式写 null 会让历史数据的缺键失去含义
+          ...(danmakuPrefetch ? { danmakuPrefetch } : {}),
           updatedAt: Date.now(),
-        });
+        };
+        await downloadRepo.save(next);
+        if (danmakuPrefetch) emitDownload({ type: 'danmaku', task: next });
       }
     }
 

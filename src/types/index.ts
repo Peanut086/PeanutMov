@@ -1196,9 +1196,25 @@ export interface DownloadTask {
    * 只做标记：自检不改 `status`、不删文件，用户自己决定要不要重下。
    */
   integrity?: DownloadIntegrityMark | null;
+  /**
+   * D-H（U4）：离线弹幕预取的落账结果。缺字段（`undefined`）= 这条记录从没预取过
+   * （历史数据，或它没有分集身份），界面只认「有键且存下过」，缺字段一律不渲染角标——
+   * 不许把它显示成「预取失败」（红线 8：旧数据缺新字段必须有默认值）。
+   */
+  danmakuPrefetch?: DownloadDanmakuPrefetch | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   completedAt: Timestamp | null;
+}
+
+/** D-H：预取只在「缓存里确实存下弹幕」时写这条，所以没有失败态取值 */
+export interface DownloadDanmakuPrefetch {
+  /** 存下的条数（写入时必 > 0，空结果不落键） */
+  count: number;
+  /** 这批弹幕的来路，供日志与诊断回溯 */
+  provider: DanmakuProviderId;
+  /** 落账时刻 */
+  at: Timestamp;
 }
 
 export type DownloadIntegrityReason = 'artifact-missing' | 'artifact-short' | 'peer-outlier';

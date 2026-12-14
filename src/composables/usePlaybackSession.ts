@@ -17,7 +17,7 @@ import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vu
 import type { Router } from 'vue-router';
 
 import type { SourceFailureGuidance } from '@/shared/sourceFailure';
-import { guidanceOf, magnetUrlOf } from '@/shared/sourceFailure';
+import { guidanceOf, magnetUrlOf, technicalLineOf } from '@/shared/sourceFailure';
 import { PLAYER_FAILOVER_MAX_LINES } from '@/shared/constants';
 import { isStaleAddressStatus } from '@/shared/errors';
 import { logger } from '@/shared/logger';
@@ -93,9 +93,13 @@ export interface PlaybackSession {
   canSwitchSourceManual: ComputedRef<boolean>;
   loadErrorGuidance: ComputedRef<SourceFailureGuidance | null>;
   loadErrorMagnet: ComputedRef<string | null>;
+  /** P-E（稿 `err__code`）｜页级错误卡的技术行，空串 = 这一行不出现 */
+  loadErrorTechLine: ComputedRef<string>;
   loadErrorGateMs: Ref<number>;
   loadErrorRetryLabel: ComputedRef<string>;
   canRetryNative: ComputedRef<boolean>;
+  /** P-E（稿 `err__k`）｜本轮引擎出过画没有：决定错误卡写「播放中断」还是「播放失败」 */
+  playbackStarted: ComputedRef<boolean>;
   isExpiredHlsAddress(error: AppErrorShape): boolean;
   failoverHandle(): FailoverRound | null;
   noteFailoverLoad(key: string | null, trigger: string, userIntent?: boolean): void;
@@ -342,6 +346,13 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
   /** 磁力地址：有值时给「用外部应用打开」，否则重试没有任何意义 */
   const loadErrorMagnet = computed(() => magnetUrlOf(d.loadErrorShape.value));
 
+  /**
+   * P-E（稿 `err__code`）｜页级错误卡的技术行：错误码 + 已收敛明细。
+   * 与播放错误面板共用 `technicalLineOf`——同一个码在两块卡上必须长一样，否则用户会以为
+   * 是两件事。没有 shape 的页级失败（源已移除、目标集缺失）返回空串，那一行整行不出现。
+   */
+  const loadErrorTechLine = computed(() => technicalLineOf(d.loadErrorShape.value));
+
   /*
    * OPT-26（P0-③-2）：解析失败里「该源正忙」不是坏了，是上一个请求还压在这个爬虫实例上。
    * 页面级错误层的「重试」与 PlayerErrorPanel 共用同一个闸门口径（禁用 + 真实倒计时 +
@@ -367,6 +378,21 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
     const err = player.error;
     if (!err || !guidanceOf(err).actions.includes('retry-native')) return false;
     return d.controller()?.getNativeAttemptedInLastChain() !== true;
+  });
+
+  /**
+   * P-E（稿 `err__k`）｜错误卡的状态词：本轮引擎有没有真出过一帧。
+   *
+   * 出过画再断是「播放中断」，压根没起来是「播放失败」——这两句话给出的下一步不一样，
+   * 而卡上此前只有原因，没有位置。判据只认 `PlayerController` 的 P1-5 首帧位（与
+   * 「无画面检测」同一位，`attachEngine` 每次清零），不认播放页分级卡那个 rAF 抽样戳。
+   *
+   * 先判 `player.error` 再读引擎：那位布尔量不是响应式的，错误每变一次才重算一次，
+   * 顺序反过来会让上一次加载的答案粘到下一次错误上。
+   */
+  const playbackStarted = computed(() => {
+    if (player.error === null) return false;
+    return d.controller()?.hasSeenFirstFrame() === true;
   });
 
   /**
@@ -851,9 +877,11 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
     canSwitchSourceManual,
     loadErrorGuidance,
     loadErrorMagnet,
+    loadErrorTechLine,
     loadErrorGateMs,
     loadErrorRetryLabel,
     canRetryNative,
+    playbackStarted,
     isExpiredHlsAddress,
     failoverHandle,
     noteFailoverLoad,

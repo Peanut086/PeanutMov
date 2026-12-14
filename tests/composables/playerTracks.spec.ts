@@ -558,6 +558,45 @@ describe('usePlayerTracks · 生效态与 S 键', () => {
     expect(h.tracks.audioChipLabel.value).toBe('音轨 · DTS 5.1');
   });
 
+  it('subtitleTrackText：认得轨名就写轨名，认不出才退成开/关（引擎分流与 subtitleOn 同一条路）', () => {
+    const h = setup();
+    const player = usePlayerStore();
+    h.tracks.bindEmbeddedTracks();
+
+    expect(h.tracks.subtitleTrackText.value).toBe('关');
+    h.emit({ ...loadedText(), activeTextId: 1 });
+    expect(h.tracks.subtitleTrackText.value).toBe('中文');
+
+    // 选中 id 指向一条不在列表里的轨（半截快照）：不编轨名，只说「开」
+    h.emit({ ...loadedText(), activeTextId: 9 });
+    expect(h.tracks.subtitleTrackText.value).toBe('开');
+
+    // WebView：读外挂字幕那份 label，而不是内嵌轨
+    h.engineIsNative.value = false;
+    h.emit({ ...loadedText(), activeTextId: 1 });
+    expect(h.tracks.subtitleTrackText.value).toBe('关');
+    player.subtitles = [
+      { id: 'sub-1', label: '简体中文', lang: 'zh', url: 'file:///zh.vtt', format: 'vtt', source: 'remote' },
+    ];
+    player.activeSubtitleId = 'sub-1';
+    expect(h.tracks.subtitleTrackText.value).toBe('简体中文');
+  });
+
+  it('audioTrackText：播放器自选（未回报选中 id）时按「默认」口径，抽屉行与竖屏 pill 同源', () => {
+    const h = setup();
+    h.tracks.bindEmbeddedTracks();
+    h.emit({ ...emptyEmbeddedTracks(), loaded: true, audio: [audio(2, 'DTS 5.1', null)] });
+    expect(h.tracks.audioTrackText.value).toBe('默认');
+
+    h.emit({
+      ...emptyEmbeddedTracks(),
+      loaded: true,
+      audio: [audio(2, 'DTS 5.1', null)],
+      activeAudioId: 2,
+    });
+    expect(h.tracks.audioTrackText.value).toBe('DTS 5.1');
+  });
+
   it('原生：字幕开着时 S 关掉，关着时切第一条轨', async () => {
     const h = setup();
     h.tracks.bindEmbeddedTracks();

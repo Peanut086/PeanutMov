@@ -47,6 +47,13 @@
   --danger: var(--player-danger);
   --info: var(--player-info);
   --tier-fast: var(--player-tier-fast);
+  --ok-13: var(--player-ok-13);
+  --ok-16: var(--player-ok-16);
+  --ok-30: var(--player-ok-30);
+  --warn-16: var(--player-warn-16);
+  --danger-16: var(--player-danger-16);
+  --tier-14: var(--player-tier-14);
+  --tier-30: var(--player-tier-30);
 
   /* 叠色层：控件在画面上的所有明度都从这里取 */
   --ov-hair: var(--player-ov-hair);
@@ -396,6 +403,25 @@
   font-weight: 500;
 }
 
+/* P-A：标题带的缓冲绿点。数字给的是「还差多少」，点给的是「现在取流健不健康」，
+   两件事分两个通道——chip 让位的小横屏档只剩这一点，读数不至于完全没处看。
+   摘要行不能改成 flex（会顶掉 ellipsis 截断），所以点是行内块 + 基线微调。 */
+.pl-top__dot {
+  display: inline-block;
+  width: 0.44em;
+  height: 0.44em;
+  margin-left: var(--s1);
+  vertical-align: 0.05em;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 0.22em var(--ok-16);
+}
+
+.pl-top__dot--low {
+  background: var(--warn);
+  box-shadow: 0 0 0 0.22em var(--warn-16);
+}
+
 /* ---------- 图标按钮（视觉 44，命中区随 --touch） ---------- */
 .pl-ico {
   flex: 0 0 auto;
@@ -528,11 +554,83 @@ button.pl-chip:active {
   border-color: var(--warn-line);
 }
 
+/* ---------- P-A｜源身份徽标：顶栏右侧只讲「这帧从哪来」 ----------
+   源 / 线路 / 画质三段并作一枚合成徽标。线路与画质仍是各自入口（点开抽屉「线路」页签、
+   「音画」页签，与升级前两枚 chip 同源同动作）；源段是状态不是操作对象，保持只读。
+   命中区按设计稿触控下限扩到 44px（--touch-min），视觉尺寸仍是徽标本身。 */
+.pl-src {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.pl-src__tier {
+  padding: 0.42em 0.6em;
+  border-radius: var(--r-sm);
+  color: var(--tier-fast);
+  background: var(--tier-14);
+  box-shadow: inset 0 0 0 1px var(--tier-30);
+}
+
+/* 本地成品不是「某个在线源」：换成源健康同款的绿档，扫一眼就知道没走网络取址 */
+.pl-src[data-local="1"] .pl-src__tier {
+  color: var(--ok);
+  background: var(--ok-13);
+  box-shadow: inset 0 0 0 1px var(--ok-30);
+}
+
+.pl-src__part {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.42em 0.6em;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--ov-hair);
+  color: var(--tx-1);
+  font: var(--t-12n);
+  cursor: pointer;
+  transition:
+    background-color var(--d-fast) var(--ease),
+    color var(--d-fast) var(--ease);
+}
+
+.pl-src__part--line {
+  background: transparent;
+  color: var(--tx-2);
+  font: var(--t-12);
+}
+
+.pl-src__part:hover {
+  background: var(--ov-hover);
+  color: var(--tx-1);
+}
+
+.pl-src__part:focus-visible {
+  outline: 2px solid var(--brand-line);
+  outline-offset: 1px;
+}
+
+.pl-src__part::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100%;
+  min-width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
 /* 窄容器（手机竖屏 / 小屏横屏）：次要 chip 与状态尾巴让位给 fold，保证标题不被挤压。
    竖屏顶栏要留给「返回 + 标题 + 锁定」，chip 只保留画质这一眼要看的读数 */
 @container player (max-width: 560px) {
   .pl-top__chips .opt,
-  .pl-frame .pl-chip--sub {
+  .pl-frame .pl-chip--sub,
+  /* 徽标同样只留画质那一段：源名与线路在竖屏是「可查」而非「必看」，看抽屉页签 */
+  .pl-src__tier,
+  .pl-src__part--line {
     display: none;
   }
   .pl-top__meta .tail {
@@ -1282,6 +1380,70 @@ input[type="range"].pl-rng::-moz-range-thumb {
   color: var(--color-warning);
 }
 
+/* P-C｜竖屏下带参数带：值写在名字后，一排摆不下自动折行。
+   不直接套 `.pl-chip`——它吃玻璃簇 token（`--glass` / `--glass-line` / `--blur-glass`），
+   这三枚在 fold 作用域里没被重映射，浅色主题下会塌成本区注释反复警告的「黑斑」。
+   命中区沿用 `.pl-src__part` 的做法：视觉仍是 pill，`::after` 撑到 44。 */
+.pl-fold__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.pl-fold__pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid var(--ov-hair);
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  color: var(--tx-1);
+  font: var(--t-12);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color var(--d-fast) var(--ease),
+    background-color var(--d-fast) var(--ease);
+}
+
+.pl-fold__pill::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100%;
+  min-width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pl-fold__pill:hover {
+    background: var(--bg-pressed);
+  }
+}
+
+.pl-fold__pill:active {
+  background: var(--bg-pressed);
+}
+
+.pl-fold__pill:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* 生效态与 `.pl-act[aria-pressed]` 同描边：开关型 pill 靠「文字 + 颜色」双通道，不只用颜色 */
+.pl-fold__pill[aria-pressed="true"] {
+  color: var(--brand-strong);
+  border-color: var(--brand-line-soft);
+}
+
+.pl-fold__pill[aria-pressed="true"] .pl-chip__k {
+  color: var(--brand);
+}
+
 /* 常驻滑杆：解决「音量/亮度只能靠手势、无处可寻」 */
 .pl-fold__sliders {
   display: grid;
@@ -1552,7 +1714,7 @@ input[type="range"].pl-rng::-moz-range-thumb {
   margin: 0;
   max-width: 46ch;
   font: var(--t-12);
-  color: var(--tx-2);
+  color: var(--tx-3);
   line-height: 1.6;
 }
 
@@ -1560,6 +1722,86 @@ input[type="range"].pl-rng::-moz-range-thumb {
   margin: 0;
   font: var(--t-12n);
   color: var(--tx-3);
+}
+
+/* ---------- P-D 起播三段（note 06）----------
+   走完的格报耗时（绿），正在走的格省略号 + 呼吸点（品牌色），没走到的写「待出」。
+   状态同时有文字（数字 / … / 待出），不只靠颜色，高对比模式与色弱都读得出来。
+   窄屏（竖屏画面矩形只有 16:9）三格摆不下就折行，不缩字号。 */
+.pl-buf__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pl-buf__lane {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px var(--s2);
+  border-radius: var(--r-md);
+  background: var(--ov-hair);
+  color: var(--tx-3);
+  font: var(--t-12);
+  font-weight: var(--font-weight-medium);
+  transition: color var(--d-base) var(--ease),
+    background-color var(--d-base) var(--ease);
+}
+
+.pl-buf__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tx-dis);
+}
+
+.pl-buf__num {
+  font: var(--t-12n);
+  color: var(--tx-2);
+}
+
+.pl-buf__lane--done {
+  color: var(--tx-1);
+}
+
+.pl-buf__lane--done .pl-buf__dot {
+  background: var(--ok);
+}
+
+.pl-buf__lane--done .pl-buf__num {
+  color: var(--ok);
+}
+
+.pl-buf__lane--now {
+  background: var(--ov-line);
+  color: var(--tx-1);
+}
+
+.pl-buf__lane--now .pl-buf__dot {
+  background: var(--brand-strong);
+  animation: pl-pulse 1.1s var(--ease) infinite;
+}
+
+.pl-buf__lane--now .pl-buf__num {
+  color: var(--brand-strong);
+}
+
+@keyframes pl-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.72);
+  }
 }
 
 .pl-buf__acts {
@@ -1599,6 +1841,27 @@ input[type="range"].pl-rng::-moz-range-thumb {
   box-shadow: var(--sh-4);
 }
 
+/* P-E（稿 err__k）｜状态先行：红点 + 一个词，先定位「断在哪一段」再谈原因。
+   结论同时写在字里（红点只是锚），高对比与色弱下不丢；danger 在这一块只用一处。 */
+.pl-err__k {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  margin: 0;
+  font: var(--t-12);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--danger);
+}
+
+.pl-err__k i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--danger-16);
+}
+
 .pl-err__title {
   margin: 0;
   font: var(--t-17);
@@ -1613,10 +1876,13 @@ input[type="range"].pl-rng::-moz-range-thumb {
   overflow-wrap: anywhere;
 }
 
-/* 失败步骤（HTTP 码 / 阶段名）用等宽 + 警示色，和散文分开 */
-.pl-err__desc code {
-  font-family: var(--ff-num);
-  color: var(--warn);
+/* P-E（稿 err__code）｜技术码一行：等宽 + 弱色，是证据不是正文，读完不用它做决定。
+   稿给的档位是 tx-dis（#565e6b），这行是要被念出来报障的，提到 tx-3（4.7:1）那一档。 */
+.pl-err__code {
+  margin: 0;
+  font: var(--t-12n);
+  color: var(--tx-3);
+  overflow-wrap: anywhere;
 }
 
 .pl-err__acts {
@@ -1646,6 +1912,14 @@ input[type="range"].pl-rng::-moz-range-thumb {
   outline: none;
   box-shadow: var(--ring);
   border-radius: var(--r-sm);
+}
+
+/* P-E（稿 err__links 里的 drw__tip）｜禁用态的解释上屏：跟链接同排但不可点，
+   读得出「这颗按钮归零会自己动」，又不冒充第三个出口。 */
+.pl-err__tip {
+  align-self: center;
+  font: var(--t-12);
+  color: var(--tx-3);
 }
 
 /* ---------- CTA：错误面板与缓冲层共用 ---------- */
@@ -2056,6 +2330,7 @@ body:has(.pl-shell) .toast-host {
   .pl-frame .pl-drawer,
   .pl-frame .pl-hud,
   .pl-frame .pl-cta,
+  .pl-frame .pl-buf__lane,
   .pl-frame .pl-err__card,
   .pl-frame .pl-help__card {
     border: 1px solid CanvasText;
@@ -2063,6 +2338,12 @@ body:has(.pl-shell) .toast-host {
 
   .pl-frame .pl-btn--play {
     border: 1px solid CanvasText;
+  }
+
+  /* P-E：强制配色会把底色抹成 Canvas，状态点只剩描边才还看得出来「这里有个状态标记」 */
+  .pl-frame .pl-err__k i {
+    background: CanvasText;
+    box-shadow: none;
   }
 
   .pl-frame .pl-timeline {

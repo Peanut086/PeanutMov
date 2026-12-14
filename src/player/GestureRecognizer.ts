@@ -29,7 +29,6 @@ import {
 import type { Sensitivity } from '@/types';
 
 export type GestureIntent =
-  | { type: 'tap' }
   | { type: 'double-tap'; side: 'left' | 'right' }
   | { type: 'seek-preview'; targetSec: number; deltaSec: number }
   | { type: 'seek-commit'; targetSec: number }

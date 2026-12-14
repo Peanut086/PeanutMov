@@ -81,6 +81,106 @@ describe('PlayerControls 跳过胶囊三态（P1）', () => {
 });
 
 /**
+ * P-A｜顶栏「五枚散 chip 收成一条源身份徽标」。
+ *
+ * 设计稿 note 01 要的是合并呈现，不是删入口：对账表①把画质写成「徽标第三段 + 面板音画首行」、
+ * 线路写成「第二段 + 面板线路页签」，所以合并后这两段仍必须各自可点、动作逐字不变。
+ * 字幕/弹幕/缓冲按稿子是搬到下带 pill：P-C 落的是竖屏 `pl-fold` 参数带（不掀控制条也能改），
+ * 顶栏这三枚留在原位——横屏根本没有 fold，迁走等于挪动 chrome 里的入口位置，需真机复核才动。
+ */
+describe('PlayerControls 源身份徽标（P-A）', () => {
+  it('源·线路·画质合成一枚徽标，三段读数都在', () => {
+    const wrapper = mountControls({
+      lineName: '源·星辰',
+      sourceTier: '极速',
+      qualityLabel: '1080p',
+    });
+    const src = wrapper.get('.pl-src');
+
+    expect(src.get('.pl-src__tier').text()).toBe('极速');
+    // 线路名去掉「源·」前缀（与升级前那枚 chip 同一口径）
+    expect(src.get('.pl-src__part--line').text()).toBe('星辰');
+    expect(src.get('.pl-src__part:not(.pl-src__part--line)').text()).toBe('1080p');
+  });
+
+  it('两段各自仍可点，打开的还是抽屉那两个页签', async () => {
+    const wrapper = mountControls({ lineName: '主线路', sourceTier: '本地文件' });
+
+    await wrapper.get('.pl-src__part--line').trigger('click');
+    await wrapper.get('.pl-src__part:not(.pl-src__part--line)').trigger('click');
+
+    expect(wrapper.emitted('open-line')).toHaveLength(1);
+    expect(wrapper.emitted('open-quality')).toHaveLength(1);
+    // 没有可见标签词了，可读名靠 aria-label 兜住
+    expect(wrapper.get('.pl-src__part--line').attributes('aria-label')).toContain('线路');
+    expect(wrapper.findAll('.pl-src button[aria-haspopup="dialog"]')).toHaveLength(2);
+  });
+
+  it('源段只读；本地成品挂 data-local 换绿档', () => {
+    const online = mountControls({ lineName: '主线路', sourceTier: '极速' });
+    expect(online.get('.pl-src__tier').element.tagName).toBe('SPAN');
+    expect(online.get('.pl-src').attributes('data-local')).toBeUndefined();
+
+    const local = mountControls({ lineName: '主线路', sourceTier: '本地文件', localSource: true });
+    expect(local.get('.pl-src').attributes('data-local')).toBe('1');
+  });
+
+  it('没有线路名时线路段不出现，画质段不受影响', () => {
+    const wrapper = mountControls({ lineName: '', sourceTier: '极速' });
+
+    expect(wrapper.find('.pl-src__part--line').exists()).toBe(false);
+    expect(wrapper.findAll('.pl-src__part')).toHaveLength(1);
+  });
+
+  it('字幕/弹幕/缓冲三枚 chip 留在顶栏（P-C 的参数带在竖屏 fold，横屏没有 fold）', () => {
+    const wrapper = mountControls({ danmakuEnabled: true, danmakuReading: '612 条' });
+    const chips = wrapper.findAll('.pl-top__chips .pl-chip');
+
+    expect(chips).toHaveLength(3);
+    expect(wrapper.text()).toContain('612 条');
+    expect(wrapper.text()).toContain('缓冲 40%');
+    expect(wrapper.get('.pl-chip--static').classes()).toContain('pl-chip--net');
+  });
+
+  it('字幕 chip 吃父级传的 `subtitle-label`（与竖屏 pill 同一份口径），没名字才退成开/关', () => {
+    const named = mountControls({ subtitleActive: true, subtitleLabel: '简中' });
+    const sub = named.get('.pl-chip--sub');
+    expect(sub.get('.pl-chip__v').text()).toBe('简中');
+    expect(sub.attributes('aria-pressed')).toBe('true');
+
+    // 轨道还没探到 / 引擎不回报 label 时，读数仍要把开关态说清
+    expect(
+      mountControls({ subtitleActive: true }).get('.pl-chip--sub').get('.pl-chip__v').text(),
+    ).toBe('开');
+    expect(
+      mountControls({ subtitleActive: false }).get('.pl-chip--sub').get('.pl-chip__v').text(),
+    ).toBe('关');
+  });
+
+  it('绿点在时长已知时常驻并带缓冲读数；取不上流就降琥珀', () => {
+    const healthy = mountControls();
+    const dot = healthy.get('.pl-top__dot');
+    expect(dot.attributes('title')).toContain('缓冲 40%');
+    expect(dot.classes()).not.toContain('pl-top__dot--low');
+
+    // 等流中：读数仍是 40%，但点不能再说健康
+    const stalled = mountControls({ waiting: true });
+    expect(stalled.get('.pl-top__dot').classes()).toContain('pl-top__dot--low');
+    expect(stalled.get('.pl-top__dot').attributes('title')).toContain('取流偏紧');
+
+    // 缓冲只领先 5 秒：静置也算紧，不靠 waiting 一个信号
+    const thin = mountControls({ buffered: 17, currentTime: 12 });
+    expect(thin.get('.pl-top__dot').classes()).toContain('pl-top__dot--low');
+  });
+
+  it('总时长未知时不给绿点，免得凭猜画「健康」', () => {
+    const wrapper = mountControls({ duration: 0, buffered: 0 });
+
+    expect(wrapper.find('.pl-top__dot').exists()).toBe(false);
+  });
+});
+
+/**
  * 拖动状态是宿主「控制条常驻」的唯一输入源：漏发会让进度条在用户手指下消失，
  * 多停一次会让控制条永久挂在屏上。弹层并存那条是这次改动最容易踩的边角。
  */

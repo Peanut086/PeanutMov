@@ -135,6 +135,25 @@ describe('DownloadItem', () => {
     expect(wrapper.emitted('toggleSelect')?.[0]?.[0]).toMatchObject({ id: task.id });
   });
 
+  it('批量模式下详情入口由行内 ⋯ 承担，勾选键语义不被抢走', async () => {
+    const task = makeTask({ status: 'completed' });
+    const wrapper = mount(DownloadItem, { props: { task, batchMode: true, selected: false } });
+
+    const more = wrapper.get('.download-item__more');
+    expect(more.attributes('aria-label')).toBe('查看第 3 集详情');
+    await more.trigger('click');
+
+    expect(wrapper.emitted('details')?.[0]?.[0]).toMatchObject({ id: task.id });
+    expect(wrapper.emitted('toggleSelect')).toBeUndefined();
+    expect(wrapper.find('.download-item__action').attributes('aria-label')).toBe('选择第 3 集');
+  });
+
+  it('非批量态不渲染这颗 ⋯，右侧键仍是状态动作', () => {
+    const wrapper = mount(DownloadItem, { props: { task: makeTask({ status: 'completed' }) } });
+    expect(wrapper.find('.download-item__more').exists()).toBe(false);
+    expect(actionLabels(wrapper)).toEqual(['播放第 3 集']);
+  });
+
   it('批量模式已完成任务用勾选语义替代播放图标', () => {
     const task = makeTask({ status: 'completed' });
     const unselected = mount(DownloadItem, { props: { task, batchMode: true, selected: false } });

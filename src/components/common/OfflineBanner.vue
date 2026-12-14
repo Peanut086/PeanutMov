@@ -4,6 +4,7 @@
  *
  * 固定在顶栏下方（`top: calc(52px + safe-top)`），高 32，info-soft 底。
  * 文案与恢复提示按页面蓝图 18.4；恢复后自动隐藏（由 uiStore 驱动）。
+ * `action` 具名插槽留给需要「下一步」的页面（下载页用它直达已完成），不传时结构不变。
  */
 withDefaults(defineProps<{ text?: string }>(), {
   text: '离线模式，展示本地缓存',
@@ -28,6 +29,8 @@ withDefaults(defineProps<{ text?: string }>(), {
       <circle cx="12" cy="18.6" r="0.9" fill="currentColor" stroke="none" />
     </svg>
     <span>{{ text }}</span>
+    <!-- R9：离线上面那条「什么都没发生」也要能点。不传则整块不占位，其它页面照旧。 -->
+    <slot name="action" />
   </div>
 </template>
 

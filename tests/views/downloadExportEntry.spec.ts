@@ -39,9 +39,10 @@ vi.mock('@/stores/downloadStore', async () => {
 });
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRoute: () => ({ query: {} }),
 }));
 vi.mock('@/composables/useToast', () => ({
-  useToast: () => ({ success: h.success, error: h.error, info: h.info }),
+  useToast: () => ({ success: h.success, error: h.error, info: h.info, action: vi.fn() }),
 }));
 vi.mock('@/stores/uiStore', () => ({ useUiStore: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/composables/useOnlineStatus', () => ({ useOnlineStatus: () => ({ isOffline: false }) }));

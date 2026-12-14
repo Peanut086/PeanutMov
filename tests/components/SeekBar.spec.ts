@@ -163,7 +163,16 @@ describe('SeekBar · 片头/片尾分段（B-06）', () => {
 
     expect(children.indexOf('seekbar__zone')).toBeGreaterThan(-1);
     expect(children.indexOf('seekbar__zone')).toBeLessThan(children.indexOf('seekbar__played'));
-    expect(children.lastIndexOf('seekbar__zone-edge')).toBeGreaterThan(children.indexOf('seekbar__played'));
+  });
+
+  it('边界刻度在裁切层之外：轨道裁圆角压不住出头的刻线', () => {
+    const wrapper = mountWithMarks({ introEndSec: 30, creditsStartSec: 180 });
+    const hit = wrapper.get('.seekbar__hit').element;
+    const layers = [...hit.children].map((el) => el.className);
+
+    expect(wrapper.findAll('.seekbar__zone-edge')).toHaveLength(2);
+    expect(wrapper.get('.seekbar__track').element.querySelector('.seekbar__zone-edge')).toBeNull();
+    expect(layers.indexOf('seekbar__edges')).toBeGreaterThan(layers.indexOf('seekbar__track'));
   });
 });
 

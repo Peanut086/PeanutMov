@@ -1245,6 +1245,13 @@ async function downloadEpisodes(episodeIds: string[]): Promise<void> {
     }
     const { created, skipped } = await downloads.createMany(inputs);
     pickerOpen.value = false;
+    /** D-F：回执跳过去落在「进行中」页签并把这一批第一集滚到眼前，而不是停在页首 */
+    const gotoQueue = (): void => {
+      void router.push({
+        path: '/downloads',
+        query: { filter: 'active', ...(created[0] ? { taskId: created[0].id } : {}) },
+      });
+    };
     if (created.length === 0 && skipped.length > 0) {
       toast.info(skipped.length === 1 ? '该集已在下载列表中' : `所选 ${skipped.length} 集已在下载列表中`);
       return;
@@ -1252,7 +1259,7 @@ async function downloadEpisodes(episodeIds: string[]): Promise<void> {
     if (created.length > 0 && skipped.length > 0) {
       toast.action(
         `已加入 ${created.length} 集，${skipped.length} 集已在下载列表中`,
-        { label: '查看下载', onClick: () => router.push('/downloads') },
+        { label: '查看下载', onClick: gotoQueue },
         'success',
       );
       return;
@@ -1263,7 +1270,7 @@ async function downloadEpisodes(episodeIds: string[]): Promise<void> {
     }
     toast.action(
       `已加入下载队列（${created.length} 集）`,
-      { label: '查看下载', onClick: () => router.push('/downloads') },
+      { label: '查看下载', onClick: gotoQueue },
       'success',
     );
   } catch (e) {

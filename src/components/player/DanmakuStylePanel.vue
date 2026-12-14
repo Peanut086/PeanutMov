@@ -4,11 +4,15 @@
  *
  * 非模态侧 dock 面板，不遮挡视频画面。所有滑块 @input 实时生效，
  * 持久化写入 350ms debounce，避免频繁写存储。
+ *
+ * P-J：这块板曾经是全站唯一关不掉的浮层（只有置 true 的写入），现在 ✕ / Esc /
+ * 点外部三条出口齐备，收起走 `close` 交回宿主改 `danmakuStylePanelOpen`。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { useDebounce } from '@/composables/useDebounce';
 
+import IconClose from '@/components/icons/IconClose.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
 import type { DanmakuContrastBlockReason } from '@/composables/useDanmakuContrast';
@@ -70,13 +74,46 @@ function updateField<K extends keyof DanmakuSettings>(key: K, value: DanmakuSett
   (local.value as DanmakuSettings)[key] = value;
   schedulePersist();
 }
+
+const emit = defineEmits<{ (e: 'close'): void }>();
+const rootEl = ref<HTMLElement | null>(null);
+
+/**
+ * 三条出口的其中两条（✕ 在模板里）。监听挂 document 而不是面板：面板在 `.pl-picture`
+ * 内且父级 `overflow:hidden`，画面外的点击与 Esc 根本走不到它身上。
+ * 用捕获阶段，免得 chrome 把事件吃掉后板子留在原地。
+ */
+function onDocPointerDown(ev: PointerEvent): void {
+  if (!props.open) return;
+  const target = ev.target as Node | null;
+  if (target !== null && rootEl.value?.contains(target)) return;
+  emit('close');
+}
+
+function onDocKeydown(ev: KeyboardEvent): void {
+  if (ev.key !== 'Escape' || !props.open) return;
+  emit('close');
+  ev.stopPropagation();
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocPointerDown, true);
+  document.addEventListener('keydown', onDocKeydown, true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown, true);
+  document.removeEventListener('keydown', onDocKeydown, true);
+});
 </script>
 
 <template>
   <Transition name="danmaku-panel">
-    <div v-if="open" class="danmaku-style-panel" role="group" aria-label="弹幕样式调节">
+    <div v-if="open" ref="rootEl" class="danmaku-style-panel" role="group" aria-label="弹幕样式调节">
       <div class="panel-header">
         <span class="panel-title">弹幕样式</span>
+        <button class="panel-close" type="button" aria-label="关闭弹幕样式" @click="emit('close')">
+          <IconClose :size="18" />
+        </button>
       </div>
 
       <div class="panel-body">
@@ -240,6 +277,40 @@ function updateField<K extends keyof DanmakuSettings>(key: K, value: DanmakuSett
   font-size: 14px;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.92);
+}
+
+/* 视觉只有 26px，命中区按设计稿扩到 44px：这块板曾完全没有出口，补的按钮不能又小又难点 */
+.panel-close {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+}
+
+.panel-close::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+.panel-close:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.panel-close:focus-visible {
+  outline: 2px solid rgba(240, 168, 46, 0.78);
+  outline-offset: 2px;
 }
 
 .panel-body {

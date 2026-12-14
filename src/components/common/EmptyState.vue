@@ -2,7 +2,7 @@
 /**
  * 空态（设计规范 8.10）
  *
- * 96×96 单色线性插图（不使用位图）+ 标题 + 说明 + 可选主按钮。
+ * 96×96 单色线性插图（不使用位图）+ 标题 + 说明 + 可选主按钮（R9 下可再加第二出口）。
  * 空态必须带可执行按钮（页面蓝图 §20.3）。
  * aperture 变体（C-12）：借用开屏光圈的虹膜造型做"对不上焦"动效。
  */
@@ -12,6 +12,11 @@ withDefaults(
     description?: string;
     /** 主按钮文案；为空则不渲染按钮 */
     actionText?: string;
+    /**
+     * 第二出口文案（R9：分不清「搜不到」还是「筛走了」时空态要同时给两条路）。
+     * 只增不改：不传时渲染结构与今天逐字一致。
+     */
+    secondaryActionText?: string;
     /** 插图语义：默认"盒子"，可切换 */
     variant?: 'box' | 'search' | 'history' | 'favorite' | 'download' | 'source' | 'aperture';
   }>(),
@@ -19,11 +24,12 @@ withDefaults(
     title: '暂无内容',
     description: '',
     actionText: '',
+    secondaryActionText: '',
     variant: 'box',
   },
 );
 
-const emit = defineEmits<{ (e: 'action'): void }>();
+const emit = defineEmits<{ (e: 'action'): void; (e: 'secondary-action'): void }>();
 
 /** 虹膜叶片数：与品牌 mark 的六等分一致 */
 const BLADES = [1, 2, 3, 4, 5, 6];
@@ -92,8 +98,22 @@ const BLADES = [1, 2, 3, 4, 5, 6];
     <p class="empty-state__title">{{ title }}</p>
     <p v-if="description" class="empty-state__desc">{{ description }}</p>
     <slot />
+    <!-- 单出口时按钮仍是根节点的最后一个直接子元素（`EmptyStateAperture` 钉着这条 DOM 契约），
+         只有真的需要第二出口才并进一行；否则全站八个空态的读屏顺序会被这层 div 改动。 -->
+    <div v-if="actionText && secondaryActionText" class="empty-state__actions">
+      <button class="btn btn--secondary btn--md empty-state__action" type="button" @click="emit('action')">
+        {{ actionText }}
+      </button>
+      <button
+        class="btn btn--secondary btn--md empty-state__action"
+        type="button"
+        @click="emit('secondary-action')"
+      >
+        {{ secondaryActionText }}
+      </button>
+    </div>
     <button
-      v-if="actionText"
+      v-else-if="actionText"
       class="btn btn--secondary btn--md empty-state__action"
       type="button"
       @click="emit('action')"
@@ -190,8 +210,21 @@ const BLADES = [1, 2, 3, 4, 5, 6];
   color: var(--color-text-tertiary);
 }
 
-.empty-state__action {
+.empty-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
   margin-top: var(--space-5);
+}
+
+.empty-state__action {
   min-width: 120px;
+  margin-top: var(--space-5);
+}
+
+/* 两个出口并排时，顶距归外层行，按钮各自不再撑开一段，否则第二个会掉到下一行 */
+.empty-state__actions .empty-state__action {
+  margin-top: 0;
 }
 </style>

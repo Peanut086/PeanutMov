@@ -23,6 +23,7 @@ import { usePlayerStore } from '@/stores/playerStore';
 import { GestureRecognizer, type GestureIntent, type GestureContext } from '@/player/GestureRecognizer';
 import { PinchResizeRecognizer } from '@/player/PinchResizeRecognizer';
 import { clampBrightness } from '@/player/brightness';
+import { DEFAULT_GESTURE_SETTINGS } from '@/shared/constants';
 import type { ResizeMode } from '@/types';
 
 const emit = defineEmits<{
@@ -50,9 +51,10 @@ const props = withDefaults(
     pinchStartMode?: ResizeMode;
   }>(),
   {
-    seekMaxSec: 90,
+    // P-H：这两个缺省值取 `DEFAULT_GESTURE_SETTINGS` 那一份表，不在组件里再抄一个字面量
+    seekMaxSec: DEFAULT_GESTURE_SETTINGS.seekMaxSec,
     seekEnabled: true,
-    sensitivity: 'medium',
+    sensitivity: DEFAULT_GESTURE_SETTINGS.sensitivity,
     touchGlow: true,
     longPressHelpEnabled: false,
     pinch: false,

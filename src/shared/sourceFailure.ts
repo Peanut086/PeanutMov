@@ -775,6 +775,21 @@ export function isTransientFailure(kind: SourceFailureKind): boolean {
 }
 
 /**
+ * P-E：失败卡的技术行（设计稿 ⑤ 的 `err__code`）——「错误码 · 已收敛的明细」。
+ *
+ * 放在 shared 而不是各写一份，是因为播放错误面板与页级错误层必须念同一句：两块卡共用
+ * 一套版式（稿 note 14），技术线的拼法一旦分叉，同一个 `E_HTTP_403` 在两边会长得不一样。
+ * 缺哪段就不写哪段，两段都没有时返回空串——调用方按空串整行不出现（无数据 = 无入口）。
+ *
+ * 明细走 `sanitizeSourceMessage`：脚本异常与 Java 原文的收敛口径只有一个主人，这里不能
+ * 退回原始 `detail`，否则泄露实现的那条路又从卡面上开回来了。
+ */
+export function technicalLineOf(error: AppErrorShape | null | undefined): string {
+  if (!error) return '';
+  return [error.code, sanitizeSourceMessage(error.detail)].filter(Boolean).join(' · ');
+}
+
+/**
  * 分类 → 文案与动作。
  *
  * `ctx.local` 为真时按本地文件口径覆写（决策 U5：同一句「播不了」对在线说「换线路」、

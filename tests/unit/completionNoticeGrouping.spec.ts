@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { completionGroupKey, planCompletionToasts } from '@/services/downloadBatch';
+import { completionGroupKey, planCompletionNotices, planCompletionToasts } from '@/services/downloadBatch';
 import type { DownloadTask } from '@/types';
 
 const NOW = 1_700_000_000_000;
@@ -112,5 +112,40 @@ describe('planCompletionToasts（批次聚合 + 集号文案）', () => {
     expect(completionGroupKey(solo)).toBe('solo:batch_a');
     expect(completionGroupKey(batched)).toBe('batch:batch_a');
     expect(planCompletionToasts([solo, batched])).toHaveLength(2);
+  });
+});
+
+/**
+ * D-F：提示要能落到行上，所以分组现场得把「这条覆盖哪些任务」交回去。
+ *
+ * 文案「等（共 N 集）」省略了中间那些集名，调用方无法从文案反查任务——反查等于再造一套
+ * 分组口径。`taskIds` 就是省掉那层反查的把手，且必须与文案同源同序。
+ */
+describe('planCompletionNotices（文案 + 覆盖的任务）', () => {
+  it('一条提示带齐它覆盖的任务 id，顺序与传入一致', () => {
+    const notices = planCompletionNotices([
+      episode('e1', 1, 'batch_a'),
+      episode('e2', 2, 'batch_a'),
+      episode('e3', 3, 'batch_a'),
+      episode('e4', 4, 'batch_a'),
+    ]);
+
+    expect(notices).toHaveLength(1);
+    expect(notices[0].taskIds).toEqual(['e1', 'e2', 'e3', 'e4']);
+    expect(notices[0].text).toBe('「绝命毒师 第四季」第 1 集、第 2 集、第 3 集等已下载（共 4 集）');
+  });
+
+  it('跨批次分成多条提示，各自只带自己那批的 id', () => {
+    const notices = planCompletionNotices([
+      episode('a1', 1, 'batch_a'),
+      episode('b1', 2, 'batch_b'),
+    ]);
+
+    expect(notices.map((notice) => notice.taskIds)).toEqual([['a1'], ['b1']]);
+  });
+
+  it('文案与 planCompletionToasts 逐条同序（一层只是剥掉 id）', () => {
+    const fresh = [episode('a1', 1, 'batch_a'), episode('b1', 2, 'batch_b'), makeTask({ id: 'solo' })];
+    expect(planCompletionNotices(fresh).map((notice) => notice.text)).toEqual(planCompletionToasts(fresh));
   });
 });

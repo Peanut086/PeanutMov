@@ -32,6 +32,7 @@ import type {
   SubtitleSettings,
 } from "@/types";
 import type {
+  BootLane,
   PlayerLoadOptions,
   PlayerProgressIdentity,
 } from "@/player/types";
@@ -122,6 +123,7 @@ import {
 } from "@/services/localSubtitleService";
 import { decodeSubtitleBytes } from "@/player/subtitleCodec";
 import { AppError } from "@/shared/errors";
+import { DEFAULT_GESTURE_SETTINGS } from "@/shared/constants";
 import { resolveDanmakuIdentity } from "@/player/danmakuIdentity";
 import { createLocalPlayResources } from "@/player/localPlayResources";
 import type { GestureIntent } from "@/player/GestureRecognizer";
@@ -137,6 +139,9 @@ import {
 } from "@/composables/useSharedElement";
 import { useUiStore } from "@/stores/uiStore";
 import { QUALITY_AUTO } from "@/player/constants";
+/* P-G：音画页签的「画面比例」行补当前档名，取值走 `displayModes` 那份唯一口径，
+   本视图不另写一张 值→中文 的表（稿 `di__v`，与弹层选项同源）。 */
+import { displayModeLabel } from "@/player/displayModes";
 import { BRIGHTNESS_MAX } from "@/player/brightness";
 import {
   cancelFailoverRound,
@@ -651,10 +656,7 @@ const PLAYER_FALLBACK: PlayerSettings = {
   ambilight: true,
   ambilightIntensity: 85,
 };
-const GESTURE_FALLBACK: GestureSettings = {
-  sensitivity: "medium",
-  seekMaxSec: 90,
-};
+const GESTURE_FALLBACK: GestureSettings = { ...DEFAULT_GESTURE_SETTINGS };
 
 const playerSettings = computed<PlayerSettings>(
   () => settings.player ?? PLAYER_FALLBACK,
@@ -1373,9 +1375,22 @@ const STAGE_TEXT: Record<StageKey, string> = {
   done: "即将播放",
 };
 
+/**
+ * P-D（U6）｜起播阶段耗时戳：只在播放页内存活，不落库、不进日志导出。
+ * 纯旁路——文案、`STAGE_RANGES` 权重、原有的五个 `setStage` 调用点一概没改；
+ * 一个戳都没有时 `bootLanes` 给空数组，加载卡就是升级前的「单串文案 + 总耗时」。
+ */
+const stageMarks = ref<Partial<Record<StageKey, number>>>({});
+/**
+ * 首帧落地时刻（0 = 还没出画）。与 `done` 不同源：`load()` 返回只代表引擎接单，
+ * 画面可能一秒都没走（P0-2 同一口径），所以分级卡最后一段只认这个戳。
+ */
+const firstFrameAt = ref(0);
+
 function setStage(stage: StageKey, detail?: string): void {
   if (stage === currentStage && !detail) return;
   currentStage = stage;
+  stageMarks.value = { ...stageMarks.value, [stage]: Date.now() };
   if (stage === "done") {
     loadingProgress.value = 100;
     loadingStageText.value = STAGE_TEXT.done;
@@ -1395,10 +1410,21 @@ function startLoadingProgress(): void {
   loadingProgress.value = 0;
   loadingElapsed.value = 0;
   currentStage = "resolving";
+  stageMarks.value = { resolving: loadingStartTime };
+  firstFrameAt.value = 0;
   loadingStageText.value = STAGE_TEXT.resolving;
   const tick = (): void => {
     const elapsedMs = Date.now() - loadingStartTime;
     loadingElapsed.value = Math.floor(elapsedMs / 1000);
+    // P-D：`buffering` 原先是个死阶段（没人调用），首帧那一段全靠「正在连接播放器…」硬撑。
+    // 地址已经交给引擎、引擎却说还没画面可给，就推进到「正在缓冲首帧…」；
+    // 首帧只认引擎报回「在播」（P0-2 口径），`load()` 返回不算。
+    if (currentStage === "connecting" && (player.loading || player.waiting)) {
+      setStage("buffering");
+    }
+    if (currentStage === "buffering" && !firstFrameAt.value && player.playing) {
+      firstFrameAt.value = Date.now();
+    }
     const [from, to] = STAGE_RANGES[currentStage];
     const span = to - from;
     // 对数渐进：阶段内按 sqrt(elapsed/预算) 逼近上限，避免卡死感
@@ -1428,9 +1454,79 @@ const offPlayStage = appEvents.on("play:stage", (payload) => {
     setStage("resolving", "首次连接失败，正在重试…");
     loadingProgress.value = 20;
     loadingStartTime = Date.now(); // 重置已耗时
+    // 取址戳跟着挪：分级卡与总耗时同一个时钟，都算「本轮」，不把首轮白等并进第一段
   }
 });
 onBeforeUnmount(offPlayStage);
+
+/** 一格走了多久：亚秒给一位小数，十秒以上取整；不到 0.1 秒写「<0.1s」而不是冒充 0.0s */
+function laneDurationText(ms: number): string {
+  if (ms < 100) return "<0.1s";
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.round(ms / 1000)}s`;
+}
+
+/**
+ * P-D｜起播三段（设计稿 note 06）：取址 → 线路握手 → 首帧，各带自己的耗时。
+ * 段界只吃阶段戳，两端齐了才填数字，否则填「…」/「待出」；连第一个戳都没有时
+ * 返回空数组，卡片整个退化成升级前的样子（U6 否决就是这条路径）。
+ */
+const bootLanes = computed<BootLane[]>(() => {
+  const resolve = stageMarks.value.resolving;
+  const prepare = stageMarks.value.preparing;
+  const connect = stageMarks.value.connecting;
+  const landed = firstFrameAt.value;
+  if (resolve === undefined) return [];
+  return [
+    {
+      key: "resolve",
+      name: "取址",
+      state: prepare === undefined ? "now" : "done",
+      value: prepare === undefined ? "…" : laneDurationText(prepare - resolve),
+    },
+    {
+      key: "handshake",
+      name: "线路握手",
+      state:
+        connect !== undefined ? "done" : prepare === undefined ? "todo" : "now",
+      value:
+        connect !== undefined && prepare !== undefined
+          ? laneDurationText(connect - prepare)
+          : connect !== undefined
+            ? "…"
+            : "待出",
+    },
+    {
+      key: "firstFrame",
+      name: "首帧",
+      state: landed ? "done" : connect === undefined ? "todo" : "now",
+      value:
+        landed && connect !== undefined
+          ? laneDurationText(landed - connect)
+          : connect === undefined
+            ? "待出"
+            : "…",
+    },
+  ];
+});
+
+/**
+ * 起播卡的说明位（note 06 后半段）：这一段等待顺带交代「进度条能不能抽帧」。
+ * 抽帧要三件事同时成立——本地文件、拿得到落盘路径、原生取帧能力在场；
+ * 缺哪件就写清不给哪件，比在进度条上画一块灰格子诚实。
+ * 判据与 `useSeekThumbnails` 的 `enabled` 同源，卡上不会说一套做一套。
+ */
+const bootNote = computed(() => {
+  const playback = currentPlayback.value;
+  if (!playback) return "";
+  if (!playback.isLocal || !playback.localPath) {
+    return "在线源无本地容器 · 首帧只能给缓冲进度，不给帧预览";
+  }
+  if (!isMediaToolAvailable()) {
+    return "本机取帧能力不可用 · 进度条只给时间，不给帧预览";
+  }
+  return "本地容器已就绪 · 首帧出来后，胶片抽屉即可抽帧";
+});
 
 /**
  * 直链带防盗链头时经本机回环代理注入（P1-6）。
@@ -2388,6 +2484,18 @@ const qualityLabel = computed(() =>
   resolvedQuality.value === QUALITY_AUTO ? "自动" : resolvedQuality.value,
 );
 
+/**
+ * P-A：顶栏源身份徽标。事实源是当前解析出的那一路播放源，不是会话意图——
+ * 「本地文件不可用，已切换网络源」（AC-78）之后徽标必须跟着改口，否则绿档在骗人。
+ */
+const localSource = computed(() => currentPlayback.value?.isLocal === true);
+/** 在线给源站名；订阅被删或还没拿到详情时退到「在线源」，徽标第一段不留空 */
+const sourceTier = computed(() => {
+  if (localSource.value) return "本地文件";
+  const id = item.value?.sourceId;
+  return (id && sources.sources.find((s) => s.id === id)?.name) || "在线源";
+});
+
 /* ---------- 操作 ---------- */
 
 /**
@@ -2452,9 +2560,11 @@ const {
   canSwitchSourceManual,
   loadErrorGuidance,
   loadErrorMagnet,
+  loadErrorTechLine,
   loadErrorGateMs,
   loadErrorRetryLabel,
   canRetryNative,
+  playbackStarted,
   failoverHandle,
   noteFailoverLoad,
   notePlaybackAdvanced,
@@ -2917,6 +3027,8 @@ const {
   tracksError,
   subtitleOn,
   audioChipLabel,
+  subtitleTrackText,
+  audioTrackText,
   bindEmbeddedTracks,
   refreshEmbeddedTracks,
   openEmbeddedAudioMenu,
@@ -2943,6 +3055,20 @@ const {
   subtitleTrackOpen,
   audioTrackOpen,
 });
+
+/**
+ * P-C｜竖屏参数带的读数：只在此处排版，值一律取自各参数的现有主人
+ * （倍速 = `player.rate`，字幕 = `subtitleTrackText`，弹幕 = `danmakuChipReading`，
+ * 音轨 = `audioTrackText`），本视图不再另算一份。
+ */
+const foldRateText = computed(() => `${player.rate}x`);
+const foldDanmakuText = computed(() =>
+  danmakuSettings.value.enabled ? danmakuChipReading.value || "开" : "关",
+);
+/** 内嵌音轨只在原生引擎存在，且一条都没有时不给入口（红线：无数据 = 无入口） */
+const foldAudioEntry = computed(
+  () => engineIsNative.value && embeddedTracks.value.audio.length > 0,
+);
 
 /**
  * 单击先问弹幕：点中了就吞掉这次单击（不再开关控制条，否则 HUD 会盖在操作条上），
@@ -3222,8 +3348,11 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
               :show-episode-nav="hasEpisodeNav"
               :fullscreen="player.fullscreen"
               :subtitle-active="subtitleOn"
+              :subtitle-label="subtitleTrackText"
               :quality-label="qualityLabel"
               :line-name="currentLine?.name ?? ''"
+              :source-tier="sourceTier"
+              :local-source="localSource"
               :danmaku-enabled="danmakuSettings.enabled"
               :danmaku-reading="danmakuChipReading"
               :seek-step="playerSettings.seekStepSec"
@@ -3294,6 +3423,8 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 :progress="loadingProgress"
                 :stage-text="loadingStageText"
                 :elapsed="loadingElapsed"
+                :lanes="bootLanes"
+                :note="bootNote"
               />
               <template v-else>
                 <span class="pl-buf__ring" aria-hidden="true" />
@@ -3344,6 +3475,7 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
           <DanmakuStylePanel
             :open="danmakuStylePanelOpen && !screenLocked"
             :contrast-blocked="danmakuContrastBlocked"
+            @close="danmakuStylePanelOpen = false"
           />
         </div>
         <!-- /.pl-picture -->
@@ -3464,6 +3596,61 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
             <span>进度每 5 秒自动保存</span>
           </template>
         </p>
+
+        <!-- P-C｜下带参数带（设计稿 note 04）：竖屏不掀控制条也能读到当前生效值并就地改。
+             四枚 pill 只读各参数现有的主人、动作也与顶栏 chip 逐字同源（倍速→播放速度面板、
+             字幕→字幕入口的引擎分流、弹幕→只切开关、音轨→内嵌音轨菜单），本带不另存状态。
+             随 `pl-fold` 一起受 `!immersive` 与锁屏 `inert` 约束；排在 `pl-fold__offline`
+             下方，不会遮断那条 `role="status"`。缓冲不在此列——上面的统计行已经写了「缓冲 N%」。 -->
+        <div class="pl-fold__pills" data-test="fold-param-band">
+          <button
+            class="pl-fold__pill"
+            type="button"
+            aria-haspopup="dialog"
+            :aria-label="`倍速 ${foldRateText}，调整播放速度`"
+            data-test="fold-pill-rate"
+            @click="speedOpen = true"
+          >
+            <span class="pl-chip__k">倍速</span
+            ><span class="pl-chip__v">{{ foldRateText }}</span>
+          </button>
+          <button
+            class="pl-fold__pill"
+            type="button"
+            aria-haspopup="dialog"
+            :aria-pressed="subtitleOn"
+            :aria-label="`字幕 ${subtitleTrackText}，选择字幕`"
+            data-test="fold-pill-subtitle"
+            @click="openSubtitlePanel()"
+          >
+            <span class="pl-chip__k">字幕</span
+            ><span class="pl-chip__v">{{ subtitleTrackText }}</span>
+          </button>
+          <button
+            class="pl-fold__pill"
+            type="button"
+            :aria-pressed="danmakuSettings.enabled"
+            :aria-label="`弹幕 ${foldDanmakuText}，开关弹幕`"
+            data-test="fold-pill-danmaku"
+            @click="toggleDanmaku()"
+          >
+            <span class="pl-chip__k">弹幕</span
+            ><span class="pl-chip__v">{{ foldDanmakuText }}</span>
+          </button>
+          <!-- 无内嵌音轨 = 不放这颗 pill（红线 10：无数据就没有入口） -->
+          <button
+            v-if="foldAudioEntry"
+            class="pl-fold__pill"
+            type="button"
+            aria-haspopup="dialog"
+            :aria-label="`音轨 ${audioTrackText}，切换音轨`"
+            data-test="fold-pill-audio"
+            @click="openEmbeddedAudioMenu()"
+          >
+            <span class="pl-chip__k">音轨</span
+            ><span class="pl-chip__v">{{ audioTrackText }}</span>
+          </button>
+        </div>
 
         <!-- 常驻滑杆：手势之外的可见入口（画面上左半屏亮度 / 右半屏音量依旧可拖） -->
         <div class="pl-fold__sliders">
@@ -3650,6 +3837,10 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
         </template>
 
         <template #line>
+          <p v-if="lines.length > 1" class="pl-pane__note">
+            换线路只在这一页签，清晰度面板里没有这个入口；状态点是线路健康探测的结论，
+            不代表源站整体可用性。
+          </p>
           <LineSelector
             :lines="lines"
             :model-value="currentLineId"
@@ -3661,6 +3852,9 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
         </template>
 
         <template #more>
+          <p class="pl-pane__note">
+            灰底是这行的能力归属，黄底是此刻被闸门挡住；平台压根没有的能力会整行不出现。
+          </p>
           <ul class="sheet-list">
             <li>
               <button
@@ -3668,7 +3862,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 type="button"
                 @click="openDetail"
               >
-                查看详情
+                <span class="sheet-list__label">
+                  查看详情
+                  <small class="sheet-list__note">
+                    回详情页；这一集的进度按常规写入节拍落库
+                  </small>
+                </span>
               </button>
             </li>
             <li>
@@ -3677,7 +3876,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 type="button"
                 @click="openShareCode"
               >
-                生成观影口令
+                <span class="sheet-list__label">
+                  生成观影口令
+                  <small class="sheet-list__note">
+                    纯元数据票根，复制或分享；对方粘到搜索框续上
+                  </small>
+                </span>
               </button>
             </li>
             <li>
@@ -3689,7 +3893,18 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   postcardOpen = true;
                 "
               >
-                一帧明信片
+                <span class="sheet-list__label">
+                  一帧明信片
+                  <small class="sheet-list__note">
+                    海报或本机画面 + 台词，交给系统分享，不落相册
+                  </small>
+                </span>
+                <span
+                  class="sheet-list__gate"
+                  :class="{ 'sheet-list__gate--note': postcardLocalPath }"
+                >
+                  {{ postcardLocalPath ? "本机画面可用" : "只有海报可用" }}
+                </span>
               </button>
             </li>
             <li>
@@ -3698,20 +3913,31 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 type="button"
                 @click="pickerOpen = true"
               >
-                下载本集
+                <span class="sheet-list__label">
+                  下载本集
+                  <small class="sheet-list__note">
+                    与竖屏信息区那颗磁贴是同一动作的两个入口
+                  </small>
+                </span>
               </button>
             </li>
             <!-- FIX-PLAY-C3 / P2-2：自检只对本机文件产物有意义（blob 兜底没有文件可扫）；工具按容器分：TS 查包对齐，MP4 查轨道/时长/定位 -->
             <li v-if="canScanLocalFile">
               <button
-                class="sheet-list__item local-scan__item"
+                class="sheet-list__item"
                 type="button"
                 :disabled="localScan?.running"
                 @click="runLocalFileScan"
               >
-                <span>{{
-                  localScan?.running ? "正在自检文件…" : "文件自检"
-                }}</span>
+                <span class="sheet-list__label">
+                  {{ localScan?.running ? "正在自检文件…" : "文件自检" }}
+                  <small class="sheet-list__note">
+                    按容器分档查：结论跟在行下方
+                  </small>
+                </span>
+                <span class="sheet-list__gate sheet-list__gate--note">
+                  需本机成品
+                </span>
                 <span class="sheet-list__value">{{
                   localScanIsTs ? "TS 分片对齐诊断" : "MP4 轨道/时长/定位"
                 }}</span>
@@ -3731,10 +3957,14 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 :disabled="playTraceExporting"
                 @click="exportPlayTrace"
               >
-                <span>{{
-                  playTraceExporting ? "正在整理决策链…" : "播放诊断包"
-                }}</span>
-                <span class="sheet-list__value">本轮起播的链路与日志</span>
+                <span class="sheet-list__label">
+                  {{
+                    playTraceExporting ? "正在整理决策链…" : "播放诊断包"
+                  }}
+                  <small class="sheet-list__note">
+                    本轮起播的链路与日志，黑匣子在这里可见
+                  </small>
+                </span>
               </button>
             </li>
             <li>
@@ -3743,7 +3973,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 type="button"
                 @click="skipMarkOpen = true"
               >
-                片头 / 片尾标记
+                <span class="sheet-list__label">
+                  片头 / 片尾标记
+                  <small class="sheet-list__note">
+                    此刻 · 清除 · ±5s ±30s · 套用整季 · 锁定本集 · 自动跳过
+                  </small>
+                </span>
               </button>
             </li>
             <li>
@@ -3755,7 +3990,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   sleepOpen = true;
                 "
               >
-                <span>睡眠定时</span>
+                <span class="sheet-list__label">
+                  睡眠定时
+                  <small class="sheet-list__note">
+                    15/30/45/60/90 分钟，或播完本集
+                  </small>
+                </span>
                 <span
                   class="sheet-list__value"
                   :class="{ 'sheet-list__value--on': sleepActive }"
@@ -3764,16 +4004,20 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 </span>
               </button>
             </li>
+            <!-- P-G：引擎闸门从「随状态改写的那句说明」换成徽标——说明句在两种状态下
+                 会整句换词，读的人不知道该找哪个字；徽标只回答一件事：这行现在能不能用。 -->
             <li class="sheet-list__row">
               <span class="sheet-list__label">
                 后台播放
                 <small class="sheet-list__note">
-                  {{
-                    engineIsNative
-                      ? "切到后台或锁屏后继续播放"
-                      : "仅原生播放器支持"
-                  }}
+                  切到后台或锁屏后继续播放
                 </small>
+              </span>
+              <span
+                class="sheet-list__gate"
+                :class="{ 'sheet-list__gate--note': engineIsNative }"
+              >
+                {{ engineIsNative ? "仅原生引擎" : "需原生引擎" }}
               </span>
               <ToggleSwitch
                 :model-value="backgroundPlayback"
@@ -3786,12 +4030,14 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
               <span class="sheet-list__label">
                 纯音频
                 <small class="sheet-list__note">
-                  {{
-                    engineIsNative
-                      ? "收起画面只听声音，省电省流量"
-                      : "仅原生播放器支持"
-                  }}
+                  收起画面只听声音，省电省流量
                 </small>
+              </span>
+              <span
+                class="sheet-list__gate"
+                :class="{ 'sheet-list__gate--note': engineIsNative }"
+              >
+                {{ engineIsNative ? "仅原生引擎" : "需原生引擎" }}
               </span>
               <ToggleSwitch
                 :model-value="audioOnly"
@@ -3808,7 +4054,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                 :disabled="favoritePending"
                 @click="onToggleFavorite"
               >
-                <span>收藏</span>
+                <span class="sheet-list__label">
+                  收藏
+                  <small class="sheet-list__note">
+                    与竖屏信息区那颗磁贴是同一个标记
+                  </small>
+                </span>
                 <span
                   class="sheet-list__value"
                   :class="{ 'sheet-list__value--on': isFavorite }"
@@ -3827,7 +4078,19 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   onCast();
                 "
               >
-                投屏
+                <span class="sheet-list__label">
+                  投屏
+                  <small class="sheet-list__note">
+                    直接拉系统选择器，不含 App 内 DLNA 设备列表
+                  </small>
+                </span>
+                <!-- 探测中（null）不给徽标：还不知道结论就不许冒充知道（红线 10） -->
+                <span
+                  v-if="castSupported === false"
+                  class="sheet-list__gate"
+                >
+                  当前平台不支持
+                </span>
               </button>
             </li>
             <li v-if="pipSupported">
@@ -3839,7 +4102,15 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   togglePip();
                 "
               >
-                {{ pipActive ? "退出画中画" : "画中画" }}
+                <span class="sheet-list__label">
+                  {{ pipActive ? "退出画中画" : "画中画" }}
+                  <small class="sheet-list__note">
+                    原生 Activity 小窗与浏览器 Web PiP 双路
+                  </small>
+                </span>
+                <span class="sheet-list__gate sheet-list__gate--note">
+                  需平台支持
+                </span>
               </button>
             </li>
             <li>
@@ -3851,14 +4122,23 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   showGestureHelp();
                 "
               >
-                手势说明
+                <span class="sheet-list__label">
+                  手势说明
+                  <small class="sheet-list__note">
+                    当前真能用上的手势与键盘档；暂停态长按画面也能呼出
+                  </small>
+                </span>
               </button>
             </li>
           </ul>
         </template>
 
-        <!-- ⑥「音画」页签：倍速/画质/画面比例/字幕/音轨/弹幕参数收在一处 -->
+        <!-- ⑥「音画」页签：画质/画面比例/字幕/音轨/弹幕设置/弹幕样式收在一处。
+             倍速不在这一页——它在底栏与竖屏参数带就地弹层（P-C 已恢复入口）。 -->
         <template #av>
+          <p class="pl-pane__note">
+            顶栏「画质」那颗打开的是这一页，不是清晰度面板；倍速不在这里，在底栏就地弹层。
+          </p>
           <ul class="sheet-list">
             <li>
               <button
@@ -3869,7 +4149,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   qualityOpen = true;
                 "
               >
-                <span>画质</span>
+                <span class="sheet-list__label">
+                  画质
+                  <small class="sheet-list__note">
+                    档位是引擎回报原文；单码率源没有第二档可切
+                  </small>
+                </span>
                 <span class="sheet-list__value">{{ qualityLabel }}</span>
               </button>
             </li>
@@ -3882,7 +4167,15 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   displayModeOpen = true;
                 "
               >
-                画面比例
+                <span class="sheet-list__label">
+                  画面比例
+                  <small class="sheet-list__note">
+                    适应 · 铺满 · 拉伸，氛围光与强度也在这层
+                  </small>
+                </span>
+                <span class="sheet-list__value">
+                  {{ displayModeLabel(currentResizeMode) }}
+                </span>
               </button>
             </li>
             <li>
@@ -3895,7 +4188,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   openSubtitlePanel();
                 "
               >
-                <span>字幕</span>
+                <span class="sheet-list__label">
+                  字幕
+                  <small class="sheet-list__note">
+                    原生走字幕轨菜单，内置内核走样式面板（字号/颜色/偏移）
+                  </small>
+                </span>
                 <span
                   class="sheet-list__value"
                   :class="{ 'sheet-list__value--on': subtitleOn }"
@@ -3915,12 +4213,22 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   openEmbeddedAudioMenu();
                 "
               >
-                <span>音轨</span>
+                <span class="sheet-list__label">
+                  音轨
+                  <small class="sheet-list__note">
+                    语言 · 声道数；只有一条默认轨时给空态
+                  </small>
+                </span>
+                <span class="sheet-list__gate sheet-list__gate--note">
+                  仅原生
+                </span>
+                <!-- P-C：值改成「当前生效轨名」（与竖屏 pill 同一份 `audioTrackText`），
+                     原先这里只写条数，与 pill 各说各话；条数作为补充信息留在后面 -->
                 <span class="sheet-list__value">
                   {{
                     embeddedTracks.audio.length > 1
-                      ? `${embeddedTracks.audio.length} 条`
-                      : "默认"
+                      ? `${audioTrackText} · ${embeddedTracks.audio.length} 条`
+                      : audioTrackText
                   }}
                 </span>
               </button>
@@ -3934,7 +4242,12 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   danmakuOpen = true;
                 "
               >
-                <span>弹幕设置</span>
+                <span class="sheet-list__label">
+                  弹幕设置
+                  <small class="sheet-list__note">
+                    字号/不透明度/速度/区域/安全区，导入 XML、重新匹配、聚合服务与凭据
+                  </small>
+                </span>
                 <span
                   class="sheet-list__value"
                   :class="{ 'sheet-list__value--on': danmakuSettings.enabled }"
@@ -3952,20 +4265,31 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
                   danmakuStylePanelOpen = true;
                 "
               >
-                弹幕样式
+                <span class="sheet-list__label">
+                  弹幕样式
+                  <small class="sheet-list__note">
+                    加粗/描边/智能配色/节奏带/密度/过滤顶底/点击互动
+                  </small>
+                </span>
+                <span class="sheet-list__gate sheet-list__gate--note">
+                  需弹幕已开
+                </span>
               </button>
             </li>
           </ul>
         </template>
       </PlayerDrawer>
 
-      <!-- OPT-10：手势帮助浮层（暂停态长按 3 秒 / 「更多 → 手势说明」）
+      <!-- OPT-10：手势帮助浮层（暂停态长按帮助阈值 / 「更多 → 手势说明」）
            挂在壳层而不是画面矩形内（稿里 help 在 picture 下）：稿的竖屏没有信息区，
            picture 就是整屏；真实页 390 宽的 16:9 画面带只有 ~219px，21 行快捷键
            被压成 187px 的滚动卡。这里跟抽屉一样是「要给足高度的面板」，
            横屏/全屏时 picture 与壳等尺寸，位置变化不影响观感。 -->
       <GestureHelpOverlay
         :visible="gestureHelpVisible"
+        :long-press-rate="longPressRate"
+        :seek-max-sec="gestureSettings.seekMaxSec"
+        :pinch-enabled="pinchResizeEnabled"
         @close="closeGestureHelp"
       />
       <!-- ⑦ 错误层（播放错误 + 页面级错误）：挂在壳层而不是画面矩形内，同帮助浮层的理由——
@@ -3983,6 +4307,7 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
         :can-redownload="localStallTaskId !== null"
         :can-retry-native="canRetryNative"
         :local="currentPlayback?.isLocal === true"
+        :started="playbackStarted"
         @retry="retryPanel"
         @retry-native="retryWithNativeEngine"
         @switch-line="onSwitchLine"
@@ -3997,6 +4322,10 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
       <!-- ⑦ 页面级错误（详情/解析失败）：与 PlayerErrorPanel 同一个 pl-err 壳，只换内容 -->
       <div v-if="loadError && !player.error" class="pl-err" role="alert">
         <div class="pl-err__card">
+          <!-- P-E（稿 err__k）｜与播放错误卡同一套版式，只换文案：这一块答的是「还没开始就断了」 -->
+          <p class="pl-err__k" data-test="err-kicker">
+            <i aria-hidden="true" />未能开始播放
+          </p>
           <!-- REV-24：详情失败时用上下文文案，否则用原始 loadError -->
           <h2 class="pl-err__title">
             {{ detailErrorMessage ?? loadError }}
@@ -4012,6 +4341,10 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
             data-test="episode-missing-hint"
           >
             源可能更新过选集，这一集已经不在当前线路里了；可在下方选集或换线路
+          </p>
+          <!-- P-E（稿 err__code）｜技术码一行：拼法与播放错误卡共用 `technicalLineOf` -->
+          <p v-if="loadErrorTechLine" class="pl-err__code" data-test="err-code">
+            {{ loadErrorTechLine }}
           </p>
           <div class="pl-err__acts">
             <!-- REV-24：源已移除时提供删除记录入口 -->
@@ -4052,14 +4385,16 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
             >
               {{ loadErrorRetryLabel }}
             </button>
-            <!-- v1.8/CHG-26：解析失败常是源坏了，直接给换源路径 -->
+            <!-- v1.8/CHG-26：解析失败常是源坏了，直接给换源路径。措辞与错误面板同一档（P-E）：
+                 这一颗换的是站点来源，不是同一源里的另一条线路。 -->
             <button
               v-if="canSwitchSourceManual"
               class="pl-cta pl-cta--ghost"
               type="button"
+              data-test="switch-source-cta"
               @click="onSwitchSource"
             >
-              换源重播
+              换一个源
             </button>
             <button
               class="pl-cta pl-cta--ghost"
@@ -4080,6 +4415,11 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
       :import-xml="importLocalDanmaku"
       :rematch="rematchDanmaku"
       :rematch-ignore-year="canIgnoreDanmakuYear ? rematchDanmakuIgnoringYear : null"
+      appearance-read-only
+      @open-style="
+        danmakuOpen = false;
+        danmakuStylePanelOpen = true;
+      "
     />
     <SkipMarkSheet
       v-model="skipMarkOpen"
@@ -4484,20 +4824,34 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
 }
 
 .sheet-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  gap: var(--space-1);
 }
 
+/* P-G（稿 `di`）｜行项从「分隔线行」改成胶囊行：一屏十四行靠细线切，扫读时没有落点，
+   触控热区也全靠 52px 硬撑。底色与悬浮取岛上的叠色档——这里若用 `--color-bg-*`，
+   浅色皮肤会把抽屉里的行洗成浅底深字，而 chrome 层是恒定暗色。 */
 .sheet-list__item {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
   width: 100%;
-  min-height: 52px;
-  padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--color-divider);
+  min-height: 46px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--player-ov-hair);
   color: var(--color-text-primary);
   font: var(--text-body-strong);
   text-align: left;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.sheet-list__item:hover:not(:disabled) {
+  background: var(--player-ov-line);
+}
+
+.sheet-list__item:disabled {
+  color: var(--color-text-disabled);
 }
 
 .sheet-list__value {
@@ -4516,33 +4870,50 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  min-height: 60px;
-  padding: var(--space-2);
-  border-bottom: 1px solid var(--color-divider);
+  min-height: 46px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--player-ov-hair);
 }
 
 .sheet-list__label {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
   color: var(--color-text-primary);
   font: var(--text-body-strong);
 }
 
 .sheet-list__note {
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
   font: var(--text-caption);
+  line-height: 1.35;
 }
 
-/* FIX-PLAY-C3：自检结果跟在按钮后，分隔线从按钮挪到结论下方 */
-.local-scan__item {
-  border-bottom: none;
+/* P-G（稿 `gate`）｜能力闸门上屏：触屏没有 title，「这行为什么是灰的」只能写在行上。
+   两档语义——亮档 = 此刻被闸门挡住（用户需要知道），灰档 = 前提说明（此刻满足）。
+   颜色只是加强，判据本身在字里，高对比模式丢色不丢信息。 */
+.sheet-list__gate {
+  flex: none;
+  padding: 2px var(--space-1);
+  border-radius: var(--radius-sm);
+  color: var(--player-warn);
+  background: var(--player-warn-16);
+  box-shadow: inset 0 0 0 1px var(--player-warn-line);
+  font: var(--text-label);
 }
 
+.sheet-list__gate--note {
+  color: var(--color-text-disabled);
+  background: var(--player-ov-hair);
+  box-shadow: inset 0 0 0 1px var(--player-ov-line);
+}
+
+/* FIX-PLAY-C3：自检结果跟在按钮后。P-G 之后行项不再画分隔线，结论就贴在胶囊下方 */
 .local-scan__result {
   display: block;
-  padding: 0 var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-divider);
+  padding: var(--space-1) var(--space-2) 0;
   line-height: 1.5;
   text-align: left;
 }

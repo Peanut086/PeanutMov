@@ -2,8 +2,10 @@
 /**
  * 播放 chrome（设计稿 ③ 顶栏 / ④ 底栏 / ⑦⑧ 就地弹层）
  *
- * - 顶栏：返回 + 身份簇（片名 / 一行状态摘要）+ chip 轨（画质·线路·字幕·弹幕·缓冲）
- *   + 锁定屏幕（一级入口，常驻可见）+ 更多
+ * - 顶栏：返回 + 身份簇（片名 / 一行状态摘要 + 缓冲绿点）+ 源身份徽标（源·线路·画质合成）
+ *   + 字幕·弹幕·缓冲 chip 轨 + 锁定屏幕（一级入口，常驻可见）+ 更多
+ *   （P-A 把画质与线路两枚 chip 并进徽标；P-C 的参数带落在竖屏 `pl-fold`——横屏没有 fold，
+ *   这三枚就留在顶栏，入口只增不减。字幕读数由父级传 `subtitle-label`，与竖屏 pill 同口径）
  * - 底栏：进度簇（跳过条 → 时间行 → 轨道）+ 传输簇（上/播放/下）+ 视图簇（倍速·音量亮度·选集·全屏）
  * - 尺寸分档由 .pl-frame 的容器查询驱动，组件不再接 compact / immersive
  * - 倍速与音量亮度是就地弹层（非模态，留在 chrome 内）；选集/线路/字幕/更多交父级面板
@@ -47,6 +49,10 @@ const props = withDefaults(
     qualityLabel: string;
     /** 当前线路名（chip 与摘要各用一次） */
     lineName?: string;
+    /** P-A：源身份徽标第一段——在线给源站名，本地成品由父级直接写「本地文件」 */
+    sourceTier?: string;
+    /** 徽标配色走绿（本地）还是紫（在线）；与源段文字同一次判定，不在两处各算一遍 */
+    localSource?: boolean;
     danmakuEnabled?: boolean;
     /** 弹幕那一格读数（「2096 条」/「未找到」/「超时」）：只写开关会把「没匹配到」念成「没打开」 */
     danmakuReading?: string;
@@ -85,6 +91,8 @@ const props = withDefaults(
     seekReliable: true,
     subtitleLabel: "",
     lineName: "",
+    sourceTier: "",
+    localSource: false,
     danmakuEnabled: false,
     danmakuReading: "",
     seekStep: 10,
@@ -156,6 +164,13 @@ const bufferPercent = computed(() =>
         Math.min(100, Math.max(0, (props.buffered / props.duration) * 100)),
       )
     : 0,
+);
+/**
+ * 绿点那一眼只回答「现在卡不卡」，与百分比读数分两个通道：
+ * 已缓冲领先播放位置不足 10 秒、或正在等流，就降成琥珀——静置满格但取流跟不上时不说健康。
+ */
+const bufferStalled = computed(
+  () => props.waiting || props.buffered - props.currentTime < 10,
 );
 const remainingSec = computed(() =>
   Math.max(0, props.duration - props.currentTime),
@@ -305,6 +320,13 @@ onBeforeUnmount(() => {
             <span class="sep">·</span>
           </template>
           <span>{{ remainingText }}</span>
+          <!-- P-A：缓冲绿点。总时长未知时既没有读数也没有点，免得凭猜画「健康」 -->
+          <i
+            v-if="duration > 0"
+            class="pl-top__dot"
+            :class="{ 'pl-top__dot--low': bufferStalled }"
+            :title="`缓冲 ${bufferPercent}%${bufferStalled ? '（取流偏紧）' : ''}`"
+          ></i>
           <span class="tail">
             <span class="pl-top__buf"
               ><span class="sep">·</span>缓冲 {{ bufferPercent }}%</span
@@ -318,24 +340,38 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="pl-top__chips">
-        <button
-          class="pl-chip"
-          type="button"
-          aria-haspopup="dialog"
-          @click="emit('open-quality')"
-        >
-          <span class="pl-chip__k">画质</span
-          ><span class="pl-chip__v">{{ qualityLabel }}</span>
-        </button>
-        <button
-          class="pl-chip opt"
-          type="button"
-          aria-haspopup="dialog"
-          @click="emit('open-line')"
-        >
-          <span class="pl-chip__k">线路</span
-          ><span class="pl-chip__v">{{ lineShort }}</span>
-        </button>
+        <!-- P-A｜源身份徽标：画质与线路两枚 chip 合成一条读数。两段的动作与升级前逐字一致
+             （线路→抽屉「线路」页签，画质→抽屉「音画」页签），只去掉各占一格的注意力开销。
+             源段说的是「这帧从哪来」，没有对应操作，因此保持不可点。 -->
+        <div class="pl-src" :data-local="localSource ? '1' : undefined">
+          <span
+            v-if="sourceTier"
+            class="pl-src__tier"
+            :title="localSource ? '本机成品文件，不经网络取址' : `来源：${sourceTier}`"
+            >{{ sourceTier }}</span
+          >
+          <button
+            v-if="lineShort"
+            class="pl-src__part pl-src__part--line"
+            type="button"
+            aria-haspopup="dialog"
+            :aria-label="`线路 ${lineShort}，切换线路`"
+            title="切换线路（抽屉「线路」页签）"
+            @click="emit('open-line')"
+          >
+            {{ lineShort }}
+          </button>
+          <button
+            class="pl-src__part"
+            type="button"
+            aria-haspopup="dialog"
+            :aria-label="`画质 ${qualityLabel}，音画参数`"
+            title="画质与音画参数（抽屉「音画」页签首行）"
+            @click="emit('open-quality')"
+          >
+            {{ qualityLabel }}
+          </button>
+        </div>
         <button
           class="pl-chip pl-chip--sub"
           type="button"

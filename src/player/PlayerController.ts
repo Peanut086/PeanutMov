@@ -2280,6 +2280,17 @@ export class PlayerController {
     return this.nativeAttemptedInLastChain;
   }
 
+  /**
+   * P-E：本轮引擎有没有真出过一帧（错误卡据此分「播放中断 / 播放失败」）。
+   *
+   * 认的是 P1-5 那个 `firstFrameSeen`——它和「无画面检测」「首帧没来就重备一次」用的是同一位，
+   * 每次 `attachEngine` 清零，所以答案天然是"这一次加载"。播放页 P-D 分级卡上的 `firstFrameAt`
+   * 是 rAF 抽样戳，会漏采：漏采只让耗时留空，却不能把「看了一半断了」说成「从没起来过」。
+   */
+  hasSeenFirstFrame(): boolean {
+    return this.firstFrameSeen;
+  }
+
   private setNativeAttempt(active: boolean, attempt?: number): void {
     if (attempt !== undefined && attempt !== this.engineAttempt) return;
     if (this.nativeAttemptActive === active) return;

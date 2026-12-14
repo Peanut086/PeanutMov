@@ -26,6 +26,7 @@ import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
 import { appEvents } from '@/services/events';
 import {
   COMPLIANCE_VERSION,
+  DEFAULT_GESTURE_SETTINGS,
   KV_KEY_SETTINGS,
   LIBRARY_AGGREGATE_BUFFER_MAX_BYTES,
   LIBRARY_AGGREGATE_BYTES_PRESETS,
@@ -188,7 +189,7 @@ export function defaultSettings(now: number = Date.now()): AppSettings {
       /* B2：后台播放默认关，保持既有「切后台即暂停」行为 */
       backgroundPlayback: false,
     },
-    gesture: { sensitivity: 'medium', seekMaxSec: 90 },
+    gesture: { ...DEFAULT_GESTURE_SETTINGS },
     download: {
       concurrency: 2,
       wifiOnly: false,

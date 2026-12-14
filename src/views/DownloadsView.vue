@@ -5,8 +5,8 @@
  * 汇总卡 + 状态筛选（Segmented）+ 任务列表 + 全部暂停/继续。
  * 四态：loading 骨架 / empty 引导 / error 汇总区错误卡（列表仍可操作）/ offline 横幅。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import type { CleanupUndoEntry, DownloadTask } from '@/types';
 
@@ -34,9 +34,13 @@ import { useUiStore } from '@/stores/uiStore';
 import { toErrorShape } from '@/shared/errors';
 import {
   buildDownloadRecordGroups,
+  compareCompletedTasks,
+  countDownloadRecords,
   downloadBatchLabel,
   downloadRecordGroupKey,
-  planCompletionToasts,
+  matchesRecordStatus,
+  parseDownloadRecordFilter,
+  planCompletionNotices,
 } from '@/services/downloadBatch';
 import type { DownloadRecordBatch, DownloadRecordFilter, DownloadRecordGroup } from '@/services/downloadBatch';
 import type { StorageUsage } from '@/services/downloadService';
@@ -47,9 +51,12 @@ import { listCleanedEntries, restoreCleaned } from '@/services/autoCleanupServic
 import { formatRelativeTime } from '@/shared/time';
 import { isRepairableTsTask } from '@/services/localTsRepair';
 import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
+import { downloadStatusLabel } from '@/shared/downloadLabels';
 import { useDebounce } from '@/composables/useDebounce';
+import { prefersReducedMotion } from '@/composables/useSpring';
 
 const router = useRouter();
+const route = useRoute();
 const downloads = useDownloadStore();
 const toast = useToast();
 const ui = useUiStore();
@@ -59,12 +66,17 @@ const { haptic } = useHaptic();
 const filter = ref<DownloadRecordFilter>('all');
 const searchQuery = ref('');
 const sortMode = ref<'recent' | 'title'>('recent');
-const expandedMedia = ref<Set<string>>(new Set());
-const collapsedMedia = ref<Set<string>>(new Set());
-const searchCollapsedMedia = ref<Set<string>>(new Set());
-const expandedCompleted = ref<Set<string>>(new Set());
-const collapsedCompleted = ref<Set<string>>(new Set());
-const searchCollapsedCompleted = ref<Set<string>>(new Set());
+/**
+ * R6｜折叠意图归一（原来四个 Set 顶同一件事）：一份意图一个来源。
+ * 键是组键，值是用户显式选定的展开态；没进映射 = 用户没表过态，才走各档默认。
+ */
+const groupReveal = ref<Map<string, boolean>>(new Map());
+const completedReveal = ref<Map<string, boolean>>(new Map());
+/**
+ * 搜索期的临时压低，键带簇前缀避免两组同键互串。它只影响渲染，不改写上面两份意图，
+ * 且搜索词一变就重置——所以每次搜索都从「自动展开」起步，退出搜索回到用户原来放的位置。
+ */
+const searchSuppressed = ref<Set<string>>(new Set());
 const menuOpen = ref(false);
 const detailTask = ref<DownloadTask | null>(null);
 const detailOpen = ref(false);
@@ -100,21 +112,20 @@ const storageUsage = ref<StorageUsage | null>(null);
 /** B2③：`storageHeadroom` 的水位读数（入队闸门的同一份数据） */
 const headroom = ref<HeadroomView | null>(null);
 
-const DOWNLOAD_STATUS_LABELS: Record<DownloadTask['status'], string> = {
-  downloading: '下载中',
-  queued: '排队中',
-  paused: '已暂停',
-  failed: '失败',
-  completed: '已完成',
-  canceled: '已取消',
-};
-const detailStatusLabel = computed(() => (detailTask.value ? DOWNLOAD_STATUS_LABELS[detailTask.value.status] : ''));
+const detailStatusLabel = computed(() =>
+  detailTask.value ? downloadStatusLabel(detailTask.value, { offline: isOffline.value }) : '',
+);
 
+/**
+ * UI-D-A 命名改动：「下载中」实际筛的是 downloading + queued + paused 三种，改成「进行中」
+ * 与汇总卡、组内小节同名；「失败」改成「需处理」，口径等于 `attentionCount`（failed + canceled），
+ * 顺带让已取消的任务第一次有了能筛到它的页签。
+ */
 const FILTER_OPTIONS_BASE: Array<{ value: DownloadRecordFilter; label: string }> = [
   { value: 'all', label: '全部' },
-  { value: 'active', label: '下载中' },
+  { value: 'active', label: '进行中' },
   { value: 'completed', label: '已完成' },
-  { value: 'failed', label: '失败' },
+  { value: 'failed', label: '需处理' },
 ];
 
 const loading = computed(() => downloads.state === 'idle');
@@ -143,10 +154,19 @@ function flushCompletionNotices(): void {
   const fresh = [...noticeBuffer.values()];
   noticeBuffer.clear();
   noticeEarliestAt = 0;
-  const lines = planCompletionToasts(fresh);
-  if (lines.length === 0) return;
+  const notices = planCompletionNotices(fresh);
+  if (notices.length === 0) return;
   haptic('medium');
-  for (const line of lines) toast.success(line);
+  for (const notice of notices) {
+    // D-F：提示不再只是「说一声」——带得上任务就挂「查看」滚到那一行；
+    // 记录在本页已经没了（清过/删过）就退回纯文案，不承诺一个到不了的落点
+    const target = notice.taskIds.find((id) => downloads.tasks.some((task) => task.id === id));
+    if (!target) {
+      toast.success(notice.text);
+      continue;
+    }
+    toast.action(notice.text, { label: '查看', onClick: () => void locateTask(target) }, 'success');
+  }
 }
 
 const scheduleNoticeFlush = useDebounce(flushCompletionNotices, NOTICE_WINDOW_MS);
@@ -190,71 +210,160 @@ const hasSuspect = computed(() => downloads.tasks.some(isSuspectTask));
 const FILTER_OPTIONS = computed(() =>
   hasSuspect.value ? [...FILTER_OPTIONS_BASE, { value: 'suspect' as const, label: '不完整' }] : FILTER_OPTIONS_BASE,
 );
+/**
+ * 页签计数与汇总卡同源（UI-D-A）：数的是全量任务、不受当前页签影响，否则切一个页签
+ * 其余数字就跟着变；口径由 `countDownloadRecords` 与列表过滤共用同一个谓词。
+ */
+const recordCounts = computed(() => countDownloadRecords(downloads.tasks));
 /** 可疑记录被删掉/重下完就没了页签，停在上面只剩空列表 → 退回「全部」 */
 watch(hasSuspect, (on) => {
   if (!on && filter.value === 'suspect') filter.value = 'all';
 });
 
+/** 搜索期是否临时压住了某一簇的某一组 */
+function isSearchSuppressed(cluster: 'grp' | 'cmp', key: string): boolean {
+  return searchSuppressed.value.has(`${cluster}:${key}`);
+}
+
+function toggleSearchSuppress(cluster: 'grp' | 'cmp', key: string): void {
+  const mapKey = `${cluster}:${key}`;
+  if (searchSuppressed.value.has(mapKey)) searchSuppressed.value.delete(mapKey);
+  else searchSuppressed.value.add(mapKey);
+}
+
 function isMediaExpanded(group: DownloadRecordGroup): boolean {
-  if (hasQuery.value) return !searchCollapsedMedia.value.has(group.key);
-  if (collapsedMedia.value.has(group.key)) return false;
-  return filter.value !== 'all'
-    || group.activeCount > 0
-    || group.attentionCount > 0
-    || expandedMedia.value.has(group.key);
+  // 搜索期只看临时压低，用户的组意图原样留着（R6：压低 ≠ 改写）
+  if (hasQuery.value) return !isSearchSuppressed('grp', group.key);
+  const explicit = groupReveal.value.get(group.key);
+  if (explicit !== undefined) return explicit;
+  return filter.value !== 'all' || group.activeCount > 0 || group.attentionCount > 0;
 }
 
 function setMediaExpanded(group: DownloadRecordGroup, expanded: boolean): void {
-  if (expanded) {
-    collapsedMedia.value.delete(group.key);
-    expandedMedia.value.add(group.key);
-  } else {
-    expandedMedia.value.delete(group.key);
-    collapsedMedia.value.add(group.key);
-  }
+  groupReveal.value.set(group.key, expanded);
 }
 
 function toggleMedia(group: DownloadRecordGroup): void {
   if (hasQuery.value) {
-    if (searchCollapsedMedia.value.has(group.key)) searchCollapsedMedia.value.delete(group.key);
-    else searchCollapsedMedia.value.add(group.key);
+    toggleSearchSuppress('grp', group.key);
     return;
   }
   setMediaExpanded(group, !isMediaExpanded(group));
 }
 
 function isCompletedExpanded(group: DownloadRecordGroup): boolean {
-  if (hasQuery.value) return !searchCollapsedCompleted.value.has(group.key);
-  if (filter.value === 'completed') return !collapsedCompleted.value.has(group.key);
-  return expandedCompleted.value.has(group.key);
+  if (hasQuery.value) return !isSearchSuppressed('cmp', group.key);
+  const explicit = completedReveal.value.get(group.key);
+  if (explicit !== undefined) return explicit;
+  // 默认只在「已完成」页签整段铺开：全部页签默认只露两集，避免长列表顶掉进行中
+  return filter.value === 'completed';
 }
 
 function setCompletedExpanded(group: DownloadRecordGroup, expanded: boolean): void {
-  if (expanded) {
-    collapsedCompleted.value.delete(group.key);
-    expandedCompleted.value.add(group.key);
-  } else {
-    expandedCompleted.value.delete(group.key);
-    collapsedCompleted.value.add(group.key);
-  }
+  completedReveal.value.set(group.key, expanded);
 }
 
 function toggleCompleted(group: DownloadRecordGroup): void {
   if (hasQuery.value) {
-    if (searchCollapsedCompleted.value.has(group.key)) searchCollapsedCompleted.value.delete(group.key);
-    else searchCollapsedCompleted.value.add(group.key);
+    toggleSearchSuppress('cmp', group.key);
     return;
   }
   setCompletedExpanded(group, !isCompletedExpanded(group));
 }
 
+/**
+ * 折叠时预览哪两集：设计稿要的是「最近完成的两集」，不是集号最大的两集（`slice(-2)`）。
+ * 选出来仍按集号升序渲染，收起态与展开态的先后顺序不分成两套。
+ */
 function completedPreview(group: DownloadRecordGroup): DownloadTask[] {
-  return isCompletedExpanded(group) ? group.completedTasks : group.completedTasks.slice(-2);
+  if (isCompletedExpanded(group)) return group.completedTasks;
+  const recency = (task: DownloadTask): number => task.completedAt ?? task.updatedAt ?? task.createdAt;
+  const latest = [...group.completedTasks].sort((a, b) => {
+    const span = recency(b) - recency(a);
+    // 同一时刻完成（老记录没有 completedAt）退回集号大者优先，保持可重现
+    return span !== 0 ? span : (b.episodeNumber ?? 0) - (a.episodeNumber ?? 0);
+  }).slice(0, 2);
+  return latest.sort(compareCompletedTasks);
 }
 
 function completedRemaining(group: DownloadRecordGroup): number {
   return isCompletedExpanded(group) ? 0 : Math.max(0, group.completedTasks.length - 2);
 }
+
+/**
+ * D-F｜把一个任务滚到眼前（`?taskId=` 与完成提示的「查看」共用一条路）
+ *
+ * 行锚点是 `DownloadItem` 自己挂的 `data-task-row`，但这里的 id 来自路由参数、外部可控——
+ * 所以不拿它拼 CSS 选择器，改成遍历已渲染的行比对属性。
+ *
+ * 两道折叠都得先解：组收起时那一行在 `v-show` 的容器里（滚不动），已完成整段收起时只渲染
+ * 最近两集（那一行压根不在 DOM 里）。
+ */
+const LOCATE_FLASH_MS = 1600;
+const locatedId = ref<string | null>(null);
+let locateTimer: ReturnType<typeof setTimeout> | null = null;
+
+function findTaskRow(taskId: string): Element | null {
+  for (const row of document.querySelectorAll('[data-task-row]')) {
+    if (row.getAttribute('data-task-row') === taskId) return row;
+  }
+  return null;
+}
+
+async function locateTask(taskId: string): Promise<void> {
+  const task = downloads.tasks.find((item) => item.id === taskId);
+  if (!task) return;
+  // 任务不在当前页签的口径里就先放宽：定位优先于筛选，否则「查看」点了像没生效
+  if (!matchesRecordStatus(task, filter.value)) filter.value = 'all';
+  const key = downloadRecordGroupKey(task);
+  const group = mediaGroups.value.find((item) => item.key === key);
+  if (!group) return;
+  searchSuppressed.value.delete(`grp:${key}`);
+  searchSuppressed.value.delete(`cmp:${key}`);
+  setMediaExpanded(group, true);
+  if (task.status === 'completed') setCompletedExpanded(group, true);
+  await nextTick();
+  const row = findTaskRow(taskId);
+  if (!row) return;
+  row.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  locatedId.value = taskId;
+  if (locateTimer !== null) clearTimeout(locateTimer);
+  locateTimer = setTimeout(() => {
+    locatedId.value = null;
+    locateTimer = null;
+  }, LOCATE_FLASH_MS);
+}
+
+/**
+ * 入口联动：`?filter=` 决定落在哪个页签，`?taskId=` 决定滚到哪一行。
+ *
+ * 两件事都排在数据到手之后——列表还没载入就筛，首帧会先铺一遍全量再收起；而「不完整」
+ * 是有货才出现的页签，没货时按参数切过去只剩一张空列表。
+ */
+async function applyRouteEntry(): Promise<void> {
+  const wanted = parseDownloadRecordFilter(route.query.filter);
+  if (wanted && (wanted !== 'suspect' || hasSuspect.value)) filter.value = wanted;
+  const taskId = typeof route.query.taskId === 'string' ? route.query.taskId : '';
+  if (taskId) await locateTask(taskId);
+}
+
+/**
+ * R1｜计数单位：组里有集号就说「集」，单片/电影那类 episodeNumber 为 null 的记录仍说「项」。
+ * 设计稿把「已下载 5 项」改成「5 集」是为了消掉同页混用，不是为了统一而把电影说成一集。
+ */
+function unitOf(group: DownloadRecordGroup): '集' | '项' {
+  const batches = [...group.activeBatches, ...group.attentionBatches];
+  const numbered = group.completedTasks.some((task) => task.episodeNumber !== null)
+    || batches.some((batch) => batch.tasks.some((task) => task.episodeNumber !== null));
+  return numbered ? '集' : '项';
+}
+
+/** R3｜禁用态自带原因：按钮还留着，但要点明白为什么点不动 */
+const completedToggleTitle = computed(() => {
+  if (hasQuery.value) return '搜索期已自动展开所有已完成记录，清除搜索后可用';
+  if (!mediaGroups.value.some((group) => group.completedTasks.length > 0)) return '当前筛选下没有已完成的下载';
+  return '一次展开或收起所有内容的已完成记录';
+});
 
 const completedToggleLabel = computed(() => {
   if (hasQuery.value) return '搜索自动展开';
@@ -275,13 +384,62 @@ function toggleAllCompleted(): void {
 
 function clearSearch(): void {
   searchQuery.value = '';
-  searchCollapsedMedia.value.clear();
-  searchCollapsedCompleted.value.clear();
 }
+
+/**
+ * 搜索期的临时压低是一次性的：查询词一变（含清空）就重来，每组回到「自动展开」。
+ * 挂在这里而不是 clearSearch 里，是因为返回键、清空按钮、失焦都可能改词——漏一条
+ * 就会让上一轮搜索手动折叠的组，在新搜索里仍然是折叠的，读起来像搜索没生效。
+ */
+watch(searchQuery, () => {
+  searchSuppressed.value.clear();
+});
 
 function resetResults(): void {
   if (hasQuery.value) clearSearch();
   else filter.value = 'all';
+}
+
+/** 空态的第二条路：词留着但页签收回「全部」，用来区分「搜不到」和「被筛走了」 */
+function relaxToAll(): void {
+  filter.value = 'all';
+}
+
+/**
+ * R9｜空态回显当前生效的页签与搜索词。原句一字不动，只在前面补上下文：
+ * 「该状态下没有任务」单独看是读不出「哪个状态」的，用户只能靠页签高亮反推。
+ */
+const filterLabel = computed(
+  () => FILTER_OPTIONS.value.find((option) => option.value === filter.value)?.label ?? '全部',
+);
+
+const filteredEmptyDescription = computed(() => (hasQuery.value
+  ? `已筛「${filterLabel.value}」· 没有匹配“${searchQuery.value.trim()}”的剧名、集数或批次。`
+  : `已筛「${filterLabel.value}」，该状态下没有任务。切换到「全部」查看其它下载记录。`));
+
+/** R3｜坏消息自带可带走的凭据：错误码一直在 store 里，只是从没上过屏 */
+async function copyErrorCode(): Promise<void> {
+  const error = downloads.error;
+  if (!error) return;
+  const text = [
+    `code=${error.code}`,
+    `message=${error.message}`,
+    `detail=${error.detail ?? ''}`,
+    `http=${error.httpStatus ?? ''}`,
+  ].join('\n');
+  // 非安全上下文里 `navigator.clipboard` 是 undefined：`?.` 会把表达式短路成 undefined
+  // 而不抛错，于是报「已复制」却什么都没写。缺剪贴板要和写入被拒一样退到可见文案。
+  const clipboard = navigator.clipboard;
+  if (!clipboard) {
+    toast.info(text);
+    return;
+  }
+  try {
+    await clipboard.writeText(text);
+    toast.success('已复制错误码');
+  } catch {
+    toast.info(text);
+  }
 }
 
 function toggleSort(): void {
@@ -329,6 +487,71 @@ const currentSpeedText = computed(() => {
 const selectedCount = computed(() => selectedIds.value.size);
 const canBatchDelete = computed(() => selectedCount.value > 0);
 
+/**
+ * R7｜删除先报账的三条读数。口径说明：
+ * - 释放量只算「现在真的占着盘」的字节：完成项按总大小（与组头 `sizeBytes` 同一把尺），
+ *   未完成项按已落盘部分——报总大小会把没下完的高估成整集，报 0 又低估了断点文件。
+ * - 「无本地文件」= 既没有路径也没有 blob，且一个字节都没落盘：这类删掉只是清记录，
+ *   不释放空间，混在「释放约 X」里就是假账。
+ */
+function onDiskBytesOf(task: DownloadTask): number {
+  return task.status === 'completed' ? task.totalBytes ?? task.downloadedBytes : task.downloadedBytes;
+}
+
+const selectedTasks = computed(() => downloads.tasks.filter((task) => selectedIds.value.has(task.id)));
+const selectedReleaseBytes = computed(() =>
+  selectedTasks.value.reduce((sum, task) => sum + onDiskBytesOf(task), 0),
+);
+const selectedPartialCount = computed(
+  () => selectedTasks.value.filter((task) => task.status !== 'completed').length,
+);
+const selectedFilelessCount = computed(() => selectedTasks.value.filter(
+  (task) => !task.filePath && !task.blobKey && onDiskBytesOf(task) === 0,
+).length);
+
+/** 批量栏的账：R1 一个数一个口径，「已选」是项数、「释放约」是字节 */
+const batchBarText = computed(() => (selectedCount.value === 0
+  ? '已选 0 项 · 先勾选要删除的任务'
+  : `已选 ${selectedCount.value} 项 · 删除后释放约 ${formatBytes(selectedReleaseBytes.value)}`));
+const batchDeleteTitle = computed(() => (batchOperating.value
+  ? '批量操作进行中，请稍候'
+  : canBatchDelete.value
+    ? ''
+    : '先勾选要删除的任务'));
+
+const downloadingCount = computed(() => downloads.tasks.filter((t) => t.status === 'downloading').length);
+const manualPausedCount = computed(() => downloads.tasks
+  .filter((task) => task.status === 'paused' && task.pausedBy === 'user').length);
+
+/** R7｜一句话说清释放量：一个字节都不省的时候不许写「释放约 0 MB」 */
+function releasePhrase(bytes: number): string {
+  return bytes > 0 ? `释放约 ${formatBytes(bytes)}` : '不释放存储空间';
+}
+
+/** D-E：操作面板两项破坏性动作的账，口径与批量栏、组头「已完成部分」同一把尺 */
+const completedReleaseBytes = computed(() => downloads.tasks
+  .filter((task) => task.status === 'completed')
+  .reduce((sum, task) => sum + onDiskBytesOf(task), 0));
+/** 只认 `failed` 一个状态：页签「需处理」含已取消，但 `clearFailed` 只删 failed，混用会多报（R1） */
+const failedTasks = computed(() => downloads.tasks.filter((task) => task.status === 'failed'));
+const failedReleaseBytes = computed(() => failedTasks.value
+  .reduce((sum, task) => sum + onDiskBytesOf(task), 0));
+/**
+ * D-E｜操作面板每项的行内副文案（草稿口径：触屏上没有 title，数量/释放量/置灰原因全部上屏）。
+ */
+const pauseAllHint = computed(() => (activeDownloading.value
+  ? `${downloadingCount.value} 个在飞`
+  : '当前没有下载中的任务'));
+const resumeAllHint = computed(() => (hasPaused.value
+  ? `${recordCounts.value.paused} 个已暂停${manualPausedCount.value ? `（含 ${manualPausedCount.value} 个手动）` : ''}`
+  : '当前没有已暂停的任务'));
+const clearCompletedHint = computed(() => (recordCounts.value.completed === 0
+  ? '没有已完成的记录'
+  : `${recordCounts.value.completed} 条 · ${releasePhrase(completedReleaseBytes.value)}`));
+const clearFailedHint = computed(() => (failedTasks.value.length === 0
+  ? '没有失败任务'
+  : `${failedTasks.value.length} 个 · ${releasePhrase(failedReleaseBytes.value)}`));
+
 /** P0-1：离线文件后台优化（.ts → .mp4）状态 */
 const optimizing = ref<OfflineOptimizeSnapshot>(getOfflineOptimizeState());
 const optimizingText = computed(() => {
@@ -336,6 +559,12 @@ const optimizingText = computed(() => {
   const base = `正在优化离线文件 ${s.done + 1}/${s.total}`;
   return s.percent > 0 ? `${base} · ${Math.round(s.percent * 100)}%` : base;
 });
+/**
+ * 设计稿要求「正在优化」把代价说清（会不会抢带宽、能不能暂停）。这里只写
+ * `offlineRemuxMigration` 里已成立的事实：每次转封装前重新确认队列空闲、串行一个；
+ * 它没有暂停入口，就不能按稿子的示意文案写「可暂停」。
+ */
+const optimizingCost = '只在下载队列空闲时进行 · 不可手动暂停';
 const offOptimize = appEvents.on('offline:optimize', (state) => {
   const wasActive = optimizing.value.active;
   optimizing.value = state;
@@ -357,6 +586,19 @@ const cleanedEntries = ref<CleanupUndoEntry[]>([]);
 const cleanupSheetOpen = ref(false);
 const cleanupBusyId = ref<string | null>(null);
 const cleanedFreedBytes = computed(() => cleanedEntries.value.reduce((sum, e) => sum + e.freedBytes, 0));
+/**
+ * D-E：撤销成功后这条记录在服务侧就没了——行直接消失看着像「撤销没生效」。
+ * 留行只到本轮打开台账为止，台账真值的主人仍是 `autoCleanupService`：重开面板按真值显示。
+ */
+const restoredEntries = ref<CleanupUndoEntry[]>([]);
+const cleanupRows = computed(() => [
+  ...restoredEntries.value.map((entry) => ({ entry, restored: true })),
+  ...cleanedEntries.value.map((entry) => ({ entry, restored: false })),
+]);
+
+watch(cleanupSheetOpen, (open) => {
+  if (!open) restoredEntries.value = [];
+});
 
 async function loadCleanedEntries(): Promise<void> {
   try {
@@ -371,7 +613,10 @@ async function loadCleanedEntries(): Promise<void> {
 async function restoreCleanedTask(taskId: string): Promise<void> {
   cleanupBusyId.value = taskId;
   try {
+    const snapshot = cleanedEntries.value.find((item) => item.taskId === taskId) ?? null;
     await restoreCleaned(taskId);
+    // 先留行再刷新：`loadCleanedEntries()` 会把这条从台账刷掉，不留行就等于「按一下什么都没了」
+    if (snapshot) restoredEntries.value = [...restoredEntries.value, snapshot];
     await loadCleanedEntries();
     await downloads.load();
     void loadStorageUsage();
@@ -400,6 +645,10 @@ onBeforeUnmount(() => {
   offCleanup();
   // 火花画布是模块级单例：切走页面必须交还，否则 rAF 循环会留在后台空转
   attachSparkCanvas(null);
+  if (locateTimer !== null) {
+    clearTimeout(locateTimer);
+    locateTimer = null;
+  }
 });
 
 onMounted(async () => {
@@ -412,6 +661,8 @@ onMounted(async () => {
   }
   // B6：清理多半发生在用户离开本页之后，进页面时把可撤销台账捞出来
   void loadCleanedEntries();
+  // D-F：带参数进来才落到指定页签/行；不带参数时这一步什么都不做
+  await applyRouteEntry();
 });
 
 /** 功能扩展-10：加载存储占用 */
@@ -468,9 +719,15 @@ function invertSelection(): void {
 /** 功能扩展-10：批量删除 */
 async function batchDelete(): Promise<void> {
   if (selectedCount.value === 0 || batchOperating.value) return;
+  // R7｜确认框先报账：范围（几项）+ 后果（释放多少、几项未下完、几项根本没有本地文件）
+  const scope = [`将删除 ${selectedCount.value} 个任务`];
+  if (selectedReleaseBytes.value > 0) scope.push(`预计释放约 ${formatBytes(selectedReleaseBytes.value)}`);
+  else scope.push('不释放存储空间');
+  if (selectedPartialCount.value > 0) scope.push(`${selectedPartialCount.value} 个未下完，删掉需重新下载`);
+  if (selectedFilelessCount.value > 0) scope.push(`${selectedFilelessCount.value} 个没有本地文件`);
   const ok = await ui.confirm({
     title: `删除 ${selectedCount.value} 个任务？`,
-    message: '将删除选中的下载任务与本地文件，此操作不可撤销。',
+    message: `${scope.join('；')}。此操作不可撤销。`,
     confirmText: '删除',
     danger: true,
   });
@@ -539,9 +796,10 @@ async function deleteCompletedGroup(group: DownloadRecordGroup): Promise<void> {
     (task) => task.status === 'completed' && downloadRecordGroupKey(task) === group.key,
   );
   if (tasks.length === 0) return;
+  const groupBytes = tasks.reduce((sum, task) => sum + onDiskBytesOf(task), 0);
   const ok = await ui.confirm({
     title: `删除《${group.title}》的已完成任务？`,
-    message: `将删除 ${tasks.length} 个任务与本地文件，此操作不可撤销。`,
+    message: `将删除 ${tasks.length} 个任务与本地文件 · ${releasePhrase(groupBytes)}。此操作不可撤销。`,
     confirmText: '删除',
     danger: true,
   });
@@ -569,14 +827,14 @@ async function deleteCompletedGroup(group: DownloadRecordGroup): Promise<void> {
 /** 功能扩展-10：清理失败任务 */
 async function clearFailed(): Promise<void> {
   menuOpen.value = false;
-  const failedCount = downloads.tasks.filter((t) => t.status === 'failed').length;
+  const failedCount = failedTasks.value.length;
   if (failedCount === 0) {
     toast.info('没有失败的任务');
     return;
   }
   const ok = await ui.confirm({
     title: `清理 ${failedCount} 个失败任务？`,
-    message: '将删除所有状态为"失败"的任务记录与文件。',
+    message: `${failedCount} 项失败记录与其残留文件 · ${releasePhrase(failedReleaseBytes.value)}。此操作不可撤销。`,
     confirmText: '清理',
     danger: true,
   });
@@ -595,6 +853,8 @@ async function clearFailed(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  // D-E：刷新是操作面板里的一项，跑完面板仍开着会让人以为「没点上」——先收起再取数
+  menuOpen.value = false;
   refreshing.value = true;
   try {
     await downloads.load();
@@ -620,8 +880,8 @@ async function resumeAll(): Promise<void> {
 async function clearCompleted(): Promise<void> {
   menuOpen.value = false;
   const ok = await ui.confirm({
-    title: '清除已完成记录？',
-    message: '将删除全部已完成任务的记录与本地文件（释放存储空间），此操作不可撤销。',
+    title: `清除 ${recordCounts.value.completed} 条已完成记录？`,
+    message: `将删除已完成任务的记录与本地文件 · ${releasePhrase(completedReleaseBytes.value)}。观看进度从未删除，此操作不可撤销。`,
     confirmText: '清除',
     danger: true,
   });
@@ -768,8 +1028,8 @@ async function onFront(task: DownloadTask): Promise<void> {
 
 async function onRemove(task: DownloadTask): Promise<void> {
   const ok = await ui.confirm({
-    title: '删除下载？',
-    message: `将删除「${task.title}${task.episodeNumber !== null ? ` 第 ${task.episodeNumber} 集` : ''}」的本地文件与记录。`,
+    title: `删除「${task.title}${task.episodeNumber !== null ? ` 第 ${task.episodeNumber} 集` : ''}」？`,
+    message: `将删除它的本地文件与记录 · ${releasePhrase(onDiskBytesOf(task))}。观看进度从未删除，此操作不可撤销。`,
     confirmText: '删除',
     danger: true,
   });
@@ -817,6 +1077,12 @@ function onDetailPlay(): void {
 function goLibrary(): void {
   void router.push('/library');
 }
+
+/** D-E：限速 / 仅 Wi-Fi / 队列上限全在设置页，本页读数受它们影响，原先没有桥 */
+function goDownloadSettings(): void {
+  menuOpen.value = false;
+  void router.push('/settings');
+}
 </script>
 
 <template>
@@ -850,13 +1116,22 @@ function goLibrary(): void {
     </AppHeader>
 
     <PullToRefresh :loading="refreshing" @refresh="refresh">
-    <div class="downloads-body" data-scroll="page">
-      <OfflineBanner v-if="isOffline" text="离线模式，已完成内容可正常播放" />
+    <div class="downloads-body" :class="{ 'downloads-body--batch': batchMode && !isEmpty }" data-scroll="page">
+      <!-- R9｜离线横幅原来只有一句「可正常播放」，读完不知道下一步：补一个直达已完成的出口 -->
+      <OfflineBanner v-if="isOffline" text="离线模式，已完成内容可正常播放">
+        <template v-slot:action>
+          <button v-if="filter !== 'completed'" class="banner-action" type="button" @click="filter = 'completed'">
+            只看已完成
+          </button>
+        </template>
+      </OfflineBanner>
 
       <!-- B2③：可用空间低于入队水位时，「点了下载却没动」需要一个当场可见的解释。
-           放在状态分支之前：空列表（记录一条都没落上）才是最需要这句话的一态。 -->
-      <div v-if="storageTight" class="downloads-error" role="status" data-test="storage-tight-hint">
-        <span class="downloads-error__text">{{ storageTightText }}</span>
+           放在状态分支之前：空列表（记录一条都没落上）才是最需要这句话的一态。
+           R3 对称面：这句是「提示 + 出口」，不能占错误卡的皮——同屏真有错误时两级要分得开。 -->
+      <div v-if="storageTight" class="downloads-note" role="status" data-test="storage-tight-hint">
+        <span class="downloads-note__text">{{ storageTightText }}</span>
+        <button class="btn btn--secondary btn--sm" type="button" @click="clearCompleted">清理已完成</button>
       </div>
 
       <!-- loading -->
@@ -885,12 +1160,22 @@ function goLibrary(): void {
       <template v-else>
         <div v-if="downloads.error" class="downloads-error" role="alert">
           <span class="downloads-error__text">{{ downloads.error.message }}</span>
-          <button class="btn btn--secondary btn--sm" type="button" @click="refresh">重试</button>
+          <!-- R3｜不可重试的错误不给「重试」键，免得按下去只是把同一句话再弹一遍 -->
+          <button
+            v-if="downloads.error.retryable"
+            class="btn btn--secondary btn--sm"
+            type="button"
+            @click="refresh"
+          >
+            重试
+          </button>
+          <button class="btn btn--secondary btn--sm" type="button" @click="copyErrorCode">复制错误码</button>
         </div>
 
         <DownloadSummary
           class="state-enter"
           :summary="downloads.summary"
+          :counts="recordCounts"
           :media-count="allMediaCount"
           :storage-label="storageSize"
           :celebrate="celebrateSummary"
@@ -899,6 +1184,7 @@ function goLibrary(): void {
         <div v-if="optimizing.active" class="optimizing-hint" role="status">
           <span class="optimizing-hint__spinner" aria-hidden="true" />
           <span class="optimizing-hint__text">{{ optimizingText }}</span>
+          <span class="optimizing-hint__cost">{{ optimizingCost }}</span>
         </div>
 
         <!-- B6：本轮/近期被自动清理的记录，7 天内可撤销 -->
@@ -955,7 +1241,7 @@ function goLibrary(): void {
             :aria-pressed="filter === option.value"
             @click="filter = option.value"
           >
-            {{ option.label }}
+            {{ option.label }}<small>{{ recordCounts[option.value] }}</small>
           </button>
         </div>
 
@@ -970,6 +1256,7 @@ function goLibrary(): void {
             class="text-button"
             type="button"
             :disabled="hasQuery || !mediaGroups.some((group) => group.completedTasks.length > 0)"
+            :title="completedToggleTitle"
             @click="toggleAllCompleted"
           >
             {{ completedToggleLabel }}
@@ -988,6 +1275,7 @@ function goLibrary(): void {
               class="media-group__toggle"
               type="button"
               :aria-expanded="isMediaExpanded(group)"
+              :aria-label="`${group.title} 下载记录，点按${isMediaExpanded(group) ? '折叠' : '展开'}`"
               :aria-controls="`media-${group.key}`"
               @click="toggleMedia(group)"
             >
@@ -1006,15 +1294,15 @@ function goLibrary(): void {
                   <span v-if="group.quality !== '—'" class="quality-badge">{{ group.quality }}</span>
                 </span>
                 <span class="media-group__meta">
-                  <span>已下载 {{ group.completedCount }} 项</span>
-                  <span v-if="group.activeCount > 0" class="is-active">{{ group.activeCount }} 项进行中</span>
-                  <span v-if="group.attentionCount > 0" class="is-failed">{{ group.attentionCount }} 项待处理</span>
+                  <span>已下载 {{ group.completedCount }} {{ unitOf(group) }}</span>
+                  <span v-if="group.activeCount > 0" class="is-active">{{ group.activeCount }} {{ unitOf(group) }}进行中</span>
+                  <span v-if="group.attentionCount > 0" class="is-failed">{{ group.attentionCount }} {{ unitOf(group) }}待处理</span>
                 </span>
                 <span class="media-group__progress">
                   <span class="progress-track">
-                    <span :style="{ width: `${Math.round(group.progress * 100)}%` }" />
+                    <span :style="{ '--p': Math.round(group.progress * 100) / 100 }" />
                   </span>
-                  <small>{{ formatBytes(group.sizeBytes) }}</small>
+                  <small>按{{ unitOf(group) }} {{ group.completedCount }}/{{ group.totalCount }} · <span class="tail">已完成部分</span> {{ formatBytes(group.sizeBytes) }}</small>
                 </span>
               </span>
               <span class="media-group__chevron">
@@ -1045,6 +1333,7 @@ function goLibrary(): void {
                       :batch-mode="batchMode"
                       :selected="selectedIds.has(task.id)"
                       :celebrate="task.id === celebrateId"
+                      :located="task.id === locatedId"
                       :postprocess="downloads.postprocess[task.id] ?? null"
                       @play="onPlay"
                       @pause="onPause"
@@ -1073,6 +1362,7 @@ function goLibrary(): void {
                       class="batch-retry"
                       type="button"
                       :disabled="batchOperating"
+                      :title="batchOperating ? '批量操作进行中，请稍候' : `重试本批 ${batch.tasks.filter((task) => task.status === 'failed').length} 个失败任务`"
                       @click="retryRecordBatch(batch)"
                     >
                       重试本批
@@ -1088,6 +1378,7 @@ function goLibrary(): void {
                       :batch-mode="batchMode"
                       :selected="selectedIds.has(task.id)"
                       :celebrate="task.id === celebrateId"
+                      :located="task.id === locatedId"
                       :postprocess="downloads.postprocess[task.id] ?? null"
                       @play="onPlay"
                       @pause="onPause"
@@ -1106,10 +1397,14 @@ function goLibrary(): void {
                     class="section-toggle"
                     type="button"
                     :aria-expanded="isCompletedExpanded(group)"
+                    :aria-label="`已完成 ${group.completedTasks.length} ${unitOf(group)}，点按${isCompletedExpanded(group) ? '折叠' : '展开'}`"
                     :aria-controls="`completed-${group.key}`"
                     @click="toggleCompleted(group)"
                   >
-                    <span class="section-title"><i></i>已完成 <span class="section-count">{{ group.completedTasks.length }}</span></span>
+                    <span class="section-title">
+                      <i></i>已完成
+                      <span class="section-count">{{ group.completedTasks.length }} {{ unitOf(group) }}</span>
+                    </span>
                     <span class="section-toggle__meta">
                       {{ formatBytes(group.sizeBytes) }}
                       <IconChevron :size="14" :direction="isCompletedExpanded(group) ? 'down' : 'right'" />
@@ -1135,6 +1430,7 @@ function goLibrary(): void {
                       :batch-mode="batchMode"
                       :selected="selectedIds.has(task.id)"
                       :celebrate="task.id === celebrateId"
+                      :located="task.id === locatedId"
                       :postprocess="downloads.postprocess[task.id] ?? null"
                       @play="onPlay"
                       @pause="onPause"
@@ -1150,7 +1446,7 @@ function goLibrary(): void {
                     type="button"
                     @click="toggleCompleted(group)"
                   >
-                    展开其余 {{ completedRemaining(group) }} 项
+                    展开其余 {{ completedRemaining(group) }} {{ unitOf(group) }}
                   </button>
                 </div>
               </section>
@@ -1162,9 +1458,11 @@ function goLibrary(): void {
           v-if="mediaGroups.length === 0"
           variant="search"
           :title="hasQuery ? '没有找到相关下载' : '该状态下没有任务'"
-          :description="hasQuery ? `没有匹配“${searchQuery}”的剧名、集数或批次。` : '切换到「全部」查看其它下载记录。'"
+          :description="filteredEmptyDescription"
           :action-text="hasQuery ? '清除搜索' : '查看全部'"
+          :secondary-action-text="hasQuery ? '放宽到「全部」' : ''"
           @action="resetResults"
+          @secondary-action="relaxToAll"
         />
 
         <p v-if="refreshing" class="downloads-refreshing">正在刷新…</p>
@@ -1173,27 +1471,44 @@ function goLibrary(): void {
     </PullToRefresh>
 
     <BottomSheet v-model="menuOpen" title="下载操作">
-      <ul class="sheet-list">
+      <!-- D-E：破坏性两项带数量与释放量（R7）；无可操作对象时置灰并把原因写成行内副文案——
+           触屏上没有 title，原先是点完才弹「没有失败的任务」；限速/仅 Wi-Fi/队列上限全在设置页，补一条桥 -->
+      <ul class="sheet-list sheet-list--ops">
         <li>
           <button class="sheet-list__item" type="button" :disabled="!activeDownloading" @click="pauseAll">
-            全部暂停
+            全部暂停<small>{{ pauseAllHint }}</small>
           </button>
         </li>
         <li>
           <button class="sheet-list__item" type="button" :disabled="!hasPaused" @click="resumeAll">
-            全部继续
+            全部继续<small>{{ resumeAllHint }}</small>
           </button>
         </li>
         <li>
-          <button class="sheet-list__item" type="button" @click="clearCompleted">清除已完成记录</button>
+          <button
+            class="sheet-list__item sheet-list__item--danger"
+            type="button"
+            :disabled="recordCounts.completed === 0"
+            @click="clearCompleted"
+          >清除已完成记录<small>{{ clearCompletedHint }}</small></button>
         </li>
         <li>
-          <button class="sheet-list__item" type="button" :disabled="!hasFailed" @click="clearFailed">
-            清理失败任务
+          <button
+            class="sheet-list__item sheet-list__item--danger"
+            type="button"
+            :disabled="!hasFailed"
+            @click="clearFailed"
+          >清理失败任务<small>{{ clearFailedHint }}</small></button>
+        </li>
+        <li>
+          <button class="sheet-list__item" type="button" @click="refresh">
+            刷新<small>重算占用与水位</small>
           </button>
         </li>
         <li>
-          <button class="sheet-list__item" type="button" @click="refresh">刷新</button>
+          <button class="sheet-list__item" type="button" @click="goDownloadSettings">
+            下载设置<small>限速 / 仅 Wi-Fi / 队列</small>
+          </button>
         </li>
       </ul>
     </BottomSheet>
@@ -1204,6 +1519,15 @@ function goLibrary(): void {
           集号：{{ detailTask.episodeNumber !== null ? `第 ${detailTask.episodeNumber} 集` : '单片' }}
         </p>
         <p class="task-detail__line">状态：{{ detailStatusLabel }}</p>
+        <!-- D-E：详情里原先只有错误原文——一句用户读不懂、又拄不走的技术文案。
+             错误码/重试余量/线路是能被处置的字段（都在任务上，只是从未上屏），错误原文降为二级 -->
+        <p v-if="detailTask.errorCode" class="task-detail__line task-detail__line--code" data-test="detail-error-code">
+          错误码：{{ detailTask.errorCode }}
+        </p>
+        <p v-if="detailTask.status !== 'completed'" class="task-detail__line">
+          重试：{{ detailTask.retries }}/{{ detailTask.maxRetries }} 次
+        </p>
+        <p class="task-detail__line">线路：{{ detailTask.lineId || '未记录' }}</p>
         <p v-if="detailRemuxText" class="task-detail__line">{{ detailRemuxText }}</p>
         <p v-if="detailRepairable" class="task-detail__line">
           修复拖动索引会只读扫描原文件；时间轴不可靠时不会改写文件。
@@ -1296,43 +1620,51 @@ function goLibrary(): void {
     <!-- B6：自动清理台账与撤销 -->
     <BottomSheet v-model="cleanupSheetOpen" title="自动清理记录">
       <ul class="cleanup-list">
-        <li v-for="entry in cleanedEntries" :key="entry.taskId" class="cleanup-item">
+        <li
+          v-for="row in cleanupRows"
+          :key="row.entry.taskId"
+          class="cleanup-item"
+          :class="{ 'cleanup-item--restored': row.restored }"
+        >
           <div class="cleanup-item__info">
-            <p class="cleanup-item__title">{{ entry.title }}</p>
+            <p class="cleanup-item__title">{{ row.entry.title }}</p>
             <p class="cleanup-item__meta">
-              {{ entry.episodeTitle || `第 ${entry.input.episodeNumber ?? '?'} 集` }}
-              · 看完于 {{ formatRelativeTime(entry.finishedAt) }}
-              · 清理于 {{ formatRelativeTime(entry.removedAt) }}
+              {{ row.entry.episodeTitle || `第 ${row.entry.input.episodeNumber ?? '?'} 集` }}
+              · 看完于 {{ formatRelativeTime(row.entry.finishedAt) }}
+              · 清理于 {{ formatRelativeTime(row.entry.removedAt) }}
             </p>
-            <p v-if="!entry.fileDeleted" class="cleanup-item__warn">文件未能删除，仅清理了任务记录</p>
+            <p v-if="row.restored" class="cleanup-item__done" data-test="cleanup-restored">已撤销 · 已重新排队</p>
+            <p v-else-if="!row.entry.fileDeleted" class="cleanup-item__warn">文件未能删除，仅清理了任务记录</p>
           </div>
           <button
             class="btn btn--secondary btn--sm"
             type="button"
-            :disabled="cleanupBusyId !== null"
-            @click="restoreCleanedTask(entry.taskId)"
+            :disabled="row.restored || cleanupBusyId !== null"
+            @click="restoreCleanedTask(row.entry.taskId)"
           >
-            {{ cleanupBusyId === entry.taskId ? '入队中…' : '撤销' }}
+            {{ row.restored ? '已撤销' : cleanupBusyId === row.entry.taskId ? '入队中…' : '撤销' }}
           </button>
         </li>
       </ul>
-      <p class="sheet-hint">撤销是把这一集重新加入下载队列（会再次消耗流量）。记录保留 7 天，过期后需自行重新下载；观看进度从未删除。</p>
+      <p class="sheet-hint">撤销是把这一集重新加入下载队列（会再次消耗流量）。记录保留 7 天，过期后需自行重新下载；观看进度从未删除。本轮已撤销的集会留在上面供核对，关掉面板后按台账实际记录显示。</p>
     </BottomSheet>
 
     <!-- 功能扩展-10：批量操作栏 -->
     <Transition name="batch-bar">
-      <div v-if="batchMode && !isEmpty" class="batch-bar">
+      <div v-if="batchMode && !isEmpty" class="batch-bar" role="toolbar" aria-label="批量操作">
         <div class="batch-bar__controls">
           <button class="batch-bar__btn batch-bar__btn--text" type="button" @click="selectAll">全选</button>
           <button class="batch-bar__btn batch-bar__btn--text" type="button" @click="deselectAll">取消全选</button>
           <button class="batch-bar__btn batch-bar__btn--text" type="button" @click="invertSelection">反选</button>
         </div>
         <div class="batch-bar__actions">
-          <span class="batch-bar__count">已选 {{ selectedCount }} 项</span>
+          <span class="batch-bar__count" aria-live="polite">{{ batchBarText }}</span>
           <button
             class="batch-bar__btn batch-bar__btn--danger"
             type="button"
             :disabled="!canBatchDelete || batchOperating"
+            :title="batchDeleteTitle"
+            :aria-label="batchDeleteTitle ? undefined : '删除已选任务'"
             @click="batchDelete"
           >
             删除
@@ -1348,8 +1680,8 @@ function goLibrary(): void {
 
 <style scoped>
 .header-menu {
-  width: 44px;
-  height: 44px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1379,6 +1711,12 @@ function goLibrary(): void {
   min-height: 0;
   overflow-y: auto;
   padding: 0 var(--space-4) var(--layout-tabbar-safe);
+}
+
+/* D-D②：批量栏是 `position: fixed` 浮在标签栏上方，滚动到底时最后一条记录会被它压住，
+   所以按栏的实际高度（两行 44 + 行距 8 + 上下内距 24 + 描边）补一条等高留白 */
+.downloads-body--batch {
+  padding-bottom: calc(var(--layout-tabbar-safe) + 121px);
 }
 
 .summary-skeleton {
@@ -1427,6 +1765,49 @@ function goLibrary(): void {
   min-width: 0;
   font: var(--text-caption);
   color: var(--color-text-primary);
+}
+
+/* R3｜错误级独占 `.downloads-error` 的红：同一屏既有「读盘失败」又有「空间紧张」时，
+   两级要一眼分得开。状态行沿用 `.cleanup-hint` 那套 info 底，不再借错误的皮。 */
+.downloads-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-info-soft);
+}
+
+.downloads-note__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: var(--text-caption);
+  color: var(--color-text-primary);
+}
+
+/* 离线横幅里的下一步：32 高的条里只放得下紧凑文字按钮，靠 padding 撑出可点面积 */
+.banner-action {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg-elevated);
+  color: var(--color-info);
+  font: var(--text-label);
+  cursor: pointer;
+}
+
+.banner-action:active {
+  opacity: 0.72;
+}
+
+.optimizing-hint__cost {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  font: var(--text-caption);
 }
 
 .search-row {
@@ -1485,8 +1866,8 @@ function goLibrary(): void {
 }
 
 .search-clear {
-  width: 44px;
-  height: 44px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1524,27 +1905,55 @@ function goLibrary(): void {
   height: 18px;
 }
 
+/* UI-D-A：等分整条 → 独立胶囊 + 常驻计数（计数用例号字体，与数字读法一致） */
 .filter-tabs {
-  display: grid;
-  /* B5 的「不完整」页签只在有标记时出现（4 ↔ 5 个），auto-fit 让两种数量都等分 */
-  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-1);
-  height: 50px;
   margin-top: var(--space-3);
-  padding: 2px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background-color: var(--color-bg-surface);
 }
 
 .filter-tab {
-  min-width: 0;
-  min-height: 44px;
-  border-radius: var(--radius-sm);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-bg-surface);
   color: var(--color-text-tertiary);
-  font-size: var(--font-size-12);
+  font-size: var(--font-size-11);
   font-weight: var(--font-weight-medium);
+  white-space: nowrap;
   transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
+}
+
+/* 视觉 26px，触达热区按设计口径用 ::after 撑到 44px；.filter-tab 因此不能设 overflow: hidden */
+.filter-tab::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: var(--touch-min);
+  transform: translateY(-50%);
+}
+
+.filter-tab small {
+  margin-left: 3px;
+  font-family: var(--font-family-number);
+  opacity: 0.8;
+}
+
+.filter-tab:hover {
+  background-color: var(--color-bg-pressed);
+  color: var(--color-text-primary);
+}
+
+.filter-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
 }
 
 .filter-tab:active {
@@ -1552,9 +1961,10 @@ function goLibrary(): void {
 }
 
 .filter-tab[aria-pressed='true'] {
-  background-color: var(--color-bg-pressed);
-  color: var(--color-text-primary);
-  box-shadow: var(--shadow-1);
+  border-color: var(--color-border-strong);
+  background-color: var(--color-brand-soft);
+  color: var(--color-brand-text);
+  box-shadow: none;
 }
 
 .list-meta {
@@ -1562,7 +1972,7 @@ function goLibrary(): void {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  min-height: 44px;
+  min-height: var(--touch-min);
   padding: var(--space-1) 2px 2px;
 }
 
@@ -1576,7 +1986,7 @@ function goLibrary(): void {
 }
 
 .text-button {
-  min-height: 44px;
+  min-height: var(--touch-min);
   padding: 0 var(--space-1);
   flex: 0 0 auto;
   color: var(--color-brand-text);
@@ -1624,7 +2034,7 @@ function goLibrary(): void {
   height: 76px;
   flex: 0 0 auto;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-2);
 }
 
@@ -1663,7 +2073,7 @@ function goLibrary(): void {
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   color: var(--color-text-tertiary);
-  font-size: 9px;
+  font-size: var(--font-size-10);
   line-height: 1.4;
 }
 
@@ -1699,24 +2109,40 @@ function goLibrary(): void {
   background-color: var(--color-overlay-track);
 }
 
+/* 进度走 scaleX 而非 width：合成层动画，逐 tick 不触发布局（与播放器 HUD 进度条同一口径） */
 .progress-track > span {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--color-brand), var(--color-brand-strong));
-  transition: width var(--duration-slow) var(--ease-standard);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p, 0));
+  transition: transform var(--duration-slow) var(--ease-standard);
 }
 
 .media-group__progress small {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
   font-family: var(--font-family-number);
-  font-size: 9.5px;
+  font-size: var(--font-size-10);
+}
+
+/* R1｜进度读数带口径后比原来长一截，窄屏先让「已完成部分」四个字让位（设计稿的手机形态也只留数字），
+   读数不能让进度条被挤到看不见，所以条子有个下限宽度。 */
+.media-group__progress .progress-track {
+  min-width: 24px;
+}
+
+@media (max-width: 380px) {
+  .media-group__progress .tail {
+    display: none;
+  }
 }
 
 .media-group__chevron {
   width: 30px;
-  height: 44px;
+  height: var(--touch-min);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1734,7 +2160,7 @@ function goLibrary(): void {
 }
 
 .section-head {
-  min-height: 44px;
+  min-height: var(--touch-min);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1768,14 +2194,14 @@ function goLibrary(): void {
 .section-count {
   color: var(--color-text-tertiary);
   font-family: var(--font-family-number);
-  font-size: 10px;
+  font-size: var(--font-size-10);
   font-weight: var(--font-weight-regular);
 }
 
 .section-toggle {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 44px;
+  min-height: var(--touch-min);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1788,14 +2214,14 @@ function goLibrary(): void {
   align-items: center;
   gap: var(--space-1);
   color: var(--color-text-tertiary);
-  font-size: 10px;
+  font-size: var(--font-size-10);
 }
 
 .section-delete {
-  min-height: 44px;
+  min-height: var(--touch-min);
   padding: 0 var(--space-1);
   color: var(--color-danger);
-  font-size: 10px;
+  font-size: var(--font-size-10);
 }
 
 .section-delete:disabled {
@@ -1814,7 +2240,7 @@ function goLibrary(): void {
   min-height: 28px;
   padding: var(--space-1) 2px var(--space-1);
   color: var(--color-text-tertiary);
-  font-size: 9.5px;
+  font-size: var(--font-size-10);
 }
 
 .batch-badge {
@@ -1822,7 +2248,7 @@ function goLibrary(): void {
   border-radius: var(--radius-full);
   background-color: var(--color-overlay-neutral);
   color: var(--color-text-secondary);
-  font-size: 9px;
+  font-size: var(--font-size-10);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -1831,11 +2257,11 @@ function goLibrary(): void {
 }
 
 .batch-retry {
-  min-height: 44px;
+  min-height: var(--touch-min);
   margin-left: auto;
   padding: 0 var(--space-1);
   color: var(--color-danger);
-  font-size: 10px;
+  font-size: var(--font-size-10);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -1850,7 +2276,7 @@ function goLibrary(): void {
 
 .completed-more {
   width: 100%;
-  min-height: 44px;
+  min-height: var(--touch-min);
   margin-top: var(--space-1);
   border-top: 1px dashed var(--color-border);
   color: var(--color-text-secondary);
@@ -1894,6 +2320,20 @@ function goLibrary(): void {
   color: var(--color-danger);
 }
 
+/* D-E：操作项副文案靠右自成一档；置灰时仍要读得出原因 */
+.sheet-list--ops .sheet-list__item small {
+  margin-left: auto;
+  padding-left: var(--space-2);
+  color: var(--color-text-tertiary);
+  font: var(--text-caption);
+  font-weight: 400;
+  text-align: right;
+}
+
+.sheet-list--ops .sheet-list__item:disabled small {
+  color: var(--color-text-disabled);
+}
+
 .task-detail {
   display: flex;
   flex-direction: column;
@@ -1907,7 +2347,14 @@ function goLibrary(): void {
 }
 
 .task-detail__line--error {
+  /* D-E：错误原文降为二级——能拿去处置的是错误码，原文只是线索 */
+  color: var(--color-text-tertiary);
+  font: var(--text-caption);
+}
+
+.task-detail__line--code {
   color: var(--color-danger);
+  font-family: var(--font-family-number);
 }
 
 .task-detail__line--warn {
@@ -1916,8 +2363,8 @@ function goLibrary(): void {
 
 /* 功能扩展-10：批量模式按钮 */
 .header-batch {
-  width: 44px;
-  height: 44px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1955,7 +2402,7 @@ function goLibrary(): void {
   flex: none;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   border: 2px solid var(--color-brand-soft);
   border-top-color: var(--color-brand-text);
   animation: optimizing-spin 0.9s linear infinite;
@@ -2030,6 +2477,17 @@ function goLibrary(): void {
   color: var(--color-danger);
 }
 
+/* D-E：撤销后的行是已成事实，不是待处置项——标成成功态并把键关成读状态 */
+.cleanup-item--restored {
+  border-color: var(--color-success);
+}
+
+.cleanup-item__done {
+  margin: 2px 0 0;
+  font: var(--text-caption);
+  color: var(--color-success);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .optimizing-hint__spinner {
     animation: none;
@@ -2052,7 +2510,7 @@ function goLibrary(): void {
   padding: var(--space-3) var(--layout-page-padding-x) calc(var(--space-3) + env(safe-area-inset-bottom, 0));
   background-color: var(--color-bg-surface);
   border-top: 1px solid var(--color-border);
-  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-bar-top);
   z-index: calc(var(--z-tabbar) + 1);
 }
 
@@ -2073,12 +2531,12 @@ function goLibrary(): void {
 }
 
 .batch-bar__btn {
-  min-height: 44px;
+  min-height: var(--touch-min);
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md);
   font: var(--text-caption);
   font-weight: 500;
-  transition: background-color 0.15s ease;
+  transition: var(--transition-color), filter var(--duration-fast) var(--ease-standard);
 }
 
 .batch-bar__btn--text {
@@ -2088,16 +2546,18 @@ function goLibrary(): void {
 }
 
 .batch-bar__btn--text:active {
-  background-color: var(--color-bg-hover);
+  background-color: var(--color-bg-pressed);
 }
 
 .batch-bar__btn--danger {
   background-color: var(--color-danger);
-  color: white;
+  /* 白字压在 --color-danger(#fb7185) 上只有 2.67:1，换品牌墨色档是 7.11:1；浅色档本就是白字 */
+  color: var(--color-text-on-brand);
 }
 
+/* 原写法引用的 --color-danger-dark 从未声明，:active 整条落空；实色按钮的按压反馈按 global.css 的 filter 口径 */
 .batch-bar__btn--danger:active {
-  background-color: var(--color-danger-dark);
+  filter: brightness(0.94);
 }
 
 .batch-bar__btn:disabled {
@@ -2108,7 +2568,7 @@ function goLibrary(): void {
 /* 批量栏进出动画 */
 .batch-bar-enter-active,
 .batch-bar-leave-active {
-  transition: transform 0.25s ease, opacity 0.25s ease;
+  transition: var(--transition-transform), var(--transition-opacity);
 }
 
 .batch-bar-enter-from,

@@ -3,9 +3,13 @@ import { computed, ref, watch } from 'vue';
 
 import type { DownloadSummary } from '@/types';
 
+import type { DownloadRecordCounts } from '@/services/downloadBatch';
+
 const props = withDefaults(
   defineProps<{
     summary: DownloadSummary;
+    /** UI-D-A：与筛选页签同源的四态计数，缺它就无法保证「同名同数」 */
+    counts: DownloadRecordCounts;
     mediaCount?: number;
     storageLabel?: string;
     celebrate?: boolean;
@@ -16,7 +20,6 @@ const props = withDefaults(
 const percent = computed(() => props.summary.total > 0
   ? Math.round((props.summary.completed / props.summary.total) * 100)
   : 0);
-const activeCount = computed(() => props.summary.downloading + props.summary.queued + props.summary.paused);
 const pulseKey = ref(0);
 
 watch(percent, () => {
@@ -32,14 +35,13 @@ watch(percent, () => {
   >
     <div class="download-summary__head">
       <div>
-        <div class="download-summary__label">总进度</div>
+        <div class="download-summary__label">总进度 · 按任务数</div>
         <div class="download-summary__value">
           <strong class="download-summary__percent">{{ percent }}%</strong>
-          <span class="download-summary__done">已完成 {{ summary.completed }} / {{ summary.total }}</span>
         </div>
       </div>
       <div class="download-summary__storage">
-        <strong>{{ storageLabel }}</strong>
+        <strong>占 {{ storageLabel }}</strong>
         <span>{{ mediaCount }} 部内容</span>
       </div>
     </div>
@@ -55,26 +57,33 @@ watch(percent, () => {
       <span
         :key="`fill-${pulseKey}`"
         :class="{ 'download-summary__fill--pulse': summary.downloading > 0 }"
-        :style="{ width: `${percent}%` }"
+        :style="{ '--p': percent / 100 }"
       />
     </div>
 
     <div class="download-summary__foot">
       <span class="download-summary__count download-summary__count--success">
-        <i aria-hidden="true" />已完成 <b>{{ summary.completed }}</b>
+        <i aria-hidden="true" />已完成 <b>{{ counts.completed }}</b>
       </span>
       <span class="download-summary__count download-summary__count--brand">
-        <i aria-hidden="true" />进行中 <b>{{ activeCount }}</b>
+        <i aria-hidden="true" />进行中 <b>{{ counts.active }}</b>
       </span>
       <span class="download-summary__count download-summary__count--danger">
-        <i aria-hidden="true" />失败 <b>{{ summary.failed }}</b>
+        <i aria-hidden="true" />需处理 <b>{{ counts.failed }}</b>
       </span>
+      <!-- 已暂停原先混在「进行中」里，用户不知道它要手动点继续 → 单列 -->
+      <span class="download-summary__paused">已暂停 <b>{{ counts.paused }}</b></span>
     </div>
   </section>
 </template>
 
 <style scoped>
 .download-summary {
+  /* 完成庆祝是一次性编舞，时长不套 --duration-* 响应档；集中命名，动画声明处不再裸写毫秒 */
+  --lift-dur: 560ms;
+  --percent-dur: 380ms;
+  --percent-delay: 110ms;
+
   position: relative;
   overflow: hidden;
   padding: var(--space-4);
@@ -127,8 +136,9 @@ watch(percent, () => {
   letter-spacing: -0.04em;
 }
 
-.download-summary__done {
-  color: var(--color-text-secondary);
+.download-summary__paused {
+  margin-left: auto;
+  color: var(--color-text-tertiary);
   font-size: var(--font-size-11);
 }
 
@@ -162,16 +172,20 @@ watch(percent, () => {
   background-color: var(--color-overlay-track);
 }
 
+/* 进度走 scaleX 而非 width：合成层动画，逐 tick 不触发布局（与播放器 HUD 进度条同一口径） */
 .download-summary__bar > span {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--color-brand), var(--color-brand-strong));
-  transition: width var(--duration-slow) var(--ease-standard);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p, 0));
+  transition: transform var(--duration-slow) var(--ease-standard);
 }
 
 .download-summary__fill--pulse {
-  animation: progress-pulse 300ms var(--ease-standard);
+  animation: progress-pulse var(--duration-slow) var(--ease-standard);
 }
 
 .download-summary__foot {
@@ -211,11 +225,11 @@ watch(percent, () => {
 }
 
 .download-summary--celebrate {
-  animation: summary-lift 560ms var(--ease-decelerate);
+  animation: summary-lift var(--lift-dur) var(--ease-decelerate);
 }
 
 .download-summary--celebrate .download-summary__percent {
-  animation: summary-percent 380ms var(--ease-decelerate) 110ms both;
+  animation: summary-percent var(--percent-dur) var(--ease-decelerate) var(--percent-delay) both;
 }
 
 @keyframes progress-pulse {

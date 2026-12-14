@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   listCleaned: vi.fn(),
   restore: vi.fn(),
   handlers: {} as Record<string, (payload: never) => void>,
-  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), action: vi.fn() },
   load: vi.fn(async (): Promise<void> => undefined),
   tasks: null as unknown,
 }));
@@ -186,7 +186,14 @@ function mountDownloads() {
         SafeArea: { template: '<div><slot /></div>' },
         AppHeader: { template: '<header><slot name="actions" /></header>' },
         PullToRefresh: { template: '<div><slot /></div>' },
-        BottomSheet: { props: ['title', 'modelValue'], template: '<div class="sheet" :data-title="title"><slot /></div>' },
+        BottomSheet: {
+          props: ['title', 'modelValue'],
+          emits: ['update:modelValue'],
+          template: `<div class="sheet" :data-title="title" :data-open="String(Boolean(modelValue))">
+            <button class="sheet__close" type="button" @click="$emit('update:modelValue', false)">关闭</button>
+            <slot />
+          </div>`,
+        },
         DownloadItem: { props: ['task'], template: '<article />' },
         DownloadSummary: { template: '<div />' },
         EmptyState: { template: '<div>empty</div>' },
@@ -281,6 +288,63 @@ describe('DownloadsView B6 自动清理撤销入口', () => {
     expect(wrapper.get('.cleanup-hint').text()).toContain('已清理 1 集');
     expect(h.load).toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it('D-E：撤销成功后这一行留在台账里改口「已撤销」，而不是凭空消失', async () => {
+    // 台账真值：撤销后 service 只剩 task-2，UI 侧的留行不进来
+    const ledger: CleanupUndoEntry[] = [entry({ taskId: 'task-2', episodeTitle: '第 2 集' })];
+    h.entries = [entry(), ...ledger];
+    const wrapper = mountDownloads();
+    await flushPromises();
+    h.listCleaned.mockImplementation(() => Promise.resolve([...ledger]));
+
+    wrapper.get('.cleanup-item button').trigger('click');
+    await flushPromises();
+
+    const rows = wrapper.findAll('.cleanup-item');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].classes()).toContain('cleanup-item--restored');
+    expect(rows[0].get('[data-test="cleanup-restored"]').text()).toBe('已撤销 · 已重新排队');
+    expect(rows[0].find('button').text()).toBe('已撤销');
+    expect(rows[0].find('button').attributes('disabled')).toBeDefined();
+    expect(rows[1].find('button').text()).toBe('撤销');
+
+    // 已成事实的行不该再按得动（否则同集二次入队）
+    h.restore.mockClear();
+    rows[0].find('button').trigger('click');
+    await flushPromises();
+    expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it('D-E：关掉台账后留行收回，重开只剩台账真值，不长期冒充可撤销项', async () => {
+    // 台账真值：撤销后 service 只剩 task-2，UI 侧的留行不进来
+    const ledger: CleanupUndoEntry[] = [entry({ taskId: 'task-2', episodeTitle: '第 2 集' })];
+    h.entries = [entry(), ...ledger];
+    const wrapper = mountDownloads();
+    await flushPromises();
+    h.listCleaned.mockImplementation(() => Promise.resolve([...ledger]));
+
+    // 先看门是否真的开着：stub 恒渲染插槽，开合只能靠 modelValue 读
+    wrapper.get('.cleanup-hint button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-title="自动清理记录"]').attributes('data-open')).toBe('true');
+
+    wrapper.get('.cleanup-item button').trigger('click');
+    await flushPromises();
+    expect(wrapper.findAll('.cleanup-item')).toHaveLength(2);
+
+    wrapper.get('[data-title="自动清理记录"] .sheet__close').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-title="自动清理记录"]').attributes('data-open')).toBe('false');
+
+    wrapper.get('.cleanup-hint button').trigger('click');
+    await flushPromises();
+
+    const rows = wrapper.findAll('.cleanup-item');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text()).toContain('第 2 集');
+    expect(rows[0].find('button').text()).toBe('撤销');
+    expect(wrapper.find('[data-test="cleanup-restored"]').exists()).toBe(false);
   });
 });
 

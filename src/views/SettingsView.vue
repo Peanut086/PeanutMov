@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router';
 import type { GestureSettings, PlayerSettings, PlaybackRate, ResizeMode, Sensitivity, SessionCacheCaps, ThemeMode } from '@/types';
 import {
   APP_VERSION,
+  DEFAULT_GESTURE_SETTINGS,
   LIBRARY_AGGREGATE_BYTES_PRESETS,
   LIBRARY_AGGREGATE_KEYS_PRESETS,
   LIBRARY_CANDIDATE_ENTRIES_PRESETS,
@@ -149,7 +150,7 @@ const PLAYER_FALLBACK: PlayerSettings = {
   resizeMode: 'contain',
   autoSkipIntro: true,
 };
-const GESTURE_FALLBACK: GestureSettings = { sensitivity: 'medium', seekMaxSec: 90 };
+const GESTURE_FALLBACK: GestureSettings = { ...DEFAULT_GESTURE_SETTINGS };
 
 const playerSettings = computed<PlayerSettings>(() => settings.player ?? PLAYER_FALLBACK);
 const gestureSettings = computed<GestureSettings>(() => settings.gesture ?? GESTURE_FALLBACK);
@@ -795,7 +796,13 @@ async function exportLogs(): Promise<void> {
               <span class="overview__label">历史</span>
             </div>
           </div>
-          <p class="overview__sub">下载占用 {{ formatBytes(downloads.summary.downloadedBytes) }}</p>
+          <p class="overview__sub">
+            下载占用 {{ formatBytes(downloads.summary.downloadedBytes) }}
+            <!-- D-F：原先这里只报一个字节数，说不出这些占用属于哪条记录；补一条回程 -->
+            <button class="overview__link" type="button" @click="go('/downloads?filter=completed')">
+              去下载记录
+            </button>
+          </p>
         </section>
 
         <SettingsGroup title="内容">
@@ -1567,6 +1574,17 @@ async function exportLogs(): Promise<void> {
 .overview__sub {
   font: var(--font-weight-regular) 11px / 1.4 var(--font-family-number);
   color: var(--color-text-tertiary);
+}
+
+.overview__link {
+  margin-inline-start: var(--space-1);
+  padding: 3px var(--space-2);
+  border: 1px solid var(--color-brand-soft);
+  border-radius: var(--radius-full);
+  background: var(--color-brand-soft);
+  color: var(--color-brand-text);
+  font: var(--font-weight-medium) 11px / 1.4 var(--font-family-base);
+  vertical-align: middle;
 }
 
 .settings-footer {

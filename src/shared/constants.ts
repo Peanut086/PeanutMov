@@ -4,7 +4,7 @@
  * 只放"跨模块共享且不允许运行期变化"的值。
  * 与具体页面/组件相关的视觉常量见 `src/styles/tokens.css`，不要混放。
  */
-import type { PlaybackRate } from '@/types';
+import type { GestureSettings, PlaybackRate } from '@/types';
 
 /* ---------- 应用信息 ---------- */
 export const APP_NAME = 'PeanutMov';
@@ -242,6 +242,16 @@ export const GESTURE_LONG_PRESS_MS = 500;
 export const GESTURE_HELP_LONG_PRESS_MS = 3000;
 export const GESTURE_DIRECTION_RATIO = 1.5;
 export const GESTURE_SEEK_MAX_SEC = 90;
+/**
+ * 手势设置的缺省档（P-H）：设置页缺省表、播放页与设置页的兜底表共用这一份。
+ *
+ * 此前同一个「满屏拖动映射 90 秒」在四个文件里各写一遍字面量，改一处就漏三处；
+ * 消费方拿到的是这份表，取值仍各自浅拷贝，别把共享对象交出去让人改。
+ */
+export const DEFAULT_GESTURE_SETTINGS: GestureSettings = {
+  sensitivity: 'medium',
+  seekMaxSec: GESTURE_SEEK_MAX_SEC,
+};
 export const GESTURE_SENSITIVITY_FACTOR = {
   low: 0.6,
   medium: 1.0,

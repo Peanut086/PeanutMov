@@ -51,7 +51,7 @@ const allDone = computed(
     </div>
 
     <div class="batch__track" role="progressbar" :aria-valuenow="percent" aria-valuemin="0" aria-valuemax="100">
-      <div class="batch__fill" :style="{ width: `${percent}%` }" />
+      <div class="batch__fill" :style="{ '--p': percent / 100 }" />
     </div>
 
     <div class="batch__meta">
@@ -125,11 +125,15 @@ const allDone = computed(
   overflow: hidden;
 }
 
+/* 进度走 scaleX 而非 width：合成层动画，逐 tick 不触发布局（与播放器 HUD 进度条同一口径） */
 .batch__fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--radius-full);
   background-color: var(--color-brand);
-  transition: width var(--duration-base) var(--ease-standard);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p, 0));
+  transition: transform var(--duration-base) var(--ease-standard);
 }
 
 .batch__meta {

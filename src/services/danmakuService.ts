@@ -26,7 +26,7 @@ import { normalizeTitleForMatch, seasonOfTitle, stripTitleNoise } from '@/source
 import { decodeSubtitle } from '@/player/SrtConverter';
 import { logger } from '@/shared/logger';
 import { DANMAKU_MAX_PER_EPISODE, DANMAKU_MIN_COMMENTS } from '@/shared/constants';
-import type { DanmakuComment, DanmakuMatch } from '@/types';
+import type { DanmakuComment, DanmakuMatch, DanmakuProviderId } from '@/types';
 
 /**
  * 匹配阈值：归一化片名相等才采用（宁缺毋滥，串片比没弹幕更糟）。
@@ -484,12 +484,24 @@ export const danmakuService = {
    * 与 match 相同逻辑，但静默失败（不影响下载流程），并以 `prefetch` 场景调用：
    * 补量型扇出（B 站分片）在此关闭，预取只要「离线有弹幕」，不承担批量请求的风控代价。
    * 成功时弹幕已写入 cacheRepo，离线播放可直接命中。
+   *
+   * D-H（U4）：把「存下了多少条、来自哪个源」交回调用方落进任务记录——原来只返回 void，
+   * 外层那句「已预取」日志并不能证明缓存里真有东西，界面也就无从显示「弹幕已存」。
+   * 没存下（未命中 / 命中但零条）与抛错都交回 null，调用方据此不写键。
    */
-  async prefetch(title: string, year: number | null, episode: number): Promise<void> {
+  async prefetch(
+    title: string,
+    year: number | null,
+    episode: number,
+  ): Promise<{ count: number; provider: DanmakuProviderId } | null> {
     try {
-      await this.match(title, year, episode, null, 'prefetch');
+      const result = await this.match(title, year, episode, null, 'prefetch');
+      const hit = result.match;
+      if (!hit || hit.comments.length === 0) return null;
+      return { count: hit.comments.length, provider: hit.provider };
     } catch (e) {
       logger.debug('弹幕预取失败（静默）', { title, year, episode }, e);
+      return null;
     }
   },
 };

@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useRoute, useRouter } from 'vue-router';
 
 import { useDownloadStore } from '@/stores/downloadStore';
+import { countDownloadRecords } from '@/services/downloadBatch';
 import type { TabKey } from '@/stores/uiStore';
 import { useHaptic } from '@/composables/useHaptic';
 import { animateSpring, prefersReducedMotion } from '@/composables/useSpring';
@@ -35,9 +36,8 @@ const downloads = useDownloadStore();
 const { haptic } = useHaptic();
 
 /**
- * 角标数据来源：仅展示汇总，不需要任务列表。
- * TabBar 在首页/Tab 切换时反复挂载，`load()` 内部幂等（重复订阅有保护），
- * 但避免每次挂载都读库，这里只在 store 尚未进入终态时加载一次。
+ * 角标要有数，先得有数据。TabBar 在首页/Tab 切换时反复挂载，`load()` 内部幂等
+ * （重复订阅有保护），但避免每次挂载都读库，这里只在 store 尚未进入终态时加载一次。
  */
 onMounted(() => {
   if (downloads.state === 'idle') void downloads.load().catch(() => undefined);
@@ -56,10 +56,12 @@ const activeTab = computed<TabKey>(() => {
   return 'home';
 });
 
-/** 未完成任务数（进行中 + 等待 + 暂停） */
-const pendingCount = computed(
-  () => downloads.summary.downloading + downloads.summary.queued + downloads.summary.paused,
-);
+/**
+ * 角标与下载页「进行中」页签必须同数（D-F）：两边都走 `countDownloadRecords` 的同一个谓词。
+ * 原先自己加 `summary.downloading + queued + paused`——同一个数第二位主人，页签口径一改，
+ * 角标就会静默数错；汇总数仍来自同一次 `load()`，不需要额外读库。
+ */
+const pendingCount = computed(() => countDownloadRecords(downloads.tasks).active);
 
 const badgeText = computed(() => (pendingCount.value > 99 ? '99+' : String(pendingCount.value)));
 
@@ -160,6 +162,9 @@ onBeforeUnmount(() => {
       :class="{ 'tabbar__item--active': activeTab === tab.key }"
       type="button"
       :aria-current="activeTab === tab.key ? 'page' : undefined"
+      :aria-label="
+        tab.key === 'downloads' && pendingCount > 0 ? `下载，进行中 ${pendingCount} 项` : undefined
+      "
       @click="go(tab)"
     >
       <span class="tabbar__icon-wrap">

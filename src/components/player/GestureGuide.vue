@@ -8,6 +8,8 @@
  */
 import { onMounted, onBeforeUnmount, ref } from 'vue';
 
+import { GESTURE_HELP_LONG_PRESS_MS } from '@/shared/constants';
+
 withDefaults(
   defineProps<{
     /** G-A09：捏合开关关闭时不再教这个手势 */
@@ -18,6 +20,8 @@ withDefaults(
 
 const STORAGE_KEY = 'player-gesture-guide-shown';
 const AUTO_DISMISS_MS = 5000;
+/** P-H：引导层念的秒数与帮助卡同一位主人（`GESTURE_HELP_LONG_PRESS_MS`），不再各抄一个 3 */
+const HELP_HOLD_SEC = GESTURE_HELP_LONG_PRESS_MS / 1000;
 
 const visible = ref(false);
 let dismissTimer: ReturnType<typeof setTimeout> | null = null;
@@ -149,13 +153,14 @@ defineExpose({ show });
             <span class="gesture-guide__desc">切换画幅</span>
           </div>
         </div>
-        <!-- OPT-10：长按帮助提示 -->
+        <!-- OPT-10：长按帮助提示。P-H：秒数取 `GESTURE_HELP_LONG_PRESS_MS`，与帮助卡
+             同一位主人；措辞去掉「再次」——首次进入时帮助还没弹过，说「再次」是句假话。 -->
         <p class="gesture-guide__long-press-hint">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <circle cx="12" cy="12" r="10" />
             <path d="M12 16v-4M12 8h.01" />
           </svg>
-          暂停时长按 3 秒可再次呼出手势帮助
+          暂停时长按 {{ HELP_HOLD_SEC }} 秒可呼出手势说明
         </p>
         <p class="gesture-guide__hint">点击任意处关闭</p>
       </div>
@@ -228,9 +233,9 @@ defineExpose({ show });
 }
 
 .gesture-guide__label {
-  font: var(--text-body-2);
+  /* 原先写的是 tokens.css 里没有的 --text-body-2：整条 font 落空，字号全靠继承 */
+  font: var(--text-label-strong);
   color: #ffffff;
-  font-weight: 500;
 }
 
 .gesture-guide__desc {
@@ -269,7 +274,8 @@ defineExpose({ show });
 
 .guide-enter-active,
 .guide-leave-active {
-  transition: opacity var(--duration-normal) var(--ease-standard);
+  /* --duration-normal 从未声明，透明度过渡此前一直是 0s */
+  transition: opacity var(--duration-base) var(--ease-standard);
 }
 
 .guide-enter-from,

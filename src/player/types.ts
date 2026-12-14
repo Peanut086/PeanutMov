@@ -243,3 +243,19 @@ export interface SubtitleCue {
 
 /** 抽屉页签：与原型 ⑤' 的四个 pane 一一对应 */
 export type DrawerTab = "ep" | "line" | "av" | "more";
+
+/* ---------- 起播分级卡（P-D） ---------- */
+
+/** 一格走到哪一步：走完给耗时，正在走给省略号，没走到给「待出」 */
+export type BootLaneState = "done" | "now" | "todo";
+
+/**
+ * 起播链路的一格。`value` 由宿主算好：只有两端都有阶段戳时才填耗时，
+ * 缺任何一端就填占位符——分级卡不许把没打到的点说成 0.0s。
+ */
+export interface BootLane {
+  key: "resolve" | "handshake" | "firstFrame";
+  name: string;
+  state: BootLaneState;
+  value: string;
+}

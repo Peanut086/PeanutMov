@@ -5,6 +5,7 @@
  * 设置项：开关 / 字号 / 透明度 / 速度 / 显示区域 / 合并程度 / 底部安全区，
  * 外加自建聚合服务基址、弹弹play凭据配置与（播放页调用时）本地弹幕 XML 导入。
  * 写回 `settingsStore.update({ danmaku })`；关闭开关后渲染层即时清空。
+ * 播放页调用时观感那六项走 `appearanceReadOnly`：主人是弹幕样式面板，这里只回显加直达。
  */
 import { computed, ref, watch } from 'vue';
 
@@ -21,15 +22,28 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import type { DanmakuSettings } from '@/types';
 
 /** `importXml` 由播放页传入（有当前这一集才有意义）；设置页里不传即不渲染导入入口 */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean;
   importXml?: ((file: File) => void | Promise<void>) | null;
   /** 「重新匹配本集弹幕」由播放页传入（它才知道当前是哪一集，也才知道要清哪一条缓存） */
   rematch?: (() => void | Promise<void>) | null;
   /** 仅在源站年份可疑且本轮未命中时出现，由播放页决定是否可放宽年份。 */
   rematchIgnoreYear?: (() => void | Promise<void>) | null;
+  /**
+   * P-J：播放页里观感参数（字号/透明度/速度/区域/安全区/合并）的主人是弹幕样式面板，
+   * 两处都能写就会互相顶掉，所以这里退成回显 + 直达。设置页没有样式面板，保持可写。
+   */
+  appearanceReadOnly?: boolean;
+}>(), {
+  importXml: null,
+  rematch: null,
+  rematchIgnoreYear: null,
+  appearanceReadOnly: false,
+});
+const emit = defineEmits<{
+  (e: 'update:open', value: boolean): void;
+  (e: 'open-style'): void;
 }>();
-const emit = defineEmits<{ (e: 'update:open', value: boolean): void }>();
 
 const settings = useSettingsStore();
 
@@ -133,70 +147,87 @@ async function onRematch(ignoreYear = false): Promise<void> {
         <ToggleSwitch :model-value="danmaku.enabled" @update:model-value="patch({ enabled: $event })" />
       </div>
 
-      <label class="danmaku-sheet__field">
-        <span>字号 {{ danmaku.fontSize }}px</span>
-        <input
-          type="range"
-          min="10"
-          max="36"
-          step="1"
-          :value="danmaku.fontSize"
-          @change="patch({ fontSize: Number(($event.target as HTMLInputElement).value) })"
-        />
-      </label>
-
-      <label class="danmaku-sheet__field">
-        <span>不透明度 {{ Math.round(danmaku.opacity * 100) }}%</span>
-        <input
-          type="range"
-          min="0.1"
-          max="1"
-          step="0.1"
-          :value="danmaku.opacity"
-          @change="patch({ opacity: Number(($event.target as HTMLInputElement).value) })"
-        />
-      </label>
-
-      <label class="danmaku-sheet__field">
-        <span>速度 {{ danmaku.speed.toFixed(1) }}x（越大越慢）</span>
-        <input
-          type="range"
-          min="0.5"
-          max="3"
-          step="0.5"
-          :value="danmaku.speed"
-          @change="patch({ speed: Number(($event.target as HTMLInputElement).value) })"
-        />
-      </label>
-
-      <label class="danmaku-sheet__field">
-        <span>显示区域 {{ danmaku.areaPercent }}%</span>
-        <input
-          type="range"
-          min="10"
-          max="100"
-          step="5"
-          :value="danmaku.areaPercent"
-          @change="patch({ areaPercent: Number(($event.target as HTMLInputElement).value) })"
-        />
-      </label>
-
-      <label class="danmaku-sheet__field">
-        <span>底部安全区 {{ danmaku.safeBottomPercent }}%（避让字幕）</span>
-        <input
-          type="range"
-          min="0"
-          max="50"
-          step="5"
-          :value="danmaku.safeBottomPercent"
-          @change="patch({ safeBottomPercent: Number(($event.target as HTMLInputElement).value) })"
-        />
-      </label>
-
-      <div class="danmaku-sheet__row">
-        <span>合并重复弹幕</span>
-        <ToggleSwitch :model-value="danmaku.merge" @update:model-value="patch({ merge: $event })" />
+      <!-- P-J：观感参数只有一处能写。播放页把主人让给弹幕样式面板，这里报当前值并给直达 -->
+      <div v-if="props.appearanceReadOnly" class="danmaku-sheet__field">
+        <span class="field__label">观感（在「弹幕样式」里调）</span>
+        <p class="danmaku-sheet__hint">
+          字号 {{ danmaku.fontSize }}px · 透明度
+          {{ Math.round(danmaku.opacity * 100) }}% · 速度
+          {{ danmaku.speed.toFixed(1) }}x · 区域 {{ danmaku.areaPercent }}% · 底部安全区
+          {{ danmaku.safeBottomPercent }}%（避让字幕）· 合并重复{{ danmaku.merge ? '开' : '关' }}
+        </p>
+        <button type="button" class="btn btn--secondary btn--sm" @click="emit('open-style')">
+          弹幕样式
+        </button>
       </div>
+
+      <template v-else>
+        <label class="danmaku-sheet__field">
+          <span>字号 {{ danmaku.fontSize }}px</span>
+          <input
+            type="range"
+            min="10"
+            max="36"
+            step="1"
+            :value="danmaku.fontSize"
+            @change="patch({ fontSize: Number(($event.target as HTMLInputElement).value) })"
+          />
+        </label>
+
+        <label class="danmaku-sheet__field">
+          <!-- 与样式面板同口径：百分比 + 步 5，避免出现「0.8」和「80%」两套说法 -->
+          <span>透明度 {{ Math.round(danmaku.opacity * 100) }}%</span>
+          <input
+            type="range"
+            min="10"
+            max="100"
+            step="5"
+            :value="Math.round(danmaku.opacity * 100)"
+            @change="patch({ opacity: Number(($event.target as HTMLInputElement).value) / 100 })"
+          />
+        </label>
+
+        <label class="danmaku-sheet__field">
+          <span>速度 {{ danmaku.speed.toFixed(1) }}x（越大越慢）</span>
+          <input
+            type="range"
+            min="0.5"
+            max="3"
+            step="0.1"
+            :value="danmaku.speed"
+            @change="patch({ speed: Number(($event.target as HTMLInputElement).value) })"
+          />
+        </label>
+
+        <label class="danmaku-sheet__field">
+          <span>显示区域 {{ danmaku.areaPercent }}%</span>
+          <input
+            type="range"
+            min="10"
+            max="100"
+            step="5"
+            :value="danmaku.areaPercent"
+            @change="patch({ areaPercent: Number(($event.target as HTMLInputElement).value) })"
+          />
+        </label>
+
+        <label class="danmaku-sheet__field">
+          <span>底部安全区 {{ danmaku.safeBottomPercent }}%（避让字幕）</span>
+          <input
+            type="range"
+            min="0"
+            max="50"
+            step="5"
+            :value="danmaku.safeBottomPercent"
+            @change="patch({ safeBottomPercent: Number(($event.target as HTMLInputElement).value) })"
+          />
+        </label>
+
+        <div class="danmaku-sheet__row">
+          <span>合并重复弹幕</span>
+          <ToggleSwitch :model-value="danmaku.merge" @update:model-value="patch({ merge: $event })" />
+        </div>
+      </template>
 
       <div v-if="props.importXml" class="danmaku-sheet__field">
         <button type="button" class="btn btn--secondary btn--sm" @click="openXmlPicker()">
