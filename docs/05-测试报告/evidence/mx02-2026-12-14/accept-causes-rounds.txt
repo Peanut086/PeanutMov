@@ -1,0 +1,111 @@
+批次 D-3 MuMu 12 追加实测：rematch_unmatched 四档成因全部拿到设备读数（2026-12-14）
+
+设备：192.168.3.3:5555（MuMu 12，ro.product.cpu.abi=x86_64）
+包身份：com.qoder.cinema 0.1.13 / versionCode 113，lastUpdateTime=2026-12-14 10:56:27，
+        /data/app/~~eN5z05vET7NzNLHsMxknkg==/com.qoder.cinema-Pz5o1mzHEPoKY6LyQtwrww==/base.apk
+        md5 078227fd52f447e91b4bab05b2fd622a（与批次 D-2 同一份包，本轮零代码改动，不需要重编）
+        pid 8242，CDP forward tcp:9333 → localabstract:webview_devtools_remote_8242
+入口：#/settings/local-scan/report → 真鼠标点 PeanutAC 根的「重新扫描」（Input.dispatchMouseEvent
+      mouseMoved/mousePressed/mouseReleased），每轮从 IndexedDB scanRuns 读台账。
+
+夹具根：/storage/emulated/0/Movies/PeanutAC/MX02/成因档/（已授权 SAF 根内，adb shell 直接写）
+
+[基线 12:51] localFiles 1935 行，最近一轮 5b09eb6b（12:00:26）。
+[通道事实] adb shell 新建的文件（未做 MediaScanner 广播）下一轮扫描即 added，见 6c3be35a。
+
+--- 轮 6c3be35a 12:51:26 completed ---
+{"seen":31,"written":29,"skippedByExt":2,"dirs":22,"failedDirs":0,"skippedByDepth":0,
+ "added":1,"changed":0,"hashSkipped":0,"issueExtKept":2,"issueDirKept":0,"permissionMarked":0,
+ "missing":0,"rematched":0,"unmatched":0,"issueRematchKept":0}
+说明：新建 成因档/k1.mp4（12345 B，内容 'A'×12345）→ added:1。
+
+--- 轮 0260eb5c 12:51:57 completed ---
+{"seen":32,"written":30,"dirs":22,"failedDirs":0,"skippedByDepth":0,"added":1,"changed":0,
+ "hashSkipped":0,"missing":0,"rematched":0,"unmatched":0,"issueRematchKept":0}
+说明：新建 k2.mp4（12345 B，内容 'B'）→ added:1。两行 contentHash 仍为 null（新路径不触发采样）。
+
+--- 轮 10517964 12:52:07 completed ---  ← 决策 W2 触发① 在设备上的直接证据
+{"seen":32,"written":30,"dirs":22,"added":0,"changed":2,"hashSkipped":0,"missing":0,
+ "rematched":0,"unmatched":0,"issueRematchKept":0}
+索引读数（run-as/CDP 读 localFiles）：
+  MX02/成因档/k1.mp4 size=12345 avail=available hash=d028442b6442 scan=10517964
+  MX02/成因档/k2.mp4 size=12345 avail=available hash=6aae1626840b scan=10517964
+说明：同尺寸原地改写（'C'/'D'）→ mtime 变、size 不变 → 走采样 → 两行拿到可信指纹。
+
+--- 轮 239a5413 12:52:18 completed ---  ← hash_mismatch
+{"seen":32,"written":30,"dirs":22,"added":2,"changed":0,"hashSkipped":0,"missing":1,
+ "rematched":1,"unmatched":1,"issueRematchKept":1}
+localScanIssues（本轮）：
+  run=239a5413 p=MX02/成因档/n2.mp4 code=hash_mismatch detail=内容指纹与所有候选都对不上
+报告页原样念出：「改名/移动未确认 | 1 条 | 本轮台账 | … | MX02/成因档/n2.mp4 | 内容指纹与所有候选都对不上 | 忽略」
+说明：k1→n1（内容不变，指纹认亲成功 → rematched:1，本轮首次证到配对认亲那条路）、
+      k2→n2 且原地改写为 'E'（同尺寸两个候选都有指纹，谁的指纹都对不上 → hash_mismatch）。
+
+--- 轮 0f718530 12:53:04 completed ---
+{"seen":244,"written":242,"dirs":23,"added":212,"changed":0,"hashSkipped":0,"unmatched":0}
+说明：新建 f/fi1..fi210.mp4（各 3000 B）+ p1.mp4/p2.mp4（各 77777 B，内容 'P'/'Q'）。
+
+--- 轮 e37e4d64 12:53:14 completed ---
+{"seen":244,"written":242,"dirs":23,"added":0,"changed":2,"hashSkipped":0,"unmatched":0}
+  MX02/成因档/p1.mp4 size=77777 hash=6ef597d24db3 scan=e37e4d64
+  MX02/成因档/p2.mp4 size=77777 hash=858332b7716a scan=e37e4d64
+说明：只原地改写 p1/p2（'R'/'S'）→ 两行拿到指纹，为下一轮的 sample_failed 备好 known 候选。
+
+--- 轮 1abfcbe8 12:53:33 completed ---  ← sample_failed（预算耗尽那档）
+{"seen":244,"written":242,"dirs":23,"failedDirs":0,"skippedByDepth":0,"added":2,"changed":210,
+ "hashSkipped":12,"missing":2,"rematched":0,"unmatched":2,"issueRematchKept":2}
+localScanIssues（本轮）：
+  run=1abfcbe8 p=MX02/成因档/q1.mp4 code=sample_failed detail=新文件采样读不到，无法用内容指纹对齐
+  run=1abfcbe8 p=MX02/成因档/q2.mp4 code=sample_failed detail=新文件采样读不到，无法用内容指纹对齐
+说明：先把 210 个 filler 原地改写（'F'→'G'）吃满 LOCAL_SCAN_HASH_BUDGET_PER_RUN=200
+      —— 触发① 花掉 200、剩 12 条记进 hashSkipped:12；同一轮把 p1/p2 改名成 q1/q2（内容未动）。
+      收尾配对时 known 候选齐备但 budget.left=0 → hashOne 直接回 null → 两条 sample_failed。
+      中间态：poll 1 时 run 仍 running（stats 只到 seen:11），说明 200 次 SAF 采样确实在耗时。
+
+--- 轮 91f0a677 12:54:23 completed ---
+{"seen":745,"written":743,"dirs":24,"added":501,"changed":0,"hashSkipped":0,"unmatched":0}
+说明：新建 cap/c000..c500.mp4 共 501 条，尺寸 7000000 + i*1009 两两不同（truncate 稀疏文件，
+      df 显示 /storage/emulated/0 实际只用 1.6 GB，声明尺寸不占盘）。选 7 MB 以上是为了避开
+      盘上既有尺寸（3072/3931/4096/4608/5120/6144/12345/77777/120000/900000/2790943/6000000）。
+
+--- 轮 e0bccca7 12:54:48 completed ---  ← cap（工作量上限那档）
+{"seen":745,"written":743,"dirs":24,"failedDirs":0,"skippedByDepth":0,"added":501,"changed":0,
+ "hashSkipped":0,"missing":1,"rematched":500,"unmatched":1,"issueRematchKept":1}
+localScanIssues（本轮）：
+  run=e0bccca7 p=MX02/成因档/cap/d455.mp4 code=cap detail=配对工作量已用尽，这一条没去核对
+报告页原样念出：「改名/移动未确认 | 1 条 | 本轮台账 | … | MX02/成因档/cap/d455.mp4 | 配对工作量已用尽，这一条没去核对 | 忽略」
+说明：一次性 mv 全部 501 条（c→d）。rematched 恰好等于 LOCAL_SCAN_REMATCH_LIMIT=500，
+      第 501 条撞 cap。吃 cap 的是 d455 而不是 d500 —— 与批次 C 单测夹具同一条教训：
+      哪一条触顶由游标顺序定，断言只能按 code 不能按路径。
+
+--- 轮 96699c07 12:55:10 completed ---  ← sample_failed 的「只是预算」反证 + 按轮重算第三次
+{"seen":745,"written":743,"dirs":24,"added":2,"changed":0,"hashSkipped":0,"missing":2,
+ "rematched":2,"unmatched":0,"issueRematchKept":0}
+说明：q1/q2 改名 r1/r2，本轮没有 filler 改写 → beginRun 把预算铺回 200 → 两条都以指纹认亲成功
+      （rematched:2、hashSkipped:0）。上一轮那两条 sample_failed 证据整族消失，
+      即 unmatched 是本轮结论，也即 sample_failed 是预算产物而非文件读不到。
+
+--- 轮 9086a993 12:55:34 completed ---  ← 254 字节名的入库保真 + ambiguous 的自然复发
+{"seen":746,"written":744,"dirs":24,"added":1,"changed":0,"hashSkipped":0,"missing":0,
+ "rematched":0,"unmatched":1,"issueRematchKept":1}
+localScanIssues（本轮）：
+  run=9086a993 p=MX02/成因档/nnnn…n.mp4（250 个 'n' + '.mp4'，共 254 字节）
+  code=ambiguous detail=同尺寸候选不止一个，且都没有可信指纹，认不出对应哪一条
+索引读数：该行 relativePath 原样保留 254 字节名字、未截断，size=4096，avail=available。
+说明：它撞在 4096 这一尺寸档上（MX02/同尺寸 族留下多条 4096 的 stale 消失行且无指纹）→
+      天然复现 ambiguous，不必再手工造。
+
+--- A5 E_NAME_TOO_LONG 的边界（本轮另取一条证据）---
+254 字节名：创建成功、扫描成功、索引保真（见轮 9086a993）。
+295+4 字节名（300 字节）：`head -c 4096 /dev/zero > …mmm….mp4` 直接被拒——
+  /system/bin/sh: can't create /storage/emulated/0/Movies/PeanutAC/MX02/成因档/…: Protocol error（rc=1）
+  即 FUSE 层在**创建侧**报 EPROTO，名字根本没落到盘上，App 侧无从读到 →
+  E_NAME_TOO_LONG 在这套运行时仍然不可达，批次 D-2 的结论由「未覆盖」升级为「已证不可达（errno=EPROTO）」。
+
+--- 收口不变量与残留 ---
+dupcheck（12:55 后）：{"rows":2654,"dupGroups":0,"sample":[],"byAvail":{"available":2643,"missing":11}}
+  ⇒ 批次 B 的「同 rootId+relativePath 重复组为 0」在连续 11 轮扫描 + 501 条改名后仍成立。
+「文件不存在」在报告页从 7 条涨到 11 条：成因档 k/n/p/q/r 各轮留下的 stale missing（+1 来自 hash_mismatch 轮、
+  +2 来自 sample_failed 轮、+1 来自 cap 轮），以及整根现算的其他族。设计使然（配对不认亲就不删行）。
+设备残留（未清理）：MX02/成因档/ 目录留着 k?/n?/p?/q?/r?.mp4、f/ 210 条 3 KB 稀疏档、cap/ 501 条 7 MB 稀疏档
+  （声明尺寸不占盘）。若不再需要，删掉整个 成因档 目录再整根重扫即可，但索引里会留下对应 missing 行。

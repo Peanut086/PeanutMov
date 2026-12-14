@@ -8,7 +8,7 @@
 
 原始读数：`accept-a1-migration-roundtrip.txt`、`accept-full-index-switch.txt`、`accept-full-index-export.json`、
 `accept-c-cycle2-rescan.txt`、`accept-c-ignore-restore.txt`、`accept-c-recompute-rescan.txt`、
-`accept-db-state.txt`、`accept-b-invariant.txt`（同目录，均为 CDP / `run-as` 原样输出）。
+`accept-db-state.txt`、`accept-b-invariant.txt`、`accept-causes-rounds.txt`、`accept-causes-page.txt`（同目录，均为 CDP / `run-as` 原样输出）。
 
 ## 1 批次 A
 
@@ -104,12 +104,49 @@ App 侧从未抛这个码。分类改动仍只有 vitest 证据，设备面记�
 批次 D 的四格（命名 15 格、权限撤销、根失效、备份导入）已在 [[raw-readings]] / [[backup-import]] 录完，本轮不动。
 本轮补上的是它欠的两件：**全量索引规模的八键体检**（§1 A4）与**报告页/首页两个口径的对照读数**（§2 末）。
 
-## 5 结论与遗留
+## 5 批次 D-3 追加（同日午后）—— `rematch_unmatched` 四档成因全部上设备
+
+上一节把 `cap` / `sample_failed` / `hash_mismatch` 记成「设备侧造不出来，靠 vitest 夹具」。这个结论**只在
+随机造样的思路下成立**：把三档的触发条件读回代码后可以精确摆出来，于是本轮补齐。
+原始读数：`accept-causes-rounds.txt`（逐轮台账 + 索引行）、`accept-causes-page.txt`（证据表与报告页原样文本）。
+包身份与 §开头同一份（md5 `078227fd…`、`lastUpdateTime 10:56:27`），本轮零代码改动、不需重编。
+
+夹具落在已授权 SAF 根内的新目录 `MX02/成因档/`。一个通道事实先记下：**`adb shell` 直接写的文件不做
+MediaScanner 广播，下一轮扫描就进 `added`**（轮 `6c3be35a`）。
+
+| 档 | 摆法 | 台账 | 证据行 |
+| --- | --- | --- | --- |
+| `hash_mismatch` | 两个同尺寸文件原地改写拿到指纹 → 一起改名，其中一个再改内容 | `239a5413` `added:2, rematched:1, unmatched:1, issueRematchKept:1` | `MX02/成因档/n2.mp4` = 「内容指纹与所有候选都对不上」 |
+| `sample_failed` | 先原地改写 210 个 filler 吃满 `LOCAL_SCAN_HASH_BUDGET_PER_RUN=200`，同轮改名两个已有指纹的同尺寸文件 | `1abfcbe8` `changed:210, hashSkipped:12, unmatched:2` | `q1/q2.mp4` 两条 = 「新文件采样读不到，无法用内容指纹对齐」 |
+| `cap` | 501 条**两两不同尺寸**的稀疏文件一起改名（`truncate -s 7000000+i*1009`，不占盘） | `e0bccca7` `rematched:500, unmatched:1` —— 正好压在 `LOCAL_SCAN_REMATCH_LIMIT=500` | `cap/d455.mp4` = 「配对工作量已用尽，这一条没去核对」 |
+| `ambiguous` | 不必再造：254 字节名那条正好撞上 4096 档的多条无指纹 stale 行 | `9086a993` `added:1, unmatched:1` | 同一句「同尺寸候选不止一个…」，且 `relativePath` 原样留着 254 字节 |
+
+三条副产品读数，都比原计划更有价值：
+
+- **触发① 的设备侧直证**：原地改写（size 不变、mtime 变）后 `changed:2` 且两行 `contentHash` 从 `null`
+  变成 `d028442b6442` / `6aae1626840b`；新建路径不采样（新行 `hash:null`）——`collectSampleHints` 的
+  「只捞 stat 变过的旧行」这条在读码之外的第二处证据。
+- **`sample_failed` 是预算产物、不是文件读不到**：下一轮（`96699c07`）把 `q1/q2` 再改名成 `r1/r2`，
+  预算被 `beginRun` 铺回 200 → `rematched:2, hashSkipped:0, unmatched:0`，上一轮那两条证据整族消失。
+  同一轮再一次证到「按轮重算」，且是在**换了成因**的情况下（`hash_mismatch` 轮 → `sample_failed` 轮 →
+  `cap` 轮，每轮 `localScanIssues` 只剩本轮的族）。
+- **触顶归属仍随游标顺序**：吃 `cap` 的是 `d455` 不是 `d500`，与批次 C 单测夹具「断言只能按 `code`
+  不能按路径」那条教训同构，设备侧复现了一次。
+
+A5 的边界也顺手钉死：254 字节名创建/扫描/入库全通（且未截断），300 字节名在**创建侧**就被 FUSE 拒掉——
+`head -c … > …mmm….mp4` 报 `Protocol error`（EPROTO，不是 ENAMETOOLONG），名字根本落不到盘上，
+App 侧无从读到。⇒ `E_NAME_TOO_LONG` 在这套运行时从「本机不可复现」升级为「已证不可达」。
+
+**本轮收口不变量**：`dupGroups:0`（11 轮扫描 + 501 条改名之后，批次 B 的口径仍成立），
+`rows:2654 / available:2643 / missing:11`；报告页「文件不存在」从 7 条涨到 11 条，全是本实验各轮
+留下的 stale `missing`（配对不认亲就不删行，见 §3 末与 §5 结论表的残留口径）。
+
+## 6 结论与遗留
 
 | 批次 | 设备侧结论 | 仍欠 |
 | --- | --- | --- |
-| A（A1/A2/A3/A4/A5） | A1 往返零驻留 + PSS 回落；A4 全量 1,931 条八键零命中、绝对路径字符串零命中 | A2/A3 是静态与架构守卫（无设备面）；A5 本机不可复现；华为真机 + Web |
-| C | `ambiguous` 成因逐条可见、忽略→台账→恢复闭环、按轮重算；首页/报告页口径差异已钉死 | `cap` / `sample_failed` / `hash_mismatch` 三档成因（设备侧造不出来，靠 vitest 夹具）；华为真机 + Web |
+| A（A1/A2/A3/A4/A5） | A1 往返零驻留 + PSS 回落；A4 全量 1,931 条八键零命中、绝对路径字符串零命中 | A2/A3 是静态与架构守卫（无设备面）；A5 已证本机不可达（D-3：300 字节名在创建侧即 EPROTO）；华为真机 + Web |
+| C | `ambiguous` 成因逐条可见、忽略→台账→恢复闭环、按轮重算；首页/报告页口径差异已钉死；**四档成因 `cap`/`ambiguous`/`sample_failed`/`hash_mismatch` 全部有设备读数（D-3）** | 华为真机 + Web |
 | B | 归并 1 条 + 用户数据改嫁 + 三轮幂等 + 重复组归零 + 进度无孤儿 | 华为真机 + Web |
 | D | 取证面完整，另补两件 | 华为真机一轮（决策 U6 的 `local` 模式仍只作旁证） |
 
