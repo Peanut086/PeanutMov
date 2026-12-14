@@ -1,0 +1,3 @@
+dup groups: {"rows":1935,"dupGroups":0,"dupSample":[],"byAvailability":{"available":1928,"missing":7}}
+local progress ↔ keep rows: {"localProgress":2,"rows":[{"idTail":"~1vvf9sk","fileIdExists":true,"rootIdSet":true,"pos":0,"dur":14,"fin":true,"up":"12:36:55"},{"idTail":"~1v4ft3i","fileIdExists":true,"rootIdSet":true,"pos":0,"dur":14,"fin":true,"up":"11:06:46"}]}
+works: {"n":15,"titles":["emoji","中文目录","同尺寸","同名不同大小写","三层","特殊字符","真片","超长名","首尾空格","坏文件","士兵突击 S01 搬走了","嵌套 子目录","士兵突击 S01","电影 长津湖","裸流与回放"]}

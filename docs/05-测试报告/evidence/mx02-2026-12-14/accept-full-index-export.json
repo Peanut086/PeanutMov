@@ -1,0 +1,62 @@
+{
+  "source": "run-as com.qoder.cinema cat files/backup/peanutmov-backup-2026-12-14.json",
+  "bytes": 1676488,
+  "md5": "e54f6f9daf0469ab576e5e39b5d702b6",
+  "schemaVersion": 9,
+  "appVersion": "0.1.13",
+  "exportedAt": "2026-12-14T03:43:28.561Z",
+  "localLibrary": {
+    "scope": "full",
+    "truncated": false,
+    "roots": 2,
+    "files": 1931,
+    "works": 15,
+    "progress": 2,
+    "excludedRoots": 0
+  },
+  "nonPortableKeyHits": {
+    "filePath": 0,
+    "absolutePath": 0,
+    "\"path\"": 0,
+    "\"uri\"": 0,
+    "documentId": 0,
+    "workId": 0,
+    "handle": 0,
+    "localPath": 0
+  },
+  "identityKeyHits": {
+    "rootId": 85,
+    "fileId": 85
+  },
+  "absoluteStringHits": 0,
+  "fileKeySample": {
+    "fileKey": "bk-file:1:士兵突击 s01/tvshow.nfo~9maitb",
+    "rootIndex": 1,
+    "relativePath": "士兵突击 S01/tvshow.nfo",
+    "name": "tvshow.nfo",
+    "kind": "nfo",
+    "size": 124,
+    "mtimeMs": 1796806204000,
+    "contentHash": null,
+    "hashTier": "none",
+    "availability": "available"
+  },
+  "rootSample": [
+    {
+      "rootIndex": 1,
+      "displayName": "PeanutAC",
+      "platform": "android",
+      "pathDigest": "w8i48",
+      "fileCount": 31,
+      "state": "granted"
+    },
+    {
+      "rootIndex": 2,
+      "displayName": "PeanutStress",
+      "platform": "android",
+      "pathDigest": "xn22u0",
+      "fileCount": 1900,
+      "state": "granted"
+    }
+  ]
+}

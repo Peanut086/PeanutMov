@@ -1,0 +1,9 @@
+scrim@start: CLOSED
+after 取消 #1: CLOSED
+SWITCH: {"x":394,"y":281,"ac":"false","hit":"BUTTON.switch","clear":true}
+SWITCH after tap: {"x":394,"y":281,"ac":"true","hit":"BUTTON.switch switch--on","clear":true}
+toast: ["下次备份会带上全量本地文件索引"]
+EXPORT: { x: 225, y: 517, n: 1, hit: 'BUTTON.btn btn--primary b', clear: true }
+scrim@export: CLOSED
+CONFIRM: { err: 'NOT-FOUND' }
+state: {"txt":"正在导出…","scrim":false}

@@ -1,0 +1,10 @@
+BASE home: {"hash":"#/","nodes":530,"texts":266,"title":"我的片库","perf":21}
+MIGRATION page: {"hash":"#/settings/migration","nodes":169,"texts":17,"title":"迁移与重关联","perf":21}
+MIGRATION head: 迁移与重关联 备份页 1 · 导入备份 2 · 授权目录 3 · 绑定与匹配 4 · 核对报告 5 · 写回与校验 把备份里的目录指到本机目录 同名目录在两块盘上太常见，因此不自动猜。选好后会抽检相对路径重合度，偏低时给提示， 但仍以你的确认为准。匹配按四级依据走：原路径 → 内容指纹 → 大小+修改时间 → 手工。 PeanutAC 备份内 31 条 · 
+round 5 {"hash":"#/settings/migration","nodes":169,"texts":17,"title":"迁移与重关联","perf":21}
+round 10 {"hash":"#/settings/migration","nodes":169,"texts":17,"title":"迁移与重关联","perf":21}
+round 15 {"hash":"#/settings/migration","nodes":169,"texts":17,"title":"迁移与重关联","perf":21}
+round 20 {"hash":"#/settings/migration","nodes":169,"texts":17,"title":"迁移与重关联","perf":21}
+AFTER 20 rounds (home): { hash: '#/', nodes: 532, texts: 266, title: '我的片库', perf: 21 }
+DOM growth: 363 | texts growth: 249
+FINAL: {"hash":"#/","head":"我的片库 下拉刷新 本地片库 文件索引已建立；本地内容可在媒体库的「本地片库」里浏览并播放。 目录授权 2 个已添加 ·"}
