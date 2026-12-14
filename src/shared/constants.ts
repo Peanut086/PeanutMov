@@ -401,6 +401,14 @@ export const LOCAL_SCAN_REMATCH_LIMIT = 500;
 export const LOCAL_SCAN_RECONCILE_PENDING_CAP = 5000;
 /** 收尾对账每批写库多少条（决策 W3）：只标可用性，不动内容字段 */
 export const LOCAL_SCAN_RECONCILE_BATCH = 500;
+/**
+ * 一轮收尾最多归并多少组同路径重复行（BUG-03 批次 B）。
+ *
+ * 归并要在一个事务里逐组点查进度与两张覆盖表，无界的一轮（MX-02 之前 `trim()` 攒下的批量重复
+ * 可能上千组）会把一个事务撑成分钟级；触顶后剩下的留给下一轮，台账只记「本轮真归并了几组」，
+ * 报告因此不会念出一个没发生的数。口径同 `LOCAL_SCAN_ISSUE_CAP`：上限只管工作量，不管真相。
+ */
+export const LOCAL_SCAN_MERGE_CAP = 2000;
 export const LOCAL_SCAN_VIDEO_EXTENSIONS: readonly string[] = [
   'mp4', 'm4v', 'mkv', 'webm', 'ts', 'm2ts', 'mov', 'avi', 'flv', 'wmv', 'rmvb', 'mpg', 'mpeg', 'iso',
 ];

@@ -100,6 +100,13 @@ const REPO_CALL = /\b(historyRepo|playbackProgressRepo)\.([a-zA-Z]+)\s*\(/g;
  * 原样放回（决策 U8 的撤销是「回到写回前」，按主键一删了之会把用户自己的进度删掉，
  * 12-10 模拟器实测踩过）。放回的是留痕里那份本机原值，不需要也不该再过采样时刻闸门。
  * 四条都在同一个事务清单里，撤销不会留下半批。
+ *
+ * BUG-03 批次 B 给 `localScanService` 开两条：同路径重复行归并时，挂在被删 id 上的逐版本进度
+ * 必须跟着换主人（本地那族的主键就是 `localFileVersionKeyOf(fileId)`），所以 `saveMany` 写改过键的
+ * 行、`removeMany` 清掉旧键。这两处**只是改键**：位置这个事实没变，因此沿用原行的 `rev` 与
+ * `updatedAt`，既不涨代次也不过陈旧闸门——写进度的编排点仍然只有 `savePlaybackProgress` 一个，
+ * 本清单不因归并而多出一条「可以直接写位置」的入口。删旧行与写新行同事务，失败即整批不落地，
+ * 不会留下「文件行已删、进度挂在死 id 上」。
  */
 const WRITE_SURFACE_BASELINE = [
   'src/services/backupRelinkService.ts :: playbackProgressRepo.markAvailabilityByRoot',
@@ -116,6 +123,8 @@ const WRITE_SURFACE_BASELINE = [
   'src/services/historyService.ts :: historyRepo.remove',
   'src/services/historyService.ts :: historyRepo.save',
   'src/services/historyService.ts :: historyRepo.saveGuarded',
+  'src/services/localScanService.ts :: playbackProgressRepo.removeMany',
+  'src/services/localScanService.ts :: playbackProgressRepo.saveMany',
   'src/services/playbackProgressService.ts :: playbackProgressRepo.markAvailabilityByRoot',
   'src/services/playbackProgressService.ts :: playbackProgressRepo.putGuarded',
   'src/services/settingsService.ts :: historyRepo.clear',

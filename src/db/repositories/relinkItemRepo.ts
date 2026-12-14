@@ -30,6 +30,10 @@ async function listBySessionVia(tx: CinemaReadTx, sessionId: string): Promise<Re
   return tx.objectStore(STORE_NAMES.relinkItems).index('by-session').getAll(sessionId);
 }
 
+async function listByRootVia(tx: CinemaReadTx, rootId: string): Promise<RelinkItem[]> {
+  return tx.objectStore(STORE_NAMES.relinkItems).index('by-root').getAll(rootId);
+}
+
 /** 只有这两条索引可走，写成字面量联合而不是 `string`：拼错键名要编译期就炸 */
 async function deleteByIndexVia(
   tx: CinemaTx,
@@ -64,6 +68,19 @@ export const relinkItemRepo = {
   async listBySession(sessionId: string, tx?: CinemaReadTx): Promise<RelinkItem[]> {
     if (tx) return listBySessionVia(tx, sessionId);
     return withTx(['relinkItems'], 'readonly', (inner) => listBySessionVia(inner, sessionId));
+  },
+
+  /**
+   * 某个本机根下的全部暂存行。
+   *
+   * 存在的理由只有一条：本表没有 `fileId` 索引，而重复行归并（BUG-03 批次 B）要按**被删掉的
+   * 文件 id** 找挂账——`fileId` 指向已经不存在的行，留着就是报告里 join 不上的死行。
+   * 一个根的暂存量是一次导入的行数（有界），按根取回再在内存里过滤，比为数数新增一个
+   * 删不掉的索引划算（升级规则 1）。
+   */
+  async listByRoot(rootId: string, tx?: CinemaReadTx): Promise<RelinkItem[]> {
+    if (tx) return listByRootVia(tx, rootId);
+    return withTx(['relinkItems'], 'readonly', (inner) => listByRootVia(inner, rootId));
   },
 
   async countBySession(sessionId: string): Promise<number> {

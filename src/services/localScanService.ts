@@ -26,7 +26,8 @@
  *   代次不涨；不同才是真换了内容。哈希**调用**在事务外、哈希**落库**在事务内，为的是同时
  *   守住约束 1 和约束 2。没采到样（预算用尽/读不到）时保守涨代次、档位降回 `none`，
  *   旧哈希留作下一轮的对比基线。
- * - **收尾做一次对账**（`reconcileLocalFiles`）：标缺失、标需重新授权、改名/移动配对。
+ * - **收尾做一次对账**（`reconcileLocalFiles`）：标缺失、标需重新授权、改名/移动配对、
+ *   同路径重复行归并（BUG-03 批次 B：只有它会删 `localFiles` 的行，且删之前先把用户数据搬走）。
  *   它跑在游标走空之后、`completed` 落账之前，分「读（事务外）/ 写（自己的事务）」
  *   两段，写段重校验代次。四个上限（哈希预算、配对上限、待处理条目上限、批量写大小）
  *   都在这条路上，扫到一半被暂停/取消的轮次根本不进对账。
@@ -40,14 +41,16 @@
 import { shallowRef } from 'vue';
 
 import { withTx } from '@/db/index';
+import type { CinemaTx } from '@/db/schema';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
 import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localScanIssueRepo } from '@/db/repositories/localScanIssueRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
+import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
-import { markAvailability } from '@/services/playbackProgressService';
+import { localFileVersionKeyOf, markAvailability } from '@/services/playbackProgressService';
 import { LOCAL_SCAN_ACTIVE_STATES, scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { getLocalFsProvider, type LocalFsProvider, type LocalRootTarget } from '@/native/localFs';
@@ -61,6 +64,7 @@ import {
   LOCAL_SCAN_ISSUE_CAP,
   LOCAL_SCAN_MAX_DEPTH,
   LOCAL_SCAN_MAX_ENTRIES,
+  LOCAL_SCAN_MERGE_CAP,
   LOCAL_SCAN_NFO_EXTENSIONS,
   LOCAL_SCAN_RECONCILE_BATCH,
   LOCAL_SCAN_RECONCILE_PENDING_CAP,
@@ -411,7 +415,15 @@ function emitChanged(rootId: string | null, runId: string | null, state: LocalSc
 
 /* ---------- 事务内的原子写 ---------- */
 
-type CommitOutcome = { ok: true; run: LocalScanRun | null } | { ok: false; reason: 'fenced' };
+/**
+ * `dupPaths` 是这一批里撞见过「同路径不止一行」的相对路径（BUG-03 批次 B 的输入）。
+ *
+ * 只带路径、不带判定结果：热路径事务不扩容也不做跨表读，「谁该留、谁该删」由收尾那个独立
+ * 事务按当时的行重算——批写与对账之间可能又跑过几批，此刻的候选集才是真的。
+ */
+type CommitOutcome =
+  | { ok: true; run: LocalScanRun | null; dupPaths: string[] }
+  | { ok: false; reason: 'fenced' };
 
 /**
  * 把「这一轮扫到的一条」并进已有行。
@@ -577,10 +589,13 @@ async function commitBatch(
     if (!LOCAL_SCAN_ACTIVE_STATES.includes(run.state)) return { ok: false, reason: 'fenced' };
     const now = Date.now();
     const entries: LocalFileEntry[] = [];
+    /** BUG-03 批次 B：同路径撞出多行的那些路径（重复本身是**在场证据**，与轮次干净与否无关） */
+    const dupPaths: string[] = [];
     let added = 0;
     let changed = 0;
     for (const p of prepared) {
       const candidates = await localFileRepo.findByPath(rootId, p.relativePath, tx);
+      if (candidates.length > 1) dupPaths.push(p.relativePath);
       const hit = pickCandidate(candidates, p);
       const merged = mergeSeen(hit, p, now, rootId, runId, hints?.get(p.relativePath) ?? null);
       if (!hit) added += 1;
@@ -616,7 +631,7 @@ async function commitBatch(
       updatedAt: now,
     };
     await scanRunRepo.save(next, tx);
-    return { ok: true, run: next };
+    return { ok: true, run: next, dupPaths };
   });
 }
 
@@ -685,6 +700,14 @@ export interface LocalReconcileReport {
   hashSkipped: number;
   /** 配对工作量触顶后剩下的候选对数（决策 W6 的「未配对」） */
   unmatched: number;
+  /**
+   * 本轮删掉的同路径重复行数与其中搬到保留行上的用户数据项数（BUG-03 批次 B）。
+   *
+   * 归并跑在自己的事务里，被代次闸门挡下时两个数都是 0（不是「没做」而是「这一轮不配做」），
+   * 与上面那几个数一样：报出来的一律是本轮实际处理掉的条数。
+   */
+  duplicatesMerged: number;
+  duplicateDataMoved: number;
   /** 没做缺失标记 / 配对的原因（轮次不干净、被接管、无授权证据等） */
   skippedReason: string | null;
 }
@@ -730,6 +753,179 @@ async function collectReconcileInput(
   return { vanished, added, truncated: truncated || out.stoppedEarly };
 }
 
+/* ---------- 同路径重复行归并（BUG-03 批次 B） ---------- */
+
+/** 一组重复行：留下 `keepId`，其余 `dropIds` 连同挂在它们身上的用户数据并过来 */
+interface DuplicateGroup {
+  relativePath: string;
+  keepId: string;
+  dropIds: string[];
+}
+
+/**
+ * 保留哪一条不看「谁的 stat 最新」，而看「这一轮扫到的是谁」：`lastScanId === runId` 的那条
+ * 刚被 `mergeSeen` 续写过，路径、尺寸、代次都是实况，删它等于把本轮成果丢掉。本轮都没扫到时
+ * （归并清单读完后又被别的写动过）退回「最早入库」，与 `pickCandidate` 的兜底同一口径。
+ */
+function pickKeepRow(rows: LocalFileEntry[], runId: string): LocalFileEntry {
+  const seen = rows.filter((row) => row.lastScanId === runId);
+  const pool = seen.length > 0 ? seen : rows;
+  return pool.slice().sort((a, b) => a.firstSeenAt - b.firstSeenAt || a.id.localeCompare(b.id))[0]!;
+}
+
+/**
+ * 把「批写时撞见过重复」的路径读成归并清单（一个只读事务，逐路径点查，量有界）。
+ *
+ * 判定不在 `commitBatch` 里做：那一趟只看得见当批的候选集，而对账只跑一次，中间可能又写过
+ * 同一路径。触顶 `LOCAL_SCAN_MERGE_CAP` 之后剩下的重复留给下一轮，所以台账那格永远是
+ * 「本轮真删掉的行数」，不是「一共有多少重复」。
+ */
+async function collectDuplicateGroups(
+  rootId: string,
+  runId: string,
+  dupPaths: string[],
+): Promise<DuplicateGroup[]> {
+  const unique = [...new Set(dupPaths)].slice(0, LOCAL_SCAN_MERGE_CAP);
+  if (unique.length === 0) return [];
+  return withTx(['localFiles'], 'readonly', async (tx) => {
+    const groups: DuplicateGroup[] = [];
+    for (const relativePath of unique) {
+      const rows = await localFileRepo.findByPath(rootId, relativePath, tx);
+      if (rows.length < 2) continue;
+      const keep = pickKeepRow(rows, runId);
+      groups.push({
+        relativePath,
+        keepId: keep.id,
+        dropIds: rows.filter((row) => row.id !== keep.id).map((row) => row.id),
+      });
+    }
+    return groups;
+  });
+}
+
+/**
+ * 搬一条逐版本进度：keep 那侧没有就整行改键搬过去，两边都有则新者胜（判定只看 `updatedAt`，
+ * 口径同 HI-03 的合并导入）。返回是否真搬了——把陈旧的一方删掉不算搬，报进同一个数里是虚报。
+ */
+async function moveProgress(dropId: string, keepId: string, tx: CinemaTx): Promise<boolean> {
+  const drop = await playbackProgressRepo.get(localFileVersionKeyOf(dropId), tx);
+  if (!drop) return false;
+  const keepKey = localFileVersionKeyOf(keepId);
+  const keepRow = await playbackProgressRepo.get(keepKey, tx);
+  const moved = keepRow == null || drop.updatedAt > keepRow.updatedAt;
+  if (moved) await playbackProgressRepo.saveMany([{ ...drop, id: keepKey, fileId: keepId }], tx);
+  await playbackProgressRepo.removeMany([drop.id], tx);
+  return moved;
+}
+
+/**
+ * 搬一条解析确认（主键就是 `fileId`）：keep 那侧已有就丢重复行的，没有才改键搬过去。
+ *
+ * 两边都有时留 keep——那是界面此刻正在生效、用户看得见的那一份。不按代次判过期后就地删掉：
+ * 确认是否生效由读取侧的 `isOverrideLive` 每次现算，归并只负责让用户的原话跟着活下来的那一行，
+ * 替他决定「这句话已经作废」不在本批的权限里。
+ */
+async function moveParseOverride(
+  drop: LocalFileEntry,
+  keep: LocalFileEntry,
+  tx: CinemaTx,
+): Promise<boolean> {
+  const dropRow = await localParseOverrideRepo.get(drop.id, tx);
+  if (!dropRow) return false;
+  const keepHas = await localParseOverrideRepo.get(keep.id, tx);
+  await localParseOverrideRepo.remove(drop.id, tx);
+  if (keepHas) return false;
+  await localParseOverrideRepo.save({ ...dropRow, fileId: keep.id }, tx);
+  return true;
+}
+
+/** 搬一条封面指定：同「keep 优先」口径。用 `restoreMany` 而不是 `replaceForDir`，
+ *  归并只换主键，不该连带撤掉同目录里另一条用户说过的话 */
+async function movePosterOverride(dropId: string, keepId: string, tx: CinemaTx): Promise<boolean> {
+  const dropRow = await localPosterOverrideRepo.get(dropId, tx);
+  if (!dropRow) return false;
+  const keepHas = await localPosterOverrideRepo.get(keepId, tx);
+  await localPosterOverrideRepo.remove(dropId, tx);
+  if (keepHas) return false;
+  await localPosterOverrideRepo.restoreMany([{ ...dropRow, fileId: keepId }], tx);
+  return true;
+}
+
+/**
+ * 一个事务把重复行归并掉，顺带把挂在旧 id 上的用户数据改到新行。
+ *
+ * 三件事必须同事务：分开跑会在中途失败时留下「文件行已删、进度还挂在一个不存在的 id 上」——
+ * 那种账比重复行更难查，因为界面再也指不出它是谁。
+ *
+ * `localScanIssues` 刻意不动：证据的主键是 `(rootId, kind, relativePath)`，钉的是**路径**而不是
+ * 文件 id，重复行归并后那些证据依然指得对（进度与两张覆盖表钉的才是 id，所以才要搬）。
+ *
+ * 返回 `null` = 被代次闸门挡下，这一轮已经不配写，什么都不改。
+ */
+async function mergeDuplicates(
+  rootId: string,
+  runId: string,
+  generation: number,
+  groups: DuplicateGroup[],
+): Promise<{ merged: number; moved: number } | null> {
+  if (groups.length === 0) return { merged: 0, moved: 0 };
+  return withTx(
+    [
+      'localRoots',
+      'localFiles',
+      'scanRuns',
+      'playbackProgress',
+      'localParseOverrides',
+      'localPosterOverrides',
+      'relinkItems',
+    ],
+    'readwrite',
+    async (tx) => {
+      const root = await localRootRepo.get(rootId, tx);
+      if (!root || (root.activeScanId ?? null) !== runId || (root.scanGeneration ?? 0) !== generation) {
+        return null;
+      }
+      const ledger = await scanRunRepo.get(runId, tx);
+      if (!ledger || !LOCAL_SCAN_ACTIVE_STATES.includes(ledger.state)) return null;
+
+      const dropIds = new Set(groups.flatMap((group) => group.dropIds));
+      const relinkRows = await relinkItemRepo.listByRoot(rootId, tx);
+      const deadRelinks = relinkRows
+        .filter((row) => row.fileId != null && dropIds.has(row.fileId))
+        .map((row) => row.id);
+      let merged = 0;
+      let moved = 0;
+      const deleted: string[] = [];
+      for (const group of groups) {
+        const keep = await localFileRepo.get(group.keepId, tx);
+        // keep 行已经不在了（清单是刚才读的，中间被别的写动过）：整组跳过。
+        // 宁可留着一对重复行，也不能把用户数据搬到一个不存在的 id 上
+        if (!keep) continue;
+        for (const dropId of group.dropIds) {
+          const drop = await localFileRepo.get(dropId, tx);
+          if (!drop) continue;
+          if (await moveProgress(dropId, keep.id, tx)) moved += 1;
+          if (await moveParseOverride(drop, keep, tx)) moved += 1;
+          if (await movePosterOverride(dropId, keep.id, tx)) moved += 1;
+          deleted.push(dropId);
+          merged += 1;
+        }
+      }
+      if (deleted.length > 0) await localFileRepo.deleteMany(deleted, tx);
+      if (deadRelinks.length > 0) await relinkItemRepo.removeMany(deadRelinks, tx);
+      await scanRunRepo.save(
+        {
+          ...ledger,
+          stats: { ...ledger.stats, duplicatesMerged: merged, duplicateDataMoved: moved },
+          updatedAt: Date.now(),
+        },
+        tx,
+      );
+      return { merged, moved };
+    },
+  );
+}
+
 /**
  * BUG-04 批次 C：配对失败的四条成因。`code` 存这个短码（可枚举、可断言），
  * `detail` 存念给用户的那句话——两个字段同源于此，界面侧不会再写第二套说法。
@@ -756,15 +952,20 @@ function rematchDraft(row: LocalFileEntry, cause: RematchUnmatchedCause): IssueD
 }
 
 /**
- * 收尾对账。分三段，顺序不能换：
+ * 收尾对账。分四段，顺序不能换：
  *
- * 1. **读**（无事务）：扫一遍索引拿消失/新增两个集合；
+ * 1. **读**（无事务）：扫一遍索引拿消失/新增两个集合，再把批写撞见过的重复路径读成归并清单；
  * 2. **算**（无事务）：判改名配对，需要指纹证据时按本轮剩余预算采样（决策 W2 的触发②）；
- * 3. **写**（一个事务，重校验代次）：缺失标记、配对改嫁、四类计数进台账。
+ * 3. **写**（一个事务，重校验代次）：缺失标记、配对改嫁、四类计数进台账；
+ * 4. **归并**（另一个事务，同样重校验代次）：删掉同路径重复行，把挂在旧 id 上的用户数据改到新行。
  *
  * 决策 W3 的闸门在第 2、3 段之间：**只有干净走完的整轮**才有权把没见到的条目写成 `missing`。
  * 一轮里有目录读失败、有超深目录没进去、或条目数触顶，都意味着"没见到"可能是"没看到"，
- * 那种情况下标缺失就是把用户的文件说没了。增量扫描永不删行（W3 后半句）。
+ * 那种情况下标缺失就是把用户的文件说没了。
+ *
+ * 「增量扫描永不删行」说的是**没见到的行**——第 4 段删的是同根同路径的多余行，那是两条都在场、
+ * 谁也没丢的在场证据，不需要 W3 的干净轮资格；反过来讲，正因为它删行，用户数据必须同事务搬走，
+ * 否则一次归并就能把「看到第 40 分钟」丢进不存在的 id 里（BUG-03 批次 B 的全部风险都在这句里）。
  *
  * 导出只为让「代次闸门」这件事可测：正常入口是主循环走空之后自己调一次。事后单独调它不会
  * 补账——`run.state` 已不是 `running` 就直接回 `not_running`，补账的唯一途径是把扫描跑完
@@ -773,6 +974,8 @@ function rematchDraft(row: LocalFileEntry, cause: RematchUnmatchedCause): IssueD
 export async function reconcileLocalFiles(
   rootId: string,
   runId: string,
+  /** 批写时撞见过「同路径不止一行」的路径（BUG-03 批次 B 的唯一输入） */
+  dupPaths: string[] = [],
 ): Promise<LocalReconcileReport> {
   const empty: LocalReconcileReport = {
     added: 0,
@@ -782,6 +985,8 @@ export async function reconcileLocalFiles(
     permissionMarked: 0,
     hashSkipped: 0,
     unmatched: 0,
+    duplicatesMerged: 0,
+    duplicateDataMoved: 0,
     skippedReason: null,
   };
   const run = await scanRunRepo.get(runId);
@@ -800,6 +1005,13 @@ export async function reconcileLocalFiles(
     (stats.skippedByDepth ?? 0) === 0 &&
     stats.written < LOCAL_SCAN_MAX_ENTRIES;
   if (!cleanRun) report.skippedReason = 'dirty_run';
+
+  // BUG-03 批次 B：把批写撞见过的重复路径读成归并清单，顺手将「即将被删掉」的那些 id 从消失集合
+  // 里摘出去。不摘的话每一轮收尾都会把它们标成 missing——同一文件的两行里总有一行没被续写，
+  // 于是它们在修复队列里长期冒充「文件不见了」，正好污染 BUG-04/05 那一面。
+  // 归并本身不吃 `cleanRun` 闸门：两条行都在场、路径都一样，这是正面证据，不是「没见到」的推论。
+  const groups = await collectDuplicateGroups(rootId, runId, dupPaths);
+  const mergeDropIds = new Set(groups.flatMap((group) => group.dropIds));
 
   const permissionDirs = run.permissionDirs ?? [];
   const provider = await getLocalFsProvider();
@@ -845,6 +1057,9 @@ export async function reconcileLocalFiles(
    */
   const vanishedBySize = new Map<number, LocalFileEntry[]>();
   for (const row of input.vanished) {
+    // 即将被归并删掉的重复行不配当配对候选：把一个正在被删的 id 嫁接到新路径上，
+    // 段 4 就会把用户数据搬进一条已经不存在的行
+    if (mergeDropIds.has(row.id)) continue;
     if (row.size == null) continue;
     if (permissionDirs.some((dir) => underDir(row.relativePath, dir))) continue;
     const bucket = vanishedBySize.get(row.size) ?? [];
@@ -908,6 +1123,9 @@ export async function reconcileLocalFiles(
   const missingIds: string[] = [];
   for (const row of input.vanished) {
     if (paired.has(row.id)) continue;
+    // 归并要删的行不标缺失也不标需授权：段 4 紧接着就把它和它的用户数据一起并掉，
+    // 标了只会让修复队列念出一条并不存在的故障
+    if (mergeDropIds.has(row.id)) continue;
     if (permissionDirs.some((dir) => underDir(row.relativePath, dir))) {
       if (row.availability !== 'permission_required') permissionIds.push(row.id);
       continue;
@@ -980,9 +1198,23 @@ export async function reconcileLocalFiles(
   }
   report.missing = result.markedMissing;
   report.permissionMarked = result.markedForPermission;
+  // 段 4：归并同路径重复行，紧跟段 3 之后、`setRun` 之前——界面读到的台账得已经带上归并那两格。
+  // 它自己有代次闸门：段 3 之后根可能已被别的轮次接管，那时一条都不该删。
+  const merge = await mergeDuplicates(rootId, runId, generation, groups);
+  if (merge) {
+    report.duplicatesMerged = merge.merged;
+    report.duplicateDataMoved = merge.moved;
+  } else {
+    logger.warn('重复行归并被代次闸门挡下，本轮未执行', { rootId, runId });
+  }
   const after = await scanRunRepo.get(runId);
   if (after) setRun(after, rootId);
-  if (report.rematched > 0 || report.missing > 0 || report.permissionMarked > 0) {
+  if (
+    report.rematched > 0 ||
+    report.missing > 0 ||
+    report.permissionMarked > 0 ||
+    report.duplicatesMerged > 0
+  ) {
     logger.info('本地索引收尾对账完成', {
       rootId,
       runId,
@@ -990,6 +1222,8 @@ export async function reconcileLocalFiles(
       rematched: report.rematched,
       permissionMarked: report.permissionMarked,
       hashSkipped: report.hashSkipped,
+      duplicatesMerged: report.duplicatesMerged,
+      duplicateDataMoved: report.duplicateDataMoved,
     });
   }
   return report;
@@ -1015,6 +1249,13 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
   // MX-02：整轮至多因权限类失败核验一次根状态。再多来几次只会把首页卡片与目录面板刷成幻灯片，
   // 而「该点一下确认还是该重选目录」这件事问一次就有答案了。
   let rootRefreshed = false;
+  /**
+   * BUG-03 批次 B：整轮撞见过的「同路径不止一行」的路径。
+   *
+   * 只攒路径不攒判定：批写那趟看得见的事务不扩容也不跨表读，谁留谁删由收尾的归并事务定。
+   * 用 Set 是因为同一个目录分页续扫会把同一路径报好几次。
+   */
+  const dupPaths = new Set<string>();
 
   for (;;) {
     const control = controls.get(rootId);
@@ -1042,7 +1283,7 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
         // 先对账再落 completed：四类账要写进这一轮的台账，落成 completed 之后再写就没人读了。
         // 对账自己出错不能把"扫完了"这个事实改成失败，只是四类账留缺省（界面显示"未核算"）。
         try {
-          await reconcileLocalFiles(rootId, runId);
+          await reconcileLocalFiles(rootId, runId, [...dupPaths]);
         } catch (e) {
           logger.warn('本地索引收尾对账未完成', {
             rootId,
@@ -1107,6 +1348,7 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
         logger.warn('扫描批写被代次闸门丢弃', { rootId, runId, reason: outcome.reason });
         return;
       }
+      for (const path of outcome.dupPaths) dupPaths.add(path);
       if (outcome.run) {
         setRun(outcome.run);
         emitProgress(outcome.run);
@@ -1143,6 +1385,7 @@ async function runLoop(rootId: string, runId: string): Promise<void> {
       logger.warn('扫描批写被代次闸门丢弃', { rootId, runId, reason: outcome.reason });
       return;
     }
+    for (const path of outcome.dupPaths) dupPaths.add(path);
     if (outcome.run) {
       setRun(outcome.run);
       emitProgress(outcome.run);

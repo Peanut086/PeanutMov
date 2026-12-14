@@ -45,6 +45,7 @@ import type {
   LocalRootReport,
   LocalScanIssue,
   LocalScanRun,
+  LocalScanStats,
   LocalWorkRecord,
 } from '@/types';
 
@@ -129,6 +130,7 @@ function blank(rootId: string, status: LocalReportStatus, durationMs = 0): Local
     pendingKinds: [],
     anyUnknown: true,
     failedDirs: null,
+    mergeNote: null,
     durationMs,
   };
 }
@@ -540,6 +542,21 @@ function buildCategories(
   };
 }
 
+/**
+ * 归并读数念成一句（BUG-03 批次 B）。
+ *
+ * 只在**本轮真合并过**时才有话可说：老台账没这两格、或这一轮确实一条重复都没有，一律回 `null`，
+ * 界面整句不出现。写「本轮合并 0 条」等于把没发生的事念给用户听，口径同 `blank()` 不写 0。
+ */
+function mergeNoteOf(stats: LocalScanStats): string | null {
+  const merged = stats.duplicatesMerged ?? 0;
+  if (merged <= 0) return null;
+  const moved = stats.duplicateDataMoved ?? 0;
+  return moved > 0
+    ? `本轮合并 ${merged} 条同路径重复行，其中 ${moved} 项挂在旧行上的用户数据已改到新行。`
+    : `本轮合并 ${merged} 条同路径重复行（旧行上没有需要搬走的用户数据）。`;
+}
+
 async function compute(
   rootId: string,
   stamp: string,
@@ -561,6 +578,7 @@ async function compute(
       finishedAt: plan.run.finishedAt,
       categories: buildCategories(plan.run, plan.overview, works, plan.projection, issues, ignored),
       failedDirs: plan.run.stats.failedDirs ?? 0,
+      mergeNote: mergeNoteOf(plan.run.stats),
       durationMs: Date.now() - startedAt,
     });
     cache.set(rootId, { stamp, report });

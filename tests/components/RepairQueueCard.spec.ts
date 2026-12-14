@@ -72,6 +72,7 @@ function makeReport(over: Partial<LocalRootReport> = {}): LocalRootReport {
     pendingKinds: [],
     anyUnknown: true,
     failedDirs: 0,
+    mergeNote: null,
     durationMs: 5,
     ...over,
   };

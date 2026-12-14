@@ -881,3 +881,37 @@ describe('配对失败进修复队列（BUG-04 批次 C）', () => {
     expect(LOCAL_REPORT_ISSUE_META.rematch_unmatched.repair).toContain('重扫');
   });
 });
+
+/* ---------- BUG-03 批次 B：归并读数进报告 ---------- */
+
+describe('同路径重复行的归并读数', () => {
+  it('真合并过才念那句，「并了几条」与「搬了几项」各念各的', async () => {
+    await scanRunRepo.save(
+      makeRun({ stats: { ...makeRun().stats, duplicatesMerged: 3, duplicateDataMoved: 1 } }),
+    );
+    stubProjection('ready');
+
+    const report = await localScanReportService.reportOf(ROOT);
+    expect(report.mergeNote).toBe(
+      '本轮合并 3 条同路径重复行，其中 1 项挂在旧行上的用户数据已改到新行。',
+    );
+  });
+
+  it('一项都没搬时明说「旧行上没有」，不写成「其中 0 项」', async () => {
+    await scanRunRepo.save(makeRun({ stats: { ...makeRun().stats, duplicatesMerged: 2 } }));
+    stubProjection('ready');
+
+    expect((await localScanReportService.reportOf(ROOT)).mergeNote).toBe(
+      '本轮合并 2 条同路径重复行（旧行上没有需要搬走的用户数据）。',
+    );
+  });
+
+  it('没合并过就是 null：本轮记 0 与老台账缺格都不摆句子', async () => {
+    stubProjection('ready');
+    expect((await localScanReportService.reportOf(ROOT)).mergeNote).toBeNull();
+
+    await scanRunRepo.save(makeRun({ stats: { ...makeRun().stats, duplicatesMerged: 0 } }));
+    __resetLocalScanReport();
+    expect((await localScanReportService.reportOf(ROOT)).mergeNote).toBeNull();
+  });
+});

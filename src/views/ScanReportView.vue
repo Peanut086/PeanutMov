@@ -372,6 +372,11 @@ onMounted(() => {
             <template v-else>尚无完成时刻</template>
           </p>
 
+          <!-- 归并读数只在真合并过重复行的那一轮出现（BUG-03 批次 B），null 时整句不渲染 -->
+          <p v-if="reports[root.id]?.mergeNote" class="report-view__line">
+            {{ reports[root.id]!.mergeNote }}
+          </p>
+
           <template v-for="kind in LOCAL_REPORT_ISSUE_ORDER" :key="kind">
             <section
               v-if="showCategory(reports[root.id]!.categories[kind])"

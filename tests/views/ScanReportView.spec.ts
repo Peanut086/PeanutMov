@@ -120,6 +120,7 @@ vi.mock('@/services/localScanReportService', async () => {
       pendingKinds: [],
       anyUnknown: true,
       failedDirs: null,
+      mergeNote: null,
       durationMs: 0,
     };
   };
@@ -217,6 +218,7 @@ function readyReport(
     pendingKinds: [],
     anyUnknown: false,
     failedDirs: 0,
+    mergeNote: null,
     durationMs: 5,
     ...base,
   };
@@ -664,5 +666,19 @@ describe('ScanReportView（IM-04 批次 D）', () => {
     appEvents.emit('localScan:changed', { rootId: 'lr:Movies', runId: 'r2', state: 'completed' });
     await flushPromises();
     expect(wrapper.find('[data-probe]').exists()).toBe(false);
+  });
+
+  it('归并读数只在真合并过的那一轮占一行，null 时整句不渲染', async () => {
+    h.rootsRef.value = [rootOf('Movies')];
+    h.reports['lr:Movies'] = readyReport('lr:Movies', {}, {
+      mergeNote: '本轮合并 3 条同路径重复行，其中 1 项挂在旧行上的用户数据已改到新行。',
+    });
+    const merged = await mountView();
+    expect(merged.text()).toContain('本轮合并 3 条同路径重复行');
+
+    h.reports['lr:Movies'] = readyReport('lr:Movies');
+    const quiet = await mountView();
+    // 没合并过的轮次不占行：念「合并 0 条」等于把一轮正常扫描说成出过事
+    expect(quiet.text()).not.toContain('同路径重复行');
   });
 });

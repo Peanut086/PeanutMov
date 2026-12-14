@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localFileRepo } from '@/db/repositories/localFileRepo';
+import { localParseOverrideRepo } from '@/db/repositories/localParseOverrideRepo';
+import { localPosterOverrideRepo } from '@/db/repositories/localPosterOverrideRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import { localScanIssueRepo } from '@/db/repositories/localScanIssueRepo';
 import { localWorksRepo } from '@/db/repositories/localWorksRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
+import { relinkItemRepo } from '@/db/repositories/relinkItemRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { appEvents } from '@/services/events';
@@ -22,7 +25,7 @@ import { __resetLocalRootService, localRootIdOf, localRootService } from '@/serv
 import { localWorkIdOf } from '@/services/localWorkProjectionService';
 import { downloadProgressKeyOf, localFileVersionKeyOf, recordProgress } from '@/services/playbackProgressService';
 import { LOCAL_SCAN_BATCH_SIZE, LOCAL_SCAN_ISSUE_CAP, LOCAL_SCAN_MAX_DEPTH } from '@/shared/constants';
-import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanIssue, LocalScanRun, LocalScanState } from '@/types';
+import type { LocalEntry, LocalFsCapability, LocalRootRecord, LocalScanIssue, LocalScanRun, LocalScanState, PlaybackProgressRecord } from '@/types';
 
 import { resetAll } from './helpers';
 
@@ -958,5 +961,271 @@ describe('IM-04 批次 B：逐条证据落账（localScanIssues）', () => {
     expect(await localFileRepo.countByRoot(rootId)).toBe(LOCAL_SCAN_BATCH_SIZE);
     expect(await localScanIssueRepo.listByRoot(rootId)).toEqual([]);
     expect((await scanRunRepo.get(firstRunId))?.stats.issueExtKept ?? 0).toBe(0);
+  });
+});
+
+/**
+ * BUG-03 批次 B：同路径重复行归并
+ *
+ * 归并是本专项唯一会**删 `localFiles` 行**的改动，全部风险在「被删那条 id 身上挂着用户的话」：
+ * 逐版本进度、解析确认、封面指定三族都以 `fileId` 为键（`localScanIssues` 钉的是路径，所以不动）。
+ * 这一节钉住五件事：
+ * - 留下的是本轮 documentId 命中并续写过的那条，不是「看起来新一点」的那条；
+ * - 三族用户数据要么跟着活下来的行，要么按新者胜取舍，绝不随归并静默丢失；
+ * - 指向死行的 `relinkItems` 一起清掉（留着就是「等一个已经不存在的行」那种死账）；
+ * - 归并只发生一次：第二轮没有重复可并，台账那格随之缺省；
+ * - 归并不吃干净轮闸门（两条同路径行是在场证据），但脏轮照常不标缺失。
+ *
+ * 进度行直接写 `playbackProgressRepo` 而不走 `recordProgress`：归并的判定只看 `updatedAt` 的先后，
+ * 测试要的是可控的大小关系，真链路在同一毫秒内落库会分不出胜负（同 HI-03 的用例口径）。
+ */
+describe('同路径重复行归并（BUG-03 批次 B）', () => {
+  /** 把本轮扫到的一条复制成同路径的第二行 —— MX-02 决策 U6 之前攒下的存量重复就是这个形状 */
+  async function seedDuplicate(rootId: string, relativePath: string, id: string): Promise<string> {
+    const origin = (await localFileRepo.listByRoot(rootId, 50)).find((e) => e.relativePath === relativePath)!;
+    await localFileRepo.putBatch([
+      {
+        ...origin,
+        id,
+        documentId: `doc:stale:${relativePath}`,
+        firstSeenAt: origin.firstSeenAt + 1_000,
+        lastSeenAt: origin.lastSeenAt + 1_000,
+      },
+    ]);
+    return id;
+  }
+
+  async function seedProgress(fileId: string, rootId: string, over: Partial<PlaybackProgressRecord> = {}) {
+    await playbackProgressRepo.saveMany([
+      {
+        id: localFileVersionKeyOf(fileId),
+        origin: 'local',
+        showKey: 'show:movie-a',
+        season: null,
+        episodeNumber: 1,
+        episodeId: null,
+        sourceId: null,
+        mediaId: null,
+        lineId: null,
+        taskId: null,
+        fileId,
+        fileRevision: 1,
+        rootId,
+        positionSec: 400,
+        durationSec: 600,
+        finished: false,
+        availability: 'available',
+        rev: 1,
+        sessionId: 'sess-1',
+        title: 'MovieA',
+        createdAt: 100,
+        updatedAt: 100,
+        ...over,
+      },
+    ]);
+  }
+
+  async function seedParseOverride(fileId: string, rootId: string, relativePath: string, title: string) {
+    await localParseOverrideRepo.save({
+      fileId,
+      rootId,
+      relativePath,
+      name: relativePath.slice(relativePath.lastIndexOf('/') + 1),
+      revision: 1,
+      patch: { title },
+      confirmedAt: 100,
+    });
+  }
+
+  async function seedPosterOverride(fileId: string, rootId: string, dirPath: string, name: string) {
+    await localPosterOverrideRepo.restoreMany([
+      { fileId, rootId, dirPath, name, revision: 1, pickedAt: 100 },
+    ]);
+  }
+
+  async function seedRelink(id: string, rootId: string, fileId: string | null) {
+    await relinkItemRepo.saveMany([
+      {
+        id,
+        sessionId: 'sess-1',
+        kind: 'localProgress',
+        rootIndex: 0,
+        portableKey: `pk:${id}`,
+        rootName: 'Movies',
+        rootId,
+        fileId,
+        workId: null,
+        match: 'matched',
+        matchLevel: 'path',
+        payload: {},
+        note: null,
+        createdAt: 100,
+        updatedAt: 100,
+      },
+    ]);
+  }
+
+  /** 先跑一轮建立身份，再把两条路径各造一个重复行（此时还没归并，等调用方自己续扫） */
+  async function makeTwoDuplicates(rootId: string) {
+    seedTree();
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const rows = await localFileRepo.listByRoot(rootId, 50);
+    const keepA = rows.find((e) => e.relativePath === 'a.mp4')!;
+    const keepB = rows.find((e) => e.relativePath === 'MovieA/MovieA.mkv')!;
+    const dropA = await seedDuplicate(rootId, 'a.mp4', 'dup-a');
+    const dropB = await seedDuplicate(rootId, 'MovieA/MovieA.mkv', 'dup-b');
+    return { keepA: keepA.id, keepB: keepB.id, dropA, dropB };
+  }
+
+  it('两条同路径行并成一条，留下的是本轮续写的那条', async () => {
+    const rootId = await seedRoot();
+    seedTree();
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const keep = (await localFileRepo.listByRoot(rootId, 50)).find((e) => e.relativePath === 'a.mp4')!;
+    const drop = await seedDuplicate(rootId, 'a.mp4', 'dup-a');
+    expect(await localFileRepo.countByRoot(rootId)).toBe(4);
+
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+
+    expect(await localFileRepo.findByPath(rootId, 'a.mp4')).toMatchObject([{ id: keep.id }]);
+    expect(await localFileRepo.get(drop)).toBeNull();
+    expect(await localFileRepo.countByRoot(rootId)).toBe(3);
+    const ledger = await scanRunRepo.get(run?.id ?? '');
+    expect(ledger?.stats.duplicatesMerged).toBe(1);
+    // 这一组什么都没挂，搬的账当然是 0 ——虚报「搬了」比不报更难查
+    expect(ledger?.stats.duplicateDataMoved).toBe(0);
+    // 旧行没被标 missing 就消失了：它是在归并里退场的，不是「文件不见了」
+    expect((await localFileRepo.listByRoot(rootId, 50)).every((e) => e.availability === 'available')).toBe(true);
+  });
+
+  it('进度跟着活下来的那一行走：keep 没有就改键搬，两边都有则新者胜', async () => {
+    const rootId = await seedRoot();
+    const { keepA, keepB, dropA, dropB } = await makeTwoDuplicates(rootId);
+
+    // A：只有旧行有位置。「看到第 400 秒」是用户唯一的事实，改键搬到幸存行（决策 U4 的同一条理由）
+    await seedProgress(dropA, rootId, { positionSec: 400, updatedAt: 900 });
+    // B：两边都有，keep 那份更新（1_000 > 500）⇒ 留 keep、丢 drop，且这一笔不记进「搬了」
+    await seedProgress(keepB, rootId, { positionSec: 210, updatedAt: 1_000 });
+    await seedProgress(dropB, rootId, { positionSec: 90, updatedAt: 500 });
+
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const ledger = await scanRunRepo.get(run?.id ?? '');
+    expect(ledger?.stats.duplicatesMerged).toBe(2);
+    expect(ledger?.stats.duplicateDataMoved).toBe(1);
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf(keepA))).toMatchObject({
+      fileId: keepA,
+      positionSec: 400,
+      updatedAt: 900,
+    });
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf(keepB))).toMatchObject({
+      positionSec: 210,
+      updatedAt: 1_000,
+    });
+    // 死 id 上的行一条都不留，否则下一轮又冒出一条 join 不上的进度
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf(dropA))).toBeNull();
+    expect(await playbackProgressRepo.get(localFileVersionKeyOf(dropB))).toBeNull();
+    // 一搬一丢之间没多出行：一行 = 一个版本是本表的不变量
+    expect(await playbackProgressRepo.count()).toBe(2);
+  });
+
+  it('覆盖表按「keep 那份才是用户看得见的那一份」取舍：冲突丢 drop，缺位改键搬过去', async () => {
+    const rootId = await seedRoot();
+    const { keepA, keepB, dropA, dropB } = await makeTwoDuplicates(rootId);
+
+    // A：两边都说过话 → 留幸存行那一份原话，丢重复行的（它指的文件行马上就不存在了）
+    await seedParseOverride(keepA, rootId, 'a.mp4', '幸存行的确认');
+    await seedParseOverride(dropA, rootId, 'a.mp4', '重复行的确认');
+    await seedPosterOverride(keepA, rootId, '', 'keep.jpg');
+    await seedPosterOverride(dropA, rootId, '', 'drop.jpg');
+    // B：只有重复行说过话 → 改键搬过去，那句话不跟着死行一起蒸发
+    await seedParseOverride(dropB, rootId, 'MovieA/MovieA.mkv', '只有重复行有确认');
+    await seedPosterOverride(dropB, rootId, 'MovieA', 'only-drop.jpg');
+
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+
+    expect(await localParseOverrideRepo.get(keepA)).toMatchObject({ patch: { title: '幸存行的确认' } });
+    expect(await localParseOverrideRepo.get(dropA)).toBeNull();
+    expect(await localPosterOverrideRepo.get(keepA)).toMatchObject({ name: 'keep.jpg' });
+    expect(await localPosterOverrideRepo.get(dropA)).toBeNull();
+    expect(await localParseOverrideRepo.get(keepB)).toMatchObject({
+      fileId: keepB,
+      relativePath: 'MovieA/MovieA.mkv',
+      patch: { title: '只有重复行有确认' },
+    });
+    expect(await localParseOverrideRepo.get(dropB)).toBeNull();
+    expect(await localPosterOverrideRepo.get(keepB)).toMatchObject({ fileId: keepB, name: 'only-drop.jpg' });
+    expect(await localPosterOverrideRepo.get(dropB)).toBeNull();
+    const ledger = await scanRunRepo.get(run?.id ?? '');
+    // 只有 B 那组的封面 + 解析真搬了：A 那组是「丢重复方」，不算搬
+    expect(ledger?.stats.duplicateDataMoved).toBe(2);
+  });
+
+  it('指向被删行的暂存重关联行一起清掉，别的行不动', async () => {
+    const rootId = await seedRoot();
+    const { keepA, dropA } = await makeTwoDuplicates(rootId);
+    await seedRelink('ri-drop', rootId, dropA);
+    await seedRelink('ri-keep', rootId, keepA);
+    await seedRelink('ri-null', rootId, null);
+    await seedRelink('ri-other', 'lr:other-root', dropA);
+
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+
+    // 死行删干净；指向幸存行的、以及没有 fileId 的（作品级/根级）都不该被牵连
+    expect((await relinkItemRepo.listByRoot(rootId)).map((r) => r.id).sort()).toEqual(['ri-keep', 'ri-null']);
+    // 别的根上同 id 的行不归本轮管（清单按 rootId 取行）
+    expect(await relinkItemRepo.get('ri-other')).not.toBeNull();
+    const ledger = await scanRunRepo.get(run?.id ?? '');
+    // 清死账不进「搬了用户数据」那格：那些行指的是已经不存在的行，删掉才是对的
+    expect(ledger?.stats.duplicatesMerged).toBe(2);
+    expect(ledger?.stats.duplicateDataMoved).toBe(0);
+  });
+
+  it('归并只发生一次：第二轮没有重复可并，台账那格随之缺省', async () => {
+    const rootId = await seedRoot();
+    const { dropA } = await makeTwoDuplicates(rootId);
+    expect(await localFileRepo.findByPath(rootId, 'a.mp4')).toHaveLength(2);
+
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const first = await scanRunRepo.latestByRoot(rootId);
+    expect(first?.stats.duplicatesMerged).toBe(2);
+    expect(await localFileRepo.findByPath(rootId, 'a.mp4')).toHaveLength(1);
+
+    await localScanService.scan(rootId);
+    await drain(rootId);
+    const second = await scanRunRepo.latestByRoot(rootId);
+
+    expect(second?.id).not.toBe(first?.id);
+    // 没撞见重复就不写这格（可选字段），报告页据此整句不出现，而不是念「合并 0 条」
+    expect(second?.stats.duplicatesMerged).toBeUndefined();
+    expect(await localFileRepo.countByRoot(rootId)).toBe(3);
+    expect(await localFileRepo.get(dropA)).toBeNull();
+  });
+
+  it('脏轮（有目录读失败）照样归并，但不新增缺失标记', async () => {
+    const rootId = await seedRoot();
+    const { keepA, dropA } = await makeTwoDuplicates(rootId);
+    // 让 MovieA 这一层读不到 → 本轮不是干净轮，W3 不许再拿「没见过」推「不在了」
+    h.state.failPaths = new Set(['MovieA']);
+
+    const run = await localScanService.scan(rootId);
+    await drain(rootId);
+
+    const ledger = await scanRunRepo.get(run?.id ?? '');
+    // 归并不吃干净轮闸门：两条行同路径是正面证据，不是推断
+    expect(ledger?.stats.duplicatesMerged).toBe(1);
+    expect(await localFileRepo.findByPath(rootId, 'a.mp4')).toMatchObject([{ id: keepA }]);
+    expect(await localFileRepo.get(dropA)).toBeNull();
+    // 脏轮的缺失账保持缺省（未核算），幸存行也没被顺手标坏
+    expect(ledger?.stats.missing ?? 0).toBe(0);
+    expect((await localFileRepo.get(keepA))?.availability).toBe('available');
+    expect(ledger?.stats.failedDirs).toBe(1);
   });
 });

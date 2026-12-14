@@ -1807,6 +1807,14 @@ export interface LocalScanStats {
    * 同上面两格一样只是写入闸门读数（触顶后不再落证据），展示总数取 `unmatched`。
    */
   issueRematchKept?: number;
+  /**
+   * BUG-03 批次 B：本轮归并掉的同路径重复**行数**（不是组数）与被搬到保留行上的用户数据项数。
+   *
+   * `duplicateDataMoved` 只数「搬过去的」，不数「丢掉本就过期/较旧的那一份」——后者没有
+   * 任何用户事实换了主人，报进同一个数里等于虚报工作量。老台账读到缺省按「没做过归并」处理。
+   */
+  duplicatesMerged?: number;
+  duplicateDataMoved?: number;
 }
 
 /**
@@ -2083,6 +2091,13 @@ export interface LocalRootReport {
   anyUnknown: boolean;
   /** 本轮台账记得的枚举失败目录数（`stats.failedDirs`），`ready` 之外为 `null` */
   failedDirs: number | null;
+  /**
+   * 同路径重复行的归并读数（BUG-03 批次 B），一句话或 `null`。
+   *
+   * 只有本轮真合并过才有话可说；`null` 涵盖两种情形——老台账没这两格、以及这一轮一条重复都没有。
+   * 界面按 `null` 整句不出现，不写「合并 0 条」（那是把没发生的事念出来）。
+   */
+  mergeNote: string | null;
   /** 本次核对耗时（毫秒），供真机读数写进文档 */
   durationMs: number;
 }
