@@ -1,2116 +1,2447 @@
 <!doctype html>
 <html lang="zh-CN" data-theme="dark">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="color-scheme" content="dark light">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f4b85a'/%3E%3Cpath d='M16 7v11m0 0 5-5m-5 5-5-5M9 23h14' fill='none' stroke='%23111418' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <title>PeanutMov · 下载记录 UI 探索</title>
-  <link rel="stylesheet" href="../../src/styles/reset.css">
-  <link rel="stylesheet" href="../../src/styles/tokens.css">
-  <style>
-    :root {
-      --preview-page: #060709;
-      --preview-panel: rgba(20, 23, 28, 0.72);
-      --preview-line: rgba(255, 255, 255, 0.09);
-      --preview-muted: #7f8896;
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    [hidden] {
-      display: none !important;
-    }
-
-    body {
-      min-height: 100dvh;
-      overflow-x: hidden;
-      background:
-        radial-gradient(circle at 72% 18%, rgba(240, 168, 46, 0.11), transparent 30%),
-        radial-gradient(circle at 18% 82%, rgba(96, 165, 250, 0.07), transparent 28%),
-        var(--preview-page);
-    }
-
-    button,
-    input {
-      font: inherit;
-    }
-
-    button {
-      -webkit-tap-highlight-color: transparent;
-    }
-
-    .studio {
-      min-height: 100dvh;
-      display: grid;
-      grid-template-columns: minmax(280px, 360px) 430px;
-      align-items: center;
-      justify-content: center;
-      gap: clamp(40px, 7vw, 104px);
-      padding: 40px;
-    }
-
-    .intro {
-      align-self: center;
-      max-width: 360px;
-    }
-
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      color: var(--color-brand-text);
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-    }
-
-    .eyebrow::before {
-      content: '';
-      width: 18px;
-      height: 1px;
-      background: currentColor;
-    }
-
-    .intro h1 {
-      margin-top: 18px;
-      color: var(--color-text-primary);
-      font-size: clamp(36px, 4.2vw, 54px);
-      font-weight: 750;
-      line-height: 1.08;
-      letter-spacing: -0.045em;
-    }
-
-    .intro h1 span {
-      color: var(--color-brand-text);
-    }
-
-    .intro__lead {
-      margin-top: 18px;
-      max-width: 32em;
-      color: var(--color-text-secondary);
-      font-size: 15px;
-      line-height: 1.8;
-    }
-
-    .principles {
-      display: grid;
-      gap: 14px;
-      margin-top: 30px;
-    }
-
-    .principle {
-      display: grid;
-      grid-template-columns: 30px 1fr;
-      gap: 12px;
-      padding-top: 14px;
-      border-top: 1px solid var(--preview-line);
-    }
-
-    .principle__index {
-      color: var(--color-brand-text);
-      font-family: var(--font-family-number);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
-    .principle strong {
-      display: block;
-      color: var(--color-text-primary);
-      font-size: 14px;
-      font-weight: 650;
-    }
-
-    .principle p {
-      margin-top: 4px;
-      color: var(--preview-muted);
-      font-size: 12px;
-      line-height: 1.65;
-    }
-
-    .demo-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 26px;
-    }
-
-    .demo-chip {
-      min-height: 38px;
-      padding: 0 13px;
-      border: 1px solid var(--preview-line);
-      border-radius: var(--radius-full);
-      background: var(--preview-panel);
-      color: var(--color-text-secondary);
-      font-size: 12px;
-      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
-    }
-
-    .demo-chip:hover {
-      border-color: var(--color-border-strong);
-      color: var(--color-text-primary);
-    }
-
-    .demo-chip:active {
-      transform: scale(0.97);
-      background: var(--color-bg-pressed);
-    }
-
-    .intro__note {
-      margin-top: 16px;
-      color: var(--color-text-tertiary);
-      font-size: 11px;
-    }
-
-    .stage {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 14px;
-    }
-
-    .stage__toolbar {
-      width: 390px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      color: var(--color-text-tertiary);
-      font-size: 11px;
-      letter-spacing: 0.04em;
-    }
-
-    .stage__tools {
-      display: flex;
-      gap: 6px;
-    }
-
-    .tool-button {
-      min-height: 34px;
-      padding: 0 11px;
-      border: 1px solid var(--preview-line);
-      border-radius: var(--radius-full);
-      background: var(--preview-panel);
-      color: var(--color-text-secondary);
-      font-size: 11px;
-      transition: var(--transition-color);
-    }
-
-    .tool-button:hover {
-      color: var(--color-text-primary);
-      border-color: var(--color-border-strong);
-    }
-
-    .phone-shell {
-      width: 390px;
-      height: min(844px, calc(100dvh - 104px));
-      min-height: 620px;
-      padding: 7px;
-      border: 1px solid var(--color-border-strong);
-      border-radius: 42px;
-      background: linear-gradient(160deg, #20242b, #0a0b0e 58%);
-      box-shadow: var(--shadow-4), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
-    }
-
-    .phone-screen {
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      border-radius: 35px;
-      background: var(--color-bg-base);
-    }
-
-    .statusbar {
-      flex: 0 0 28px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 20px;
-      color: var(--color-text-primary);
-      font-family: var(--font-family-number);
-      font-size: 11px;
-      font-weight: 650;
-    }
-
-    .statusbar__icons {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-
-    .statusbar__icons svg {
-      width: 14px;
-      height: 14px;
-    }
-
-    .appbar {
-      flex: 0 0 54px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 0 16px 0 20px;
-    }
-
-    .appbar h2 {
-      color: var(--color-text-primary);
-      font-size: 22px;
-      font-weight: 750;
-      letter-spacing: -0.03em;
-    }
-
-    .appbar__spacer {
-      flex: 1;
-    }
-
-    .icon-button {
-      width: 44px;
-      height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      border-radius: var(--radius-full);
-      color: var(--color-text-secondary);
-      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
-    }
-
-    .icon-button:hover {
-      background: var(--color-overlay-subtle);
-      color: var(--color-text-primary);
-    }
-
-    .icon-button:active {
-      transform: scale(0.92);
-      background: var(--color-overlay-press-strong);
-    }
-
-    .icon-button svg {
-      width: 20px;
-      height: 20px;
-    }
-
-    .app-scroll {
-      flex: 1 1 auto;
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      padding: 0 16px 24px;
-      scrollbar-width: thin;
-      scrollbar-color: var(--color-border-strong) transparent;
-    }
-
-    .summary-card {
-      position: relative;
-      overflow: hidden;
-      padding: 16px;
-      border: 1px solid rgba(240, 168, 46, 0.2);
-      border-radius: var(--radius-lg);
-      background:
-        radial-gradient(circle at 92% 0%, rgba(240, 168, 46, 0.18), transparent 42%),
-        linear-gradient(145deg, var(--color-bg-surface), var(--color-bg-base));
-    }
-
-    .summary-card::after {
-      content: '';
-      position: absolute;
-      top: -36px;
-      right: -30px;
-      width: 112px;
-      height: 112px;
-      border: 1px solid rgba(240, 168, 46, 0.1);
-      border-radius: 50%;
-      pointer-events: none;
-    }
-
-    .summary-card__head {
-      position: relative;
-      z-index: 1;
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .summary-card__label {
-      color: var(--color-text-tertiary);
-      font-size: 11px;
-    }
-
-    .summary-card__value {
-      display: flex;
-      align-items: baseline;
-      gap: 7px;
-      margin-top: 3px;
-    }
-
-    .summary-card__percent {
-      color: var(--color-text-primary);
-      font-family: var(--font-family-number);
-      font-size: 28px;
-      font-weight: 750;
-      line-height: 1;
-      letter-spacing: -0.04em;
-    }
-
-    .summary-card__done {
-      color: var(--color-text-secondary);
-      font-size: 11px;
-    }
-
-    .summary-card__storage {
-      padding-top: 2px;
-      text-align: right;
-    }
-
-    .summary-card__storage strong {
-      display: block;
-      color: var(--color-text-primary);
-      font-family: var(--font-family-number);
-      font-size: 13px;
-      font-weight: 650;
-    }
-
-    .summary-card__storage span {
-      display: block;
-      margin-top: 4px;
-      color: var(--color-brand-text);
-      font-size: 10.5px;
-    }
-
-    .progress-track {
-      height: 5px;
-      overflow: hidden;
-      border-radius: var(--radius-full);
-      background: var(--color-overlay-track);
-    }
-
-    .progress-track > span {
-      display: block;
-      height: 100%;
-      border-radius: inherit;
-      background: linear-gradient(90deg, var(--color-brand), var(--color-brand-strong));
-      transition: width var(--duration-slow) var(--ease-standard);
-    }
-
-    .summary-card .progress-track {
-      position: relative;
-      z-index: 1;
-      margin-top: 14px;
-    }
-
-    .summary-card__foot {
-      position: relative;
-      z-index: 1;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px 12px;
-      margin-top: 11px;
-      color: var(--color-text-tertiary);
-      font-size: 10.5px;
-    }
-
-    .summary-card__foot span {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-    }
-
-    .summary-card__foot i {
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: currentColor;
-    }
-
-    .summary-card__foot .is-success {
-      color: var(--color-success);
-    }
-
-    .summary-card__foot .is-brand {
-      color: var(--color-brand-text);
-    }
-
-    .summary-card__foot .is-danger {
-      color: var(--color-danger);
-    }
-
-    .search-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-top: 16px;
-    }
-
-    .search-box {
-      position: relative;
-      flex: 1 1 auto;
-      min-width: 0;
-      height: 46px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 0 8px 0 13px;
-      border: 1px solid var(--color-border-strong);
-      border-radius: var(--radius-md);
-      background: var(--color-bg-elevated);
-      transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
-    }
-
-    .search-box:focus-within {
-      border-color: var(--color-brand);
-      box-shadow: var(--shadow-focus);
-    }
-
-    .search-box > svg {
-      flex: 0 0 auto;
-      width: 17px;
-      height: 17px;
-      color: var(--color-text-tertiary);
-    }
-
-    .search-box:focus-within > svg {
-      color: var(--color-brand-text);
-    }
-
-    .search-box input {
-      flex: 1 1 auto;
-      min-width: 0;
-      height: 100%;
-      border: 0;
-      outline: 0;
-      background: transparent;
-      color: var(--color-text-primary);
-      font-size: 14px;
-    }
-
-    .search-box input::placeholder {
-      color: var(--color-text-tertiary);
-    }
-
-    .search-box input::-webkit-search-cancel-button {
-      display: none;
-    }
-
-    .search-clear {
-      position: relative;
-      width: 44px;
-      height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      border-radius: 50%;
-      color: var(--color-text-secondary);
-      background: var(--color-overlay-control);
-    }
-
-    .search-clear svg {
-      width: 14px;
-      height: 14px;
-    }
-
-    .sort-button {
-      width: 46px;
-      height: 46px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      background: var(--color-bg-surface);
-      color: var(--color-text-secondary);
-      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
-    }
-
-    .sort-button:active {
-      transform: scale(0.94);
-    }
-
-    .sort-button svg {
-      width: 18px;
-      height: 18px;
-    }
-
-    .filter-tabs {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 3px;
-      height: 50px;
-      margin-top: 12px;
-      padding: 2px;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      background: var(--color-bg-surface);
-    }
-
-    .filter-tab {
-      min-width: 0;
-      border-radius: 9px;
-      color: var(--color-text-tertiary);
-      font-size: 12px;
-      font-weight: 550;
-      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
-    }
-
-    .filter-tab:hover {
-      color: var(--color-text-primary);
-    }
-
-    .filter-tab:active {
-      transform: scale(0.96);
-    }
-
-    .filter-tab[aria-pressed="true"] {
-      background: var(--color-bg-pressed);
-      color: var(--color-text-primary);
-      box-shadow: var(--shadow-1);
-    }
-
-    .list-meta {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      min-height: 44px;
-      padding: 4px 2px 2px;
-    }
-
-    .list-meta__count {
-      min-width: 0;
-      overflow: hidden;
-      color: var(--color-text-tertiary);
-      font-size: 11px;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .text-button {
-      min-height: 44px;
-      padding: 0 2px;
-      flex: 0 0 auto;
-      color: var(--color-brand-text);
-      font-size: 11px;
-      font-weight: 600;
-    }
-
-    .media-list {
-      display: grid;
-      gap: 12px;
-    }
-
-    .media-group {
-      overflow: hidden;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-lg);
-      background: var(--color-bg-surface);
-    }
-
-    .media-group__toggle {
-      width: 100%;
-      min-height: 104px;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 13px;
-      text-align: left;
-      transition: background-color var(--duration-fast) var(--ease-standard);
-    }
-
-    .media-group__toggle:hover {
-      background: var(--color-overlay-subtle);
-    }
-
-    .media-group__toggle:active {
-      background: var(--color-overlay-press);
-    }
-
-    .poster {
-      position: relative;
-      width: 52px;
-      height: 76px;
-      flex: 0 0 auto;
-      overflow: hidden;
-      border-radius: 10px;
-      isolation: isolate;
-      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
-    }
-
-    .poster::before {
-      content: '';
-      position: absolute;
-      z-index: -1;
-      top: -18%;
-      right: -36%;
-      width: 104px;
-      height: 104px;
-      border: 1px solid rgba(255, 255, 255, 0.19);
-      border-radius: 50%;
-    }
-
-    .poster::after {
-      content: '';
-      position: absolute;
-      z-index: -1;
-      left: -18%;
-      bottom: -24%;
-      width: 94px;
-      height: 70px;
-      border-radius: 50%;
-      background: rgba(255, 255, 255, 0.08);
-      transform: rotate(-18deg);
-    }
-
-    .poster--amber {
-      background: linear-gradient(150deg, #5c3b17, #17130e 70%);
-      color: #ffd48a;
-    }
-
-    .poster--blue {
-      background: linear-gradient(150deg, #1d4568, #0a121b 72%);
-      color: #a8d8ff;
-    }
-
-    .poster--violet {
-      background: linear-gradient(150deg, #4a2d61, #120d18 72%);
-      color: #dfbcff;
-    }
-
-    .poster--sand {
-      background: linear-gradient(150deg, #765536, #19130e 72%);
-      color: #ffe0ae;
-    }
-
-    .poster__title {
-      position: absolute;
-      left: 8px;
-      right: 6px;
-      bottom: 9px;
-      font-size: 11px;
-      font-weight: 750;
-      line-height: 1.18;
-      letter-spacing: 0.06em;
-      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
-    }
-
-    .poster__grain {
-      position: absolute;
-      inset: 0;
-      opacity: 0.22;
-      background-image: radial-gradient(rgba(255, 255, 255, 0.4) 0.5px, transparent 0.5px);
-      background-size: 4px 4px;
-      mix-blend-mode: soft-light;
-    }
-
-    .media-group__body {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-
-    .media-group__title-row {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-
-    .media-group__title {
-      min-width: 0;
-      overflow: hidden;
-      color: var(--color-text-primary);
-      font-size: 15px;
-      font-weight: 680;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .quality-badge {
-      flex: 0 0 auto;
-      padding: 1px 5px;
-      border: 1px solid var(--color-border-strong);
-      border-radius: 5px;
-      color: var(--color-text-tertiary);
-      font-size: 9px;
-      line-height: 1.4;
-    }
-
-    .media-group__meta {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 3px 8px;
-      margin-top: 5px;
-      color: var(--color-text-tertiary);
-      font-size: 10.5px;
-    }
-
-    .media-group__meta .is-active {
-      color: var(--color-brand-text);
-    }
-
-    .media-group__meta .is-failed {
-      color: var(--color-danger);
-    }
-
-    .media-group__progress {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-top: 10px;
-    }
-
-    .media-group__progress .progress-track {
-      flex: 1 1 auto;
-      height: 3px;
-    }
-
-    .media-group__progress small {
-      flex: 0 0 auto;
-      color: var(--color-text-tertiary);
-      font-family: var(--font-family-number);
-      font-size: 9.5px;
-    }
-
-    .media-group__chevron {
-      width: 30px;
-      height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      color: var(--color-text-tertiary);
-    }
-
-    .media-group__chevron svg {
-      width: 17px;
-      height: 17px;
-      transition: transform var(--duration-base) var(--ease-standard);
-    }
-
-    .media-group__toggle[aria-expanded="true"] .media-group__chevron svg {
-      transform: rotate(90deg);
-    }
-
-    .media-group__content {
-      padding: 0 12px 12px;
-      border-top: 1px solid var(--color-divider);
-    }
-
-    .section + .section {
-      margin-top: 14px;
-    }
-
-    .section__head {
-      min-height: 40px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .section__title {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      color: var(--color-text-secondary);
-      font-size: 11px;
-      font-weight: 650;
-      letter-spacing: 0.02em;
-    }
-
-    .section__title i {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--color-brand);
-    }
-
-    .section--failed .section__title i {
-      background: var(--color-danger);
-    }
-
-    .section--completed .section__title i {
-      background: var(--color-success);
-    }
-
-    .section__count {
-      color: var(--color-text-tertiary);
-      font-family: var(--font-family-number);
-      font-size: 10px;
-      font-weight: 500;
-    }
-
-    .section__toggle {
-      width: 100%;
-      min-height: 44px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      color: var(--color-text-secondary);
-      text-align: left;
-    }
-
-    .section__toggle > span:last-child {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      color: var(--color-text-tertiary);
-      font-size: 10px;
-    }
-
-    .section__toggle svg {
-      width: 14px;
-      height: 14px;
-      transition: transform var(--duration-base) var(--ease-standard);
-    }
-
-    .section__toggle[aria-expanded="true"] svg {
-      transform: rotate(90deg);
-    }
-
-    .batch + .batch {
-      margin-top: 8px;
-    }
-
-    .batch__meta {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 5px 7px;
-      min-height: 28px;
-      padding: 3px 2px 5px;
-      color: var(--color-text-tertiary);
-      font-size: 9.5px;
-    }
-
-    .batch__badge {
-      padding: 2px 6px;
-      border-radius: var(--radius-full);
-      background: var(--color-overlay-neutral);
-      color: var(--color-text-secondary);
-      font-size: 9px;
-      font-weight: 600;
-    }
-
-    .batch__meta .is-quality {
-      color: var(--color-text-secondary);
-    }
-
-    .task-list {
-      display: grid;
-    }
-
-    .task {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      min-height: 76px;
-      padding: 10px 0;
-      border-top: 1px solid var(--color-divider);
-    }
-
-    .episode-tile {
-      width: 38px;
-      height: 46px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      border: 1px solid var(--color-border);
-      border-radius: 9px;
-      background: var(--color-bg-elevated);
-      color: var(--color-text-secondary);
-      font-family: var(--font-family-number);
-    }
-
-    .episode-tile span {
-      font-size: 15px;
-      font-weight: 700;
-      line-height: 1;
-    }
-
-    .episode-tile small {
-      margin-top: 4px;
-      color: var(--color-text-tertiary);
-      font-size: 8px;
-      line-height: 1;
-    }
-
-    .task[data-status="completed"] .episode-tile {
-      border-color: rgba(52, 211, 153, 0.24);
-      background: var(--color-success-soft);
-      color: var(--color-success);
-    }
-
-    .task[data-status="failed"] .episode-tile {
-      border-color: var(--color-danger-border);
-      background: var(--color-danger-soft);
-      color: var(--color-danger);
-    }
-
-    .task__body {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-
-    .task__title-row {
-      display: flex;
-      align-items: baseline;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .task__title {
-      flex: 0 0 auto;
-      color: var(--color-text-primary);
-      font-size: 12.5px;
-      font-weight: 650;
-    }
-
-    .task__episode-title {
-      min-width: 0;
-      overflow: hidden;
-      color: var(--color-text-tertiary);
-      font-size: 10.5px;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .task__meta {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 5px 7px;
-      margin-top: 5px;
-      color: var(--color-text-tertiary);
-      font-size: 9.5px;
-    }
-
-    .status-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 1px 6px;
-      border-radius: var(--radius-full);
-      background: var(--color-overlay-neutral);
-      color: var(--color-text-secondary);
-      font-size: 9px;
-      font-weight: 600;
-      line-height: 1.55;
-    }
-
-    .status-chip::before {
-      content: '';
-      width: 4px;
-      height: 4px;
-      border-radius: 50%;
-      background: currentColor;
-    }
-
-    .status-chip--brand {
-      background: var(--color-brand-soft);
-      color: var(--color-brand-text);
-    }
-
-    .status-chip--success {
-      background: var(--color-success-soft);
-      color: var(--color-success);
-    }
-
-    .status-chip--danger {
-      background: var(--color-danger-soft);
-      color: var(--color-danger);
-    }
-
-    .status-chip--warning {
-      background: var(--color-warning-soft);
-      color: var(--color-warning);
-    }
-
-    .batch-tag {
-      padding-left: 7px;
-      border-left: 1px solid var(--color-border-strong);
-    }
-
-    .task__progress {
-      height: 3px;
-      margin-top: 8px;
-      overflow: hidden;
-      border-radius: var(--radius-full);
-      background: var(--color-overlay-track);
-    }
-
-    .task__progress span {
-      display: block;
-      height: 100%;
-      border-radius: inherit;
-      background: var(--color-brand);
-      transition: width var(--duration-base) var(--ease-standard);
-    }
-
-    .task[data-status="paused"] .task__progress span {
-      background: var(--color-text-tertiary);
-    }
-
-    .task[data-status="failed"] .task__progress span {
-      background: var(--color-danger);
-    }
-
-    .task__foot {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-top: 5px;
-      color: var(--color-text-tertiary);
-      font-size: 9px;
-    }
-
-    .task__foot .is-speed {
-      color: var(--color-brand-text);
-      font-family: var(--font-family-number);
-    }
-
-    .task__error {
-      margin-top: 5px;
-      overflow: hidden;
-      color: var(--color-danger);
-      font-size: 9.5px;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .task__action {
-      width: 44px;
-      height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      margin-top: 2px;
-      border: 1px solid var(--color-border);
-      border-radius: 50%;
-      background: var(--color-bg-elevated);
-      color: var(--color-text-secondary);
-      transition: var(--transition-color), transform var(--duration-fast) var(--ease-standard);
-    }
-
-    .task__action:hover {
-      color: var(--color-text-primary);
-      border-color: var(--color-border-strong);
-    }
-
-    .task__action:active {
-      transform: scale(0.9);
-      background: var(--color-bg-pressed);
-    }
-
-    .task__action--play {
-      border-color: rgba(52, 211, 153, 0.25);
-      background: var(--color-success-soft);
-      color: var(--color-success);
-    }
-
-    .task__action--retry {
-      border-color: var(--color-danger-border);
-      background: var(--color-danger-soft);
-      color: var(--color-danger);
-    }
-
-    .task__action.is-selected {
-      border-color: var(--color-brand);
-      background: var(--color-brand-soft);
-      color: var(--color-brand-text);
-    }
-
-    .selection-dot {
-      width: 14px;
-      height: 14px;
-      border: 1.5px solid var(--color-text-tertiary);
-      border-radius: 50%;
-    }
-
-    .task__action svg {
-      width: 17px;
-      height: 17px;
-    }
-
-    .completed-more {
-      width: 100%;
-      min-height: 44px;
-      margin-top: 4px;
-      border-top: 1px dashed var(--color-border);
-      color: var(--color-text-secondary);
-      font-size: 10.5px;
-    }
-
-    .empty-state {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      padding: 48px 20px 36px;
-      text-align: center;
-    }
-
-    .empty-state__icon {
-      width: 64px;
-      height: 64px;
-      display: grid;
-      place-items: center;
-      border: 1px solid var(--color-border);
-      border-radius: 22px;
-      background: var(--color-bg-surface);
-      color: var(--color-text-tertiary);
-    }
-
-    .empty-state__icon svg {
-      width: 28px;
-      height: 28px;
-    }
-
-    .empty-state h3 {
-      margin-top: 16px;
-      color: var(--color-text-primary);
-      font-size: 16px;
-      font-weight: 650;
-    }
-
-    .empty-state p {
-      max-width: 260px;
-      margin-top: 7px;
-      color: var(--color-text-tertiary);
-      font-size: 12px;
-      line-height: 1.65;
-    }
-
-    .empty-state__suggestions {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 7px;
-      margin-top: 16px;
-    }
-
-    .empty-state__suggestions button {
-      min-height: 44px;
-      padding: 0 11px;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-full);
-      background: var(--color-bg-surface);
-      color: var(--color-text-secondary);
-      font-size: 10.5px;
-    }
-
-    .empty-state__reset {
-      min-height: 44px;
-      margin-top: 18px;
-      padding: 0 18px;
-      border-radius: var(--radius-full);
-      background: var(--color-brand);
-      color: var(--color-text-on-brand);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
-    .tabbar {
-      position: relative;
-      flex: 0 0 70px;
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      padding: 7px 12px max(9px, env(safe-area-inset-bottom));
-      border-top: 1px solid var(--color-border);
-      background: var(--color-bg-glass-strong);
-      backdrop-filter: var(--blur-tabbar);
-    }
-
-    .tabbar__item {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 3px;
-      border-radius: 12px;
-      color: var(--color-text-tertiary);
-      font-size: 9px;
-    }
-
-    .tabbar__item svg {
-      width: 20px;
-      height: 20px;
-    }
-
-    .tabbar__item.is-active {
-      color: var(--color-brand-text);
-    }
-
-    .tabbar__dot {
-      width: 4px;
-      height: 4px;
-      border-radius: 50%;
-      background: currentColor;
-    }
-
-    .stage__hint {
-      color: var(--color-text-tertiary);
-      font-size: 10.5px;
-      text-align: center;
-    }
-
-    .toast {
-      position: fixed;
-      z-index: 20;
-      left: 50%;
-      bottom: 28px;
-      max-width: min(360px, calc(100vw - 32px));
-      padding: 11px 16px;
-      border: 1px solid var(--color-border-strong);
-      border-radius: var(--radius-full);
-      background: var(--color-bg-glass-strong);
-      box-shadow: var(--shadow-3);
-      color: var(--color-text-primary);
-      font-size: 12px;
-      text-align: center;
-      opacity: 0;
-      pointer-events: none;
-      transform: translate(-50%, 12px);
-      transition: opacity var(--duration-base) var(--ease-standard), transform var(--duration-base) var(--ease-standard);
-      backdrop-filter: var(--blur-sheet);
-    }
-
-    .toast.is-visible {
-      opacity: 1;
-      transform: translate(-50%, 0);
-    }
-
-    @media (max-width: 920px) {
-      .studio {
-        grid-template-columns: 1fr;
-        gap: 22px;
-        padding: 24px;
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PeanutMov · 下载记录界面改版稿 v1</title>
+    <style>
+      /* =========================================================
+         令牌：以下 :root 块从 src/styles/tokens.css 原样抄录（v2 Dark OLED · Cinematic），
+         只允许组件引用 semantic / component 层。与播放器稿的关键差别：
+         下载页不是「恒定暗色孤岛」，它必须跟随 [data-theme] 反转，
+         所以全篇只用 --color-* / --space-* / --radius-* / --duration-*，不用 --player-*。
+         ========================================================= */
+      :root {
+        --p-neutral-1000: #000000;
+        --p-neutral-980: #0b0d10;
+        --p-neutral-950: #14171c;
+        --p-neutral-900: #1d2128;
+        --p-neutral-850: #24282f;
+        --p-neutral-800: #2c313a;
+        --p-neutral-700: #3a404a;
+        --p-neutral-600: #4c525c;
+        --p-neutral-500: #5c6673;
+        --p-neutral-400: #6b7480;
+        --p-neutral-300: #8a93a0;
+        --p-neutral-200: #9ba3af;
+        --p-neutral-100: #d4d8df;
+        --p-neutral-50: #f2f4f7;
+        --p-neutral-0: #ffffff;
+        --p-amber-700: #8a5606;
+        --p-amber-600: #b8730a;
+        --p-amber-500: #d98a12;
+        --p-amber-400: #f0a82e;
+        --p-amber-300: #ffc761;
+        --p-green-400: #34d399;
+        --p-amber-warn-400: #fbbf24;
+        --p-red-400: #fb7185;
+        --p-blue-400: #60a5fa;
+        --p-violet-300: #a78bfa;
+        --p-violet-700: #6d28d9;
+      }
+      :root,
+      [data-theme="dark"] {
+        --color-bg-base: #000000;
+        --color-bg-surface: #0b0d10;
+        --color-bg-elevated: #14171c;
+        --color-bg-pressed: #1d2128;
+        --color-bg-overlay: rgba(0, 0, 0, 0.72);
+        --color-bg-overlay-soft: rgba(0, 0, 0, 0.45);
+        --color-bg-sunken: #000000;
+        --color-bg-skeleton: #171a20;
+        --color-bg-skeleton-shine: #24282f;
+        --color-bg-glass: rgba(20, 23, 28, 0.86);
+        --color-bg-glass-strong: rgba(12, 14, 18, 0.92);
+        --color-border-glass: rgba(255, 255, 255, 0.14);
+        --color-text-primary: #f2f4f7;
+        --color-text-secondary: #9ba3af;
+        --color-text-tertiary: #828c98;
+        --color-text-disabled: #6b7480;
+        --color-text-on-brand: #170f00;
+        --color-brand: #f0a82e;
+        --color-brand-strong: #ffc761;
+        --color-brand-press: #d98a12;
+        --color-brand-soft: rgba(240, 168, 46, 0.14);
+        --color-brand-text: #f0a82e;
+        --color-brand-ink: #170f00;
+        --color-success: #34d399;
+        --color-warning: #fbbf24;
+        --color-danger: #fb7185;
+        --color-info: #60a5fa;
+        --color-success-soft: rgba(52, 211, 153, 0.14);
+        --color-warning-soft: rgba(251, 191, 36, 0.14);
+        --color-danger-soft: rgba(251, 113, 133, 0.14);
+        --color-info-soft: rgba(96, 165, 250, 0.14);
+        --color-danger-border: rgba(251, 113, 133, 0.3);
+        --color-douban: #28a050;
+        --color-douban-soft: rgba(40, 160, 80, 0.14);
+        --color-douban-border: rgba(40, 160, 80, 0.18);
+        --color-tier-fast: var(--p-violet-300);
+        --color-tier-fast-soft: rgba(167, 139, 250, 0.16);
+        --color-border: rgba(255, 255, 255, 0.07);
+        --color-border-strong: rgba(255, 255, 255, 0.14);
+        --color-divider: rgba(255, 255, 255, 0.06);
+        --color-overlay-subtle: rgba(255, 255, 255, 0.03);
+        --color-overlay-press: rgba(255, 255, 255, 0.06);
+        --color-overlay-press-strong: rgba(255, 255, 255, 0.08);
+        --color-overlay-neutral: rgba(255, 255, 255, 0.08);
+        --color-overlay-control: rgba(255, 255, 255, 0.12);
+        --color-overlay-track: rgba(255, 255, 255, 0.16);
+        --color-overlay-handle: rgba(255, 255, 255, 0.24);
+        --gradient-brand: linear-gradient(135deg, #ffc761 0%, #f0a82e 55%, #d98a12 100%);
+        --gradient-brand-cta: linear-gradient(135deg, #ffc761 0%, #f0a82e 55%, #d98a12 100%);
+        --gradient-bottom-fade: linear-gradient(0deg, rgba(0, 0, 0, 0.8) 0%, rgba(0, 0, 0, 0) 100%);
+        --gradient-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 100%);
+        --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+        --shadow-2: 0 4px 14px rgba(0, 0, 0, 0.45);
+        --shadow-3: 0 12px 32px rgba(0, 0, 0, 0.55);
+        --shadow-4: 0 24px 64px rgba(0, 0, 0, 0.66);
+        --shadow-float: 0 12px 34px rgba(0, 0, 0, 0.55);
+        --shadow-brand: 0 6px 22px rgba(240, 168, 46, 0.26);
+        --shadow-focus: 0 0 0 3px rgba(240, 168, 46, 0.35);
+        --blur-sheet: saturate(120%) blur(24px);
+        --blur-tabbar: saturate(170%) blur(22px);
+        color-scheme: dark;
+      }
+      [data-theme="light"] {
+        --color-bg-base: #edeff3;
+        --color-bg-surface: #ffffff;
+        --color-bg-elevated: #ffffff;
+        --color-bg-pressed: #eef1f5;
+        --color-bg-overlay: rgba(15, 20, 26, 0.42);
+        --color-bg-overlay-soft: rgba(15, 20, 26, 0.26);
+        --color-bg-sunken: #000000;
+        --color-bg-skeleton: #e4e7ec;
+        --color-bg-skeleton-shine: #f1f3f6;
+        --color-bg-glass: rgba(255, 255, 255, 0.92);
+        --color-bg-glass-strong: rgba(255, 255, 255, 0.96);
+        --color-border-glass: rgba(15, 20, 26, 0.1);
+        --color-text-primary: #0f141a;
+        --color-text-secondary: #414b58;
+        --color-text-tertiary: #5c6673;
+        --color-text-disabled: #7f8894;
+        --color-text-on-brand: #ffffff;
+        --color-brand: #9d6204;
+        --color-brand-strong: #8a5606;
+        --color-brand-press: #6b4204;
+        --color-brand-soft: rgba(201, 122, 5, 0.12);
+        --color-brand-text: #8a5606;
+        --color-brand-ink: #ffffff;
+        --color-success: #0f7b4c;
+        --color-warning: #8a5a00;
+        --color-danger: #c62a32;
+        --color-info: #1866c4;
+        --color-success-soft: rgba(15, 123, 76, 0.12);
+        --color-warning-soft: rgba(138, 90, 0, 0.12);
+        --color-danger-soft: rgba(198, 42, 50, 0.12);
+        --color-info-soft: rgba(26, 111, 212, 0.12);
+        --color-danger-border: rgba(198, 42, 50, 0.25);
+        --color-douban: #1f8a42;
+        --color-douban-soft: rgba(31, 138, 66, 0.12);
+        --color-douban-border: rgba(31, 138, 66, 0.16);
+        --color-tier-fast: var(--p-violet-700);
+        --color-tier-fast-soft: rgba(109, 40, 217, 0.12);
+        --color-border: rgba(15, 20, 26, 0.09);
+        --color-border-strong: rgba(15, 20, 26, 0.16);
+        --color-divider: rgba(15, 20, 26, 0.07);
+        --color-overlay-subtle: rgba(15, 20, 26, 0.03);
+        --color-overlay-press: rgba(15, 20, 26, 0.05);
+        --color-overlay-press-strong: rgba(15, 20, 26, 0.07);
+        --color-overlay-neutral: rgba(15, 20, 26, 0.06);
+        --color-overlay-control: rgba(15, 20, 26, 0.08);
+        --color-overlay-track: rgba(15, 20, 26, 0.14);
+        --color-overlay-handle: rgba(15, 20, 26, 0.22);
+        --gradient-brand: linear-gradient(135deg, #f0a82e 0%, #c97a05 58%, #a35f04 100%);
+        --gradient-brand-cta: linear-gradient(135deg, #a05f02 0%, #8a5606 55%, #6b4204 100%);
+        --gradient-bottom-fade: linear-gradient(0deg, rgba(0, 0, 0, 0.66) 0%, rgba(0, 0, 0, 0) 100%);
+        --gradient-glass: linear-gradient(180deg, rgba(15, 20, 26, 0.04) 0%, rgba(15, 20, 26, 0) 100%);
+        --shadow-1: 0 1px 2px rgba(15, 20, 26, 0.08);
+        --shadow-2: 0 4px 14px rgba(15, 20, 26, 0.1);
+        --shadow-3: 0 12px 30px rgba(15, 20, 26, 0.14);
+        --shadow-4: 0 24px 56px rgba(15, 20, 26, 0.18);
+        --shadow-float: 0 10px 28px rgba(15, 20, 26, 0.16);
+        --shadow-brand: 0 6px 20px rgba(201, 122, 5, 0.22);
+        --shadow-focus: 0 0 0 3px rgba(138, 86, 6, 0.32);
+        color-scheme: light;
+      }
+      :root {
+        --font-family-base:
+          -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "HarmonyOS Sans SC",
+          "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "Helvetica Neue", Arial,
+          sans-serif;
+        --font-family-number:
+          "Inter", "SF Pro Display", -apple-system, "Roboto", "Helvetica Neue", Arial, sans-serif;
+        --font-size-11: 11px;
+        --font-size-12: 12px;
+        --font-size-13: 13px;
+        --font-size-14: 14px;
+        --font-size-15: 15px;
+        --font-size-16: 16px;
+        --font-size-17: 17px;
+        --font-size-18: 18px;
+        --font-size-20: 20px;
+        --font-size-22: 22px;
+        --font-size-24: 24px;
+        --font-size-32: 32px;
+        --font-weight-regular: 400;
+        --font-weight-medium: 500;
+        --font-weight-semibold: 600;
+        --font-weight-bold: 700;
+        --letter-spacing-wide: 0.06em;
+        --space-1: 4px;
+        --space-2: 8px;
+        --space-3: 12px;
+        --space-4: 16px;
+        --space-5: 20px;
+        --space-6: 24px;
+        --space-7: 32px;
+        --space-8: 40px;
+        --space-9: 48px;
+        --space-10: 64px;
+        --radius-sm: 8px;
+        --radius-md: 12px;
+        --radius-lg: 16px;
+        --radius-xl: 22px;
+        --radius-full: 999px;
+        --radius-card: 14px;
+        --radius-pill: 999px;
+        --touch-min: 44px;
+        --row-height: 46px;
+        --layout-header-height: 56px;
+        --layout-tabbar-height: 64px;
+        --layout-tabbar-inset: 12px;
+        --layout-tabbar-gap: 10px;
+        --layout-page-padding-x: 20px;
+        --layout-content-max-width: 720px;
+        --fade-height: 118px;
+        --z-content: 1;
+        --z-tabbar: 100;
+        --z-header: 110;
+        --z-overlay: 500;
+        --z-sheet: 1100;
+        --z-dialog: 1150;
+        --z-toast: 1200;
+        --duration-fast: 150ms;
+        --duration-base: 200ms;
+        --duration-slow: 300ms;
+        --duration-sheet: 360ms;
+        --duration-skeleton: 1400ms;
+        --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+        --ease-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+        --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        :root {
+          --duration-fast: 0ms;
+          --duration-base: 0ms;
+          --duration-slow: 0ms;
+          --duration-sheet: 0ms;
+          --duration-skeleton: 0ms;
+        }
       }
 
-      .intro {
-        display: none;
+      /* ---------- 稿纸本身（桌面展示层，不属于产品 UI） ---------- */
+      * {
+        box-sizing: border-box;
       }
-    }
-
-    @media (max-width: 520px), (max-width: 920px) and (max-height: 520px) {
+      html,
       body {
+        margin: 0;
+        background: var(--color-bg-base);
+        color: var(--color-text-primary);
+        font-family: var(--font-family-base);
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        padding: 0 var(--space-6) var(--space-10);
+      }
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+      .head {
+        padding: var(--space-8) 0 var(--space-5);
+        border-bottom: 1px solid var(--color-divider);
+        display: flex;
+        gap: var(--space-5);
+        align-items: flex-end;
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      h1 {
+        margin: 0 0 var(--space-2);
+        font-size: var(--font-size-24);
+        line-height: 32px;
+        font-weight: var(--font-weight-bold);
+        letter-spacing: -0.02em;
+      }
+      .head p {
+        margin: 0;
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-14);
+        line-height: 22px;
+        max-width: 74ch;
+      }
+      .tools {
+        display: flex;
+        gap: var(--space-2);
+        align-items: center;
+      }
+      .tbtn {
+        font: var(--font-weight-medium) var(--font-size-13)/18px var(--font-family-base);
+        color: var(--color-text-secondary);
+        background: var(--color-bg-surface);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-pill);
+        padding: 8px 14px;
+        cursor: pointer;
+        transition:
+          color var(--duration-fast) var(--ease-standard),
+          background-color var(--duration-fast) var(--ease-standard),
+          border-color var(--duration-fast) var(--ease-standard);
+      }
+      .tbtn:hover {
+        color: var(--color-text-primary);
+        background: var(--color-bg-pressed);
+      }
+      .tbtn:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .tbtn[aria-pressed="true"] {
+        color: var(--color-brand-text);
+        border-color: var(--color-border-strong);
+        background: var(--color-brand-soft);
+      }
+      section {
+        padding: var(--space-8) 0 var(--space-2);
+      }
+      h2 {
+        margin: 0 0 var(--space-2);
+        font-size: var(--font-size-18);
+        line-height: 26px;
+        font-weight: var(--font-weight-semibold);
+      }
+      .lede {
+        margin: 0 0 var(--space-6);
+        color: var(--color-text-secondary);
+        font-size: var(--font-size-14);
+        line-height: 22px;
+        max-width: 88ch;
+      }
+      .lede b {
+        color: var(--color-text-primary);
+        font-weight: var(--font-weight-medium);
+      }
+      code {
+        font-family: var(--font-family-number);
+        font-size: 0.92em;
+        color: var(--color-brand-text);
+        background: var(--color-brand-soft);
+        border-radius: 5px;
+        padding: 1px 5px;
+      }
+      /* 卡片网格：一张卡 = 一个界面切片的舞台 + 说明 */
+      .sg {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+        gap: var(--space-5);
+        align-items: start;
+      }
+      .sc--wide {
+        grid-column: 1 / -1;
+      }
+      .sc {
+        background: var(--color-bg-surface);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+        display: grid;
+        gap: var(--space-3);
+      }
+      .sc__h {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+      }
+      .sc__h b {
+        font-size: var(--font-size-15);
+        line-height: 20px;
+        font-weight: var(--font-weight-semibold);
+      }
+      .tag {
+        font-size: var(--font-size-11);
+        line-height: 14px;
+        color: var(--color-text-tertiary);
+        border: 1px solid var(--color-border);
+        background: var(--color-bg-pressed);
+        border-radius: var(--radius-pill);
+        padding: 3px 8px;
+        white-space: nowrap;
+      }
+      .sc__e,
+      .sc__n {
+        margin: 0;
+        font-size: var(--font-size-12);
+        line-height: 19px;
+        color: var(--color-text-tertiary);
+      }
+      .sc__e {
+        color: var(--color-text-secondary);
+      }
+      .sc__n code {
+        font-size: 0.9em;
+      }
+      .sc__n b {
+        color: var(--color-text-secondary);
+        font-weight: var(--font-weight-medium);
+      }
+      /* 图例 / 规则族 */
+      .fam {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+        gap: var(--space-3);
+        margin: 0 0 var(--space-6);
+      }
+      .fam__i {
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        padding: var(--space-3) var(--space-4);
+        background: var(--color-bg-surface);
+      }
+      .fam__k {
+        margin: 0 0 4px;
+        font: var(--font-weight-semibold) var(--font-size-11)/14px var(--font-family-number);
+        color: var(--color-brand-text);
+        letter-spacing: var(--letter-spacing-wide);
+      }
+      .fam__i b {
+        display: block;
+        font-size: var(--font-size-13);
+        line-height: 18px;
+        font-weight: var(--font-weight-semibold);
+        margin-bottom: 3px;
+      }
+      .fam__i p {
+        margin: 0;
+        font-size: var(--font-size-12);
+        line-height: 18px;
+        color: var(--color-text-tertiary);
+      }
+
+      /* ---------- 手机舞台（产品 UI 层，全部走令牌） ---------- */
+      .ph {
+        position: relative;
+        width: 268px;
+        max-height: 470px;
+        margin-inline: auto;
+        border-radius: 26px;
+        border: 1px solid var(--color-border-strong);
+        background: var(--color-bg-base);
+        overflow: hidden;
+        display: grid;
+        grid-template-rows: auto 1fr;
+        font-size: 12.5px;
+        box-shadow: var(--shadow-2);
+      }
+      .ph--wide {
+        width: 100%;
+        max-width: 760px;
+        min-width: 0;
+        aspect-ratio: 16 / 10;
+        max-height: none;
+        grid-template-rows: auto 1fr;
+      }
+      .wide-2 {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 236px;
+        gap: var(--space-2);
+        padding: 0 var(--space-2) var(--space-2);
+        min-width: 0;
         overflow: hidden;
       }
-
-      .studio {
+      /* 窄文档下这张「横屏 / 宽桌面」示意卡放不下一列 236px 的侧栏：堆叠并让舞台自己长高，不裁内容 */
+      @media (max-width: 720px) {
+        .ph--wide {
+          aspect-ratio: auto;
+          max-height: none;
+          min-height: 360px;
+        }
+        .wide-2 {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      .st {
+        /* 状态栏 */
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 12px 2px;
+        font: var(--font-weight-medium) 10px/14px var(--font-family-number);
+        color: var(--color-text-tertiary);
+      }
+      .hd {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        padding: 2px 10px 8px;
+      }
+      .hd__t {
+        font-size: 15px;
+        line-height: 20px;
+        font-weight: var(--font-weight-semibold);
+      }
+      .hd__n {
+        font-size: 10px;
+        color: var(--color-text-tertiary);
+      }
+      .hd__sp {
+        margin-left: auto;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .ib {
+        width: 26px;
+        height: 26px;
+        display: grid;
+        place-items: center;
+        border-radius: var(--radius-pill);
+        border: 1px solid transparent;
+        background: var(--color-overlay-subtle);
+        color: var(--color-text-secondary);
+        cursor: pointer;
+        transition: background-color var(--duration-fast) var(--ease-standard);
+      }
+      .ib:hover {
+        background: var(--color-overlay-press);
+        color: var(--color-text-primary);
+      }
+      .ib:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .ib svg {
+        width: 15px;
+        height: 15px;
         display: block;
-        min-height: 100dvh;
+      }
+      .body {
+        overflow-y: auto;
+        overflow-x: hidden;
+        display: grid;
+        grid-auto-rows: max-content;
+        gap: 8px;
+        align-content: start;
+        padding: 0 10px 10px;
+        scrollbar-width: thin;
+      }
+      .fade {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 34px;
+        background: var(--gradient-bottom-fade);
+        pointer-events: none;
+        opacity: 0.5;
+      }
+
+      /* 图标 */
+      svg.ic {
+        width: 13px;
+        height: 13px;
+        display: block;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.9;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      svg.ic--f {
+        fill: currentColor;
+        stroke: none;
+      }
+      .sg-h {
+        margin: var(--space-6) 0 var(--space-3);
+        font-size: var(--font-size-14);
+        line-height: 20px;
+        font-weight: var(--font-weight-semibold);
+        color: var(--color-text-secondary);
+      }
+      /* 组件层（下载页真实控件，逐 token） ---------- */
+      /* 现状 / 改版 对照 */
+      .demo {
+        width: 268px;
+        margin-inline: auto;
+        border: 1px solid var(--color-border);
+        border-radius: 18px;
+        background: var(--color-bg-base);
+        padding: 10px;
+        display: grid;
+        gap: 8px;
+        box-shadow: var(--shadow-2);
+        font-size: 12.5px;
+      }
+      .demo--wide {
+        width: 100%;
+        overflow-x: auto;
+      }
+      .demo__k {
+        font: var(--font-weight-semibold) 10px/14px var(--font-family-base);
+        letter-spacing: var(--letter-spacing-wide);
+        color: var(--color-text-tertiary);
+      }
+      .cmp {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: var(--space-4);
+      }
+      .cmp__k {
+        margin: 0 0 6px;
+        font: var(--font-weight-semibold) 11px/14px var(--font-family-base);
+        letter-spacing: var(--letter-spacing-wide);
+        color: var(--color-text-tertiary);
+      }
+      .cmp--now .ph {
+        border-style: dashed;
+        opacity: 0.86;
+      }
+      /* 头部（复用 .hd/.hd__t/.hd__n/.hd__sp/.ib） */
+      .badge {
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        border-radius: var(--radius-pill);
+        background: var(--gradient-brand-cta);
+        color: var(--color-text-on-brand);
+        font: var(--font-weight-semibold) 10px/16px var(--font-family-number);
+        text-align: center;
+      }
+      /* 横幅（分级：警告 / 错误，不再同 class 叠两条） */
+      .bn {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 7px 9px;
+        border-radius: var(--radius-md);
+        font-size: 11px;
+        line-height: 16px;
+        border: 1px solid var(--color-border);
+        background: var(--color-bg-surface);
+        color: var(--color-text-secondary);
+      }
+      .bn i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--color-text-tertiary);
+      }
+      .bn--warn {
+        background: var(--color-warning-soft);
+        border-color: var(--color-border);
+        color: var(--color-text-primary);
+      }
+      .bn--warn i {
+        background: var(--color-warning);
+      }
+      .bn--err {
+        background: var(--color-danger-soft);
+        border-color: var(--color-danger-border);
+        color: var(--color-text-primary);
+      }
+      .bn--err i {
+        background: var(--color-danger);
+      }
+      .bn--ok {
+        background: var(--color-success-soft);
+        color: var(--color-text-primary);
+      }
+      .bn--ok i {
+        background: var(--color-success);
+      }
+      .bn__a {
+        margin-left: auto;
+        display: flex;
+        gap: 6px;
+        flex: none;
+      }
+      .bn__sp {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        border: 1.5px solid var(--color-border-strong);
+        border-top-color: var(--color-brand);
+        animation: spin 0.9s linear infinite;
+        flex: none;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      /* 汇总卡 */
+      .sum {
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-lg);
+        background: var(--color-bg-surface);
+        padding: 9px 10px 8px;
+        display: grid;
+        gap: 7px;
+      }
+      .sum__h {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+      .sum__v {
+        font: var(--font-weight-bold) 20px/24px var(--font-family-number);
+        color: var(--color-text-primary);
+      }
+      .sum__l {
+        font-size: 10px;
+        color: var(--color-text-tertiary);
+      }
+      .sum__r {
+        margin-left: auto;
+        text-align: right;
+        font: var(--font-weight-medium) 10px/14px var(--font-family-number);
+        color: var(--color-text-secondary);
+      }
+      .bar {
+        height: 5px;
+        border-radius: var(--radius-pill);
+        background: var(--color-overlay-track);
+        overflow: hidden;
+      }
+      .bar > span {
+        display: block;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--color-brand);
+        transition: width var(--duration-base) var(--ease-standard);
+      }
+      .bar--ok > span {
+        background: var(--color-success);
+      }
+      .bar--err > span {
+        background: var(--color-danger);
+      }
+      .bar--mute > span {
+        background: var(--color-text-disabled);
+      }
+      .bar--seg > span {
+        background: repeating-linear-gradient(
+          90deg,
+          var(--color-brand) 0 6px,
+          var(--color-brand-press) 6px 8px
+        );
+      }
+      .sum__f {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .cnt {
+        font: var(--font-weight-medium) 10px/14px var(--font-family-number);
+        color: var(--color-text-secondary);
+        background: var(--color-overlay-subtle);
+        border-radius: var(--radius-pill);
+        padding: 2px 7px;
+      }
+      .cnt--ok {
+        color: var(--color-success);
+        background: var(--color-success-soft);
+      }
+      .cnt--err {
+        color: var(--color-danger);
+        background: var(--color-danger-soft);
+      }
+      .cnt--brand {
+        color: var(--color-brand-text);
+        background: var(--color-brand-soft);
+      }
+      /* 搜索 + 排序 + 筛选 */
+      .srow {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .sbox {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 8px;
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--color-border);
+        background: var(--color-bg-elevated);
+        color: var(--color-text-tertiary);
+        font-size: 11px;
+      }
+      .sbox b {
+        color: var(--color-text-primary);
+        font-weight: var(--font-weight-regular);
+      }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .tab {
+        height: 26px;
+        padding: 0 8px;
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--color-border);
+        background: var(--color-bg-surface);
+        color: var(--color-text-tertiary);
+        font: var(--font-weight-medium) 11px/1 var(--font-family-base);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        transition:
+          color var(--duration-fast) var(--ease-standard),
+          background-color var(--duration-fast) var(--ease-standard);
+      }
+      .tab:hover {
+        color: var(--color-text-primary);
+        background: var(--color-bg-pressed);
+      }
+      .tab:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .tab[aria-pressed="true"] {
+        color: var(--color-brand-text);
+        background: var(--color-brand-soft);
+        border-color: var(--color-border-strong);
+      }
+      .tab small {
+        font-family: var(--font-family-number);
+        opacity: 0.8;
+        margin-left: 3px;
+      }
+      /* 任务行 */
+      .grp {
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-lg);
+        background: var(--color-bg-surface);
+        overflow: hidden;
+      }
+      .grp__h {
+        min-width: 0;
+        display: flex;
+        gap: 8px;
+        padding: 8px 9px;
+        align-items: flex-start;
+        border-bottom: 1px solid var(--color-divider);
+        cursor: pointer;
+      }
+      .grp__h:hover {
+        background: var(--color-overlay-subtle);
+      }
+      .grp__h:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .poster {
+        width: 34px;
+        height: 48px;
+        border-radius: var(--radius-sm);
+        flex: none;
+        background:
+          linear-gradient(160deg, var(--color-bg-elevated), var(--color-bg-pressed)),
+          var(--color-bg-elevated);
+        border: 1px solid var(--color-border);
+        display: grid;
+        place-items: center;
+        font: var(--font-weight-semibold) 9px/1 var(--font-family-number);
+        color: var(--color-text-disabled);
+      }
+      .poster--wide {
+        width: 44px;
+        height: 30px;
+      }
+      .grp__b {
+        flex: 1;
+        min-width: 0;
+        display: grid;
+        gap: 4px;
+      }
+      .grp__t {
+        font-size: 12px;
+        line-height: 16px;
+        font-weight: var(--font-weight-semibold);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .grp__m {
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+        align-items: center;
+        font-size: 10px;
+        color: var(--color-text-tertiary);
+      }
+      .grp__c {
+        margin-left: auto;
+        font-size: 10px;
+        color: var(--color-text-tertiary);
+        flex: none;
+      }
+      .sec {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 9px 4px;
+        font-size: 10px;
+        letter-spacing: var(--letter-spacing-wide);
+        color: var(--color-text-tertiary);
+      }
+      .sec b {
+        font-weight: var(--font-weight-semibold);
+        color: var(--color-text-secondary);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 30px 1fr 28px;
+        gap: 8px;
+        align-items: center;
+        padding: 7px 9px;
+        border-top: 1px solid var(--color-divider);
+        position: relative;
+      }
+      .row--sel {
+        background: var(--color-brand-soft);
+        box-shadow: inset 2px 0 0 var(--color-brand);
+      }
+      .tile {
+        width: 30px;
+        height: 30px;
+        border-radius: var(--radius-sm);
+        display: grid;
+        place-items: center;
+        background: var(--color-bg-pressed);
+        border: 1px solid var(--color-border);
+        font: var(--font-weight-semibold) 11px/1 var(--font-family-number);
+        color: var(--color-text-secondary);
+        position: relative;
+        flex: none;
+      }
+      .tile small {
+        position: absolute;
+        bottom: 2px;
+        font: var(--font-weight-medium) 6.5px/1 var(--font-family-number);
+        letter-spacing: 0.04em;
+        opacity: 0.7;
+      }
+      .tile--ok {
+        color: var(--color-success);
+        background: var(--color-success-soft);
+        border-color: transparent;
+      }
+      .tile--err {
+        color: var(--color-danger);
+        background: var(--color-danger-soft);
+        border-color: transparent;
+      }
+      .tile--warn {
+        color: var(--color-warning);
+        background: var(--color-warning-soft);
+        border-color: transparent;
+      }
+      .tile__ck {
+        position: absolute;
+        inset: -1px;
+        border-radius: inherit;
+        background: var(--color-success);
+        color: var(--color-bg-base);
+        display: grid;
+        place-items: center;
+        font-size: 12px;
+        font-weight: var(--font-weight-bold);
+      }
+      .row__b {
+        min-width: 0;
+        display: grid;
+        gap: 3px;
+      }
+      .row__t {
+        display: flex;
+        gap: 5px;
+        align-items: baseline;
+        font-size: 11.5px;
+        line-height: 15px;
+      }
+      .row__t b {
+        font-weight: var(--font-weight-medium);
+        color: var(--color-text-primary);
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .row__t span {
+        color: var(--color-text-tertiary);
+        font-size: 10px;
+        flex: none;
+      }
+      .row__m {
+        min-width: 0;
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        line-height: 14px;
+        padding: 1px 6px;
+        border-radius: var(--radius-pill);
+        background: var(--color-overlay-neutral);
+        color: var(--color-text-secondary);
+        white-space: nowrap;
+      }
+      .chip i {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: currentColor;
+        flex: none;
+      }
+      .chip--brand {
+        color: var(--color-brand-text);
+        background: var(--color-brand-soft);
+      }
+      .chip--ok {
+        color: var(--color-success);
+        background: var(--color-success-soft);
+      }
+      .chip--err {
+        color: var(--color-danger);
+        background: var(--color-danger-soft);
+      }
+      .chip--warn {
+        color: var(--color-warning);
+        background: var(--color-warning-soft);
+      }
+      .chip--info {
+        color: var(--color-info);
+        background: var(--color-info-soft);
+      }
+      .chip--tier {
+        color: var(--color-tier-fast);
+        background: var(--color-tier-fast-soft);
+      }
+      .chip--line {
+        border: 1px solid var(--color-warning);
+        background: transparent;
+        color: var(--color-warning);
+      }
+      .num {
+        font-family: var(--font-family-number);
+        font-size: 10px;
+        color: var(--color-text-tertiary);
+      }
+      .row__f {
+        min-width: 0;
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        font: var(--font-weight-medium) 10px/14px var(--font-family-number);
+        color: var(--color-text-tertiary);
+      }
+      .row__e {
+        min-width: 0;
+        flex-wrap: wrap;
+        font-size: 10px;
+        line-height: 14px;
+        color: var(--color-danger);
+        background: var(--color-danger-soft);
+        border-radius: var(--radius-sm);
+        padding: 3px 6px;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .row__e span {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .act {
         padding: 0;
+        font: inherit;
+        appearance: none;
+        width: 28px;
+        height: 28px;
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--color-border-strong);
+        background: var(--color-bg-elevated);
+        color: var(--color-text-secondary);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        flex: none;
+        transition:
+          background-color var(--duration-fast) var(--ease-standard),
+          color var(--duration-fast) var(--ease-standard);
       }
-
-      .stage {
-        min-height: 100dvh;
-        gap: 0;
+      .act:hover {
+        background: var(--color-bg-pressed);
+        color: var(--color-text-primary);
       }
-
-      .stage__toolbar,
-      .stage__hint,
-      .statusbar {
+      .act:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .act--ok {
+        color: var(--color-success);
+        border-color: var(--color-success);
+      }
+      .act--err {
+        color: var(--color-danger);
+        border-color: var(--color-danger);
+      }
+      .act--brand {
+        color: var(--color-brand-text);
+        background: var(--color-brand-soft);
+        border-color: var(--color-brand);
+      }
+      .act svg {
+        width: 13px;
+        height: 13px;
+        display: block;
+      }
+      .dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 1.5px solid var(--color-border-strong);
+        display: grid;
+        place-items: center;
+        font-size: 9px;
+        color: var(--color-bg-base);
+      }
+      .dot--on {
+        background: var(--color-brand);
+        border-color: var(--color-brand);
+      }
+      /* 批量栏 */
+      .bbar {
+        position: absolute;
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
+        border-radius: var(--radius-lg);
+        background: var(--color-bg-glass-strong);
+        -webkit-backdrop-filter: var(--blur-sheet);
+        backdrop-filter: var(--blur-sheet);
+        border: 1px solid var(--color-border-strong);
+        box-shadow: var(--shadow-4);
+        padding: 7px 8px;
+        display: grid;
+        gap: 6px;
+        z-index: calc(var(--z-tabbar) + 1);
+      }
+      .bbar__t {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        font-size: 10px;
+        color: var(--color-text-secondary);
+      }
+      .bbar__a {
+        display: flex;
+        gap: 6px;
+      }
+      .pad {
+        height: var(--space-10);
+        flex: none;
+      }
+      /* 按钮 */
+      .btn {
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--color-border-strong);
+        background: var(--color-bg-elevated);
+        color: var(--color-text-secondary);
+        font: var(--font-weight-medium) 10.5px/1 var(--font-family-base);
+        padding: 6px 10px;
+        cursor: pointer;
+        transition:
+          color var(--duration-fast) var(--ease-standard),
+          background-color var(--duration-fast) var(--ease-standard);
+      }
+      .btn:hover {
+        color: var(--color-text-primary);
+        background: var(--color-bg-pressed);
+      }
+      .btn:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .btn--brand {
+        background: var(--gradient-brand-cta);
+        color: var(--color-text-on-brand);
+        border-color: transparent;
+        font-weight: var(--font-weight-semibold);
+      }
+      .btn--ghost {
+        background: transparent;
+      }
+      .btn--danger {
+        color: var(--color-danger);
+        border-color: var(--color-danger-border);
+        background: var(--color-danger-soft);
+      }
+      .btn[aria-disabled="true"] {
+        opacity: 0.42;
+        pointer-events: none;
+      }
+      /* 弹层（BottomSheet 形态） */
+      .sh {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: var(--color-bg-elevated);
+        border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+        border-top: 1px solid var(--color-border-strong);
+        box-shadow: var(--shadow-4);
+        display: grid;
+        gap: 6px;
+        padding: 6px 10px 10px;
+        z-index: var(--z-sheet);
+        max-height: 78%;
+      }
+      .sh__grab {
+        width: 30px;
+        height: 3px;
+        border-radius: var(--radius-pill);
+        background: var(--color-overlay-track);
+        margin: 0 auto 2px;
+      }
+      .sh__h {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .sh__h b {
+        font-size: 13px;
+        line-height: 18px;
+        font-weight: var(--font-weight-semibold);
+      }
+      .sh__h .x {
+        margin-left: auto;
+      }
+      .sh__b {
+        min-width: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        display: grid;
+        gap: 5px;
+        align-content: start;
+        scrollbar-width: thin;
+      }
+      .mi {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 9px;
+        border-radius: var(--radius-md);
+        background: var(--color-bg-surface);
+        border: 1px solid var(--color-border);
+        color: var(--color-text-primary);
+        font-size: 11px;
+        cursor: pointer;
+        text-align: left;
+        min-height: 32px;
+        transition: background-color var(--duration-fast) var(--ease-standard);
+      }
+      .mi:hover {
+        background: var(--color-bg-pressed);
+      }
+      .mi:focus-visible {
+        outline: none;
+        box-shadow: var(--shadow-focus);
+      }
+      .mi--danger {
+        color: var(--color-danger);
+        border-color: var(--color-danger-border);
+      }
+      .mi small {
+        margin-left: auto;
+        font: var(--font-weight-medium) 9.5px/14px var(--font-family-number);
+        color: var(--color-text-tertiary);
+        text-align: right;
+      }
+      .mi[aria-disabled="true"] {
+        opacity: 0.42;
+        pointer-events: none;
+      }
+      .mi[aria-current="true"] {
+        border-color: var(--color-brand);
+        background: var(--color-brand-soft);
+        color: var(--color-brand-text);
+      }
+      .mi[aria-current="true"] small {
+        color: var(--color-brand-text);
+      }
+      .sh[hidden],
+      .dlg[hidden],
+      .scrim[hidden],
+      .bbar[hidden] {
         display: none;
       }
-
-      .phone-shell {
-        width: 100vw;
-        height: 100dvh;
-        min-height: 0;
+      .kv {
+        display: flex;
+        gap: 8px;
+        font-size: 10.5px;
+        line-height: 15px;
+        padding: 3px 0;
+        border-bottom: 1px solid var(--color-divider);
+      }
+      .kv dt {
+        color: var(--color-text-tertiary);
+        flex: none;
+        min-width: 52px;
+      }
+      .kv dd {
+        margin: 0;
+        color: var(--color-text-primary);
+        min-width: 0;
+        word-break: break-all;
+      }
+      .kv dd.mut {
+        color: var(--color-text-tertiary);
+      }
+      .dlg {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        background: var(--color-bg-elevated);
+        border: 1px solid var(--color-border-strong);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow-4);
+        padding: 12px;
+        display: grid;
+        gap: 8px;
+        z-index: var(--z-dialog);
+      }
+      .dlg b {
+        font-size: 13px;
+        line-height: 18px;
+        font-weight: var(--font-weight-semibold);
+      }
+      .dlg p {
+        margin: 0;
+        font-size: 11px;
+        line-height: 17px;
+        color: var(--color-text-secondary);
+      }
+      .dlg__f {
+        display: flex;
+        gap: 6px;
+        justify-content: flex-end;
+      }
+      .scrim {
+        position: absolute;
+        inset: 0;
+        background: var(--color-bg-overlay);
+        z-index: calc(var(--z-sheet) - 1);
+      }
+      .hint {
+        margin: 0;
+        font-size: 10px;
+        line-height: 15px;
+        color: var(--color-text-tertiary);
+      }
+      /* 空态 / 骨架 */
+      .emp {
+        display: grid;
+        gap: 6px;
+        justify-items: center;
+        text-align: center;
+        padding: 18px 10px;
+        color: var(--color-text-tertiary);
+        font-size: 11px;
+        line-height: 16px;
+      }
+      .emp b {
+        color: var(--color-text-primary);
+        font-size: 12px;
+        font-weight: var(--font-weight-semibold);
+      }
+      .emp__a {
+        display: flex;
+        gap: 6px;
+        margin-top: 2px;
+      }
+      .sk {
+        border-radius: var(--radius-sm);
+        background: linear-gradient(
+          90deg,
+          var(--color-bg-skeleton) 0%,
+          var(--color-bg-skeleton-shine) 50%,
+          var(--color-bg-skeleton) 100%
+        );
+        background-size: 220% 100%;
+        animation: shine var(--duration-skeleton) linear infinite;
+      }
+      @keyframes shine {
+        to {
+          background-position: -220% 0;
+        }
+      }
+      /* 设计标注（非产品 UI） */
+      .note {
+        display: flex;
+        gap: 6px;
+        font-size: 10.5px;
+        line-height: 16px;
+        color: var(--color-text-tertiary);
+        border-left: 2px solid var(--color-border-strong);
+        padding-left: 8px;
+      }
+      .note b {
+        color: var(--color-brand-text);
+        font-weight: var(--font-weight-semibold);
+        flex: none;
+      }
+      .new {
+        color: var(--color-info);
+      }
+      .fix {
+        color: var(--color-success);
+      }
+      /* 登记表（一个参数一个主人） */
+      .reg {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11px;
+        line-height: 17px;
+      }
+      .reg th,
+      .reg td {
+        text-align: left;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--color-divider);
+        vertical-align: top;
+      }
+      .reg th {
+        color: var(--color-text-tertiary);
+        font-weight: var(--font-weight-medium);
+        font-size: 10px;
+        letter-spacing: var(--letter-spacing-wide);
+        white-space: nowrap;
+      }
+      .reg td b {
+        font-weight: var(--font-weight-medium);
+        color: var(--color-text-primary);
+      }
+      .reg td {
+        color: var(--color-text-secondary);
+      }
+      .reg code {
+        white-space: nowrap;
+      }
+      .tbl {
+        overflow-x: auto;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-bg-surface);
+      }
+      /* 存储水位 */
+      .gauge {
+        display: grid;
+        gap: 5px;
+      }
+      .gauge__b {
+        position: relative;
+        height: 8px;
+        border-radius: var(--radius-pill);
+        background: var(--color-overlay-track);
+        overflow: hidden;
+      }
+      .gauge__b > span {
+        position: absolute;
+        inset: 0 auto 0 0;
+        border-radius: inherit;
+        background: var(--gradient-brand-cta);
+      }
+      .gauge__b > i {
+        position: absolute;
+        top: -2px;
+        bottom: -2px;
+        width: 2px;
+        background: var(--color-warning);
+      }
+      .gauge__l {
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        font: var(--font-weight-medium) 10px/14px var(--font-family-number);
+        color: var(--color-text-tertiary);
+      }
+      .gauge__l b {
+        color: var(--color-text-secondary);
+        font-weight: var(--font-weight-semibold);
+      }
+      /* 阶段链（一条任务的一生） */
+      .tl {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        flex-wrap: wrap;
+      }
+      .tl__s {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        line-height: 14px;
+        padding: 2px 7px 2px 5px;
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--color-border);
+        background: var(--color-bg-surface);
+        color: var(--color-text-tertiary);
+        white-space: nowrap;
+      }
+      .tl__s i {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--color-text-disabled);
+      }
+      .tl__s.is-done {
+        color: var(--color-success);
+        border-color: var(--color-success);
+      }
+      .tl__s.is-done i {
+        background: var(--color-success);
+      }
+      .tl__s.is-now {
+        color: var(--color-brand-text);
+        background: var(--color-brand-soft);
+        border-color: var(--color-brand);
+      }
+      .tl__s.is-now i {
+        background: var(--color-brand);
+      }
+      .tl__s.is-bad {
+        color: var(--color-danger);
+        border-color: var(--color-danger-border);
+        background: var(--color-danger-soft);
+      }
+      .tl__s.is-bad i {
+        background: var(--color-danger);
+      }
+      .tl__x {
+        color: var(--color-text-disabled);
+        font-size: 9px;
+      }
+      /* 小统计 / 图例 / 分组容器 */
+      .stat {
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-bg-surface);
+        padding: 7px 9px;
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+      .stat b {
+        font: var(--font-weight-bold) 15px/20px var(--font-family-number);
+        color: var(--color-text-primary);
+      }
+      .stat span {
+        font-size: 10px;
+        line-height: 14px;
+        color: var(--color-text-tertiary);
+      }
+      .g2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 6px;
+      }
+      .g3 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+        gap: 6px;
+      }
+      .stack {
+        display: grid;
+        gap: 8px;
+        align-content: start;
+      }
+      .lg {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      dl {
+        margin: 0;
+        display: grid;
+        gap: 2px;
+      }
+      ul.tick {
+        margin: 0;
         padding: 0;
-        border: 0;
-        border-radius: 0;
-        box-shadow: none;
+        list-style: none;
+        display: grid;
+        gap: 4px;
+        font-size: var(--font-size-12);
+        line-height: 19px;
+        color: var(--color-text-secondary);
       }
-
-      .phone-screen {
-        border-radius: 0;
+      ul.tick li {
+        padding-left: 16px;
+        position: relative;
       }
-
-      .appbar {
-        min-height: calc(54px + env(safe-area-inset-top));
-        padding-top: env(safe-area-inset-top);
+      ul.tick li::before {
+        content: '';
+        position: absolute;
+        left: 3px;
+        top: 7px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--color-brand);
       }
-
-      .tabbar {
-        min-height: calc(70px + env(safe-area-inset-bottom));
-      }
-
-      .toast {
-        bottom: calc(86px + env(safe-area-inset-bottom));
-      }
-    }
-  </style>
-</head>
-<body>
-  <main class="studio">
-    <aside class="intro" aria-label="设计方案说明">
-      <div class="eyebrow">PeanutMov · UI Exploration</div>
-      <h1>下载记录<br><span>按内容归位</span></h1>
-      <p class="intro__lead">同一部剧不再被批次拆散。剧集是唯一入口，批次与状态退到组内，查找从“翻长列表”变成“搜一下或展开一组”。</p>
-      <div class="principles">
-        <div class="principle">
-          <span class="principle__index">01</span>
-          <div>
-            <strong>一部剧，一个总组</strong>
-            <p>跨批次任务归到同一媒体下，已完成与进行中不再分裂成两个入口。</p>
-          </div>
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <div>
+          <h1>PeanutMov · 下载记录界面改版稿</h1>
+          <p>
+            对照 <code>src/views/DownloadsView.vue</code> 与
+            <code>src/components/download/*</code> 逐项盘点后重画。稿中每一个中文、每一个数字、
+            每一档可选值都取自代码原文；现状没有的东西集中在最后一节诚实列出。样式全部走
+            <code>src/styles/tokens.css</code> 的语义令牌，下载页不是播放器的「恒定暗色孤岛」，
+            因此浅色主题必须同样成立——用右上角「浅色」切换验证。
+          </p>
         </div>
-        <div class="principle">
-          <span class="principle__index">02</span>
-          <div>
-            <strong>批次保留，但不抢层级</strong>
-            <p>用日期、集数范围和清晰度标签说明来源，批次操作仍可按原范围执行。</p>
-          </div>
+        <div class="tools">
+          <button class="tbtn" type="button" id="themeBtn" aria-pressed="false">浅色</button>
+          <button class="tbtn" type="button" id="motionBtn" aria-pressed="false">减速动效</button>
         </div>
-        <div class="principle">
-          <span class="principle__index">03</span>
-          <div>
-            <strong>默认克制，搜索即展开</strong>
-            <p>已完成折叠收起；输入剧名、集数或批次日期时，自动展开所有命中。</p>
+      </header>
+      <div id="app">
+        <svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
+          <defs>
+            <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.4v13.2L19 12z" /></symbol>
+            <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7.5 5h3v14h-3zM13.5 5h3v14h-3z" /></symbol>
+            <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" /></symbol>
+            <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.6" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="18.4" cy="12" r="1.7" /></symbol>
+            <symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4.2V8h-3.8" /></symbol>
+            <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.8 12.6 4.8 4.8 9.6-10" /></symbol>
+            <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6" /></symbol>
+            <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.4" /><path d="m15.8 15.8 4.2 4.2" /></symbol>
+            <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3" /></symbol>
+            <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.6h5V7M6.5 7l1 13h9l1-13M10.5 11v6M13.5 11v6" /></symbol>
+            <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14" /></symbol>
+            <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3.2 9.4a13 13 0 0 1 17.6 0M6.6 13a8.4 8.4 0 0 1 10.8 0M10 16.5a4.2 4.2 0 0 1 4 0M12 19.8h.01" /></symbol>
+            <symbol id="i-cell" viewBox="0 0 24 24"><path d="M4.5 19v-4M10 19v-8M15.5 19v-12M21 19V4" /></symbol>
+            <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" /></symbol>
+            <symbol id="i-pin" viewBox="0 0 24 24"><path d="M4.5 4.5h15M12 20V8.5m0 0-4 4m4-4 4 4" /></symbol>
+            <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15.5V4m0 0-4 4m4-4 4 4M4.5 13.5V19a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5.5" /></symbol>
+            <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" /><path d="M12 11.2v5.4M12 8.2h.01" /></symbol>
+            <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4.2 2.8 20h18.4zM12 10.2v4.6M12 17.6h.01" /></symbol>
+            <symbol id="i-danmaku" viewBox="0 0 24 24"><path d="M4 6h16v9.5H9.5L5.5 19.5V15.5H4z" /></symbol>
+            <symbol id="i-sub" viewBox="0 0 24 24"><rect x="3.4" y="6" width="17.2" height="12" rx="2.6" /><path d="M9.4 11.4H7v3.2h2.4M17 11.4h-2.4v3.2H17" /></symbol>
+            <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L17.5 7.5V20.5H7zM13.5 3.5v4h4" /></symbol>
+            <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" /><path d="M12 7.6V12l3.2 2" /></symbol>
+            <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8.5h12.5m0 0-3-3m3 3-3 3M20 15.5H7.5m0 0 3-3m-3 3 3 3" /></symbol>
+            <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.4" /><rect x="14" y="4" width="6" height="6" rx="1.4" /><rect x="4" y="14" width="6" height="6" rx="1.4" /><rect x="14" y="14" width="6" height="6" rx="1.4" /></symbol>
+            <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.8 12S6.5 5.8 12 5.8 21.2 12 21.2 12 17.5 18.2 12 18.2 2.8 12 2.8 12" /><circle cx="12" cy="12" r="2.6" /></symbol>
+            <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0" /><path d="M12 17 15.5 10" /></symbol>
+          </defs>
+        </svg>
+
+        <!-- ============ 0 · 盘点读数与设计守则 ============ -->
+        <section id="s0">
+          <h2>0 · 先摆事实：现在这页到底有什么</h2>
+          <p class="lede">
+            下面每个数都能在上面提到的文件行号里核到。改版不是换皮，是把这十处<b>已经在代码里、但界面上看不见或说法不一致</b>的东西收拢；
+            真正新增的能力单独标 <b class="new">新增</b>，并在最后一节列清单等确认。
+          </p>
+          <div class="g3">
+            <div class="stat"><b>6</b><span>状态枚举：queued / downloading / paused / completed / failed / canceled</span></div>
+            <div class="stat"><b>2 套</b><span>状态中文表：<code>DownloadsView.vue:103</code>「排队中」vs <code>DownloadItem.vue:58</code>「等待中」</span></div>
+            <div class="stat"><b>3 种</b><span>进度口径：汇总卡按任务数、内容组按集数、单行按字节</span></div>
+            <div class="stat"><b>4 份</b><span>限速档位文案：常量 + 设置页两处 + 下载页「慢速 512KB/s」</span></div>
+            <div class="stat"><b>4 种</b><span>清晰度写法：最高 / 最高可用 / 最高画质 / MAX</span></div>
+            <div class="stat"><b>6 个</b><span>驱动「已完成」展开的 Set：expanded/collapsed × 媒体/已完成/搜索</span></div>
+            <div class="stat"><b>2 个</b><span>死组件：<code>DownloadPreflightSheet</code>、<code>DownloadBatchGroup</code> 零引用</span></div>
+            <div class="stat"><b>14 个</b><span>已入库但没上屏的任务字段（pausedBy / retries / lineId / container …）</span></div>
+            <div class="stat"><b>4+1</b><span>筛选页签：全部 下载中 已完成 失败 +「不完整」按需出现</span></div>
+            <div class="stat"><b>2 档</b><span>排序：最近活动 / 剧名（无按体积、按剩余）</span></div>
+            <div class="stat"><b>1 行</b><span>批量栏 <code>position:fixed</code> 压住列表最后一行的可见高度</span></div>
+            <div class="stat"><b>0</b><span>横屏分支、虚拟列表、深链入参、离线弹幕标记</span></div>
           </div>
-        </div>
-      </div>
-      <div class="demo-actions">
-        <button class="demo-chip" type="button" data-demo-search="士兵">搜索：士兵突击</button>
-        <button class="demo-chip" type="button" data-demo-search="第 11 集">定位：第 11 集</button>
-        <button class="demo-chip" type="button" data-demo-empty>查看空结果</button>
-      </div>
-      <p class="intro__note">纯交互原型 · 不修改下载业务逻辑</p>
-    </aside>
 
-    <section class="stage" aria-label="下载记录交互原型">
-      <div class="stage__toolbar">
-        <span>DOWNLOAD RECORDS / 01</span>
-        <div class="stage__tools">
-          <button class="tool-button" id="themeToggle" type="button">切换浅色</button>
-          <button class="tool-button" id="resetDemo" type="button">重置</button>
-        </div>
-      </div>
-
-      <div class="phone-shell">
-        <div class="phone-screen">
-          <div class="statusbar" aria-hidden="true">
-            <span>9:41</span>
-            <span class="statusbar__icons">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 18v-3M9 18v-6M14 18v-9M19 18V6"/></svg>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 9a13 13 0 0 1 17 0M6.6 12.4a8.6 8.6 0 0 1 10.8 0M9.8 15.8a4.2 4.2 0 0 1 4.4 0"/></svg>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="8" width="17" height="8.5" rx="2.4"/><rect x="4.5" y="10" width="11" height="4.5" rx="1.2" fill="currentColor" stroke="none"/><path d="M21 11v2.4"/></svg>
-            </span>
+          <h3 class="sg-h">设计守则</h3>
+          <div class="fam">
+            <div class="fam__i"><p class="fam__k">R1</p><b>一个数一个口径</b><p>凡是百分比必须带单位口径：「按集 3/12」「按字节 62%」「按任务 5/8」。同一屏出现两种口径时，弱的那个降级为辅助读数。</p></div>
+            <div class="fam__i"><p class="fam__k">R2</p><b>一个参数一个主人</b><p>状态名、限速档、清晰度、队列上限各留一处定义，界面从定义取。稿内用登记表钉死，避免再长出第五份「慢速 512KB/s」。</p></div>
+            <div class="fam__i"><p class="fam__k">R3</p><b>每条坏消息自带出口</b><p>失败不只贴 <code>errorMessage</code> 原文：给原因分类 + 能点的动作（换线路 / 重试 / 清空间 / 看详情），不可重试的就不显示重试。</p></div>
+            <div class="fam__i"><p class="fam__k">R4</p><b>看得懂为什么停</b><p>暂停要说谁暂停的，重启中断要说能不能续，重试要说还剩几次——这些数据 store 里都有，只是没渲染。</p></div>
+            <div class="fam__i"><p class="fam__k">R5</p><b>让位而不遮断</b><p>批量栏、弹层、横幅都占自己的高度，列表同步补底部留白；面板不叠面板，要叠就先收起上一层。</p></div>
+            <div class="fam__i"><p class="fam__k">R6</p><b>折叠意图归一</b><p>「已完成」的展开状态只有一个来源，搜索只临时压低它、不改写它；清掉搜索后回到用户原来放的位置。</p></div>
+            <div class="fam__i"><p class="fam__k">R7</p><b>危险动作先报账</b><p>删除/清理前把范围与后果量化（几个任务、释放多少、哪些文件删不掉），执行后把没做成的部分单独说，不混在成功 toast 里。</p></div>
+            <div class="fam__i"><p class="fam__k">R8</p><b>浅色是主形态之一</b><p>下载页不是播放器的暗色孤岛，所有状态色都带图标或文字冗余编码，浅色下逐卡复核。</p></div>
+            <div class="fam__i"><p class="fam__k">R9</p><b>空态给下一步</b><p>没有任务、筛不到结果、离线、空间不足——四种「什么都没发生」都要说清原因并给一个可点的动作。</p></div>
+            <div class="fam__i"><p class="fam__k">R10</p><b>没有的不画</b><p>优先级分层、按源筛选、按体积排序、任务备注、下载路径切换在代码里都不存在，只进最后一节，不混进界面。</p></div>
           </div>
+        </section>
 
-          <header class="appbar">
-            <h2>下载</h2>
-            <span class="appbar__spacer"></span>
-            <button class="icon-button" id="batchModeButton" type="button" aria-label="批量操作" aria-pressed="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5h10M9 12h10M9 19h10"/><path d="M4 5h.01M4 12h.01M4 19h.01"/></svg>
-            </button>
-            <button class="icon-button" id="moreButton" type="button" aria-label="下载选项">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
-            </button>
-          </header>
+        <!-- ============ 1 · 整页对照 ============ -->
+        <section id="s1">
+          <h2>1 · 整页对照</h2>
+          <p class="lede">
+            左边是照 <code>DownloadsView.vue</code> 模板顺序还原的现状（含它的三个毛病：汇总卡只读、批量栏压行、进度口径不写单位）；
+            右边是改版。两块舞台都真在滚动，右侧舞台底部为批量栏预留了让位高度。
+          </p>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>现状（还原）</b><span class="tag">1:1 照抄结构</span></div>
+              <div class="ph">
+                <div class="hd"><span class="hd__t">下载</span><span class="hd__sp"><button class="ib" type="button" aria-label="批量操作"><svg class="ic ic--f"><use href="#i-grid" /></svg></button><button class="ib" type="button" aria-label="下载操作"><svg class="ic ic--f"><use href="#i-more" /></svg></button></span></div>
+                <div class="body">
+                  <div class="bn bn--warn"><i></i><span>剩余 320 MB，低于入队水位 500 MB：新建下载已拦截，清理空间后重试</span></div>
+                  <div class="sum">
+                    <div class="sum__h"><span class="sum__v">62%</span><span class="sum__l">总进度</span><span class="sum__r">8.4 GB<br />7 部内容</span></div>
+                    <div class="bar"><span style="width:62%" ></span></div>
+                    <div class="sum__f"><span class="cnt">已完成 5 / 8</span><span class="cnt cnt--brand">进行中 3</span><span class="cnt cnt--err">失败 1</span></div>
+                  </div>
+                  <div class="srow"><span class="sbox"><svg class="ic"><use href="#i-search" /></svg><b>士兵</b></span><button class="ib" type="button" aria-label="当前按最近活动排序，点击切换为剧名排序"><svg class="ic"><use href="#i-sort" /></svg></button></div>
+                  <div class="tabs"><span class="tab" aria-pressed="true">全部</span><span class="tab">下载中</span><span class="tab">已完成</span><span class="tab">失败</span><span class="tab">不完整</span></div>
+                  <div class="srow"><span class="num">限速：慢速 512KB/s</span><span class="num" style="margin-left:auto">当前：486 KB/s</span></div>
+                  <div class="srow"><span class="num">找到 4 项 · 1 部内容</span><span class="num" style="margin-left:auto;opacity:0.42">搜索自动展开</span></div>
+                  <div class="grp">
+                    <div class="grp__h"><span class="poster">1080P</span><span class="grp__b"><span class="grp__t">士兵突击</span><span class="grp__m"><span>已下载 5 项</span><span>2 项进行中</span><span>1 项待处理</span></span><span class="bar"><span style="width:58%" ></span></span></span><span class="grp__c"><svg class="ic" style="width:12px;height:12px"><use href="#i-chev" /></svg></span></div>
+                    <div class="sec"><b>进行中</b><span class="num">2 项</span><span class="num" style="margin-left:auto">按批次保留</span></div>
+                    <div class="row"><span class="tile">28<small>EP</small></span><span class="row__b"><span class="row__t"><b>士兵突击 第 28 集</b></span><span class="row__m"><span class="chip chip--brand"><i></i>下载中</span><span class="num">1.8 GB / 约 2.4 GB</span><span class="chip">今天 21:04</span></span><span class="row__f"><span>486 KB/s</span><span>剩余 21 分 12 秒</span></span></span><button type="button" class="act" aria-label="暂停下载第 28 集"><svg class="ic ic--f"><use href="#i-pause" /></svg></button></div>
+                    <div class="row"><span class="tile tile--warn">29<small>EP</small></span><span class="row__b"><span class="row__t"><b>士兵突击 第 29 集</b></span><span class="row__m"><span class="chip chip--warn"><i></i>等待网络</span><span class="num">0.6 GB / 约 2.4 GB</span><span class="chip">单独下载</span></span></span><button type="button" class="act" aria-label="继续下载第 29 集"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                    <div class="sec"><b>需处理</b><span class="num">1 项</span><span class="num" style="margin-left:auto">可单独重试</span></div>
+                    <div class="row"><span class="tile tile--err">31<small>EP</small></span><span class="row__b"><span class="row__t"><b>士兵突击 第 31 集</b></span><span class="row__m"><span class="chip chip--err"><i></i>失败</span><span class="num">0 MB</span></span><span class="row__e"><span>源返回了网页而不是视频清单（直链可能过期或被限流），请稍后重试或换线路</span></span></span><button type="button" class="act" aria-label="重试下载第 31 集"><svg class="ic"><use href="#i-retry" /></svg></button></div>
+                  </div>
+                  <div class="pad" ></div>
+                </div>
+                <div class="bbar">
+                  <div class="bbar__t"><span class="dot dot--on"><svg class="ic" style="width:8px;height:8px"><use href="#i-check" /></svg></span><span class="num">已选 3 项</span><span class="num" style="margin-left:auto">全选</span></div>
+                  <div class="bbar__a"><button class="btn btn--danger" type="button">删除</button></div>
+                </div>
+              </div>
+              <p class="sc__e">入口：底栏「下载」Tab。批量栏是 <code>position:fixed</code>，列表末尾没有补底部留白，被压住的正是最后一条记录。</p>
+              <p class="sc__n"><b>看得见的：</b>空间提示、汇总、搜索、筛选、限速、分组、行、批量条。<b>看不见的：</b>暂停原因、重试余量、封装结果、分片进度、离线弹幕、来源线路。</p>
+            </article>
 
-          <div class="app-scroll" id="appScroll">
-            <section class="summary-card" aria-label="下载概览">
-              <div class="summary-card__head">
-                <div>
-                  <div class="summary-card__label">总进度</div>
-                  <div class="summary-card__value">
-                    <strong class="summary-card__percent" id="summaryPercent">81%</strong>
-                    <span class="summary-card__done" id="summaryDone">已完成 22 / 27</span>
+            <article class="sc">
+              <div class="sc__h"><b>改版</b><span class="tag">同一屏，读数补齐</span></div>
+              <div class="ph">
+                <div class="hd"><span class="hd__t">下载</span><span class="hd__sp"><button class="ib" type="button" aria-label="限速档位"><svg class="ic ic--f"><use href="#i-gauge" /></svg></button><button class="ib" type="button" aria-label="批量操作"><svg class="ic ic--f"><use href="#i-grid" /></svg></button><button class="ib" type="button" aria-label="下载操作"><svg class="ic ic--f"><use href="#i-more" /></svg></button></span></div>
+                <div class="body">
+                  <div class="bn bn--warn"><i></i><span>剩余 320 MB，低于入队水位 500 MB：新建下载已拦截，清理空间后重试</span><span class="bn__a"><button class="btn btn--brand" type="button">去清理</button></span></div>
+                  <button class="sum" type="button" aria-label="下载总览，点按查看批量操作">
+                    <div class="sum__h"><span class="sum__v">62%</span><span class="sum__l">按任务数 · 已完成 5 / 8</span><span class="sum__r">占 8.4 GB<br />7 部内容</span></div>
+                    <div class="bar"><span style="width:62%" ></span></div>
+                    <div class="sum__f"><span class="cnt cnt--ok">已完成 5</span><span class="cnt cnt--brand">进行中 3</span><span class="cnt cnt--err">需处理 1</span><span class="num" style="margin-left:auto">点按 → 全部暂停 / 清除记录</span></div>
+                  </button>
+                  <div class="gauge">
+                    <div class="gauge__b"><span style="width:34%" ></span><i style="left:28%" ></i></div>
+                    <div class="gauge__l"><span>可用 <b>320 MB</b></span><span>入队水位 <b>500 MB</b></span></div>
+                  </div>
+                  <div class="srow"><span class="sbox"><svg class="ic"><use href="#i-search" /></svg><b>士兵</b><button class="ib" type="button" aria-label="清除搜索内容" style="width:18px;height:18px;background:transparent"><svg class="ic" style="width:11px;height:11px"><use href="#i-close" /></svg></button></span><button class="ib" type="button" aria-label="当前按最近活动排序，点击切换为剧名排序"><svg class="ic"><use href="#i-sort" /></svg></button></div>
+                  <div class="tabs"><span class="tab" aria-pressed="true">全部<small>8</small></span><span class="tab">进行中<small>3</small></span><span class="tab">已完成<small>5</small></span><span class="tab">需处理<small>1</small></span><span class="tab">不完整<small>2</small></span></div>
+                  <button class="srow" type="button" style="justify-content:space-between;background:var(--color-bg-surface);border:1px solid var(--color-border);border-radius:var(--radius-md);padding:6px 9px;cursor:pointer" aria-label="下载限速，点按调整">
+                    <span class="num"><svg class="ic" style="width:11px;height:11px;vertical-align:-1px"><use href="#i-wifi" /></svg> 慢速（512 KB/s）</span>
+                    <span class="num" style="color:var(--color-brand-text)">486 KB/s 当前 ▾</span>
+                  </button>
+                  <div class="srow"><span class="num">4 部内容 · 8 项</span><span class="num" style="margin-left:auto;text-decoration:underline">展开已完成</span></div>
+                  <div class="grp">
+                    <div class="grp__h"><span class="poster">1080P</span><span class="grp__b"><span class="grp__t">士兵突击</span><span class="grp__m"><span class="chip chip--tier">1080P</span><span>已下载 5 集</span><span>2 集进行中</span><span>1 集待处理</span></span><span class="bar"><span style="width:58%" ></span></span><span class="grp__m"><span class="num">按集 7/12 · 8.4 GB</span></span></span><span class="grp__c"><svg class="ic" style="width:12px;height:12px"><use href="#i-chev" /></svg></span></div>
+                    <div class="sec"><b>进行中</b><span class="num">今天 21:04 · 2 项</span><span class="num" style="margin-left:auto">可暂停</span></div>
+                    <div class="row"><span class="tile">28<small>EP</small></span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 / 2.4 GB</span></span><span class="bar bar--seg"><span style="width:75%" ></span></span><span class="row__m"><span class="chip chip--brand"><i></i>下载中 75%</span><span class="chip chip--tier">1080P</span><span class="chip">线路 2</span><span class="chip"><svg class="ic" style="width:9px;height:9px"><use href="#i-danmaku" /></svg>弹幕已存</span></span><span class="row__f"><span>486 KB/s · 剩余 21 分 12 秒</span><span>分片 108/144</span></span></span><button type="button" class="act" aria-label="暂停下载第 28 集"><svg class="ic ic--f"><use href="#i-pause" /></svg></button></div>
+                    <div class="row"><span class="tile tile--warn">29<small>EP</small></span><span class="row__b"><span class="row__t"><b>第 29 集</b><span>0.6 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>等待网络</span><span class="chip">已存 27 个分片，可续传</span><span class="chip">重试 0/2</span></span></span><button type="button" class="act" aria-label="继续下载第 29 集"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                    <div class="sec"><b>需处理</b><span class="num">1 项</span><span class="num" style="margin-left:auto">可单独重试</span></div>
+                    <div class="row"><span class="tile tile--err">31<small>EP</small></span><span class="row__b"><span class="row__t"><b>第 31 集</b><span>0 MB</span></span><span class="row__e"><svg class="ic" style="width:11px;height:11px;flex:none"><use href="#i-warn" /></svg><span>直链疑似过期或受限流：源返回了网页而不是视频清单</span></span><span class="row__m"><button class="btn btn--brand" type="button">换线路重试</button><button class="btn" type="button">看原因</button></span></span><button type="button" class="act act--err" aria-label="重试下载第 31 集"><svg class="ic"><use href="#i-retry" /></svg></button></div>
+                  </div>
+                  <div class="pad" ></div>
+                </div>
+              </div>
+              <p class="sc__e">结构不变（页头 → 汇总 → 搜索 → 筛选 → 限速 → 计数 → 分组 → 批量条），改的是每张卡多说两句、每个数带上口径。</p>
+              <p class="sc__n"><b class="fix">修：</b>汇总卡可点、批量栏让位、状态口径统一、失败自带出口。<b class="new">新增：</b>存储水位条、分片进度、可续传/重试余量、离线弹幕标记。</p>
+            </article>
+          </div>
+        </section>
+
+        <!-- ============ 2 · 页面区块 ============ -->
+        <section id="s2">
+          <h2>2 · 页面区块（页头 → 计数）</h2>
+          <p class="lede">
+            从上到下七块，每块都写了它在代码里的位置与出现条件。<b>入口</b>行说明怎么触发、什么闸门会把它藏起来；
+            <b>改动</b>行只写这版与现状的差别，不复述功能。
+          </p>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>页头三态</b><span class="tag">AppHeader + 两个图标键</span></div>
+              <div class="demo">
+                <span class="demo__k">列表非空</span>
+                <div class="hd" style="padding-inline:0"><span class="hd__t">下载</span><span class="hd__sp"><button class="ib" type="button" aria-label="批量操作"><svg class="ic ic--f"><use href="#i-grid" /></svg></button><button class="ib" type="button" aria-label="下载操作"><svg class="ic ic--f"><use href="#i-more" /></svg></button></span></div>
+                <span class="demo__k">批量态（aria-pressed=true）</span>
+                <div class="hd" style="padding-inline:0"><span class="hd__t">已选 3 项</span><span class="hd__sp"><span class="num">全选</span><button class="ib" type="button" aria-label="清除搜索内容"><svg class="ic"><use href="#i-close" /></svg></button></span></div>
+                <span class="demo__k">空列表（批量键消失）</span>
+                <div class="hd" style="padding-inline:0"><span class="hd__t">下载</span><span class="hd__sp"><button class="ib" type="button" aria-label="下载操作"><svg class="ic ic--f"><use href="#i-more" /></svg></button></span></div>
+              </div>
+              <p class="sc__e">入口：底栏「下载」Tab。批量键 <code>v-if="!isEmpty"</code>，三点键无条件出现。底部 Tab 角标 = <code>pendingCount</code>（<code>AppTabBar.vue:60</code>）= downloading + queued + paused，&gt;99 显示 <code>99+</code>，且整个角标 <code>aria-hidden</code>（读屏拿不到数量）。</p>
+              <p class="sc__n"><b class="fix">修：</b>批量态直接在页头显示「已选 N 项 + 退出批量」，不再只靠底部那条；Tab 角标补 <code>aria-label</code>。<b class="new">新增：</b>水位键（打开存储面板）——被空间拦截时的第一需求，比「三点里的刷新」常用。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>汇总卡</b><span class="tag">DownloadSummary</span></div>
+              <div class="demo">
+                <span class="demo__k">现状：零交互</span>
+                <div class="sum">
+                  <div class="sum__h"><span class="sum__v">62%</span><span class="sum__l">总进度</span><span class="sum__r">8.4 GB<br />7 部内容</span></div>
+                  <div class="bar"><span style="width:62%" ></span></div>
+                  <div class="sum__f"><span class="cnt">已完成 5 / 8</span><span class="cnt cnt--brand">进行中 3</span><span class="cnt cnt--err">失败 1</span></div>
+                </div>
+                <span class="demo__k">改版：带口径、可点</span>
+                <button class="sum" type="button" aria-label="下载总览 62%，点按打开批量操作">
+                  <div class="sum__h"><span class="sum__v">62%</span><span class="sum__l">总进度 · 按任务数</span><span class="sum__r">占 8.4 GB<br />7 部内容</span></div>
+                  <div class="bar bar--ok"><span style="width:62%" ></span></div>
+                  <div class="sum__f"><span class="cnt cnt--ok">已完成 5</span><span class="cnt cnt--brand">进行中 3</span><span class="cnt cnt--err">需处理 1</span><span class="num" style="margin-left:auto">已暂停 1</span></div>
+                </button>
+              </div>
+              <p class="sc__e">入口：<code>DownloadsView.vue:891</code>，仅「非空且非加载」时出现。<code>percent = Math.round(completed / total * 100)</code> 是<b>按任务数</b>，与 <code>summary.progress</code> 的按字节加权是两套数；「N 部内容」取未过滤的 <code>allMediaCount</code>，搜索时不跟着变。</p>
+              <p class="sc__n"><b class="fix">修：</b>进度写明口径、footer 三条与筛选页签同名同数；「失败 1」改成与组内一致的「需处理」（= failed + canceled）。<b class="new">新增：</b>「已暂停」单列——现在混在「进行中」里，用户不知道它需要手动点继续。卡片整体可点等于打开三点菜单（页面唯一的操作入口在那里）。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>存储水位与降级横幅</b><span class="tag">storageHeadroom</span></div>
+              <div class="demo">
+                <div class="gauge">
+                  <div class="gauge__b"><span style="width:34%" ></span><i style="left:28%" ></i></div>
+                  <div class="gauge__l"><span>可用 <b>320 MB</b></span><span>入队水位 <b>500 MB</b></span></div>
+                </div>
+                <div class="bn bn--warn"><i></i><span>剩余 320 MB，低于入队水位 500 MB：新建下载已拦截，清理空间后重试</span><span class="bn__a"><button class="btn btn--brand" type="button">去清理</button></span></div>
+                <div class="bn"><i></i><span>离线模式，已完成内容可正常播放</span></div>
+                <p class="hint">占用没测出来时写「计算中…」；水位探针缓存 5 秒，进页面重测一次。</p>
+              </div>
+              <p class="sc__e">入口：<code>:858</code> 空间提示（<code>role="status"</code>）与 <code>:854</code> 离线横幅。<b>现状两者共用 <code>.downloads-error</code> 同一位置</b>，同时成立就上下叠两条一模一样的卡；<code>:886</code> 的错误卡（<code>role="alert"</code>）也用同一个 class。</p>
+              <p class="sc__n"><b class="fix">修：</b>分三级——离线=中性、水位=警告、任务/页面失败=错误，同一时刻只展开最高一级，其余收成一行可展开。<b class="new">新增：</b>水位条与「去清理」；清理功能在设置页里，但下载页被拦截时没有任何链接过去。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>搜索与排序</b><span class="tag">search-row</span></div>
+              <div class="demo">
+                <div class="srow"><span class="sbox"><svg class="ic"><use href="#i-search" /></svg><b>搜索剧名、集数或批次</b></span><button class="ib" type="button" aria-label="当前按最近活动排序，点击切换为剧名排序"><svg class="ic"><use href="#i-sort" /></svg></button></div>
+                <div class="srow"><span class="sbox"><svg class="ic"><use href="#i-search" /></svg><b>士兵</b><button class="ib" type="button" aria-label="清除搜索内容" style="width:18px;height:18px;background:transparent"><svg class="ic" style="width:11px;height:11px"><use href="#i-close" /></svg></button></span><button class="ib" type="button" aria-label="当前按最近活动排序，点击切换为剧名排序"><svg class="ic"><use href="#i-sort" /></svg></button></div>
+                <div class="lg"><span class="chip">当前：按最近活动</span><span class="chip">可切：按剧名</span><span class="chip chip--info">还能搜「第31集」「今天 21:04」「2025年12月04日」</span></div>
+              </div>
+              <p class="sc__e">placeholder「搜索剧名、集数或批次」，清除键 aria「清除搜索内容」，排序键 title「切换排序」+ 两条 aria 互相说明下一步。只有两档排序，且本页不在 KeepAlive 内——离开再回来，搜索词、筛选、排序、折叠全丢。</p>
+              <p class="sc__n"><b class="new">新增：</b>「还能搜什么」提示：搜索键里集数是<b>无空格</b>的 <code>第31集</code>，日期是 <code>2025年12月04日</code>，用户不知道格式就以为搜不到。<b class="fix">修：</b>筛选/排序/搜索写进路由 query（现状本页完全不读 query，通知也无处可回跳）。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>筛选页签</b><span class="tag">FILTER_OPTIONS</span></div>
+              <div class="demo">
+                <span class="demo__k">现状</span>
+                <div class="tabs"><span class="tab" aria-pressed="true">全部</span><span class="tab">下载中</span><span class="tab">已完成</span><span class="tab">失败</span><span class="tab">不完整</span></div>
+                <span class="demo__k">改版</span>
+                <div class="tabs"><span class="tab" aria-pressed="true">全部<small>8</small></span><span class="tab">进行中<small>3</small></span><span class="tab">已完成<small>5</small></span><span class="tab">需处理<small>1</small></span><span class="tab">不完整<small>2</small></span></div>
+                <p class="hint">「不完整」只在存在嫌疑任务时出现，切走后被重置回「全部」；改版保留这条闸门，但把计数常驻，免得页签忽然冒一个出来。</p>
+              </div>
+              <p class="sc__e">值域 <code>all | active | completed | failed | suspect</code>。<b>label 与语义不符：</b>「下载中」实际筛的是 downloading + queued + paused 三种；已取消（canceled）没有任何页签能筛，只在组内「需处理」小节里露一下。</p>
+              <p class="sc__n"><b class="fix">修（命名改动，需确认）：</b>「下载中」→「进行中」，与汇总卡、组内小节统一；「失败」→「需处理」，与 <code>attentionCount</code> 的真实口径统一；每个页签带计数。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>限速与实时速度</b><span class="tag">downloads-speed</span></div>
+              <div class="demo">
+                <div class="srow"><span class="num">限速：慢速 512KB/s</span><span class="num" style="margin-left:auto">当前：486 KB/s</span></div>
+                <button class="srow" type="button" style="justify-content:space-between;background:var(--color-bg-surface);border:1px solid var(--color-border);border-radius:var(--radius-md);padding:7px 9px;cursor:pointer;width:100%" aria-label="下载限速 慢速（512 KB/s），点按调整">
+                  <span class="num"><svg class="ic" style="width:11px;height:11px;vertical-align:-1px"><use href="#i-wifi" /></svg> 慢速（512 KB/s）</span><span class="num" style="color:var(--color-brand-text)">486 KB/s ▾</span>
+                </button>
+                <div class="sh" data-radio style="position:static;padding:0;border:0;box-shadow:none;background:transparent">
+                  <button class="mi" type="button">不限速<small>全速下载</small></button>
+                  <button class="mi" type="button">快速（5 MB/s）<small>适合 WiFi 环境</small></button>
+                  <button class="mi" type="button" aria-current="true">中速（2 MB/s）<small>当前 · 平衡速度与带宽</small></button>
+                  <button class="mi" type="button">慢速（512 KB/s）<small>节省带宽，适合后台下载</small></button>
+                  <p class="hint">限速对所有下载任务生效，切换后 3 秒内生效。</p>
+                </div>
+              </div>
+              <p class="sc__e"><code>v-if="activeDownloading"</code>：没有正在下载的任务时整行隐藏，「我现在被限着速」这件事在本页看不见。档位文案全仓有四份写法，本页那份是「慢速 512KB/s」（无括号、数字不带空格），设置页是「慢速（512 KB/s）」。</p>
+              <p class="sc__n"><b class="fix">修：</b>档位串改从同一处取（用设置页那份），本页不再自己拼；无下载时仍显示档位、速度位写「—」。<b class="new">实现要求：</b><code>currentSpeedText</code> 现在把命令式 getter 包在 computed 里且无人轮询，数字不会自己动——改版需按 50ms tick / 3s 窗口轮询刷新。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>结果计数与「展开已完成」</b><span class="tag">list-meta</span></div>
+              <div class="demo">
+                <div class="srow"><span class="num">4 部内容 · 8 项</span><span class="num" style="margin-left:auto;text-decoration:underline">展开已完成</span></div>
+                <div class="srow"><span class="num">找到 4 项 · 1 部内容</span><span class="num" style="margin-left:auto;opacity:0.42">搜索自动展开</span></div>
+                <div class="srow"><span class="num">7 部内容 · 7 项</span><span class="num" style="margin-left:auto;opacity:0.42">暂无已完成</span></div>
+                <div class="note"><b>R6</b><span>现状按钮在搜索期就地禁用但保留位置；改版仍保留禁用，但把原因写进 title 与这行提示。</span></div>
+              </div>
+              <p class="sc__e">计数两种拼法（有词「找到 N 项 · M 部内容」/ 无词「M 部内容 · N 项」）挂 <code>aria-live="polite"</code>。展开按钮的 disabled 只看「有没有已完成」与「是否在搜索」，不看用户已展开到哪一层。</p>
+              <p class="sc__n"><b class="fix">修：</b>现状由 <code>expandedMedia / collapsedMedia / searchCollapsedMedia / expandedCompleted / collapsedCompleted / searchCollapsedCompleted</code> 六个 Set 共同决定同一件事，搜索会短路它们并把按钮变成不可点；改版收敛为一个 <code>completedReveal</code> 映射 + 一个「搜索期临时展开」标志位（只影响渲染，不改写用户意图）。</p>
+            </article>
+          </div>
+        <!-- ============ 3 · 列表 ============ -->
+        <section id="s3">
+          <h2>3 · 列表：内容组 → 批次 → 单集</h2>
+          <p class="lede">
+            真实分组由 <code>buildDownloadRecordGroups</code> 产出（按剧名归并，再按批次切分，单独下载自成一组）。
+            三层层层让位：组头可折、批次可折、已完成默认只露两集。
+          </p>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>内容组头</b><span class="tag">media-group__toggle</span></div>
+              <div class="demo">
+                <div class="grp">
+                  <button class="grp__h" type="button" aria-expanded="true" aria-label="士兵突击 下载记录，点按折叠">
+                    <span class="poster">1080P</span>
+                    <span class="grp__b">
+                      <span class="grp__t">士兵突击</span>
+                      <span class="grp__m"><span class="chip chip--tier">最高画质</span><span>已下载 5 集</span><span>2 集进行中</span><span>1 集待处理</span></span>
+                      <span class="bar"><span style="width:58%" ></span></span>
+                      <span class="grp__m"><span class="num">按集 7/12 · 已完成部分 8.4 GB</span></span>
+                    </span>
+                    <span class="grp__c"><svg class="ic" style="width:12px;height:12px"><use href="#i-chev" /></svg></span>
+                  </button>
+                  <div class="sec"><b>进行中</b><span class="num">今天 21:04 · 2 项</span><span class="num" style="margin-left:auto">第 28–29 集</span></div>
+                  <div class="row"><span class="tile">28<small>EP</small></span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--brand"><i></i>下载中</span><span class="chip">单独下载</span></span></span><button type="button" class="act" aria-label="暂停下载第 28 集"><svg class="ic ic--f"><use href="#i-pause" /></svg></button></div>
+                  <div class="sec"><b>已完成</b><span class="num">5 集</span><span class="num" style="margin-left:auto;text-decoration:underline">展开其余 3 项</span></div>
+                </div>
+              </div>
+              <p class="sc__e">组头字段：剧名、清晰度徽标（<code>quality !== '—'</code> 才显示）、已下载 N 项 / N 项进行中 / N 项待处理、进度条、<code>formatBytes(group.sizeBytes)</code>。按钮有 <code>aria-expanded</code> 但<b>没有 aria-label</b>，读屏只念「士兵突击」不知道能干什么。</p>
+              <p class="sc__n"><b class="fix">修：</b>补 aria-label；「已下载 5 项」→「5 集」（同一页里项/集混用）；进度写明按集数口径；<b>「展开其余 N 项」的现状预览取 <code>slice(-2)</code>，即集号最大的两集</b>，改版改成最近完成的两个，并把「其余 N 项」说成还差几集。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>批次小节头</b><span class="tag">record-section</span></div>
+              <div class="demo">
+                <div class="sec"><b>进行中</b><span class="num">按批次保留</span></div>
+                <div class="sec" style="padding-top:0"><span class="chip">今天 21:04</span><span class="num">3 项 · 第 28–30 集</span><span class="num" style="margin-left:auto;text-decoration:underline">重试本批</span></div>
+                <div class="sec"><b>需处理</b><span class="num">可单独重试</span></div>
+                <div class="sec" style="padding-top:0"><span class="chip">12 月 3 日</span><span class="num">2 项 · 第 1、3、5 集</span><span class="num" style="margin-left:auto;text-decoration:underline">重试本批</span></div>
+                <div class="sec"><b>已完成</b><span class="num">5 集</span></div>
+                <p class="hint">批次名四种：<code>单独下载</code> / <code>今天 21:04</code> / <code>12 月 3 日</code> / <code>2025 年 12 月 3 日</code>；集数区间四种：<code>正片</code> / <code>N 项</code> / <code>第 N 集</code> / <code>第 A–B 集</code>（散集走 <code>第 1、3、5 集</code>）。</p>
+              </div>
+              <p class="sc__e">批次头只在组展开时出现；<code>重试本批</code> 在批次没有失败项时点了只弹「本批没有失败项」。</p>
+              <p class="sc__n"><b class="fix">修：</b>「重试本批」在无可重试项时置灰并写原因（R3 的对称面：不给按不动的键），而不是按完弹 toast。批次名与时间用同一套日期格式（<code>downloadBatchLabel</code> 带空格、<code>formatRelativeTime</code> 不带，属 R2 待统一）。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>六种状态的行</b><span class="tag">DownloadItem</span></div>
+              <div class="demo">
+                <div class="row"><span class="tile">28</span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 GB / 约 2.4 GB</span></span><span class="row__m"><span class="chip chip--brand"><i></i>下载中</span><span class="chip chip--tier">1080P</span></span><span class="row__f"><span>486 KB/s</span><span>剩余 21 分 12 秒</span></span></span><button type="button" class="act" aria-label="暂停下载第 28 集"><svg class="ic ic--f"><use href="#i-pause" /></svg></button></div>
+                <div class="row"><span class="tile">29</span><span class="row__b"><span class="row__t"><b>第 29 集</b><span>0 MB / 约 2.4 GB</span></span><span class="row__m"><span class="chip"><i></i>等待中</span><span class="chip">前面还有 2 个</span></span></span><button type="button" class="act" aria-label="查看详情第 29 集"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+                <div class="row"><span class="tile tile--warn">30</span><span class="row__b"><span class="row__t"><b>第 30 集</b><span>0.6 GB / 约 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>已暂停 · 你手动暂停</span><span class="chip">已存 27 分片，可续传</span></span></span><button type="button" class="act" aria-label="继续下载第 30 集"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                <div class="row"><span class="tile tile--ok">7<small>EP</small><span class="tile__ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" /></svg></span></span><span class="row__b"><span class="row__t"><b>正片</b><span>2.3 GB</span></span><span class="row__m"><span class="chip chip--ok"><i></i>已完成</span><span class="chip">MP4</span><span class="chip"><svg class="ic" style="width:9px;height:9px"><use href="#i-sub" /></svg>字幕 1/2</span></span></span><button type="button" class="act act--ok" aria-label="播放 正片"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                <div class="row"><span class="tile tile--err">31</span><span class="row__b"><span class="row__t"><b>第 31 集</b><span>0 MB</span></span><span class="row__e"><svg class="ic" style="width:11px;height:11px;flex:none"><use href="#i-warn" /></svg><span>直链疑似过期：源返回了网页而不是视频清单</span></span><span class="row__m"><button class="btn btn--brand" type="button">换线路重试</button><button class="btn" type="button">看原因</button><span class="num">重试 0/2</span></span></span><button type="button" class="act act--err" aria-label="重试下载第 31 集"><svg class="ic"><use href="#i-retry" /></svg></button></div>
+                <div class="row"><span class="tile">32</span><span class="row__b"><span class="row__t"><b>第 32 集</b><span>0.4 GB / 约 2.4 GB</span></span><span class="row__m"><span class="chip"><i></i>已取消 · 已保留断点</span><span class="chip">可续传</span></span></span><button type="button" class="act" aria-label="查看详情第 32 集"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+              </div>
+              <p class="sc__e">行 = 集号方块 + 主区（标题 / 元数据 / 进度条 / 速度行或错误行）+ 右侧动作键。动作键按状态映射：completed→播放、downloading|queued→暂停、paused→继续、failed→重试、canceled→查看详情。</p>
+              <p class="sc__n"><b class="fix">修：</b>①进度条从「嵌在 button 里」改成行的兄弟节点（现状嵌套交互元素）；②集号方块整块 <code>aria-hidden</code>，无集号时读屏念不到「正片」；③canceled 的键是「查看详情」但图标是 ⋯（点了不弹菜单，图标说谎）；④失败行自带出口而非贴原文。<b class="new">新增：</b>队列位次、可续传、重试余量、暂停原因、封装名、字幕数。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>行内标记（已存在 / 需补）</b><span class="tag">chips</span></div>
+              <div class="demo">
+                <div class="lg">
+                  <span class="chip chip--warn"><i></i>疑似不完整</span>
+                  <span class="chip chip--line">转封装失败，文件仍为 TS</span>
+                  <span class="chip">单独下载</span>
+                  <span class="chip">今天 21:04</span>
+                  <span class="chip chip--tier">最高画质</span>
+                  <span class="chip chip--info"><svg class="ic" style="width:9px;height:9px"><use href="#i-dl" /></svg>约 2.4 GB</span>
+                  <span class="chip"><svg class="ic" style="width:9px;height:9px"><use href="#i-danmaku" /></svg>弹幕已存</span>
+                  <span class="chip"><svg class="ic" style="width:9px;height:9px"><use href="#i-file" /></svg>MP4</span>
+                  <span class="chip"><svg class="ic" style="width:9px;height:9px"><use href="#i-clock" /></svg>重试 1/2</span>
+                </div>
+                <div class="note"><b>口径</b><span>「疑似不完整」只有 <code>:title</code> 悬浮解释（<code>integrityLabelOf</code> 三条：产物文件已丢失 / 仅同作品其它集的 N% / 仅记录字节的 N%），触屏上没有 title；改版把结论直接进详情，徽标只留四个字。</span></div>
+                <div class="note"><b class="new">新增</b><span>「弹幕已存」是本页唯一需要后端配合的标记：下载完成时确实会预取弹幕（<code>downloadService.ts:2335</code>），但结果只写日志、任务上没有字段，界面也就无从显示。要落地需在任务上记一笔。</span></div>
+              </div>
+              <p class="sc__e">现状行内只有六类信息：状态徽标、疑似不完整、体积（HLS 的总数带「约」）、清晰度（非 '—' 才有）、批次名、速度/剩余。</p>
+              <p class="sc__n"><b class="fix">修：</b>「转封装失败，文件仍为 TS」现状是行内硬编码一句红字，与详情弹层里那句「转封装失败（原因），文件保留为 TS」是同义两套话（R2）。<b class="new">新增：</b>失败原因分类角标（网络 / 源 / 空间 / 解码 / DRM）——<code>errorCode</code> 已在任务上但下载页一次都没读过。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>批量模式</b><span class="tag">batch-bar</span></div>
+              <div class="ph">
+                <div class="hd"><span class="hd__t">已选 2 项</span><span class="hd__sp"><span class="num">全选</span><span class="num">反选</span><button class="ib" type="button" aria-label="清除搜索内容"><svg class="ic"><use href="#i-close" /></svg></button></span></div>
+                <div class="body">
+                  <div class="grp">
+                    <div class="row row--sel"><span class="dot dot--on"><svg class="ic" style="width:8px;height:8px"><use href="#i-check" /></svg></span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--brand"><i></i>下载中</span><span class="num">释放约 1.8 GB</span></span></span><button type="button" class="act" aria-label="查看 第 28 集 详情"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+                    <div class="row row--sel"><span class="dot dot--on"><svg class="ic" style="width:8px;height:8px"><use href="#i-check" /></svg></span><span class="row__b"><span class="row__t"><b>第 31 集</b><span>0 MB</span></span><span class="row__m"><span class="chip chip--err"><i></i>失败</span><span class="num">无本地文件</span></span></span><button type="button" class="act" aria-label="查看第 31 集详情"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+                    <div class="row"><span class="dot"></span><span class="row__b"><span class="row__t"><b>第 30 集</b><span>0.6 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>已暂停</span></span></span><button type="button" class="act" aria-label="查看详情第 30 集"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+                    <div class="pad" style="height:56px" ></div>
                   </div>
                 </div>
-                <div class="summary-card__storage">
-                  <strong id="summaryStorage">12.8 GB</strong>
-                  <span id="summaryShows">4 部内容</span>
+                <div class="bbar">
+                  <div class="bbar__t"><span class="num">已选 2 项 · 删除后释放约 1.8 GB</span></div>
+                  <div class="bbar__a"><button class="btn" type="button">取消全选</button><button class="btn" type="button">反选</button><button class="btn btn--danger" type="button" style="margin-left:auto">删除</button></div>
                 </div>
               </div>
-              <div class="progress-track" role="progressbar" aria-label="总下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="81" id="summaryProgress">
-                <span id="summaryProgressFill" style="width:81%"></span>
+              <p class="sc__e">底部条五项：<code>全选</code> / <code>取消全选</code> / <code>反选</code> / <code>已选 N 项</code> / <code>删除</code>。现状 <code>position:fixed</code> + <code>z-index:101</code>，列表末尾没有补留白，最后一条记录被压住。</p>
+              <p class="sc__n"><b class="fix">修：</b>①批量态点行仍是选择，详情入口改由行内 ⋯ 承担（现状批量模式下完全进不去详情）；②批量栏出现时列表补等高留白；③补 <code>role="toolbar"</code> + <code>aria-live</code>；④删除前把「几个任务 / 释放多少 / 哪些文件删不掉」算清楚（R7），删完若有残留文件必须单独说一句。</p>
+            </article>
+          </div>
+        <!-- ============ 4 · 状态与异常 ============ -->
+        <section id="s4">
+          <h2>4 · 「什么都没发生」的六种长相</h2>
+          <p class="lede">
+            骨架、刷新、两种空态、页面错误、后台优化、自动清理——这六态现状都存在，缺的是<b>原因与下一步</b>。
+            R9 要求每一种都自带一个动作。
+          </p>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>首屏骨架 / 手动刷新</b><span class="tag">loading · refreshing</span></div>
+              <div class="demo">
+                <div class="stack" style="gap:6px">
+                  <div class="sk" style="height:12px;width:55%" ></div>
+                  <div class="sk" style="height:8px" ></div>
+                  <div class="sk" style="height:12px;width:32%" ></div>
+                </div>
+                <div class="lg" style="gap:8px"><div class="sk" style="width:52px;height:74px" ></div><div class="sk" style="width:52px;height:74px" ></div><div class="sk" style="width:52px;height:74px" ></div><div class="sk" style="width:52px;height:74px" ></div></div>
+                <div class="bn"><span class="bn__sp"></span><span>正在刷新…</span></div>
               </div>
-              <div class="summary-card__foot">
-                <span class="is-success"><i></i>已完成 <b id="summaryCompleted">22</b></span>
-                <span class="is-brand"><i></i>进行中 <b id="summaryActive">3</b></span>
-                <span class="is-danger"><i></i>失败 <b id="summaryFailed">2</b></span>
+              <p class="sc__e">骨架是汇总卡三行 + 4 张海报位；下拉刷新时底部出现「正在刷新…」。列表<b>没有虚拟滚动也没有分页</b>，记录多时整页渲染。</p>
+              <p class="sc__n"><b class="fix">修：</b>骨架按真实区块形状占位（组头 52px + 行 44px），避免载入完成时整页跳动；刷新态改为页头转圈 + 列表保持可交互，而不是另起一条横幅。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>三种空态</b><span class="tag">EmptyState</span></div>
+              <div class="demo">
+                <div class="emp"><svg class="ic" style="width:22px;height:22px;color:var(--color-text-disabled)"><use href="#i-dl" /></svg><b>还没有下载任务</b><span>在详情页选择集数即可离线观看</span><span class="emp__a"><button class="btn btn--brand" type="button">去媒体库</button></span></div>
+                <div class="emp"><svg class="ic" style="width:22px;height:22px;color:var(--color-text-disabled)"><use href="#i-search" /></svg><b>没有找到相关下载</b><span>没有匹配“士兵”的剧名、集数或批次。</span><span class="emp__a"><button class="btn" type="button">清除搜索</button><button class="btn btn--brand" type="button">放宽到「全部」</button></span></div>
+                <div class="emp"><svg class="ic" style="width:22px;height:22px;color:var(--color-text-disabled)"><use href="#i-info" /></svg><b>该状态下没有任务</b><span>切换到「全部」查看其它下载记录。</span><span class="emp__a"><button class="btn btn--brand" type="button">查看全部</button></span></div>
               </div>
-            </section>
+              <p class="sc__e">三条文案与按钮都是代码原文（<code>:878-881</code>、<code>:1164-1167</code>）。第二种现状只给一个动作，用户分不清是「搜不到」还是「筛走了」。</p>
+              <p class="sc__n"><b class="fix">修：</b>把当前生效的筛选词/页签回显在空态里（「已筛：需处理」），并给出第二个出口。文案不动，只补上下文。</p>
+            </article>
 
-            <div class="search-row">
-              <label class="search-box" for="downloadSearch">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
-                <input id="downloadSearch" type="search" placeholder="搜索剧名、集数或批次" autocomplete="off" aria-label="搜索下载记录">
-                <button class="search-clear" id="searchClear" type="button" aria-label="清除搜索内容" hidden>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-                </button>
-              </label>
-              <button class="sort-button" id="sortButton" type="button" aria-label="当前按最近活动排序，点击切换为剧名排序" title="切换排序">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"/></svg>
-              </button>
-            </div>
-
-            <div class="filter-tabs" role="group" aria-label="下载状态筛选">
-              <button class="filter-tab" type="button" data-filter="all" aria-pressed="true">全部</button>
-              <button class="filter-tab" type="button" data-filter="active" aria-pressed="false">下载中</button>
-              <button class="filter-tab" type="button" data-filter="completed" aria-pressed="false">已完成</button>
-              <button class="filter-tab" type="button" data-filter="failed" aria-pressed="false">失败</button>
-            </div>
-
-            <div class="list-meta">
-              <span class="list-meta__count" id="resultCount" aria-live="polite">4 部内容 · 27 项</span>
-              <button class="text-button" id="completedToggle" type="button">展开已完成</button>
-            </div>
-
-            <div class="media-list" id="mediaList"></div>
-
-            <section class="empty-state" id="emptyState" hidden aria-labelledby="emptyTitle">
-              <div class="empty-state__icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M8.5 9h4M10.5 6.5v5"/></svg>
+            <article class="sc">
+              <div class="sc__h"><b>页面错误与后台优化</b><span class="tag">downloads-error · optimizing-hint</span></div>
+              <div class="demo">
+                <div class="bn bn--err"><i></i><span>本地数据读写失败，请重试</span><span class="bn__a"><button class="btn btn--brand" type="button">重试</button><button class="btn btn--ghost" type="button">复制错误码</button></span></div>
+                <div class="bn"><span class="bn__sp"></span><span>正在优化离线文件 2/7 · 43%</span><span class="bn__a"><span class="num">不占用下载带宽</span></span></div>
+                <div class="bn bn--ok"><i></i><span>已清理 3 集看完的离线文件（约 5.2 GB）</span><span class="bn__a"><button class="btn" type="button">查看</button></span></div>
+                <p class="hint">错误原文直接来自 <code>downloads.error.message</code>；改版在末尾补一个错误码出口，方便反馈时定位（<code>errorCode</code> 已在 store，只是从没上屏）。</p>
               </div>
-              <h3 id="emptyTitle">没有找到相关下载</h3>
-              <p id="emptyDescription">试试剧名、集数或批次日期。</p>
-              <div class="empty-state__suggestions" id="emptySuggestions">
-                <button type="button" data-suggestion="士兵">士兵突击</button>
-                <button type="button" data-suggestion="第 11 集">第 11 集</button>
-                <button type="button" data-suggestion="11 月 28 日">11 月 28 日</button>
+              <p class="sc__e">优化提示 = 存量离线文件后台转封装（<code>optimizing.active</code>）；清理提示 = 看完 N 天自动删（7 天内可撤销）。两者与错误卡同宽同位。</p>
+              <p class="sc__n"><b class="fix">修：</b>错误卡 <code>role="alert"</code> 独占错误级、其余降为状态行并可折叠成一行；「正在优化」补一句代价（会不会抢带宽、能不能暂停），现在只有个转圈。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>单集被清理后的回位</b><span class="tag">B6 撤销</span></div>
+              <div class="demo">
+                <div class="row"><span class="tile tile--warn">12</span><span class="row__b"><span class="row__t"><b>第 12 集</b><span>已清理</span></span><span class="row__m"><span class="chip chip--warn"><i></i>看完 7 天后自动清理</span><span class="chip">进度已保留 41:07</span></span><span class="row__f"><span>看完于 11 月 26 日</span><span>清理于 12 月 3 日</span></span></span><button type="button" class="act act--brand" aria-label="撤销清理，重新下载 第 12 集"><svg class="ic"><use href="#i-retry" /></svg></button></div>
+                <div class="note"><b class="new">新增</b><span>现状清理台账只在页顶一条横幅 + 弹层列表里，<b>列表内看不到「这一集被自动清掉了」</b>：记录被删后行也消失，用户以为下载丢了。改版保留一条灰色「已清理」行（可撤销，7 天窗口内）。</span></div>
               </div>
-              <button class="empty-state__reset" id="emptyReset" type="button">清除搜索</button>
-            </section>
+              <p class="sc__e">撤销的语义代码写得很清楚：<code>撤销是把这一集重新加入下载队列（会再次消耗流量）。记录保留 7 天，过期后需自行重新下载；观看进度从未删除。</code></p>
+              <p class="sc__n"><b class="fix">修：</b>把这句长说明从弹层挪到行内一级（点「已清理」即可看到），弹层只留台账。</p>
+            </article>
+          </div>
+        </section>
+
+        <!-- ============ 5 · 弹层族 ============ -->
+        <section id="s5">
+          <h2>5 · 三个弹层与七种确认</h2>
+          <p class="lede">
+            本页现有 3 个 BottomSheet（下载操作 / 任务详情 / 自动清理记录）与 7 处确认框。
+            改版不增加弹层数量，只把「按不动的键」和「删完才知道的后果」处理掉。
+          </p>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>下载操作（三点菜单）</b><span class="tag">02 底部弹层</span></div>
+              <div class="ph">
+                <div class="hd"><span class="hd__t">下载</span><span class="hd__sp"><button class="ib" type="button" id="opsBtn" aria-expanded="true" aria-label="下载操作"><svg class="ic ic--f"><use href="#i-more" /></svg></button></span></div>
+                <div class="body"><div class="grp"><div class="row"><span class="tile ">28</span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--brand"><i></i>下载中</span></span><span class="bar"><span style="width:75%"></span></span></span><button type="button" class="act" aria-label="暂停下载第 28 集"><svg class="ic ic--f"><use href="#i-pause"></use></svg></button></div><div class="row"><span class="tile ">29</span><span class="row__b"><span class="row__t"><b>第 29 集</b><span>0 / 2.4 GB</span></span><span class="row__m"><span class="chip"><i></i>等待中</span></span></span><button type="button" class="act" aria-label="查看详情第 29 集"><svg class="ic ic--f"><use href="#i-more"></use></svg></button></div><div class="row"><span class="tile tile--warn">30</span><span class="row__b"><span class="row__t"><b>第 30 集</b><span>0.6 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>已暂停 · 你手动暂停</span></span></span><button type="button" class="act" aria-label="继续下载第 30 集"><svg class="ic ic--f"><use href="#i-play"></use></svg></button></div></div><div class="pad"></div></div>
+                <div class="scrim" id="opsScrim"></div>
+                <div class="sh" id="opsSheet">
+                  <div class="sh__grab" ></div>
+                  <div class="sh__h"><b>下载操作</b><span class="num" style="margin-left:auto">3 项进行中</span><button class="ib x" type="button" id="opsClose" aria-label="关闭"><svg class="ic"><use href="#i-close" /></svg></button></div>
+                  <div class="sh__b" data-radio>
+                    <button class="mi" type="button"><svg class="ic ic--f" style="width:14px"><use href="#i-pause" /></svg>全部暂停<small>1 个在飞</small></button>
+                    <button class="mi" type="button"><svg class="ic ic--f" style="width:14px"><use href="#i-play" /></svg>全部继续<small>含 1 个手动暂停</small></button>
+                    <button class="mi" type="button" aria-disabled="true"><svg class="ic ic--f" style="width:14px"><use href="#i-play" /></svg>全部继续<small>没有已暂停任务</small></button>
+                    <button class="mi mi--danger" type="button"><svg class="ic" style="width:14px"><use href="#i-trash" /></svg>清除已完成记录<small>5 条 · 释放 8.4 GB</small></button>
+                    <button class="mi mi--danger" type="button"><svg class="ic" style="width:14px"><use href="#i-warn" /></svg>清理失败任务<small>1 个</small></button>
+                    <button class="mi" type="button"><svg class="ic" style="width:14px"><use href="#i-retry" /></svg>刷新<small>重算占用与水位</small></button>
+                    <button class="mi" type="button"><svg class="ic" style="width:14px"><use href="#i-gauge" /></svg>下载设置<small>限速 / 仅 Wi-Fi / 队列</small></button>
+                  </div>
+                </div>
+              </div>
+              <p class="sc__e">五项原文：<code>全部暂停</code> / <code>全部继续</code> / <code>清除已完成记录</code> / <code>清理失败任务</code> / <code>刷新</code>。刷新走 <code>refresh()</code> 但<b>不关闭菜单</b>，弹层还压在转圈的列表上。</p>
+              <p class="sc__n"><b class="fix">修：</b>刷新后收起弹层；破坏性两项带数量与释放量（R7）；无可操作对象时置灰并写原因，而不是点了弹「没有失败的任务」。<b class="new">新增：</b>「下载设置」直达——限速、仅 Wi-Fi、队列上限这些影响本页读数的开关全在设置页，中间没有任何桥。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>任务详情</b><span class="tag">02 底部弹层 · 10 个动作</span></div>
+              <div class="ph">
+                <div class="hd"><span class="hd__t">士兵突击 第 31 集</span><span class="hd__sp"><button class="ib" type="button" id="detailBtn" aria-expanded="true" aria-label="查看第 31 集详情"><svg class="ic ic--f"><use href="#i-more" /></svg></button></span></div>
+                <div class="body"><div class="grp"><div class="row"><span class="tile tile--warn">30</span><span class="row__b"><span class="row__t"><b>第 30 集</b><span>0.6 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>已暂停 · 你手动暂停</span></span></span><button type="button" class="act" aria-label="继续下载第 30 集"><svg class="ic ic--f"><use href="#i-play"></use></svg></button></div><div class="row"><span class="tile tile--err">31</span><span class="row__b"><span class="row__t"><b>第 31 集</b><span>0 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--err"><i></i>失败</span></span></span><button type="button" class="act" aria-label="重试下载第 31 集"><svg class="ic ic--f"><use href="#i-retry"></use></svg></button></div></div><div class="pad"></div></div>
+                <div class="sh" id="detailSheet" style="max-height:88%">
+                  <div class="sh__grab" ></div>
+                  <div class="sh__h"><b>第 31 集</b><span class="chip chip--err" style="margin-left:6px"><i></i>失败</span><button class="ib x" type="button" id="detailClose" aria-label="关闭"><svg class="ic"><use href="#i-close" /></svg></button></div>
+                  <div class="sh__b">
+                    <dl>
+                      <div class="kv"><dt>集号</dt><dd>第 31 集</dd></div>
+                      <div class="kv"><dt>状态</dt><dd>失败 · 重试 1/2</dd></div>
+                      <div class="kv"><dt>来源</dt><dd>线路 2 · 最高画质</dd></div>
+                      <div class="kv"><dt>产物</dt><dd class="mut">未落盘 · 0 MB / 约 2.4 GB</dd></div>
+                      <div class="kv"><dt>原因</dt><dd>源返回了网页而不是视频清单（直链可能过期或被限流），请稍后重试或换线路</dd></div>
+                      <div class="kv"><dt>错误码</dt><dd>E_NETWORK</dd></div>
+                    </dl>
+                    <p class="hint">修复拖动索引会只读扫描原文件；时间轴不可靠时不会改写文件。</p>
+                    <button class="mi mi--danger" type="button"><svg class="ic" style="width:14px"><use href="#i-swap" /></svg>换线路重试<small>可重试</small></button>
+                    <button class="mi" type="button"><svg class="ic" style="width:14px"><use href="#i-retry" /></svg>重试<small>还剩 1 次</small></button>
+                    <button class="mi" type="button"><svg class="ic" style="width:14px"><use href="#i-file" /></svg>重新扫描并修复拖动索引</button>
+                    <button class="mi" type="button"><svg class="ic" style="width:14px"><use href="#i-dl" /></svg>安全重新下载<small>产物复检通过才替换</small></button>
+                    <button class="mi mi--danger" type="button"><svg class="ic" style="width:14px"><use href="#i-trash" /></svg>删除任务与文件</button>
+                  </div>
+                </div>
+              </div>
+              <p class="sc__e">现状四项读数：集号（无集号写「单片」）、状态、转封装结果、完整性说明，末尾原样吐 <code>errorMessage</code>。动作按状态出现：暂停 / 继续 / 置顶到队列前面 / 重试 / 播放 / 分享视频文件 / 重新扫描并修复拖动索引 / 安全重新下载 / 重新下载（产物疑似不完整） / 删除任务与文件。</p>
+              <p class="sc__n"><b class="fix">修：</b>错误原文降级为「详情里的详情」，一级先给分类与人话处置；补 <code>errorCode</code>、线路、重试余量（都在任务上）。<b class="new">新增：</b>「换线路重试」——失败文案自己写着「请更换线路或源」，但本页没有换线路的入口。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>自动清理台账</b><span class="tag">02 底部弹层</span></div>
+              <div class="demo">
+                <div class="sh__h"><b>自动清理记录</b><span class="num" style="margin-left:auto">保留 7 天</span></div>
+                <div class="sh__b">
+                  <div class="mi"><svg class="ic" style="width:14px"><use href="#i-file" /></svg><span style="min-width:0">第 12 集 · 士兵突击<br /><small style="color:var(--color-text-tertiary)">看完于 11 月 26 日 · 清理于 12 月 3 日</small></span><button class="btn btn--brand" style="margin-left:auto" type="button">撤销</button></div>
+                  <div class="mi"><svg class="ic" style="width:14px"><use href="#i-warn" /></svg><span style="min-width:0">第 8 集 · 士兵突击<br /><small style="color:var(--color-text-tertiary)">文件未能删除，仅清理了任务记录</small></span><button class="btn" type="button" aria-disabled="true">入队中…</button></div>
+                  <p class="hint">撤销是把这一集重新加入下载队列（会再次消耗流量）。记录保留 7 天，过期后需自行重新下载；观看进度从未删除。</p>
+                </div>
+              </div>
+              <p class="sc__e">行内三种文本：<code>第 N 集</code> / <code>看完于 …</code> / <code>清理于 …</code>，外加一条「文件未能删除，仅清理了任务记录」；按钮两态 <code>撤销</code> ↔ <code>入队中…</code>。</p>
+              <p class="sc__n"><b class="fix">修：</b>「文件没删掉」是警告不是常态，行内改警告色并给「手动清理」出口；撤销后关掉的这行要留在列表里变成「已取消/排队中」，不要凭空消失（R5 让位而不遮断的台账版）。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>确认卡（07 居中）</b><span class="tag">7 处，措辞待统一</span></div>
+              <div class="ph">
+                <div class="hd"><span class="hd__t">下载</span><span class="hd__sp"><button class="ib" type="button" id="dlgBtn" aria-expanded="true" aria-label="批量删除"><svg class="ic" style="width:13px"><use href="#i-trash" /></svg></button></span></div>
+                <div class="body"><div class="grp"><div class="row row--sel"><span class="tile">28<span class="tile__ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check"></use></svg></span></span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 GB</span></span><span class="row__m"><span class="chip chip--ok"><i></i>已完成</span></span></span><button type="button" class="act" aria-label="查看详情第 28 集"><svg class="ic ic--f"><use href="#i-more"></use></svg></button></div><div class="row row--sel"><span class="tile">30<span class="tile__ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check"></use></svg></span></span><span class="row__b"><span class="row__t"><b>第 30 集</b><span>0.6 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>已暂停</span></span></span><button type="button" class="act" aria-label="查看详情第 30 集"><svg class="ic ic--f"><use href="#i-more"></use></svg></button></div><div class="row"><span class="tile">31</span><span class="row__b"><span class="row__t"><b>第 31 集</b><span>0 GB</span></span><span class="row__m"><span class="chip chip--err"><i></i>失败</span></span></span><button type="button" class="act" aria-label="查看详情第 31 集"><svg class="ic ic--f"><use href="#i-more"></use></svg></button></div></div><div class="pad"></div></div>
+                <div class="scrim" id="dlgScrim"></div>
+                <div class="dlg" id="dlgCard">
+                  <b>删除 3 个任务？</b>
+                  <p>将删除选中的下载任务与本地文件，此操作不可撤销。</p>
+                  <p style="color:var(--color-text-tertiary);font-family:var(--font-family-number)">预计释放 2.4 GB · 其中 1 个任务有本地文件未入册</p>
+                  <div class="dlg__f"><button class="btn" type="button" id="dlgCancel">取消</button><button class="btn btn--danger" type="button">删除</button></div>
+                </div>
+              </div>
+              <div class="tbl">
+                <table class="reg">
+                  <thead><tr><th>场景</th><th>标题 / 正文 / 确认键</th></tr></thead>
+                  <tbody>
+                    <tr><td><b>批量删除</b></td><td>删除 N 个任务？ · 将删除选中的下载任务与本地文件，此操作不可撤销。 · <b>删除</b></td></tr>
+                    <tr><td><b>组内已完成</b></td><td>删除《剧名》的已完成任务？ · 将删除 N 个任务与本地文件，此操作不可撤销。 · <b>删除</b></td></tr>
+                    <tr><td><b>单任务</b></td><td>删除下载？ · 将删除「剧名 第 N 集」的本地文件与记录。 · <b>删除</b></td></tr>
+                    <tr><td><b>清除已完成</b></td><td>清除已完成记录？ · 将删除全部已完成任务的记录与本地文件（释放存储空间），此操作不可撤销。 · <b>清除</b></td></tr>
+                    <tr><td><b>清理失败</b></td><td>清理 N 个失败任务？ · 将删除所有状态为“失败”的任务记录与文件。 · <b>清理</b></td></tr>
+                    <tr><td><b>安全重下</b></td><td>安全重新下载？ · 将新建独立候选任务；下载并复检通过后才替换当前文件。失败或取消不会影响原文件。 · <b>开始候选下载</b></td></tr>
+                    <tr><td><b>完整性重下</b></td><td>重新下载这一集？ · 疑似不完整：… 。将清空进度并重新下载，原文件会被覆盖。 · <b>重新下载</b></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="sc__e">七个确认框，动词四种（删除 / 清除 / 清理 / 重新下载），且<b>没有一处提前说会释放多少</b>——只有删完之后才可能弹「记录已删除，但本地文件没删掉，需手动清理」。</p>
+              <p class="sc__n"><b class="fix">修（R7）：</b>统一为「标题问范围、正文说后果、按钮用同一个动词」，破坏性三件（删除/清除/清理）共用一套模板并在正文补释放量与不可撤销；执行后若有残留文件，用同一条 toast 的失败分支而不是静默。</p>
+            </article>
+          </div>
+        <!-- ============ 6 · 状态机与口径 ============ -->
+        <section id="s6">
+          <h2>6 · 一条任务的一生，与三套进度口径</h2>
+          <p class="lede">
+            界面不该让用户猜「它是不是卡住了」。把服务层已有的阶段、闸门、重试预算搬到台面上，
+            是这版最大的信息来源——<b>不需要新后端能力</b>。
+          </p>
+          <div class="fam">
+            <div class="fam__i"><p class="fam__k">阶段链</p><b>六段，两段可选</b><p>解析地址 → 入队 → 分片下载 → 合并 → 转封装（仅 Android 且开启时）→ 交付。预检在代码里存在但从未挂载，所以链路上不画它。</p></div>
+            <div class="fam__i"><p class="fam__k">停滞判定</p><b>60s / 90s</b><p>HLS 分片 60 秒无进展自动中断；watchdog 每 30 秒扫一次、90 秒无更新判定停滞，报「停滞 Ns」。行内该给「已停 N 秒」而不是继续显示上一次速度。</p></div>
+            <div class="fam__i"><p class="fam__k">重试预算</p><b>2 次 · 1s / 3s</b><p><code>DOWNLOAD_MAX_RETRIES = 2</code>、退避 <code>[1000, 3000]</code>；不可重试的错误码直接置失败。手动重试会把 retries 清零并清掉错误信息。</p></div>
+            <div class="fam__i"><p class="fam__k">断点</p><b>已写分片 + 可续传</b><p>失败/取消时保留断点，报「HLS 分片不完整（已写 N/M），已保留断点等待续传」；续传失败会报「该地址不支持断点续传，将重新下载」。</p></div>
+            <div class="fam__i"><p class="fam__k">僵尸任务</p><b>重启后两态</b><p>应用重启把在飞任务变成 paused（带隐藏原因）或 failed 并写「应用重启，下载中断」；孤儿重排上限 3 次。界面上要能区分「等你点继续」与「系统替你暂停」。</p></div>
+            <div class="fam__i"><p class="fam__k">落盘节奏</p><b>2s 写库 / 50ms 测速</b><p>进度每 2 秒持久化一次，速度窗口 3 秒、tick 50 毫秒。行内进度条动得像「停一下跳一格」就是这个差造成的，改版按 tick 插值。</p></div>
           </div>
 
-          <nav class="tabbar" aria-label="主导航">
-            <button class="tabbar__item" type="button" data-tab="首页">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
-              <span>首页</span>
-            </button>
-            <button class="tabbar__item" type="button" data-tab="媒体库">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
-              <span>媒体库</span>
-            </button>
-            <button class="tabbar__item is-active" type="button" data-tab="下载" aria-current="page">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 20h16"/></svg>
-              <span>下载</span>
-              <i class="tabbar__dot"></i>
-            </button>
-            <button class="tabbar__item" type="button" data-tab="我的">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
-              <span>我的</span>
-            </button>
-          </nav>
-        </div>
+          <div class="demo demo--wide" style="width:100%;max-width:920px">
+            <span class="demo__k">一条 HLS 任务从入队到交付（含两条异常分支）</span>
+            <div class="tl">
+              <span class="tl__s is-done"><i></i>解析地址</span><span class="tl__x">→</span>
+              <span class="tl__s is-done"><i></i>入队 · 队列上限 200</span><span class="tl__x">→</span>
+              <span class="tl__s is-now"><i></i>分片下载 · 108/144</span><span class="tl__x">→</span>
+              <span class="tl__s"><i></i>合并 TS</span><span class="tl__x">→</span>
+              <span class="tl__s"><i></i>转封装 MP4 · 上限 300s</span><span class="tl__x">→</span>
+              <span class="tl__s"><i></i>交付 · 生成播放清单</span>
+            </div>
+            <div class="tl">
+              <span class="tl__x">异常</span>
+              <span class="tl__s is-bad"><i></i>停滞 60s → 自动中断</span><span class="tl__x">→</span>
+              <span class="tl__s is-bad"><i></i>重试 1/2 · 等 1s</span><span class="tl__x">→</span>
+              <span class="tl__s is-bad"><i></i>失败 · 保留断点 27 片</span>
+            </div>
+            <p class="hint">并发预算：同时 2 个任务（1/2/3 可调）× 每任务 6 路分片（3/6/8 可调）。这两档都在设置页，下载页只在「同时下载数」改过后才间接体现，改版把它写在水位卡里。</p>
+          </div>
+
+          <h3 class="sg-h">三套进度口径，一张表说清</h3>
+          <div class="tbl">
+            <table class="reg">
+              <thead><tr><th>位置</th><th>算法</th><th>现状显示</th><th>改版显示</th></tr></thead>
+              <tbody>
+                <tr><td><b>汇总卡</b></td><td><code>round(completed / total × 100)</code>，按<b>任务条数</b></td><td>62% 总进度</td><td>62% 总进度 · 按任务数（5/8）</td></tr>
+                <tr><td><b>内容组头</b></td><td>组内<b>集数</b>加权（weightSum / rows）</td><td>一条无说明的进度条</td><td>按集 7/12 + 进度条</td></tr>
+                <tr><td><b>单行</b></td><td><code>downloadedBytes / totalBytes</code>，按<b>字节</b>，最小宽度夹 2%</td><td>1.8 GB / 约 2.4 GB + 进度条</td><td>75% + 分片 108/144，「约」保留</td></tr>
+                <tr><td><b>后台优化</b></td><td><code>done+1 / total</code> + <code>round(percent×100)</code></td><td>正在优化离线文件 2/7 · 43%</td><td>同文案，补「不抢带宽 / 可暂停」</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 class="sg-h">一个参数一个主人（改版后各归各位）</h3>
+          <div class="tbl">
+            <table class="reg">
+              <thead><tr><th>参数</th><th>现状有几份</th><th>建议主人</th></tr></thead>
+              <tbody>
+                <tr><td><b>状态中文名</b></td><td>2 份：页面「排队中」vs 行内「等待中 / 等待网络 / 转封装中」</td><td>合并为一张表，含 offline 与 remuxing 两个修饰分支</td></tr>
+                <tr><td><b>限速档位</b></td><td>4 份：数值常量 + 设置页两处（label 与弹层）+ 本页「慢速 512KB/s」</td><td>常量表带 <code>{value, label, desc}</code>，设置页与本页都从这里取</td></tr>
+                <tr><td><b>HLS 清晰度</b></td><td>4 种写法：最高 / 最高可用 / 最高画质 / MAX</td><td>badge 用「最高画质」，选项列表用「最高可用」的话必须同源于一份 label 表</td></tr>
+                <tr><td><b>队列上限</b></td><td>3 份：常量数组 + 服务层重新字面量校验 + 设置页 <code>as const</code></td><td>常量数组，校验用 <code>includes</code></td></tr>
+                <tr><td><b>并发 / 分片并发</b></td><td>各 3 份（常量、类型字面量联合、设置页数组）</td><td>档位表 + 由表推导类型</td></tr>
+                <tr><td><b>自动清理天数</b></td><td>3 份：设置页数组、函数签名联合、本页写死「记录保留 7 天」</td><td>天数表 + 台账文案从撤销窗口常量生成</td></tr>
+                <tr><td><b>1GB 建议</b></td><td>3 份：常量 + store 文案 + 引擎文案（两句不同）</td><td>一条 message 模板</td></tr>
+                <tr><td><b>「需处理」的定义</b></td><td>组内 = failed + canceled，页签只有「失败」</td><td>同一个 computed 供两处</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- ============ 7 · 联动、主题与无障碍 ============ -->
+        <section id="s7">
+          <h2>7 · 联动、浅色与无障碍</h2>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>与其它页的接线</b><span class="tag">现状 vs 应有</span></div>
+              <div class="tbl">
+                <table class="reg">
+                  <thead><tr><th>对面</th><th>现在</th><th>改版</th></tr></thead>
+                  <tbody>
+                    <tr><td><b>播放页</b></td><td>completed 行点「播放」跳 <code>player</code> 带 <code>local=1</code> 与原线路 ID</td><td>不变；本地文件缺失回退在线时，行内标「原件已丢失」</td></tr>
+                    <tr><td><b>系统通知</b></td><td>渠道「下载」/「下载完成」，正文「视频下载」「下载中 3/8」「43% · 486 KB/s」「剩余约 21 分钟」「转封装中…」</td><td><b class="new">新增</b>：通知点击回本页并定位该任务（现状无 pending intent，且本页完全不读路由参数）</td></tr>
+                    <tr><td><b>完成提示</b></td><td>聚合窗口 1.2s：「N 个下载完成」「剧名 等 N 项」「《剧名》N 项下载完成」「前 3 个、…等已下载（共 N 集）」</td><td>不变；toast 上补「查看」动作直达该行</td></tr>
+                    <tr><td><b>设置页</b></td><td>10 项下载设置，无一条链接回本页</td><td>双向：本页三点菜单加「下载设置」，设置页「下载占用」加「去下载记录」</td></tr>
+                    <tr><td><b>详情页</b></td><td>入队回执四句：「已加入 N 集」「N 集已存在」「N 集因队列已满未加入」「已加入 N 集，M 集已在下载列表中」+ 动作「查看下载」</td><td>跳过来时带上筛选/定位参数，不要只落在页首</td></tr>
+                    <tr><td><b>底栏 Tab</b></td><td>角标 = downloading + queued + paused，&gt;99 → 99+，<code>aria-hidden</code></td><td>补 aria-label；角标口径与「进行中」页签保持一致并同名</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="sc__e">播放/通知/入队三向联动现状是<b>单向</b>的：能出去、不能回来。</p>
+              <p class="sc__n"><b class="new">新增（需确认）：</b>本页接受 <code>?filter=</code> 与 <code>?taskId=</code> 两个参数并滚动定位——这是路由层改动，不只是样式。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>浅色主题</b><span class="tag">下载页不是暗色孤岛</span></div>
+              <div class="demo">
+                <div class="row"><span class="tile tile--ok">7<span class="tile__ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" /></svg></span></span><span class="row__b"><span class="row__t"><b>正片</b><span>2.3 GB</span></span><span class="row__m"><span class="chip chip--ok"><i></i>已完成</span><span class="chip chip--warn"><i></i>疑似不完整</span><span class="chip chip--err"><i></i>失败</span><span class="chip chip--brand"><i></i>下载中</span></span></span><button type="button" class="act act--ok" aria-label="继续下载正片"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                <div class="bn bn--warn"><i></i><span>剩余 320 MB，低于入队水位 500 MB：新建下载已拦截，清理空间后重试</span></div>
+                <p class="hint">用右上角「浅色」切换：四种状态色都带圆点或图标，不只靠色相；<code>--color-*-soft</code> 在浅色下自动换底，无需为下载页写第二套常量。</p>
+              </div>
+              <p class="sc__e">现状样式基本全走令牌，但混了几处硬编码：<code>.batch-bar { box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08) }</code>、<code>color: white</code>、<code>.media-group__poster { border-radius: 10px }</code>（档位只有 8/12/14/16/22）、若干 magic 高度与 380/520/120ms 字面时长，另有 <code>--color-bg-hover</code>、<code>--color-danger-dark</code> 两个不在 <code>tokens.css</code> 里的名字（等于没生效）。</p>
+              <p class="sc__n"><b class="fix">修：</b>硬编码换成令牌（<code>--color-overlay-subtle</code> / <code>--color-text-on-brand</code> / <code>--radius-md</code> / <code>--duration-*</code>）；两个失效令牌改名到存在的语义色；正文最小字号从 9–9.5px 提到 10px 一档，数值列继续用 <code>--font-family-number</code> 保持对齐。</p>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>无障碍与结构</b><span class="tag">逐条可核</span></div>
+              <ul class="tick">
+                <li>集号方块整体 <code>aria-hidden="true"</code>：无集号时读屏听不到「正片」，只有视觉能看到 → 标题里补上集数。</li>
+                <li>进度条 <code>role="progressbar"</code> 目前<b>嵌在按钮内部</b>（交互元素套交互元素）→ 移到行的兄弟节点并带 <code>aria-valuetext</code>「75%，1.8 / 2.4 GB」。</li>
+                <li>组头按钮无 <code>aria-label</code>、批量栏无 <code>role</code> / <code>aria-live</code> → 补齐；「已选 N 项」变化需播报。</li>
+                <li>「疑似不完整」的解释只在 <code>:title</code> 里 → 触屏拿不到，改为进详情 + <code>aria-describedby</code>。</li>
+                <li>行内 ⋯ 图标在 canceled 态其实是「查看详情」而非菜单 → 换成详情图标，与 aria 文本一致。</li>
+                <li>弹层焦点：现状 Esc 只关最上层，且线路列表会在抽屉上再叠模态（本页无此问题，但改版加「换线路」时必须遵守 R5：面板不叠面板）。</li>
+                <li>触控热区：动作键现状 26–28px，改版保持视觉尺寸但用 <code>::after</code> 扩到 44px；集数与 chip 不做点击目标。</li>
+                <li>动效：全部走 <code>--duration-fast/base</code> + <code>prefers-reduced-motion</code> 归零，进度条改 <code>transform: scaleX()</code> 而不是动 <code>width</code>。</li>
+              </ul>
+            </article>
+
+            <article class="sc sc--wide">
+              <div class="sc__h"><b>横屏 / 宽桌面</b><span class="tag">现状完全没有</span></div>
+              <div class="ph ph--wide">
+                <div class="hd"><span class="hd__t">下载</span><span class="hd__sp"><span class="num">4 部内容 · 8 项</span></span></div>
+                <div class="wide-2">
+                  <div class="body" style="padding:0">
+                    <div class="grp">
+                      <div class="grp__h"><span class="poster poster--wide">1080P</span><span class="grp__b"><span class="grp__t">士兵突击</span><span class="grp__m"><span class="chip chip--tier">最高画质</span><span>已下载 5 集</span><span>2 集进行中</span></span><span class="bar"><span style="width:58%" ></span></span></span></div>
+                      <div class="row"><span class="tile">28</span><span class="row__b"><span class="row__t"><b>第 28 集</b><span>1.8 / 2.4 GB</span></span><span class="bar bar--seg"><span style="width:75%" ></span></span></span><button type="button" class="act" aria-label="暂停下载第 28 集"><svg class="ic ic--f"><use href="#i-pause" /></svg></button></div>
+                      <div class="row"><span class="tile tile--warn">29</span><span class="row__b"><span class="row__t"><b>第 29 集</b><span>0.6 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>等待网络</span></span></span><button type="button" class="act" aria-label="继续下载第 29 集"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                      <div class="row"><span class="tile tile--err">30</span><span class="row__b"><span class="row__t"><b>第 30 集</b><span>0 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--err"><i></i>失败</span></span></span><button type="button" class="act" aria-label="重试下载第 30 集"><svg class="ic ic--f"><use href="#i-retry" /></svg></button></div>
+                      <div class="row"><span class="tile tile--ok">31<span class="tile__ck"><svg class="ic" style="width:12px;height:12px"><use href="#i-check" /></svg></span></span><span class="row__b"><span class="row__t"><b>第 31 集</b><span>2.4 GB</span></span><span class="row__m"><span class="chip chip--ok"><i></i>已完成</span><span class="chip chip--tier">MP4</span></span></span><button type="button" class="act" aria-label="播放第 31 集"><svg class="ic ic--f"><use href="#i-play" /></svg></button></div>
+                      <div class="row"><span class="tile">32</span><span class="row__b"><span class="row__t"><b>第 32 集</b><span>0 / 2.4 GB</span></span><span class="row__m"><span class="chip"><i></i>等待中</span><span>前面还有 2 个</span></span></span><button type="button" class="act" aria-label="查看详情第 32 集"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+                      <div class="row"><span class="tile tile--warn">33</span><span class="row__b"><span class="row__t"><b>第 33 集</b><span>0.9 / 2.4 GB</span></span><span class="row__m"><span class="chip chip--warn"><i></i>已取消 · 已保留断点</span><span>已存 27 分片，可续传</span></span></span><button type="button" class="act" aria-label="查看详情第 33 集"><svg class="ic ic--f"><use href="#i-more" /></svg></button></div>
+                    </div>
+                  </div>
+                  <aside class="stack" style="border-left:1px solid var(--color-divider);padding-left:10px">
+                    <span class="demo__k">选中任务</span>
+                    <div class="tl"><span class="tl__s is-done"><i></i>解析</span><span class="tl__s is-now"><i></i>分片 108/144</span><span class="tl__s"><i></i>合并</span></div>
+                    <dl>
+                      <div class="kv"><dt>速度</dt><dd>486 KB/s</dd></div>
+                      <div class="kv"><dt>剩余</dt><dd>21 分 12 秒</dd></div>
+                      <div class="kv"><dt>线路</dt><dd>线路 2 · 最高画质</dd></div>
+                      <div class="kv"><dt>重试</dt><dd>0/2</dd></div>
+                    </dl>
+                    <div class="lg"><button class="btn btn--brand" type="button">暂停</button><button class="btn" type="button">分享视频文件</button></div>
+                  </aside>
+                </div>
+              </div>
+              <p class="sc__e">现状模板里<b>没有任何横屏分支</b>：横屏时列表按同一列铺满，行宽拉到 1200px，速度/剩余两个数字各贴两端，中间一片空。</p>
+              <p class="sc__n"><b class="new">新增（需确认）：</b>&ge;900px 时改为「列表 + 常驻详情侧栏」，省掉一次弹层往返；窄桌面（400px）仍走单列 + 弹层。这是布局分支，不是纯样式。</p>
+            </article>
+          </div>
+        </section>
+
+        <!-- ============ 8 · 诚实清单 ============ -->
+        <section id="s8">
+          <h2>8 · 不该画进设计的部分</h2>
+          <p class="lede">
+            这一节专门放<b>代码里没有</b>的东西：要么是死组件、要么我核对过确实不存在。把它们画出来就是给用户许诺做不到的功能。
+          </p>
+          <div class="sg">
+            <article class="sc">
+              <div class="sc__h"><b>存在但从未挂载 / 从未被读</b><span class="tag">死代码</span></div>
+              <ul class="tick">
+                <li><code>DownloadPreflightSheet.vue</code>（369 行，含「下载预检」「正在检查地址、空间与网络…」「DRM 加密 / 无法下载 / 可下载（分片探测异常）/ 可下载」「共 N 集，可下载 M 集」）——<b>零 importer</b>，连它自己的服务注释都承认。所以本稿<b>没有画预检面板</b>；下单侧真实存在的是选集弹层的「预检中…」（这句话本身不实）。</li>
+                <li><code>DownloadBatchGroup.vue</code>（含「无失败项 / 重试本批失败项 / 删除本批已完成」）——<b>零引用</b>，真实分组渲染在 <code>DownloadsView.vue</code> 里，文案是「重试本批 / 删除已完成」。</li>
+                <li><code>downloadPhaseRegistry</code> 的阶段标签（「转封装 MP4」「fMP4 交付复检」）——UI 未消费，只有 <code>remux+start</code> 事件透出来变成「转封装中」。</li>
+                <li>任务上的 <code>pausedBy</code>、<code>retries/maxRetries</code>、<code>resumable</code>、<code>completedSegments</code>、<code>container</code>、<code>lineId/sourceId</code>、<code>filePath</code>、<code>preflight</code>、<code>priority</code>——<b>字段有值，页面不读</b>。本稿里凡是引用它们的，都在卡片上用「新增」标出。</li>
+                <li><code>downloadStore.speed</code> 与 <code>refreshSpeed()</code>——store 备好的响应式速度，视图层从不调用，于是页面自己包了个不刷新的 getter。</li>
+              </ul>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>核对过：确实不存在</b><span class="tag">R10</span></div>
+              <ul class="tick">
+                <li><b>下载优先级分层</b>（高/中/低）——只有「置顶到队列前面」一个动作，<code>priority</code> 只是入队时间戳。</li>
+                <li><b>按来源/线路筛选</b>——筛选值只有五个，没有源维度；列表也不显示来源线路名。</li>
+                <li><b>按体积或剩余量排序</b>——排序只有「最近活动 / 剧名」两档。</li>
+                <li><b>任务备注 / 标签</b>——类型里没有该字段。</li>
+                <li><b>下载目录/存储路径切换</b>——全仓没有路径选择入口，产物固定落在 <code>downloads/{内容}/{集}.{ext}</code>。</li>
+                <li><b>「后台下载」开关</b>——最接近的是「启动时自动续传」和限速档位的描述文字。</li>
+                <li><b>批量选择上限</b>——入队侧有「单批最多 50 集」，<b>记录页的批量选择没有上限，也就没有对应文案</b>。</li>
+                <li><b>离线弹幕可用性标记</b>——弹幕预取只写日志，任务和界面都没有痕迹。</li>
+                <li><b>诊断包 / 失败原因分组视图</b>——「诊断」字面量只在订阅导入路径；下载页错误全为原样输出。<b>「文件自检」在播放页的更多菜单里，不在本页。</b></li>
+                <li><b>虚拟列表 / 分页 / 吸顶头部 / KeepAlive 状态保留</b>——都没有，本稿也不假装它们存在（骨架卡里点明了这条）。</li>
+              </ul>
+            </article>
+
+            <article class="sc">
+              <div class="sc__h"><b>要你点头才动的四件事</b><span class="tag">超出「重画」范围</span></div>
+              <ul class="tick">
+                <li><b>文案统一</b>：页签「下载中→进行中」「失败→需处理」，以及状态表合并成一份。改的是用户已熟悉的词。</li>
+                <li><b>路由参数</b>：本页开始读 <code>?filter=</code> / <code>?taskId=</code>，通知与详情页回执才能回跳定位。</li>
+                <li><b>横屏/宽桌面分支</b>：新增布局分支与常驻详情侧栏，现状为零。</li>
+                <li><b>弹幕预取落标记</b>：需要在下载完成时把预取结果写进任务记录（含旧数据默认值），否则「弹幕已存」这个角标无处取值。</li>
+              </ul>
+              <p class="sc__e">这四件都不在本稿已经自证的范围内；其余卡片只改呈现，不改能力，可以直接照稿实现。</p>
+              <p class="sc__n">本轮<b>未动 <code>src/</code> 任何文件</b>：稿子只在桌面上，仓库里查不到它，也没有未经同意入库。</p>
+            </article>
+          </div>
+        </section>
+
       </div>
-      <p class="stage__hint">可输入“士兵”“第 11 集”或“11 月 28 日”，也可切换状态筛选</p>
-    </section>
-  </main>
+    </div>
+    <script>
+      const $ = (s, r) => (r || document).querySelector(s);
+      const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+      const themeBtn = $('#themeBtn');
+      themeBtn.addEventListener('click', () => {
+        const light = document.documentElement.getAttribute('data-theme') === 'light';
+        document.documentElement.setAttribute('data-theme', light ? 'dark' : 'light');
+        themeBtn.setAttribute('aria-pressed', String(!light));
+        themeBtn.textContent = light ? '浅色' : '深色';
+      });
+      const motionBtn = $('#motionBtn');
+      motionBtn.addEventListener('click', () => {
+        const on = motionBtn.getAttribute('aria-pressed') === 'true';
+        document.documentElement.setAttribute('data-motion', on ? '' : 'reduce');
+        motionBtn.setAttribute('aria-pressed', String(!on));
+      });
+      const style = document.createElement('style');
+      style.textContent =
+        '[data-motion="reduce"] *{transition-duration:0.0001ms!important;animation-duration:0.0001ms!important;animation-iteration-count:1!important}';
+      document.head.appendChild(style);
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-
-  <script>
-    const shows = [
-      {
-        id: 'soldier',
-        title: '士兵突击',
-        posterTitle: '士兵<br>突击',
-        posterClass: 'poster--amber',
-        meta: '2006 · 军旅 / 剧情',
-        totalEpisodes: 30,
-        size: '8.6 GB',
-        lastActivity: 12,
-        active: [
-          {
-            id: 'soldier-today',
-            label: '今天 14:20',
-            range: '第 11–12 集',
-            quality: '1080P',
-            tasks: [
-              { id: 'soldier-11', episode: 11, episodeTitle: '山高路远', status: 'downloading', progress: 68, downloaded: '486 MB', total: '714 MB', speed: '12.4 MB/s', eta: '约 20 秒' },
-              { id: 'soldier-12', episode: 12, episodeTitle: '明天', status: 'queued', progress: 0, downloaded: '0 MB', total: '702 MB' }
-            ]
-          }
-        ],
-        failed: [
-          {
-            id: 'soldier-old',
-            label: '11 月 28 日',
-            range: '第 10 集',
-            quality: '1080P',
-            tasks: [
-              { id: 'soldier-10', episode: 10, episodeTitle: '黎明', status: 'failed', progress: 22, downloaded: '158 MB', total: '716 MB', error: '源返回 403，可重试或换线路' }
-            ]
-          }
-        ],
-        completed: makeCompleted('soldier', 9, ['704 MB', '688 MB', '731 MB', '695 MB', '722 MB', '676 MB', '749 MB', '708 MB', '681 MB'])
-      },
-      {
-        id: 'long-season',
-        title: '漫长的季节',
-        posterTitle: '漫长<br>季节',
-        posterClass: 'poster--blue',
-        meta: '2023 · 悬疑 / 家庭',
-        totalEpisodes: 12,
-        size: '6.4 GB',
-        lastActivity: 9,
-        active: [
-          {
-            id: 'long-season-old',
-            label: '11 月 29 日',
-            range: '第 9 集',
-            quality: '1080P',
-            tasks: [
-              { id: 'long-season-9', episode: 9, episodeTitle: '往昔', status: 'paused', progress: 37, downloaded: '412 MB', total: '1.1 GB' }
-            ]
-          }
-        ],
-        failed: [],
-        completed: makeCompleted('long-season', 7, ['1.0 GB', '1.1 GB', '980 MB', '1.2 GB', '1.0 GB', '1.1 GB', '960 MB'])
-      },
-      {
-        id: 'three-body',
-        title: '三体',
-        posterTitle: '三体',
-        posterClass: 'poster--violet',
-        meta: '2023 · 科幻 / 悬疑',
-        totalEpisodes: 30,
-        size: '4.8 GB',
-        lastActivity: 6,
-        active: [],
-        failed: [
-          {
-            id: 'three-body-old',
-            label: '11 月 26 日',
-            range: '第 7 集',
-            quality: '1080P',
-            tasks: [
-              { id: 'three-body-7', episode: 7, episodeTitle: '虫子', status: 'failed', progress: 18, downloaded: '201 MB', total: '1.1 GB', error: '连接超时，文件已保留可续传' }
-            ]
-          }
-        ],
-        completed: makeCompleted('three-body', 5, ['1.0 GB', '1.1 GB', '1.2 GB', '1.0 GB', '1.1 GB'])
-      },
-      {
-        id: 'dune-2',
-        title: '沙丘 2',
-        posterTitle: '沙丘<br>II',
-        posterClass: 'poster--sand',
-        meta: '2024 · 科幻 / 冒险',
-        totalEpisodes: 1,
-        size: '4.2 GB',
-        lastActivity: 2,
-        active: [],
-        failed: [],
-        completed: makeCompleted('dune-2', 1, ['4.2 GB'])
-      }
-    ];
-
-    function makeCompleted(showId, count, sizes) {
-      return Array.from({ length: count }, (_, index) => ({
-        id: `${showId}-completed-${index + 1}`,
-        episode: showId === 'dune-2' ? null : index + 1,
-        episodeTitle: showId === 'dune-2' ? '正片' : '',
-        status: 'completed',
-        progress: 100,
-        downloaded: sizes[index],
-        quality: '1080P',
-        batch: index < 3 ? '今天 14:20' : index < 6 ? '11 月 28 日' : '11 月 20 日'
-      }));
-    }
-
-    const state = {
-      filter: 'all',
-      sort: 'recent',
-      query: '',
-      expandedMedia: new Set(shows.filter((show) => show.active.length || show.failed.length).map((show) => show.id)),
-      expandedCompleted: new Set(),
-      searchCollapsedMedia: new Set(),
-      searchCollapsedCompleted: new Set(),
-      selected: new Set(),
-      batchMode: false
-    };
-
-    const elements = {
-      search: document.getElementById('downloadSearch'),
-      searchClear: document.getElementById('searchClear'),
-      mediaList: document.getElementById('mediaList'),
-      resultCount: document.getElementById('resultCount'),
-      emptyState: document.getElementById('emptyState'),
-      emptyTitle: document.getElementById('emptyTitle'),
-      emptyDescription: document.getElementById('emptyDescription'),
-      emptyReset: document.getElementById('emptyReset'),
-      completedToggle: document.getElementById('completedToggle'),
-      sortButton: document.getElementById('sortButton'),
-      toast: document.getElementById('toast'),
-      appScroll: document.getElementById('appScroll')
-    };
-
-    const statusMeta = {
-      downloading: { label: '下载中', tone: 'brand', action: 'pause', actionLabel: '暂停' },
-      queued: { label: '等待中', tone: '', action: 'play', actionLabel: '开始下载' },
-      paused: { label: '已暂停', tone: 'warning', action: 'play', actionLabel: '继续下载' },
-      failed: { label: '失败', tone: 'danger', action: 'retry', actionLabel: '重试' },
-      completed: { label: '已完成', tone: 'success', action: 'play', actionLabel: '播放' }
-    };
-
-    const iconPaths = {
-      chevron: '<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>',
-      pause: '<path d="M9 5v14M15 5v14"/>',
-      play: '<path d="m8 5 11 7-11 7z"/>',
-      retry: '<path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/>',
-      check: '<path d="m5 12 4 4L19 6"/>'
-    };
-
-    function icon(name) {
-      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]}</svg>`;
-    }
-
-    function normalize(value) {
-      return String(value ?? '').toLowerCase().replace(/\s+/g, '');
-    }
-
-    function allTasks(show) {
-      return [
-        ...show.active.flatMap((batch) => batch.tasks),
-        ...show.failed.flatMap((batch) => batch.tasks),
-        ...show.completed
+      // ---- 稿内演示交互（与真机语义一致，供校验脚本驱动） ----
+      // 筛选页签：同组互斥
+      $$('.tabs').forEach((group) => {
+        group.addEventListener('click', (e) => {
+          const tab = e.target.closest('.tab');
+          if (!tab) return;
+          $$('.tab', group).forEach((t) => t.setAttribute('aria-pressed', String(t === tab)));
+        });
+      });
+      // 弹层单选列表：同组互斥，禁用项不可选
+      $$('[data-radio]').forEach((group) => {
+        group.addEventListener('click', (e) => {
+          const item = e.target.closest('.mi');
+          if (!item || item.getAttribute('aria-disabled') === 'true') return;
+          $$('.mi', group).forEach((m) => m.removeAttribute('aria-current'));
+          item.setAttribute('aria-current', 'true');
+        });
+      });
+      // 三个浮层演示：触发键开、关闭键/取消/Esc/点遮罩关
+      const layers = [
+        { btn: '#opsBtn', panel: '#opsSheet', close: '#opsClose', scrim: '#opsScrim' },
+        { btn: '#detailBtn', panel: '#detailSheet', close: '#detailClose' },
+        { btn: '#dlgBtn', panel: '#dlgCard', close: '#dlgCancel', scrim: '#dlgScrim' },
       ];
-    }
-
-    function matchesStatus(task) {
-      if (state.filter === 'all') return true;
-      if (state.filter === 'active') return ['downloading', 'queued', 'paused'].includes(task.status);
-      return task.status === state.filter;
-    }
-
-    function matchesQuery(show, task, batchLabel) {
-      const query = normalize(state.query);
-      if (!query) return true;
-      const episodeText = task.episode === null ? '' : `第${task.episode}集`;
-      return normalize([
-        show.title,
-        show.meta,
-        episodeText,
-        task.episodeTitle,
-        batchLabel,
-        task.batch,
-        task.quality
-      ].join(' ')).includes(query);
-    }
-
-    function filterBatch(show, batch) {
-      return {
-        ...batch,
-        tasks: batch.tasks.filter((task) => matchesStatus(task) && matchesQuery(show, task, batch.label))
-      };
-    }
-
-    function visibleShows() {
-      const visible = shows.map((show) => {
-        const active = show.active.map((batch) => filterBatch(show, batch)).filter((batch) => batch.tasks.length);
-        const failed = show.failed.map((batch) => filterBatch(show, batch)).filter((batch) => batch.tasks.length);
-        const completed = show.completed.filter((task) => matchesStatus(task) && matchesQuery(show, task, task.batch));
-        return { ...show, active, failed, completed };
-      }).filter((show) => show.active.length || show.failed.length || show.completed.length);
-
-      return visible.sort((a, b) => {
-        if (state.sort === 'title') return a.title.localeCompare(b.title, 'zh-CN', { numeric: true });
-        return b.lastActivity - a.lastActivity;
+      layers.forEach((layer) => {
+        const panel = $(layer.panel);
+        const btn = $(layer.btn);
+        if (!panel || !btn) return;
+        const setOpen = (open) => {
+          panel.hidden = !open;
+          if (layer.scrim) $(layer.scrim).hidden = !open;
+          btn.setAttribute('aria-expanded', String(open));
+        };
+        btn.addEventListener('click', () => setOpen(panel.hidden));
+        if (layer.close) $(layer.close).addEventListener('click', () => setOpen(false));
+        if (layer.scrim) $(layer.scrim).addEventListener('click', () => setOpen(false));
+        panel.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') setOpen(false);
+        });
       });
-    }
-
-    function isMediaExpanded(showId) {
-      return state.query
-        ? !state.searchCollapsedMedia.has(showId)
-        : state.expandedMedia.has(showId);
-    }
-
-    function isCompletedExpanded(showId) {
-      return state.query
-        ? !state.searchCollapsedCompleted.has(showId)
-        : state.expandedCompleted.has(showId);
-    }
-
-    function completedSize(tasks) {
-      if (!tasks.length) return '';
-      if (tasks.length === 1) return tasks[0].downloaded;
-      return `${tasks.length} 集`;
-    }
-
-    function renderPoster(show) {
-      return `<span class="poster ${show.posterClass}" aria-hidden="true"><span class="poster__title">${show.posterTitle}</span><span class="poster__grain"></span></span>`;
-    }
-
-    function renderTask(show, task, batch) {
-      const meta = statusMeta[task.status];
-      const batchLabel = batch?.label ?? task.batch;
-      const episode = task.episode === null ? '正片' : task.episode;
-      const episodeUnit = task.episode === null ? '' : 'EP';
-      const title = task.episode === null ? '沙丘 2' : `第 ${task.episode} 集`;
-      const selected = state.selected.has(task.id);
-      const showProgress = ['downloading', 'queued', 'paused', 'failed'].includes(task.status);
-      const actionClass = task.status === 'completed' ? 'task__action--play' : task.status === 'failed' ? 'task__action--retry' : '';
-      const selection = state.batchMode
-        ? `<button class="task__action${selected ? ' is-selected' : ''}" type="button" data-select-task="${task.id}" aria-label="${selected ? '取消选择' : '选择'}${title}" aria-pressed="${selected}">${selected ? icon('check') : '<span class="selection-dot"></span>'}</button>`
-        : `<button class="task__action ${actionClass}" type="button" data-task-action="${task.id}" data-show-id="${show.id}" aria-label="${meta.actionLabel}${title}">${icon(meta.action)}</button>`;
-
-      return `
-        <div class="task" data-status="${task.status}" data-task-row="${task.id}">
-          <div class="episode-tile" aria-hidden="true"><span>${episode}</span><small>${episodeUnit}</small></div>
-          <div class="task__body">
-            <div class="task__title-row">
-              <span class="task__title">${title}</span>
-              ${task.episodeTitle ? `<span class="task__episode-title">${task.episodeTitle}</span>` : ''}
-            </div>
-            <div class="task__meta">
-              <span class="status-chip status-chip--${meta.tone}">${meta.label}</span>
-              <span>${task.downloaded}${showProgress && task.total ? ` / ${task.total}` : ''}</span>
-              <span class="is-quality">${task.quality ?? batch?.quality ?? '1080P'}</span>
-              <span class="batch-tag">${batchLabel}</span>
-            </div>
-            ${showProgress ? `<div class="task__progress" role="progressbar" aria-label="${title}下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${task.progress}"><span style="width:${Math.max(task.progress, 2)}%"></span></div>` : ''}
-            ${task.status === 'downloading' ? `<div class="task__foot"><span class="is-speed">${task.speed}</span><span>${task.eta}</span></div>` : ''}
-            ${task.status === 'failed' ? `<div class="task__error">${task.error}</div>` : ''}
-          </div>
-          ${selection}
-        </div>`;
-    }
-
-    function renderBatch(show, batch) {
-      return `
-        <div class="batch">
-          <div class="batch__meta">
-            <span class="batch__badge">${batch.label}</span>
-            <span>${batch.range}</span>
-            <span class="is-quality">${batch.quality}</span>
-            <span>${batch.tasks.length} 项</span>
-          </div>
-          <div class="task-list">${batch.tasks.map((task) => renderTask(show, task, batch)).join('')}</div>
-        </div>`;
-    }
-
-    function renderCompleted(show) {
-      if (!show.completed.length) return '';
-      const expanded = isCompletedExpanded(show.id);
-      const tasks = expanded ? show.completed : show.completed.slice(-2);
-      const remaining = expanded ? 0 : show.completed.length - tasks.length;
-      return `
-        <section class="section section--completed" aria-label="已完成下载">
-          <button class="section__toggle" type="button" data-completed-toggle="${show.id}" aria-expanded="${expanded}" aria-controls="completed-${show.id}">
-            <span class="section__title"><i></i>已完成 <span class="section__count">${show.completed.length}</span></span>
-            <span>${completedSize(show.completed)} ${icon('chevron')}</span>
-          </button>
-          <div id="completed-${show.id}">
-            <div class="task-list">${tasks.map((task) => renderTask(show, task, null)).join('')}</div>
-            ${remaining > 0 ? `<button class="completed-more" type="button" data-completed-toggle="${show.id}">展开其余 ${remaining} 集</button>` : ''}
-          </div>
-        </section>`;
-    }
-
-    function renderShow(show) {
-      const expanded = isMediaExpanded(show.id);
-      const activeCount = show.active.reduce((sum, batch) => sum + batch.tasks.length, 0);
-      const failedCount = show.failed.reduce((sum, batch) => sum + batch.tasks.length, 0);
-      const sourceShow = shows.find((item) => item.id === show.id) ?? show;
-      const downloaded = Math.min(show.totalEpisodes, sourceShow.completed.length);
-      const progress = Math.round((downloaded / show.totalEpisodes) * 100);
-      const hasActive = activeCount > 0;
-      const hasFailed = failedCount > 0;
-
-      return `
-        <section class="media-group" data-media-group="${show.id}" aria-label="${show.title} 下载记录">
-          <button class="media-group__toggle" type="button" data-media-toggle="${show.id}" aria-expanded="${expanded}" aria-controls="media-${show.id}">
-            ${renderPoster(show)}
-            <span class="media-group__body">
-              <span class="media-group__title-row">
-                <span class="media-group__title">${show.title}</span>
-                <span class="quality-badge">1080P</span>
-              </span>
-              <span class="media-group__meta">
-                <span>${show.meta}</span>
-                <span>已下载 ${downloaded}/${show.totalEpisodes}${show.totalEpisodes === 1 ? ' 部' : ' 集'}</span>
-                ${hasActive ? `<span class="is-active">${activeCount} 项进行中</span>` : ''}
-                ${hasFailed ? `<span class="is-failed">${failedCount} 项待处理</span>` : ''}
-              </span>
-              <span class="media-group__progress">
-                <span class="progress-track"><span style="width:${progress}%"></span></span>
-                <small>${show.size}</small>
-              </span>
-            </span>
-            <span class="media-group__chevron">${icon('chevron')}</span>
-          </button>
-          <div class="media-group__content" id="media-${show.id}" ${expanded ? '' : 'hidden'}>
-            ${show.active.length ? `<section class="section" aria-label="进行中下载"><div class="section__head"><span class="section__title"><i></i>进行中 <span class="section__count">${activeCount}</span></span><span class="section__count">按批次保留</span></div>${show.active.map((batch) => renderBatch(show, batch)).join('')}</section>` : ''}
-            ${show.failed.length ? `<section class="section section--failed" aria-label="失败下载"><div class="section__head"><span class="section__title"><i></i>需处理 <span class="section__count">${failedCount}</span></span><span class="section__count">可单独重试</span></div>${show.failed.map((batch) => renderBatch(show, batch)).join('')}</section>` : ''}
-            ${renderCompleted(show)}
-          </div>
-        </section>`;
-    }
-
-    function updateSummary() {
-      const tasks = shows.flatMap(allTasks);
-      const completed = tasks.filter((task) => task.status === 'completed').length;
-      const active = tasks.filter((task) => ['downloading', 'queued', 'paused'].includes(task.status)).length;
-      const failed = tasks.filter((task) => task.status === 'failed').length;
-      const percent = Math.round((completed / tasks.length) * 100);
-      document.getElementById('summaryPercent').textContent = `${percent}%`;
-      document.getElementById('summaryDone').textContent = `已完成 ${completed} / ${tasks.length}`;
-      document.getElementById('summaryCompleted').textContent = completed;
-      document.getElementById('summaryActive').textContent = active;
-      document.getElementById('summaryFailed').textContent = failed;
-      document.getElementById('summaryShows').textContent = `${shows.length} 部内容`;
-      document.getElementById('summaryProgressFill').style.width = `${percent}%`;
-      document.getElementById('summaryProgress').setAttribute('aria-valuenow', String(percent));
-    }
-
-    function updateCompletedToggle() {
-      if (state.query) {
-        elements.completedToggle.textContent = '搜索自动展开';
-        elements.completedToggle.disabled = true;
-        return;
-      }
-      elements.completedToggle.disabled = false;
-      const eligible = shows.filter((show) => show.completed.length);
-      const allExpanded = eligible.length > 0 && eligible.every((show) => state.expandedCompleted.has(show.id));
-      elements.completedToggle.textContent = allExpanded ? '收起已完成' : '展开已完成';
-    }
-
-    function render() {
-      const visible = visibleShows();
-      const count = visible.reduce((sum, show) => sum + allTasks(show).length, 0);
-      elements.mediaList.innerHTML = visible.map(renderShow).join('');
-      elements.mediaList.hidden = visible.length === 0;
-      elements.emptyState.hidden = visible.length > 0;
-      elements.searchClear.hidden = !state.query;
-      elements.resultCount.textContent = state.query
-        ? `找到 ${count} 项 · ${visible.length} 部内容`
-        : `${visible.length} 部内容 · ${count} 项`;
-
-      if (!visible.length) {
-        elements.emptyTitle.textContent = state.query ? '没有找到相关下载' : '该状态下没有任务';
-        elements.emptyDescription.textContent = state.query
-          ? `没有匹配“${state.query}”的剧名、集数或批次。`
-          : '切换到「全部」查看其它下载记录。';
-        elements.emptyReset.textContent = state.query ? '清除搜索' : '查看全部';
-        document.getElementById('emptySuggestions').hidden = !state.query;
-      }
-
-      document.querySelectorAll('[data-filter]').forEach((button) => {
-        button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        layers.forEach((layer) => {
+          const panel = $(layer.panel);
+          if (panel && !panel.hidden) {
+            panel.hidden = true;
+            if (layer.scrim) $(layer.scrim).hidden = true;
+            $(layer.btn).setAttribute('aria-expanded', 'false');
+          }
+        });
       });
-
-      elements.sortButton.setAttribute('aria-label', state.sort === 'recent'
-        ? '当前按最近活动排序，点击切换为剧名排序'
-        : '当前按剧名排序，点击切换为最近活动排序');
-
-      updateCompletedToggle();
-      updateBatchMode();
-    }
-
-    function findTask(taskId) {
-      for (const show of shows) {
-        for (const batch of [...show.active, ...show.failed]) {
-          const task = batch.tasks.find((item) => item.id === taskId);
-          if (task) return { show, task, batch };
-        }
-        const completed = show.completed.find((item) => item.id === taskId);
-        if (completed) return { show, task: completed, batch: null };
-      }
-      return null;
-    }
-
-    let toastTimer;
-    function showToast(message) {
-      clearTimeout(toastTimer);
-      elements.toast.textContent = message;
-      elements.toast.classList.add('is-visible');
-      toastTimer = setTimeout(() => elements.toast.classList.remove('is-visible'), 2200);
-    }
-
-    function setSearch(value) {
-      state.query = value;
-      elements.search.value = value;
-      state.searchCollapsedMedia.clear();
-      state.searchCollapsedCompleted.clear();
-      render();
-      elements.appScroll.scrollTop = 0;
-    }
-
-    function updateBatchMode() {
-      const button = document.getElementById('batchModeButton');
-      button.setAttribute('aria-pressed', String(state.batchMode));
-      button.setAttribute('aria-label', state.batchMode ? '退出批量操作' : '批量操作');
-      document.querySelectorAll('.task').forEach((row) => row.classList.toggle('is-batch-mode', state.batchMode));
-    }
-
-    elements.search.addEventListener('input', (event) => {
-      state.query = event.target.value;
-      state.searchCollapsedMedia.clear();
-      state.searchCollapsedCompleted.clear();
-      render();
-    });
-
-    elements.searchClear.addEventListener('click', () => {
-      setSearch('');
-      elements.search.focus();
-    });
-
-    document.querySelectorAll('[data-filter]').forEach((button) => {
-      button.addEventListener('click', () => {
-        state.filter = button.dataset.filter;
-        if (state.filter !== 'all') {
-          shows.forEach((show) => state.expandedMedia.add(show.id));
-        }
-        if (state.filter === 'completed') {
-          shows.forEach((show) => state.expandedCompleted.add(show.id));
-        }
-        render();
-      });
-    });
-
-    elements.mediaList.addEventListener('click', (event) => {
-      const mediaToggle = event.target.closest('[data-media-toggle]');
-      if (mediaToggle) {
-        const id = mediaToggle.dataset.mediaToggle;
-        if (state.query) {
-          if (state.searchCollapsedMedia.has(id)) state.searchCollapsedMedia.delete(id);
-          else state.searchCollapsedMedia.add(id);
-        } else if (state.expandedMedia.has(id)) {
-          state.expandedMedia.delete(id);
-        } else {
-          state.expandedMedia.add(id);
-        }
-        render();
-        return;
-      }
-
-      const completedToggle = event.target.closest('[data-completed-toggle]');
-      if (completedToggle) {
-        const id = completedToggle.dataset.completedToggle;
-        if (state.query) {
-          if (state.searchCollapsedCompleted.has(id)) state.searchCollapsedCompleted.delete(id);
-          else state.searchCollapsedCompleted.add(id);
-        } else if (state.expandedCompleted.has(id)) {
-          state.expandedCompleted.delete(id);
-        } else {
-          state.expandedCompleted.add(id);
-        }
-        render();
-        return;
-      }
-
-      const selectTask = event.target.closest('[data-select-task]');
-      if (selectTask) {
-        const id = selectTask.dataset.selectTask;
-        if (state.selected.has(id)) state.selected.delete(id);
-        else state.selected.add(id);
-        render();
-        showToast(state.selected.size ? `已选择 ${state.selected.size} 项` : '已取消全部选择');
-        return;
-      }
-
-      const action = event.target.closest('[data-task-action]');
-      if (!action) return;
-      const found = findTask(action.dataset.taskAction);
-      if (!found) return;
-      const { show, task } = found;
-      if (task.status === 'downloading') {
-        task.status = 'paused';
-        showToast(`已暂停《${show.title}》第 ${task.episode} 集`);
-      } else if (task.status === 'queued' || task.status === 'paused') {
-        task.status = 'downloading';
-        if (!task.speed) task.speed = '8.6 MB/s';
-        if (!task.eta) task.eta = '约 1 分钟';
-        showToast(`已继续《${show.title}》第 ${task.episode} 集`);
-      } else if (task.status === 'failed') {
-        task.status = 'queued';
-        task.error = '';
-        showToast(`已重新加入队列：第 ${task.episode} 集`);
-      } else if (task.status === 'completed') {
-        showToast(`开始离线播放《${show.title}》${task.episode === null ? '' : `第 ${task.episode} 集`}`);
-      }
-      updateSummary();
-      render();
-    });
-
-    elements.completedToggle.addEventListener('click', () => {
-      const eligible = shows.filter((show) => show.completed.length);
-      const allExpanded = eligible.every((show) => state.expandedCompleted.has(show.id));
-      eligible.forEach((show) => {
-        if (allExpanded) state.expandedCompleted.delete(show.id);
-        else {
-          state.expandedCompleted.add(show.id);
-          state.expandedMedia.add(show.id);
-        }
-      });
-      render();
-    });
-
-    elements.sortButton.addEventListener('click', () => {
-      state.sort = state.sort === 'recent' ? 'title' : 'recent';
-      render();
-      showToast(state.sort === 'recent' ? '已按最近活动排序' : '已按剧名排序');
-    });
-
-    elements.emptyReset.addEventListener('click', () => {
-      if (state.query) setSearch('');
-      else {
-        state.filter = 'all';
-        render();
-      }
-    });
-
-    document.getElementById('emptySuggestions').addEventListener('click', (event) => {
-      const button = event.target.closest('[data-suggestion]');
-      if (button) setSearch(button.dataset.suggestion);
-    });
-
-    document.querySelectorAll('[data-demo-search]').forEach((button) => {
-      button.addEventListener('click', () => setSearch(button.dataset.demoSearch));
-    });
-
-    document.querySelector('[data-demo-empty]').addEventListener('click', () => setSearch('不存在的剧集'));
-
-    document.getElementById('themeToggle').addEventListener('click', (event) => {
-      const light = document.documentElement.dataset.theme === 'light';
-      document.documentElement.dataset.theme = light ? 'dark' : 'light';
-      event.currentTarget.textContent = light ? '切换浅色' : '切换深色';
-    });
-
-    document.getElementById('batchModeButton').addEventListener('click', () => {
-      state.batchMode = !state.batchMode;
-      state.selected.clear();
-      render();
-      showToast(state.batchMode ? '批量模式：点击任务右侧选择' : '已退出批量模式');
-    });
-
-    document.getElementById('moreButton').addEventListener('click', () => {
-      showToast('原型菜单：全部暂停 / 全部继续 / 清理已完成');
-    });
-
-    document.querySelectorAll('[data-tab]').forEach((button) => {
-      button.addEventListener('click', () => {
-        if (button.dataset.tab === '下载') return;
-        showToast(`原型导航：${button.dataset.tab}`);
-      });
-    });
-
-    document.getElementById('resetDemo').addEventListener('click', () => {
-      state.filter = 'all';
-      state.sort = 'recent';
-      state.expandedMedia = new Set(shows.filter((show) => show.active.length || show.failed.length).map((show) => show.id));
-      state.expandedCompleted.clear();
-      state.selected.clear();
-      state.batchMode = false;
-      setSearch('');
-      showToast('已恢复默认视图');
-    });
-
-    updateSummary();
-    render();
-  </script>
-</body>
+    </script>
+  </body>
 </html>
