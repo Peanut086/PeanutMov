@@ -10,7 +10,7 @@ import { resetAll } from './helpers';
 /**
  * IM-04 批次 B：扫描逐条证据仓储（`localScanIssues`，DB v17）。
  *
- * 这个仓储很薄（一次按根读、一次批写、一次按根清），值得钉的是它的**形状**为什么是这样：
+ * 这个仓储很薄（按根读、批写、按根清、按族清），值得钉的是它的**形状**为什么是这样：
  *
  * - 主键由调用方拼（`stableId('lsi', rootId, kind, relativePath)`），所以「同一路径再撞一次」
  *   天然是覆盖写而不是加行——续扫、重复枚举都不会把样本堆成两倍；
@@ -77,6 +77,40 @@ describe('localScanIssueRepo（DB v17）', () => {
     expect((await localScanIssueRepo.listByRoot('root-b')).map((r) => r.relativePath)).toEqual(['b.txt']);
     expect(await localScanIssueRepo.deleteByRoot('root-a')).toBe(1);
     expect(await localScanIssueRepo.listByRoot('root-a')).toEqual([]);
+    expect(await localScanIssueRepo.listByRoot('root-b')).toHaveLength(1);
+  });
+
+  it('按族清账只洗这一族：跨根隔离，且带事务的形参与调用方同生共死', async () => {
+    await withTx(['localScanIssues'], 'readwrite', (tx) =>
+      localScanIssueRepo.putBatch(
+        [
+          row('root-a', 'ext_skipped', 'a.txt'),
+          row('root-a', 'dir_failed', 'MovieA'),
+          row('root-a', 'rematch_unmatched', 'b.mp4', { code: 'ambiguous' }),
+          row('root-b', 'rematch_unmatched', 'c.mp4', { code: 'cap' }),
+        ],
+        tx,
+      ),
+    );
+
+    // BUG-04 批次 C 的落点：`rematch_unmatched` 是本轮结论，换轮要先洗掉；另两族不动
+    expect(await localScanIssueRepo.deleteByKind('root-a', 'rematch_unmatched')).toBe(1);
+    expect(
+      (await localScanIssueRepo.listByRoot('root-a'))
+        .map((r) => r.kind)
+        .sort(),
+    ).toEqual(['dir_failed', 'ext_skipped']);
+    expect((await localScanIssueRepo.listByRoot('root-b')).map((r) => r.relativePath)).toEqual(['c.mp4']);
+
+    // 事务内重载：外层失败回滚，被洗掉的那一行必须还在（否则本轮的闸门丢弃会变成永久失忆）
+    await expect(
+      withTx(['localScanIssues', 'sources'], 'readwrite', async (tx) => {
+        await localScanIssueRepo.deleteByKind('root-b', 'rematch_unmatched', tx);
+        const sources = tx.objectStore('sources');
+        await sources.add({ id: 'x', key: 'dup' } as never);
+        await sources.add({ id: 'y', key: 'dup' } as never);
+      }),
+    ).rejects.toThrow();
     expect(await localScanIssueRepo.listByRoot('root-b')).toHaveLength(1);
   });
 

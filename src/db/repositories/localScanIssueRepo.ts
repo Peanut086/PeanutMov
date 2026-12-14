@@ -17,7 +17,7 @@
  */
 import { withTx } from '@/db/index';
 import { STORE_NAMES, type CinemaReadTx, type CinemaTx } from '@/db/schema';
-import type { LocalScanIssue } from '@/types';
+import type { LocalScanIssue, LocalScanIssueKind } from '@/types';
 
 /** 响应式容器里的对象直接写库会 DataCloneError（口径同 `localParseOverrideRepo.toStorable`） */
 function toStorable(row: LocalScanIssue): LocalScanIssue {
@@ -33,6 +33,19 @@ async function deleteByRootVia(tx: CinemaTx, rootId: string): Promise<number> {
   const keys = await store.index('by-root').getAllKeys(rootId);
   await Promise.all(keys.map((key) => store.delete(key)));
   return keys.length;
+}
+
+/**
+ * 按族清账。与 `deleteByRoot` 同形：只取这一族的键，族过滤在内存里做——
+ * 一个根 ≤ `LOCAL_SCAN_ISSUE_CAP` 行，不值得为它加 `[rootId, kind]` 复合索引
+ * （升级规则 1：索引建了删不掉）。
+ */
+async function deleteByKindVia(tx: CinemaTx, rootId: string, kind: LocalScanIssueKind): Promise<number> {
+  const store = tx.objectStore(STORE_NAMES.localScanIssues);
+  const rows = await store.index('by-root').getAll(rootId);
+  const doomed = rows.filter((row) => row.kind === kind);
+  await Promise.all(doomed.map((row) => store.delete(row.id)));
+  return doomed.length;
 }
 
 export const localScanIssueRepo = {
@@ -57,6 +70,18 @@ export const localScanIssueRepo = {
     if (tx) return deleteByRootVia(tx, rootId);
     return withTx(['localScanIssues'], 'readwrite', (inner) =>
       deleteByRootVia(inner, rootId),
+    );
+  },
+
+  /**
+   * 只清某一族（BUG-04 批次 C）。`rematch_unmatched` 是**本轮结论**：上一轮认不出的配对，
+   * 这一轮可能已经接上，留着就是拿旧答案占着修复队列。另两族是逐路径的既有事实，
+   * 换轮仍然成立，所以它们只跟 `beginRun` 的整根清账走（续扫带 carry 时不清）。
+   */
+  async deleteByKind(rootId: string, kind: LocalScanIssueKind, tx?: CinemaTx): Promise<number> {
+    if (tx) return deleteByKindVia(tx, rootId, kind);
+    return withTx(['localScanIssues'], 'readwrite', (inner) =>
+      deleteByKindVia(inner, rootId, kind),
     );
   },
 };

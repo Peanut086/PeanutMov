@@ -1802,14 +1802,24 @@ export interface LocalScanStats {
    */
   issueExtKept?: number;
   issueDirKept?: number;
+  /**
+   * BUG-04 批次 C：本轮写进 `localScanIssues` 的「改名/移动没接上」证据行数。
+   * 同上面两格一样只是写入闸门读数（触顶后不再落证据），展示总数取 `unmatched`。
+   */
+  issueRematchKept?: number;
 }
 
 /**
- * IM-04 批次 B：逐条证据的族。只这两族有「一条一条能列出来」的意义——
- * 权限受限与文件不存在是条目级状态（在 `localFiles.availability` 里，属整根现算），
+ * IM-04 批次 B：逐条证据的族。批次 B 那两族是「一条一条能列出来」的既有事实——
+ * 权限受限与文件不存在本来就是条目级状态（在 `localFiles.availability` 里，属整根现算），
  * 识别待确认在投影里，字幕编码则压根没探测。
+ *
+ * BUG-04 批次 C 加第三族 `rematch_unmatched`：配对失败以前只有一个数字，界面对
+ * 「哪个新文件没接到旧条目上」一无所知。这一族是**本轮结论**而非历史账，
+ * 每轮扫描先按族清账再写（见 `localScanIssueRepo.deleteByKind`），
+ * 否则改名完成后旧答案还会挂在修复队列里。
  */
-export type LocalScanIssueKind = 'ext_skipped' | 'dir_failed';
+export type LocalScanIssueKind = 'ext_skipped' | 'dir_failed' | 'rematch_unmatched';
 
 /**
  * 一条扫描逐条证据（DB v17 / `localScanIssues` store，IM-04 批次 B）
@@ -1824,11 +1834,18 @@ export interface LocalScanIssue {
   /** 最后一次见到这条证据的扫描轮次（只做溯源与日志，不作为查询键） */
   runId: string;
   kind: LocalScanIssueKind;
-  /** `ext_skipped` = 文件相对路径；`dir_failed` = 目录相对路径。分隔符统一 `/`，根目录为空串 */
+  /**
+   * `ext_skipped` / `rematch_unmatched` = 文件相对路径；`dir_failed` = 目录相对路径。
+   * 分隔符统一 `/`，根目录为空串
+   */
   relativePath: string;
-  /** `dir_failed` 存分类后的错误码（`E_PERMISSION_REQUIRED` 等）；`ext_skipped` 留 null */
+  /**
+   * `dir_failed` 存分类后的错误码（`E_PERMISSION_REQUIRED` 等）；
+   * `rematch_unmatched` 存成因短码（`cap` / `ambiguous` / `sample_failed` / `hash_mismatch`，
+   * 出处是 `localScanService.REMATCH_UNMATCHED_CAUSES`）；`ext_skipped` 留 null
+   */
   code: string | null;
-  /** 一句话说清是什么：`ext_skipped` 放扩展名，`dir_failed` 放报错摘要 */
+  /** 一句话说清是什么：`ext_skipped` 放扩展名，`dir_failed` 放报错摘要，`rematch_unmatched` 放成因文案 */
   detail: string;
   /** 最后一次写入时间 */
   at: number;
@@ -1961,7 +1978,7 @@ export interface LocalScanRun {
 /* ---------- 扫描报告与修复队列（IM-04） ---------- */
 
 /**
- * 修复队列的六类问题，逐类对应方案 IM-04 的失败聚合口径。
+ * 修复队列的七类问题，逐类对应方案 IM-04 的失败聚合口径。
  *
  * 刻意与批次 B 的新表 `localScanIssues` 不同名：那一行是**扫描时留下的证据**，
  * 这一组是**界面要说出口的类别**。证据可以缺（今天没记），类别不能说没有——
@@ -1979,7 +1996,9 @@ export type LocalReportIssueKind =
   /** 枚举失败的目录（`stats.failedDirs`），其中权限类的路径在 `permissionDirs` 里 */
   | 'dir_failed'
   /** 侧车字幕编码读不通（MD-04 的失败码）：只有真去读一次才知道，见批次 E */
-  | 'subtitle_codec';
+  | 'subtitle_codec'
+  /** 改名/移动后没接上旧条目的新文件（`stats.unmatched`）：BUG-04 批次 C */
+  | 'rematch_unmatched';
 
 /**
  * 一类问题今天能说到什么程度。三档互斥，界面每档都有一句可说的话：
@@ -2050,7 +2069,7 @@ export interface LocalRootReport {
   runState: LocalScanState | null;
   /** 那一轮的落定时刻；未落定为 `null` */
   finishedAt: number | null;
-  /** 六类齐全：缺证据的类也在，只是 `evidence: 'unavailable'` */
+  /** 各类齐全：缺证据的类也在，只是 `evidence: 'unavailable'` */
   categories: Record<LocalReportIssueKind, LocalReportCategory>;
   /**
    * 已知且非零的类别，按 `LOCAL_REPORT_ISSUE_META` 的固定顺序。

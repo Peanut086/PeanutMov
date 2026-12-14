@@ -416,7 +416,7 @@ onMounted(() => {
                     核对
                   </button>
                   <button
-                    v-else-if="kind === 'ext_skipped'"
+                    v-else-if="kind === 'ext_skipped' || kind === 'rematch_unmatched'"
                     class="btn btn--ghost btn--sm"
                     type="button"
                     @click="ignoreItem(root.id, item.path)"

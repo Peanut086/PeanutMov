@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
+import { localScanIssueRepo } from '@/db/repositories/localScanIssueRepo';
 import { scanRunRepo } from '@/db/repositories/scanRunRepo';
 import { localScanService, reconcileLocalFiles, __resetLocalScanService } from '@/services/localScanService';
 import { localRootIdOf } from '@/services/localRootService';
 import { sha256HexOfBytes } from '@/shared/digest';
-import { LOCAL_SCAN_HASH_BUDGET_PER_RUN } from '@/shared/constants';
+import { LOCAL_SCAN_HASH_BUDGET_PER_RUN, LOCAL_SCAN_REMATCH_LIMIT } from '@/shared/constants';
 import type { LocalFileEntry, LocalFsCapability, LocalRootRecord, LocalScanRun } from '@/types';
 
 import { resetAll } from './helpers';
@@ -575,5 +576,152 @@ describe('代次闸门', () => {
     expect(rows.every((r) => (r.availability ?? 'available') === 'available')).toBe(true);
     const ledger = await scanRunRepo.get(hijacked.id);
     expect(ledger?.stats.missing).toBeUndefined();
+  });
+});
+
+/**
+ * BUG-04 批次 C：配对失败留下逐条证据。
+ *
+ * 以前四种成因只汇成一个 `unmatched` 数字，界面对「哪个新文件没接到旧条目上」一无所知。
+ * 这一节按成因逐个造场景（`code` 是短码、`detail` 是念给用户的那句话），并钉两条口径：
+ * ① 未触顶时证据条数与 `unmatched` 相等（报告的「另有 N 条」靠这两个数相减）；
+ * ② 这一族随每轮收尾对账重算——改名接上之后，旧结论不许继续占着修复队列。
+ */
+describe('配对失败的逐条证据（BUG-04 批次 C）', () => {
+  const rematchRows = async (rootId: string) =>
+    (await localScanIssueRepo.listByRoot(rootId))
+      .filter((r) => r.kind === 'rematch_unmatched')
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+
+  it('同尺寸多候选且都没有可信指纹：落 ambiguous，证据数与 unmatched 相等', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [file('x1.mp4', 4096), file('x2.mp4', 4096)] };
+    await runOnce(rootId);
+
+    h.state.dirs = { '': [file('y.mp4', 4096)] };
+    const run = await runOnce(rootId);
+    expect(run?.stats.unmatched).toBe(1);
+
+    const rows = await rematchRows(rootId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      rootId,
+      relativePath: 'y.mp4',
+      code: 'ambiguous',
+      detail: '同尺寸候选不止一个，且都没有可信指纹，认不出对应哪一条',
+    });
+    expect(rows[0]?.runId).toBe(run?.id);
+    expect(run?.stats.issueRematchKept).toBe(rows.length);
+  });
+
+  it('新文件采样读不到：落 sample_failed，与「对不上」分得开', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [file('x1.mp4', 4096), file('x2.mp4', 4096)] };
+    await runOnce(rootId);
+    await stampHashes(rootId, { 'x1.mp4': 'CONTENT-X1', 'x2.mp4': 'CONTENT-X2' });
+
+    h.state.dirs = { '': [file('y.mp4', 4096)] };
+    h.state.unreadable = new Set(['y.mp4']);
+    const run = await runOnce(rootId);
+    expect(run?.stats.unmatched).toBe(1);
+
+    const rows = await rematchRows(rootId);
+    expect(rows.map((r) => [r.relativePath, r.code])).toEqual([['y.mp4', 'sample_failed']]);
+    expect(rows[0]?.detail).toContain('采样读不到');
+  });
+
+  it('指纹与所有候选都对不上：落 hash_mismatch，配对仍不成立', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [file('x1.mp4', 4096), file('x2.mp4', 4096)] };
+    await runOnce(rootId);
+    await stampHashes(rootId, { 'x1.mp4': 'CONTENT-X1', 'x2.mp4': 'CONTENT-X2' });
+
+    // y 是新内容：两个候选都有指纹，但没有一个对得上
+    h.state.dirs = { '': [file('y.mp4', 4096)] };
+    h.state.markers = { 'y.mp4': 'CONTENT-Y' };
+    const run = await runOnce(rootId);
+    expect(run?.stats.rematched).toBe(0);
+    expect(run?.stats.unmatched).toBe(1);
+
+    const rows = await rematchRows(rootId);
+    expect(rows.map((r) => [r.relativePath, r.code])).toEqual([['y.mp4', 'hash_mismatch']]);
+    expect(rows[0]?.detail).toContain('对不上');
+  });
+
+  it('配对额度用尽：第 N+1 个改名落 cap，前 N 个配对成功的不留证据', async () => {
+    const rootId = await seedRoot();
+    // 每条尺寸互不相同 → 每轮配对都走「唯一同尺寸候选」那一档，不需要读字节也不会撞哈希档
+    const width = LOCAL_SCAN_REMATCH_LIMIT + 1;
+    h.state.dirs = { '': Array.from({ length: width }, (_, i) => file(`v${i}.mp4`, 4096 + i)) };
+    await runOnce(rootId);
+    h.state.dirs = { '': Array.from({ length: width }, (_, i) => file(`n${i}.mp4`, 4096 + i)) };
+
+    const run = await runOnce(rootId);
+    expect(run?.stats.rematched).toBe(LOCAL_SCAN_REMATCH_LIMIT);
+    expect(run?.stats.unmatched).toBe(1);
+
+    const rows = await rematchRows(rootId);
+    expect(rows.map((r) => r.code)).toEqual(['cap']);
+    expect(rows[0]?.detail).toContain('工作量已用尽');
+    // 裁样前两者相等：报告的「另有 N 条」在触顶时才算得出差额
+    expect(run?.stats.issueRematchKept).toBe(1);
+  });
+
+
+  // 下面两例直接驱动 `reconcileLocalFiles`（口径同上「代次闸门」那例）：续扫轮不走 `beginRun`
+  // 的整根清账，是唯一能带着上一轮证据进到段 3 的路径，也是这一族「本轮重算」语义生效的地方。
+  it('续扫轮读全了却没再判出未接上：本轮结论重算，旧证据不留账', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [file('x1.mp4', 4096), file('x2.mp4', 4096)] };
+    await runOnce(rootId);
+    h.state.dirs = { '': [file('y.mp4', 4096)] };
+    const first = await runOnce(rootId);
+    expect(await rematchRows(rootId)).toHaveLength(1);
+
+    const carried = 'run-carried-clean';
+    const ledger = await scanRunRepo.get(first!.id);
+    await scanRunRepo.save({
+      ...ledger!,
+      id: carried,
+      state: 'running',
+      startedAt: Date.now() + 1_000,
+      finishedAt: null,
+    });
+    const root = await localRootRepo.get(rootId);
+    await localRootRepo.save({ ...root!, activeScanId: carried });
+
+    const report = await reconcileLocalFiles(rootId, carried);
+    expect(report.unmatched).toBe(0);
+    expect(await rematchRows(rootId)).toEqual([]);
+    expect((await scanRunRepo.get(carried))?.stats.issueRematchKept).toBe(0);
+  });
+
+  it('脏续扫轮没资格下结论：既不新写证据，也不洗掉上一轮那一族', async () => {
+    const rootId = await seedRoot();
+    h.state.dirs = { '': [file('x1.mp4', 4096), file('x2.mp4', 4096)] };
+    await runOnce(rootId);
+    h.state.dirs = { '': [file('y.mp4', 4096)] };
+    const first = await runOnce(rootId);
+    expect(await rematchRows(rootId)).toHaveLength(1);
+
+    // 有目录读不动 → `cleanRun` 不成立 → 段 2b 整段跳过：它没说「接上了」，就不能拿这份没跑完的读上去洗账
+    const dirty = 'run-carried-dirty';
+    const ledger = await scanRunRepo.get(first!.id);
+    await scanRunRepo.save({
+      ...ledger!,
+      id: dirty,
+      state: 'running',
+      startedAt: Date.now() + 1_000,
+      finishedAt: null,
+      stats: { ...ledger!.stats, failedDirs: 1 },
+    });
+    const root = await localRootRepo.get(rootId);
+    await localRootRepo.save({ ...root!, activeScanId: dirty });
+
+    const report = await reconcileLocalFiles(rootId, dirty);
+    expect(report.unmatched).toBe(0);
+    expect(await rematchRows(rootId)).toHaveLength(1);
+    // 台账里仍是上一轮那个读数：脏轮整段没进，既不写也不改
+    expect((await scanRunRepo.get(dirty))?.stats.issueRematchKept).toBe(1);
   });
 });

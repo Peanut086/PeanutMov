@@ -731,6 +731,31 @@ async function collectReconcileInput(
 }
 
 /**
+ * BUG-04 批次 C：配对失败的四条成因。`code` 存这个短码（可枚举、可断言），
+ * `detail` 存念给用户的那句话——两个字段同源于此，界面侧不会再写第二套说法。
+ *
+ * 成因是**互斥**的判定分支，不是错误码：`cap` 是没去核对，其余三条都核对过但没资格认定。
+ */
+const REMATCH_UNMATCHED_CAUSES = {
+  cap: '配对工作量已用尽，这一条没去核对',
+  ambiguous: '同尺寸候选不止一个，且都没有可信指纹，认不出对应哪一条',
+  sample_failed: '新文件采样读不到，无法用内容指纹对齐',
+  hash_mismatch: '内容指纹与所有候选都对不上',
+} as const;
+
+type RematchUnmatchedCause = keyof typeof REMATCH_UNMATCHED_CAUSES;
+
+/** 配对失败的一条证据（新文件那一侧的路径，与 `rematch_unmatched` 族的主键同构） */
+function rematchDraft(row: LocalFileEntry, cause: RematchUnmatchedCause): IssueDraft {
+  return {
+    kind: 'rematch_unmatched',
+    relativePath: row.relativePath,
+    code: cause,
+    detail: REMATCH_UNMATCHED_CAUSES[cause],
+  };
+}
+
+/**
  * 收尾对账。分三段，顺序不能换：
  *
  * 1. **读**（无事务）：扫一遍索引拿消失/新增两个集合；
@@ -809,6 +834,8 @@ export async function reconcileLocalFiles(
     adopt: LocalFileEntry;
   }
   const pairs: Pair[] = [];
+  /** 段 2b 每处配对失败同时留一条证据，段 3 按族清账后落库（BUG-04 批次 C） */
+  const rematchDrafts: IssueDraft[] = [];
   const paired = new Set<string>();
   const adopted = new Set<string>();
   /**
@@ -835,6 +862,7 @@ export async function reconcileLocalFiles(
       if (free.length === 0) continue;
       if (rematchLeft <= 0) {
         report.unmatched += 1;
+        rematchDrafts.push(rematchDraft(row, 'cap'));
         continue;
       }
       let keep: LocalFileEntry | null = null;
@@ -847,15 +875,20 @@ export async function reconcileLocalFiles(
         const known = free.filter((v) => typeof v.contentHash === 'string' && v.contentHash);
         if (known.length === 0) {
           report.unmatched += 1;
+          rematchDrafts.push(rematchDraft(row, 'ambiguous'));
           continue;
         }
         const hash = await hashOne(row);
         if (!hash) {
           report.unmatched += 1;
+          rematchDrafts.push(rematchDraft(row, 'sample_failed'));
           continue;
         }
         keep = known.find((v) => v.contentHash === hash) ?? null;
-        if (!keep) report.unmatched += 1;
+        if (!keep) {
+          report.unmatched += 1;
+          rematchDrafts.push(rematchDraft(row, 'hash_mismatch'));
+        }
       }
       if (!keep) continue;
       rematchLeft -= 1;
@@ -884,7 +917,7 @@ export async function reconcileLocalFiles(
   }
 
   /* 段 3：一次事务落库，写前重校验代次 */
-  const result = await withTx(['localRoots', 'localFiles', 'scanRuns'], 'readwrite', async (tx) => {
+  const result = await withTx(['localRoots', 'localFiles', 'scanRuns', 'localScanIssues'], 'readwrite', async (tx) => {
     const fresh = await localRootRepo.get(rootId, tx);
     if (!fresh || (fresh.activeScanId ?? null) !== runId || (fresh.scanGeneration ?? 0) !== generation) {
       return null;
@@ -928,6 +961,15 @@ export async function reconcileLocalFiles(
       stats.missing = (ledger.stats.missing ?? 0) + markedMissing;
       stats.rematched = (ledger.stats.rematched ?? 0) + report.rematched;
       stats.unmatched = (ledger.stats.unmatched ?? 0) + report.unmatched;
+      // BUG-04 批次 C：配对失败的证据是**本轮结论**，先按族清账再落本轮的样本，否则改名接上之后
+      // 旧答案还赖在修复队列里。写点在代次闸门之后，被丢掉的批不会留下证据（同 `commitBatch`）。
+      await localScanIssueRepo.deleteByKind(rootId, 'rematch_unmatched', tx);
+      const at = Date.now();
+      const rows = rematchDrafts
+        .slice(0, LOCAL_SCAN_ISSUE_CAP)
+        .map((draft) => issueRow(rootId, runId, draft, at));
+      await localScanIssueRepo.putBatch(rows, tx);
+      stats.issueRematchKept = rows.length;
     }
     await scanRunRepo.save({ ...ledger, stats, updatedAt: Date.now() }, tx);
     return { markedMissing, markedForPermission, stats };

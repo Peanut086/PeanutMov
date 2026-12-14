@@ -238,6 +238,8 @@ describe('完整一轮扫描', () => {
       // IM-04 批次 B：唯一那条白名单外的 `notes.txt` 随同一批留下逐条证据（计数仍是上面那格）
       issueExtKept: 1,
       issueDirKept: 0,
+      // BUG-04 批次 C：首轮全是新增、没有旧条目可配，所以这一格是核算完的 0，不是"没核算"
+      issueRematchKept: 0,
     });
 
     const entries = await localFileRepo.listByRoot(rootId, 50);

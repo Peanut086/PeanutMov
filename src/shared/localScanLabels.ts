@@ -4,7 +4,7 @@
  * 只放「状态或类别 → 一句人话」这一层：底色令牌由各界面自己的类名决定（扫描页是徽章、
  * 首页卡是行内文字），但标签必须只有一处出处。原先 `ScanView` 与首页卡各写一份，
  * 同一个 `interrupted` 在两页可能念成两种话——与 `LOCAL_FS_CAPABILITY_HINT`
- * 从面板上移到桥层是同一个理由。IM-04 的修复队列六类同理（首页卡与报告页念同一套名字）。
+ * 从面板上移到桥层是同一个理由。IM-04 的修复队列七类同理（首页卡与报告页念同一套名字）。
  */
 import type { LocalReportIssueKind, LocalReportSummary, LocalScanState } from '@/types';
 
@@ -29,7 +29,7 @@ export function scanStateTone(state: LocalScanState): ScanStateTone {
 }
 
 /**
- * 修复队列六类的标签（IM-04 批次 A）。
+ * 修复队列七类的标签（IM-04 批次 A，BUG-04 批次 C 起为七类）。
  *
  * 同上一段的理由：首页卡、报告页、将来的推送提醒都要念这些名字，一处出处才不会出现
  * 「权限受限」和「需要重新授权」在两个页面指同一类。`countLabel` 说的是**明细行那个数字**
@@ -42,7 +42,7 @@ export function scanStateTone(state: LocalScanState): ScanStateTone {
  * `repair` 是「这类能做什么」的一句话，界面直接摆出来；批次 D 的按钮必须与它一致，
  * 不要在这里之外再写一套说法。
  *
- * `ignoredUnit` 是「已忽略 N ___」里的量词（IM-04 批次 C）：只有台账两类能被忽略
+ * `ignoredUnit` 是「已忽略 N ___」里的量词（IM-04 批次 C）：只有台账三类能被忽略
  * （忽略按路径记，只有它们有逐路径证据），其余类没有忽略语义、字段缺省——
  * 单位不一致（条 / 目录）混加成一个总数是假精确，只按类念各自的量词。
  */
@@ -88,6 +88,15 @@ export const LOCAL_REPORT_ISSUE_META: Record<
     repair: '打开该目录确认能读到，然后整根重扫一次',
     ignoredUnit: '个目录',
   },
+  rematch_unmatched: {
+    // 与上面两类同为 `本轮台账`；呈现顺序排在 missing 之后，见 `LOCAL_REPORT_ISSUE_ORDER`
+    label: '改名/移动未确认',
+    countLabel: '未接上',
+    source: '本轮台账',
+    tone: 'warn',
+    repair: '对照这里的文件名与同目录里新出现的文件，确认后手动改一次季集号或直接重命名文件再重扫',
+    ignoredUnit: '条',
+  },
   subtitle_codec: {
     label: '字幕编码异常',
     countLabel: '可疑',
@@ -97,10 +106,16 @@ export const LOCAL_REPORT_ISSUE_META: Record<
   },
 };
 
-/** 六类的固定呈现顺序。任何界面都按它排，同一份数据在两页念出来的顺序才会一致 */
+/**
+ * 七类的固定呈现顺序。任何界面都按它排，同一份数据在两页念出来的顺序才会一致。
+ *
+ * `rematch_unmatched` 紧跟 `missing`：先说「东西不见了」，再说「可能是改名/移动后没接上」——
+ * 后者常常就是前者的原因，顺序反了用户会先去做重扫这件无用功。
+ */
 export const LOCAL_REPORT_ISSUE_ORDER: readonly LocalReportIssueKind[] = [
   'permission',
   'missing',
+  'rematch_unmatched',
   'unparsed',
   'dir_failed',
   'ext_skipped',

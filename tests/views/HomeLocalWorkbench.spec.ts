@@ -119,7 +119,8 @@ vi.mock('@/services/localLibraryOverviewService', async (importOriginal) => {
  */
 vi.mock('@/services/localScanReportService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/localScanReportService')>();
-  const KINDS = ['permission', 'missing', 'unparsed', 'ext_skipped', 'dir_failed', 'subtitle_codec'] as const;
+  // 类别清单吃标签层的顺序，加一类不必再改桩
+  const { LOCAL_REPORT_ISSUE_ORDER: KINDS } = await import('@/shared/localScanLabels');
   const blankReport = (rootId: string) => ({
     rootId,
     status: 'no_run' as const,
@@ -172,6 +173,7 @@ vi.mock('vue-router', () => ({
 }));
 
 import HomeView from '@/views/HomeView.vue';
+import { LOCAL_REPORT_ISSUE_ORDER } from '@/shared/localScanLabels';
 import { appEvents } from '@/services/events';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -727,7 +729,7 @@ describe('HomeView 本地片库工作台 · 整根核对与最近入库（HM-01 
 
 describe('HomeView 修复队列（IM-04 批次 A）', () => {
   const MOVIE_ROOT = 'lr:local-fs:Movies';
-  const KINDS = ['permission', 'missing', 'unparsed', 'ext_skipped', 'dir_failed', 'subtitle_codec'] as const;
+  const KINDS = LOCAL_REPORT_ISSUE_ORDER;
 
   function makeQueueReport(
     rootId: string,
@@ -793,7 +795,7 @@ describe('HomeView 修复队列（IM-04 批次 A）', () => {
     const wrapper = await mountHome();
     const localCard = wrapper.get('[data-home-section="local"]');
 
-    // 六类里两类有读数、字幕编码未探测 ⇒ 「2 类待处理 · 1 类未知」
+    // 七类里两类有读数、字幕编码未探测 ⇒ 「2 类待处理 · 1 类未知」
     expect(rowValue(localCard, '修复队列')).toBe('2 类待处理 · 1 类未知');
     expect(localCard.find('.local-card__value--warn').exists()).toBe(true);
     expect(localCard.findAll('.repair-queue__label').map((n) => n.text())).toEqual([

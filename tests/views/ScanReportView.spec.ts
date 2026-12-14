@@ -290,7 +290,7 @@ describe('ScanReportView（IM-04 批次 D）', () => {
     expect(wrapper.find('.report-view__card').exists()).toBe(false);
   });
 
-  it('ready 根按固定顺序念六类：0 不占行（隐藏）、未知占行、出处与建议动作同源', async () => {
+  it('ready 根按固定顺序逐类念出：0 不占行（隐藏）、未知占行、出处与建议动作同源', async () => {
     h.rootsRef.value = [rootOf('Movies')];
     h.reports['lr:Movies'] = readyReport('lr:Movies', {
       permission: cat('permission', {

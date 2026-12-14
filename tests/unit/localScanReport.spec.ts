@@ -19,7 +19,7 @@
  * `count` 照念、`ignored` 单独说、「待处理」按 `count - ignored` 判定。忽略集合读失败时
  * 按空集处理（宁可多提醒，不可悄悄藏掉）。
  */
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { withTx } from '@/db/index';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
@@ -36,7 +36,11 @@ import {
   type LocalWorkRootStatus,
 } from '@/services/localWorkProjectionService';
 import { LOCAL_REPORT_ITEM_LIMIT } from '@/shared/constants';
-import { reportQueueHeadline } from '@/shared/localScanLabels';
+import {
+  LOCAL_REPORT_ISSUE_META,
+  LOCAL_REPORT_ISSUE_ORDER,
+  reportQueueHeadline,
+} from '@/shared/localScanLabels';
 import { stableId } from '@/shared/id';
 import type {
   LocalEntryKind,
@@ -166,7 +170,7 @@ function spyCursors() {
  * 也是覆盖写，与真机一致。写库必须带事务：证据与文件写入同批落是本表的纪律。
  */
 function issue(
-  kind: 'ext_skipped' | 'dir_failed',
+  kind: LocalScanIssue['kind'],
   relativePath: string,
   code: string | null,
   detail: string,
@@ -545,7 +549,7 @@ it('invalidate 只丢缓存不打断在途，指定根不影响别的根', async
   s.restore();
 });
 
-it('条目游标读失败：报告镜像概览的 failed，六类全 null 且不进缓存', async () => {
+it('条目游标读失败：报告镜像概览的 failed，各类全 null 且不进缓存', async () => {
   await scanRunRepo.save(makeRun());
   stubProjection('ready');
   const spy = vi.spyOn(localFileRepo, 'scanEntries').mockRejectedValueOnce(new Error('transaction-abort'));
@@ -758,4 +762,122 @@ it('没有忽略记录时各类 ignored 为 0，summary 的形状照旧', async 
   expect(summary.counts.ext_skipped).toBe(2);
   expect(summary.ignored.ext_skipped).toBe(0);
   expect(summary.pendingKinds).toEqual(['ext_skipped']);
+});
+
+/**
+ * BUG-04 批次 C：配对失败（`rematch_unmatched`）进修复队列。
+ *
+ * 这一族的难点不是「列不列得出文件」，而是**同一个数字在不同台账状态下有没有资格开口**：
+ * 脏轮压根没做配对（`stats.unmatched` 缺格）→ 未知；核算过但老台账只留了数字 → `count_only`；
+ * 本轮有证据行 → `items`。三档说错任何一档，界面就会把「没核算」念成「一条都没落下」。
+ */
+describe('配对失败进修复队列（BUG-04 批次 C）', () => {
+  it('这一轮没资格配对：该类未知而不是 0，也不抬 pending', async () => {
+    await scanRunRepo.save(makeRun());
+    stubProjection('ready');
+
+    const report = await localScanReportService.reportOf(ROOT);
+    const cat = report.categories.rematch_unmatched;
+
+    expect(cat).toMatchObject({ evidence: 'unavailable', count: null, items: [] });
+    expect(cat.note).toContain('没有可念的数');
+    expect(report.pendingKinds).not.toContain('rematch_unmatched');
+    expect(report.anyUnknown).toBe(true);
+  });
+
+  it('核算过且确实一条没落下：items + 0，与「没核算」分得开', async () => {
+    await scanRunRepo.save(makeRun({ stats: { ...makeRun().stats, unmatched: 0 } }));
+    stubProjection('ready');
+
+    const cat = (await localScanReportService.reportOf(ROOT)).categories.rematch_unmatched;
+    expect(cat).toMatchObject({ evidence: 'items', count: 0, note: null });
+  });
+
+  it('老台账只有数字：退回 count_only，文案承认没记下是哪个文件', async () => {
+    await scanRunRepo.save(makeRun({ stats: { ...makeRun().stats, unmatched: 3 } }));
+    stubProjection('ready');
+
+    const cat = (await localScanReportService.reportOf(ROOT)).categories.rematch_unmatched;
+    expect(cat).toMatchObject({ evidence: 'count_only', count: 3, items: [] });
+    expect(cat.note).toContain('没记下是哪个文件');
+  });
+
+  it('有证据行时给得出新文件路径与成因，分母仍是台账而不是样本条数', async () => {
+    await scanRunRepo.save(makeRun({ stats: { ...makeRun().stats, unmatched: 40 } }));
+    stubProjection('ready');
+    await seedIssues([
+      issue('rematch_unmatched', 'Movies/Ep02 [1080p].mp4', 'ambiguous', '同尺寸候选不止一个，且都没有可信指纹，认不出对应哪一条', 300),
+      issue('rematch_unmatched', 'Movies/Ep03.mp4', 'sample_failed', '新文件采样读不到，无法用内容指纹对齐', 200),
+    ]);
+
+    const cat = (await localScanReportService.reportOf(ROOT)).categories.rematch_unmatched;
+    expect(cat).toMatchObject({ evidence: 'items', count: 40, truncated: true });
+    // 明细是文件粒度（与 ext_skipped 同档），修复动作是「对一下名字」，不是「重新授权」
+    expect(cat.items.map((i) => [i.level, i.path, i.name, i.note])).toEqual([
+      ['file', 'Movies/Ep02 [1080p].mp4', 'Ep02 [1080p].mp4', '同尺寸候选不止一个，且都没有可信指纹，认不出对应哪一条'],
+      ['file', 'Movies/Ep03.mp4', 'Ep03.mp4', '新文件采样读不到，无法用内容指纹对齐'],
+    ]);
+    expect(cat.note).toContain('另有 38 条');
+    expect(cat.note).toContain(`每类最多列 ${LOCAL_REPORT_ITEM_LIMIT} 条`);
+  });
+
+  it('被忽略的配对失败退出明细与 pending，台账真值照念、ignored 单说', async () => {
+    await scanRunRepo.save(makeRun({ stats: { ...makeRun().stats, unmatched: 1 } }));
+    stubProjection('ready');
+    await seedIssues([issue('rematch_unmatched', 'Ep04.mp4', 'hash_mismatch', '内容指纹与所有候选都对不上', 100)]);
+    await ignore(ROOT, 'Ep04.mp4');
+
+    const report = await localScanReportService.reportOf(ROOT);
+    const cat = report.categories.rematch_unmatched;
+
+    expect(cat).toMatchObject({ evidence: 'items', count: 1, ignored: 1 });
+    expect(cat.items).toEqual([]);
+    expect(cat.note).toContain('已忽略 1 条');
+    expect(report.pendingKinds).not.toContain('rematch_unmatched');
+  });
+
+  it('四种态下这一类都有话可说：no_run / running / failed 未知，ready 才给数', async () => {
+    // 没有台账
+    expect((await localScanReportService.reportOf(ROOT)).categories.rematch_unmatched.evidence).toBe(
+      'unavailable',
+    );
+
+    __resetLocalScanService();
+    __resetLocalLibraryOverview();
+    __resetLocalScanReport();
+    await scanRunRepo.save(makeRun({ id: 'run-running', state: 'running', startedAt: 101, finishedAt: null }));
+    expect((await localScanReportService.reportOf(ROOT)).categories.rematch_unmatched.count).toBeNull();
+
+    __resetLocalScanService();
+    __resetLocalLibraryOverview();
+    __resetLocalScanReport();
+    await scanRunRepo.save(makeRun({ id: 'run-failed', state: 'failed', errorCode: 'E_LOCAL_SCAN' }));
+    expect((await localScanReportService.reportOf(ROOT)).categories.rematch_unmatched.count).toBeNull();
+
+    __resetLocalScanService();
+    __resetLocalLibraryOverview();
+    __resetLocalScanReport();
+    await scanRunRepo.save(
+      makeRun({ id: 'run-ready', startedAt: 103, updatedAt: 203, finishedAt: 203, stats: { ...makeRun().stats, unmatched: 2 } }),
+    );
+    stubProjection('ready');
+    const ready = await localScanReportService.reportOf(ROOT);
+    expect(ready.categories.rematch_unmatched).toMatchObject({ evidence: 'count_only', count: 2 });
+    expect(reportQueueHeadline(localScanReportService.summarize({ [ROOT]: ready }), false)).toContain('1 类待处理');
+  });
+
+  it('新类的标签出处唯一，且呈现顺序紧跟「文件不存在」', () => {
+    expect(LOCAL_REPORT_ISSUE_ORDER.indexOf('rematch_unmatched')).toBe(
+      LOCAL_REPORT_ISSUE_ORDER.indexOf('missing') + 1,
+    );
+    expect(LOCAL_REPORT_ISSUE_META.rematch_unmatched).toMatchObject({
+      label: '改名/移动未确认',
+      countLabel: '未接上',
+      source: '本轮台账',
+      tone: 'warn',
+      ignoredUnit: '条',
+    });
+    // 修复动作必须念得出「怎么做」，不能只说「有问题」
+    expect(LOCAL_REPORT_ISSUE_META.rematch_unmatched.repair).toContain('重扫');
+  });
 });

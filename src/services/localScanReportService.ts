@@ -115,7 +115,7 @@ function blankCategories(
 }
 
 /**
- * 读不到数字时的报告：六类全部 `unavailable`。
+ * 读不到数字时的报告：所有类别一律 `unavailable`。
  * 不写 0 是硬要求——首页卡与报告页都按 `count === null` 说「暂不可用」。
  */
 function blank(rootId: string, status: LocalReportStatus, durationMs = 0): LocalRootReport {
@@ -234,8 +234,9 @@ async function readWorks(rootId: string, limit: number): Promise<WorksPass> {
  * 证据行 → 界面明细。排序沿用不可用那两类的纪律：按「最后一次撞见」倒序，同值按路径，
  * 保证同一份数据两次核对给出同一个列表（不靠数据库返回序碰运气）。
  *
- * `level` 分两种是刻意的：`ext_skipped` 是一条**文件**，`dir_failed` 是一个**目录**——
- * 修复动作不同（前者是「这文件本来就不打算收」，后者是「整个子树没读进来」）。
+ * `level` 分两种是刻意的：`ext_skipped` 与 `rematch_unmatched` 是一条**文件**，
+ * `dir_failed` 是一个**目录**——修复动作不同（前两者是「这一个条目怎么处理」，
+ * 后者是「整个子树没读进来」）。
  */
 function issueItems(
   kind: LocalReportIssueKind,
@@ -249,7 +250,7 @@ function issueItems(
   });
   return sorted.slice(0, limit).map((row) => ({
     kind,
-    level: kind === 'ext_skipped' ? 'file' : 'dir',
+    level: kind === 'dir_failed' ? 'dir' : 'file',
     path: row.relativePath,
     name: nameOfPath(row.relativePath) || row.relativePath || '/',
     count: null,
@@ -370,6 +371,57 @@ function dirFailureCategory(
   );
 }
 
+/**
+ * 「改名/移动未确认」：总数取台账 `unmatched`，明细取批次 C 的证据行（BUG-04）。
+ *
+ * 三种读数各有各的诚实：
+ * - `unmatched` 这格**压根没有** ⇒ `unavailable`。这一族只在干净轮次里核算（决策 W3 的推论：
+ *   目录没读全时「消失/新增」两个集合都不成立），脏轮没有结论，把没核算说成「一条都没落下」是假绿。
+ * - 有数但证据行为空 ⇒ `count_only`。那是批次 C 之前跑完的老台账，只留下了一个数字。
+ * - 有数且有行 ⇒ `items`，每行说清是哪个新文件、以及四条成因中的哪一条。
+ *
+ * 忽略口径同 `ext_skipped`：按相对路径对，只藏明细不假造数字；文件改名后旧路径自然失效。
+ */
+function rematchCategory(
+  run: LocalScanRun,
+  rows: LocalScanIssue[],
+  limit: number,
+  ignored: ReadonlySet<string>,
+): LocalReportCategory {
+  const total = run.stats.unmatched;
+  if (total == null) {
+    return category(
+      'rematch_unmatched',
+      'unavailable',
+      null,
+      [],
+      false,
+      '这一轮没做改名/移动配对（目录没读全或整根没扫完），没有可念的数。',
+    );
+  }
+  if (total === 0) return category('rematch_unmatched', 'items', 0, [], false, null);
+  const own = rows.filter((row) => row.kind === 'rematch_unmatched');
+  if (own.length === 0) {
+    return category(
+      'rematch_unmatched',
+      'count_only',
+      total,
+      [],
+      false,
+      '这一轮只记下了没接上的条数，没记下是哪个文件。',
+    );
+  }
+  const ignoredHits = own.filter((row) => ignored.has(row.relativePath)).length;
+  const visible = ignoredHits > 0 ? own.filter((row) => !ignored.has(row.relativePath)) : own;
+  const items = issueItems('rematch_unmatched', visible, limit, (row) => row.detail || '没接上旧条目');
+  const rest = Math.max(0, total - ignoredHits - items.length);
+  const notes = [
+    ignoredHits > 0 ? `已忽略 ${ignoredHits.toLocaleString()} 条，不再列出。` : null,
+    rest > 0 ? `另有 ${rest.toLocaleString()} 条没在这里列出（每类最多列 ${limit} 条）。` : null,
+  ].filter((s): s is string => s !== null);
+  return category('rematch_unmatched', 'items', total, items, rest > 0, notes.join('') || null, ignoredHits);
+}
+
 /* ---------- 缓存与在途合并 ---------- */
 
 interface CacheEntry {
@@ -473,6 +525,7 @@ function buildCategories(
         ? '明细是目录粒度：这些目录里至少一条视频不见了，具体是哪几条本轮不列。'
         : null,
     ),
+    rematch_unmatched: rematchCategory(run, issues, LOCAL_REPORT_ITEM_LIMIT, ignored),
     unparsed: unparsedCategory(works, projection),
     ext_skipped: extSkippedCategory(issues, skipped, LOCAL_REPORT_ITEM_LIMIT, ignored),
     dir_failed: dirFailureCategory(run, issues, LOCAL_REPORT_ITEM_LIMIT, ignored),
@@ -519,6 +572,7 @@ async function compute(
       missing: report.categories.missing.count,
       unparsed: report.categories.unparsed.count,
       extSkipped: report.categories.ext_skipped.count,
+      rematchUnmatched: report.categories.rematch_unmatched.count,
       dirFailed: report.categories.dir_failed.count,
       subtitleCodec: report.categories.subtitle_codec.count,
       works: works.rows,
