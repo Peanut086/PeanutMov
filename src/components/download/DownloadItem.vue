@@ -197,12 +197,17 @@ function runAction(): void {
         </span>
         <span class="download-item__meta">
           <span class="status-chip" :class="`status-chip--${statusTone}`">{{ statusLabel }}</span>
-          <span
-            v-if="isSuspect"
-            class="integrity-chip"
-            :title="integrityNote"
-            data-test="integrity-chip"
-          >疑似不完整</span>
+          <template v-if="isSuspect">
+            <span
+              class="integrity-chip"
+              :title="integrityNote"
+              :aria-describedby="`integrity-note-${task.id}`"
+              data-test="integrity-chip"
+            >疑似不完整</span>
+            <!-- X-B：判废原因原先只活在 :title 里，触屏与读屏都取不到。补一条无障碍通道
+                 而不是改可见文案（用例钉着徽标只念「疑似不完整」）。 -->
+            <span :id="`integrity-note-${task.id}`" class="sr-only">{{ integrityNote }}</span>
+          </template>
           <span>{{ sizeText }}</span>
           <span v-if="quality !== '—'" class="download-item__quality">{{ quality }}</span>
           <span v-if="danmakuStored" class="danmaku-chip" data-test="danmaku-chip"><IconDanmaku :size="9" />弹幕已存</span>

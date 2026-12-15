@@ -413,10 +413,23 @@ onBeforeUnmount(() => {
 }
 
 .picker-head__all {
+  position: relative;
   min-height: 32px;
   padding: 0 var(--space-2);
   color: var(--color-brand-text);
   font: var(--text-button-sm);
+}
+
+/* X-B：视觉仍 32px，只把触达热区纵向撑到 --touch-min（44px）；左右不外扩，
+   避免盖住同行的筛选计数。方向朝下不朝上——这一行贴着 `.sheet__body` 的 overflow-y 滚口，
+   居中撑会被裁掉上沿 2px；向下正好落进 .picker-head 自己的 12px 下留白，止步于下一行。 */
+.picker-head__all::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--touch-min);
 }
 
 .picker-head__all:disabled {
@@ -442,6 +455,7 @@ onBeforeUnmount(() => {
 }
 
 .picker-quality__chip {
+  position: relative;
   flex: 1 1 0;
   min-height: 36px;
   border-radius: var(--radius-sm);
@@ -450,6 +464,18 @@ onBeforeUnmount(() => {
   color: var(--color-text-secondary);
   font: var(--text-button-sm);
   transition: var(--transition-color);
+}
+
+/* X-B：三枚清晰度键左右紧邻，热区只纵向撑（±4px 落进 .picker-quality 的下留白），
+   横向不外扩，否则相邻两档互相吞点击 */
+.picker-quality__chip::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: var(--touch-min);
+  transform: translateY(-50%);
 }
 
 .picker-quality__chip--active {
@@ -479,6 +505,7 @@ onBeforeUnmount(() => {
 }
 
 .picker-chip {
+  position: relative;
   min-width: 56px;
   height: 40px;
   border-radius: var(--radius-sm);
@@ -488,6 +515,18 @@ onBeforeUnmount(() => {
   font: var(--text-label-strong);
   touch-action: pan-y;
   transition: var(--transition-color);
+}
+
+/* X-B：集数格 40px 高，热区纵向补到 44px（上下各 2px，落进 8px 网格间隙，
+   不会与邻格重叠）；E3 拖选用 elementFromPoint，伪元素归属本格按钮，命中口径不变 */
+.picker-chip::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: var(--touch-min);
+  transform: translateY(-50%);
 }
 
 .picker-chip--selected {

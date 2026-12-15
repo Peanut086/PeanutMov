@@ -71,6 +71,21 @@
   overflow: hidden;
 }
 
+/* X-B：只给读屏软件看的文本。`aria-describedby` 的指向节点必须在无障碍树里，
+ * 所以不能用 display:none / visibility:hidden——那会让描述一起消失。
+ * 触屏拿不到 :title 悬浮提示，这类节点就是那段说明唯一能被读出来的通道。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ---------- 齿孔带（过片语言公共件） ----------
  * 与「过片幕布 / 胶片进度条 / 原位放映」同一套孔距语义。
  * 父级需 `position: relative`，靠 `--top/--bottom` 贴上下沿；纯装饰，不吃事件。 */

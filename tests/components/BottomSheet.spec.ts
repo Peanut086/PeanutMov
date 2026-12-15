@@ -209,3 +209,60 @@ describe('BottomSheet 返回键总线', () => {
     expect(pressBackButton()).toBe(false);
   });
 });
+
+/**
+ * X-B：弹层期间背景整体 `inert`。
+ *
+ * `aria-modal` 只是声明，焦点陷阱只管 Tab——背景列表照常点得动。这里钉的是三件事：
+ * 压上/解开成对、叠层不能提前解、卸载不能漏解。`#app` 由用例自造，
+ * 没有挂载根时（其余既有用例与真实单测环境）实现按原样跳过，不改变任何旧断言。
+ */
+describe('BottomSheet 背景 inert', () => {
+  function makeAppRoot(): HTMLElement {
+    const root = document.createElement('div');
+    root.id = 'app';
+    document.body.appendChild(root);
+    return root;
+  }
+
+  afterEach(() => {
+    document.getElementById('app')?.remove();
+  });
+
+  it('打开压上 inert，关闭即解', async () => {
+    const root = makeAppRoot();
+    const wrapper = mount(BottomSheet, {
+      props: { modelValue: false, title: '选集' },
+      global: { stubs: { Teleport: true } },
+    });
+    mounted.add(wrapper);
+
+    await wrapper.setProps({ modelValue: true });
+    expect(root.hasAttribute('inert')).toBe(true);
+
+    await wrapper.setProps({ modelValue: false });
+    expect(root.hasAttribute('inert')).toBe(false);
+  });
+
+  it('叠两层：内层关闭后背景仍然 inert，最后一层收手才解', async () => {
+    const root = makeAppRoot();
+    const under = await mountByOpening();
+    const over = await mountByOpening();
+    expect(root.hasAttribute('inert')).toBe(true);
+
+    await over.setProps({ modelValue: false });
+    expect(root.hasAttribute('inert')).toBe(true);
+
+    await under.setProps({ modelValue: false });
+    expect(root.hasAttribute('inert')).toBe(false);
+  });
+
+  it('开着就卸载：不把 inert 漏给下一个页面', async () => {
+    const root = makeAppRoot();
+    const wrapper = await mountByOpening();
+    mounted.delete(wrapper);
+    wrapper.unmount();
+
+    expect(root.hasAttribute('inert')).toBe(false);
+  });
+});

@@ -98,6 +98,9 @@ describe('PlayerControls 源身份徽标（P-A）', () => {
     const src = wrapper.get('.pl-src');
 
     expect(src.get('.pl-src__tier').text()).toBe('极速');
+    // X-B：源段的「从哪来」不再只活在 :title 里，读屏走 aria-describedby 拿同一句话
+    expect(src.get('.pl-src__tier').attributes('aria-describedby')).toBe('pl-src-tier-note');
+    expect(src.get('[id="pl-src-tier-note"]').text()).toBe('来源：极速');
     // 线路名去掉「源·」前缀（与升级前那枚 chip 同一口径）
     expect(src.get('.pl-src__part--line').text()).toBe('星辰');
     expect(src.get('.pl-src__part:not(.pl-src__part--line)').text()).toBe('1080p');
@@ -123,6 +126,8 @@ describe('PlayerControls 源身份徽标（P-A）', () => {
 
     const local = mountControls({ lineName: '主线路', sourceTier: '本地文件', localSource: true });
     expect(local.get('.pl-src').attributes('data-local')).toBe('1');
+    // X-B：本地那档的说法与在线不同，且同样有无障碍通道
+    expect(local.get('[id="pl-src-tier-note"]').text()).toBe('本机成品文件，不经网络取址');
   });
 
   it('没有线路名时线路段不出现，画质段不受影响', () => {
@@ -177,6 +182,59 @@ describe('PlayerControls 源身份徽标（P-A）', () => {
     const wrapper = mountControls({ duration: 0, buffered: 0 });
 
     expect(wrapper.find('.pl-top__dot').exists()).toBe(false);
+  });
+});
+
+/**
+ * P-F｜顶栏弹幕 chip 的第二段「出画」。
+ *
+ * 把开关与出画并作一枚分段药丸的代价是「开关那条契约不许动」：读段、title、
+ * `aria-pressed`、发的事件都得逐字如旧。所以两侧都钉——没货时长段不出现
+ * （无数据＝无入口），有货时长段只发 `toggle-sidecar`，绝不串到总开关上。
+ */
+describe('PlayerControls 弹幕出画分段（P-F）', () => {
+  it('没货时长段不出现：仍是三枚 chip，弹幕那枚照旧只管开关', async () => {
+    const wrapper = mountControls({ danmakuEnabled: true, danmakuReading: '612 条' });
+    const dmk = wrapper.get('.pl-chip--dmk');
+
+    expect(wrapper.find('.pl-chip--out').exists()).toBe(false);
+    expect(wrapper.findAll('.pl-top__chips .pl-chip')).toHaveLength(3);
+    expect(dmk.attributes('title')).toBe('弹幕：612 条（点按开关）');
+
+    await dmk.trigger('click');
+    expect(wrapper.emitted('toggle-danmaku')).toHaveLength(1);
+    expect(wrapper.emitted('toggle-sidecar')).toBeUndefined();
+  });
+
+  it('有货时长段并进来，点它只发出画事件', async () => {
+    const wrapper = mountControls({ danmakuEnabled: true, sidecarAvailable: true });
+    const out = wrapper.get('.pl-chip--out');
+
+    expect(wrapper.findAll('.pl-dmk .pl-chip')).toHaveLength(2);
+    expect(out.text()).toBe('出画');
+    expect(out.attributes('aria-pressed')).toBe('false');
+    expect(out.attributes('title')).toContain('25%');
+
+    await out.trigger('click');
+    expect(wrapper.emitted('toggle-sidecar')).toHaveLength(1);
+    expect(wrapper.emitted('toggle-danmaku')).toBeUndefined();
+  });
+
+  it('已出画时 aria-pressed 与说法一起改口', async () => {
+    const wrapper = mountControls({ sidecarAvailable: true, sidecarOut: true });
+    const out = wrapper.get('.pl-chip--out');
+
+    expect(out.attributes('aria-pressed')).toBe('true');
+    expect(out.attributes('title')).toContain('移回画面');
+  });
+
+  it('两段都挂 `.opt`：窄容器一起让位，不留半截分段', () => {
+    const wrapper = mountControls({ sidecarAvailable: true });
+
+    wrapper.findAll('.pl-dmk .pl-chip').forEach((chip) => {
+      expect(chip.classes()).toContain('opt');
+    });
+    expect(wrapper.findAll('.pl-dmk .pl-chip')).toHaveLength(2);
   });
 });
 

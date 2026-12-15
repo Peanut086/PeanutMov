@@ -71,6 +71,14 @@ describe('DownloadItem 疑似不完整徽标', () => {
     const chip = wrapper.get('[data-test="integrity-chip"]');
     expect(chip.text()).toBe('疑似不完整');
     expect(chip.attributes('title')).toBe('疑似不完整：仅记录字节的 30%');
+
+    // X-B：:title 触屏与读屏都取不到，同一句话必须有第二条通道；
+    // 描述节点是兄弟而非子节点——用例钉着徽标只念「疑似不完整」
+    const ref = chip.attributes('aria-describedby');
+    expect(ref).toBeTruthy();
+    const note = wrapper.find(`[id="${ref}"]`);
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toBe('疑似不完整：仅记录字节的 30%');
   });
 
   it('ok 标记 / 未扫过（缺字段）→ 不出徽标', () => {

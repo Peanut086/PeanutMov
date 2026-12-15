@@ -56,6 +56,10 @@ const props = withDefaults(
     danmakuEnabled?: boolean;
     /** 弹幕那一格读数（「2096 条」/「未找到」/「超时」）：只写开关会把「没匹配到」念成「没打开」 */
     danmakuReading?: string;
+    /** P-F：旁听席入口能否出现——弹幕开着且本集真有货才给（无数据 = 无入口） */
+    sidecarAvailable?: boolean;
+    /** P-F：当前是否已出画（第二段的高亮与 aria-pressed 都读这一枚） */
+    sidecarOut?: boolean;
     /** 键盘/进度条步进秒数 */
     seekStep?: number;
     /** 音量 / 亮度（0~100 真值，落点由父级按 levelSource 决定） */
@@ -95,6 +99,8 @@ const props = withDefaults(
     localSource: false,
     danmakuEnabled: false,
     danmakuReading: "",
+    sidecarAvailable: false,
+    sidecarOut: false,
     seekStep: 10,
     volume: 100,
     brightness: 100,
@@ -128,6 +134,8 @@ const emit = defineEmits<{
   (e: "open-episodes"): void;
   (e: "open-more"): void;
   (e: "toggle-danmaku"): void;
+  /** P-F：弹幕整批搬到右列（出画）/ 移回画面 */
+  (e: "toggle-sidecar"): void;
   (e: "toggle-fullscreen"): void;
   (e: "toggle-lock"): void;
   (e: "skip"): void;
@@ -158,6 +166,15 @@ const epText = computed(() =>
 );
 /** chip 位窄，线路名去掉「源·」前缀（摘要里仍给全名） */
 const lineShort = computed(() => props.lineName.replace(/^源·/, ""));
+/**
+ * 源徽标那句补充说明。原先只挂在 :title 上：触屏没有悬浮提示，读屏也不念
+ * span 的 title，等于这段话只对拿鼠标的人存在（X-B 补 aria-describedby 通道）。
+ */
+const sourceTierNote = computed(() =>
+  props.localSource
+    ? "本机成品文件，不经网络取址"
+    : `来源：${props.sourceTier}`,
+);
 const bufferPercent = computed(() =>
   props.duration > 0
     ? Math.round(
@@ -347,9 +364,11 @@ onBeforeUnmount(() => {
           <span
             v-if="sourceTier"
             class="pl-src__tier"
-            :title="localSource ? '本机成品文件，不经网络取址' : `来源：${sourceTier}`"
+            :title="sourceTierNote"
+            aria-describedby="pl-src-tier-note"
             >{{ sourceTier }}</span
           >
+          <span v-if="sourceTier" id="pl-src-tier-note" class="sr-only">{{ sourceTierNote }}</span>
           <button
             v-if="lineShort"
             class="pl-src__part pl-src__part--line"
@@ -381,18 +400,36 @@ onBeforeUnmount(() => {
           <span class="pl-chip__k">字幕</span
           ><span class="pl-chip__v">{{ subtitleText }}</span>
         </button>
-        <button
-          class="pl-chip opt"
-          type="button"
-          :aria-pressed="danmakuEnabled"
-          :title="`弹幕：${danmakuEnabled ? danmakuReading || '开' : '关'}（点按开关）`"
-          @click="emit('toggle-danmaku')"
-        >
-          <span class="pl-chip__k">弹幕</span
-          ><span class="pl-chip__v">{{
-            danmakuEnabled ? danmakuReading || "开" : "关"
-          }}</span>
-        </button>
+        <!-- P-F｜弹幕 chip 的第二段「出画」：把整批弹幕搬进右列窄栏读。
+             第一段的开关语义、读数与 title 逐字未动；第二段只在有货可听时出现。 -->
+        <div class="pl-dmk">
+          <button
+            class="pl-chip opt pl-chip--dmk"
+            type="button"
+            :aria-pressed="danmakuEnabled"
+            :title="`弹幕：${danmakuEnabled ? danmakuReading || '开' : '关'}（点按开关）`"
+            @click="emit('toggle-danmaku')"
+          >
+            <span class="pl-chip__k">弹幕</span
+            ><span class="pl-chip__v">{{
+              danmakuEnabled ? danmakuReading || "开" : "关"
+            }}</span>
+          </button>
+          <button
+            v-if="sidecarAvailable"
+            class="pl-chip opt pl-chip--out"
+            type="button"
+            :aria-pressed="sidecarOut"
+            :title="
+              sidecarOut
+                ? '弹幕已出画，点按移回画面'
+                : '把弹幕整批搬到右侧窄列，画面让出 25%'
+            "
+            @click="emit('toggle-sidecar')"
+          >
+            出画
+          </button>
+        </div>
         <!-- 实时码率当前引擎读不到，这一格诚实显示缓冲水位 -->
         <span class="pl-chip pl-chip--static pl-chip--net opt" title="缓冲水位">
           <span class="pl-chip__v">缓冲 {{ bufferPercent }}%</span>

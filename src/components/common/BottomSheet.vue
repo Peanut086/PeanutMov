@@ -45,6 +45,8 @@ let dragging = false;
 let stopSpring: (() => void) | null = null;
 /** 打开前持有焦点的元素，关闭时还原 */
 let lastFocused: HTMLElement | null = null;
+/** 本实例是否正压着背景的 inert（卸载与关闭都只解自己这一次） */
+let inertHeldByThisSheet = false;
 
 /** 遮罩透明度：随拖拽距离渐隐（最大拖拽距离按 300px 计算） */
 const scrimOpacity = computed(() => {
@@ -67,6 +69,40 @@ const sheetTransition = computed(() => (dragClosing.value ? 'transform 200ms eas
 
 function close(): void {
   emit('update:modelValue', false);
+}
+
+/**
+ * X-B：弹层打开期间把背景内容整体 `inert`。
+ *
+ * `aria-modal="true"` 只是声明——安卓上的 TalkBack 与命中测试都不一定兑现，而 REV-10 的焦点
+ * 陷阱只管 Tab，背景列表仍然点得动。`inert` 才是让背景既拿不到焦点也吃不到点击的那道闸。
+ * 弹层经 Teleport 挂在 body 上、不在 `#app` 内，所以给 `#app` 加 inert 不会把弹层自己关掉。
+ *
+ * 计数写在 `#app` 的 dataset 上而不是本文件的 `let`：`<script setup>` 的顶层变量是**每个实例
+ * 一份**，两层弹层各数各的，内层一关就把背景的 inert 提前解了（叠层实测踩过）。仓库也没有
+ * 第二 `<script>` 块的先例，不值得为这点状态新开那种形状。测试环境里没有 `#app` 挂载根，
+ * 直接跳过，不影响任何既有用例。
+ */
+function acquireBackgroundInert(): void {
+  const root = document.getElementById('app');
+  if (!(root instanceof HTMLElement)) return;
+  root.dataset.bgInert = String(Number(root.dataset.bgInert ?? '0') + 1);
+  root.setAttribute('inert', '');
+  inertHeldByThisSheet = true;
+}
+
+function releaseBackgroundInert(): void {
+  if (!inertHeldByThisSheet) return;
+  inertHeldByThisSheet = false;
+  const root = document.getElementById('app');
+  if (!(root instanceof HTMLElement)) return;
+  const left = Math.max(0, Number(root.dataset.bgInert ?? '1') - 1);
+  if (left === 0) {
+    root.removeAttribute('inert');
+    delete root.dataset.bgInert;
+  } else {
+    root.dataset.bgInert = String(left);
+  }
 }
 
 /**
@@ -198,12 +234,14 @@ watch(
       lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       document.addEventListener('keydown', onKeydown, true);
       offBack = onBackButton(consumeBack);
+      acquireBackgroundInert();
       await nextTick();
       panelRef.value?.focus();
     } else {
       document.removeEventListener('keydown', onKeydown, true);
       offBack?.();
       offBack = null;
+      releaseBackgroundInert();
       lastFocused?.focus();
       lastFocused = null;
       // 重置拖拽状态：弹簧也一起掐掉，不让它继续往已收起的弹层上写位移
@@ -221,6 +259,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown, true);
   offBack?.();
   offBack = null;
+  releaseBackgroundInert();
   lastFocused?.focus();
   lastFocused = null;
 });

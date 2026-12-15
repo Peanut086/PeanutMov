@@ -298,8 +298,8 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 44px;
-  height: 44px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   transform: translate(-50%, -50%);
 }
 
@@ -387,7 +387,12 @@ onBeforeUnmount(() => {
 
 .danmaku-panel-enter-active,
 .danmaku-panel-leave-active {
-  transition: opacity 200ms ease, transform 200ms ease;
+  /* X-B：字面 200ms 收进 --duration-base（同值 200ms）；缓动 ease → --ease-standard。
+     这里刻意用全局令牌而非岛内 --d-base/--ease：本组件的 scoped 样式不保证一定落在
+     .pl-frame 内渲染，别名缺失会让整条 transition 落空（同 SeekBar 记过的坑）。 */
+  transition:
+    opacity var(--duration-base) var(--ease-standard),
+    transform var(--duration-base) var(--ease-standard);
 }
 .danmaku-panel-enter-from,
 .danmaku-panel-leave-to {
