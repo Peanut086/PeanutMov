@@ -15,7 +15,7 @@ import { canGoBack } from '@/composables/useBackButton';
 import { finishSharedCoverRewind, sharedCoverActive } from '@/composables/useSharedElement';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useAchievementStore } from '@/stores/achievementStore';
-import { runExitDisposal } from '@/stores/storeDisposal';
+import type { StoreDisposalReport } from '@/stores/storeDisposal';
 import { onAppExit, setBackFallback } from '@/native/appLifecycle';
 import { hasAllFilesAccess, readCookieFile } from '@/native/netdiskPlugin';
 import { getAllPlatforms } from '@/services/netdiskPlatforms';
@@ -44,6 +44,37 @@ import type { Reminder } from '@/types';
 const route = useRoute();
 const router = useRouter();
 const showTabBar = computed(() => route.meta.requiresLayout === true);
+
+/*
+ * 退出收口不常驻入口 chunk：静态引入 `storeDisposal` 会把 libraryStore →
+ * libraryService → db 整条拉进首屏同步下载量（实测入口 chunk 128 KB，
+ * `d980292` 那笔撞红包体积预算门的就是它）。挂载后备暖一次，之后
+ * `onAppExit` / `onUnmounted` 走的是同步引用；没备到才退化成动态导入，
+ * 那一档窗口只覆盖「冷启动后立刻离场」，此时在飞的请求与定时器随进程一起没。
+ */
+let disposeStores: (() => StoreDisposalReport | null) | null = null;
+let disposalWarmup: Promise<void> | null = null;
+
+function warmUpStoreDisposal(): Promise<void> {
+  return (disposalWarmup ??= import('@/stores/storeDisposal')
+    .then((m) => {
+      disposeStores = m.runExitDisposal;
+    })
+    .catch((e: unknown) => {
+      // 清掉已失败的 promise，否则后续每次离场都复用它、收口永远接不上
+      disposalWarmup = null;
+      logger.warn('退出收口模块预载失败', String((e as Error)?.message ?? e));
+    }));
+}
+
+/** 与 `storeDisposal.runExitDisposal` 同名：幂等出口只有一份，这里只是「备到就同步跑，没备到就去备」 */
+function runExitDisposal(): void {
+  if (disposeStores) {
+    disposeStores();
+    return;
+  }
+  void warmUpStoreDisposal();
+}
 
 /** 播放页换集只更新路由参数，不重建承载全屏状态的控制器。 */
 const routeViewKey = computed(() =>
@@ -183,6 +214,8 @@ onMounted(async () => {
   stopExitDisposalListener = onAppExit(() => {
     runExitDisposal();
   });
+  // 备暖：离场那一刻不给任何 await 的机会，先取到手上面的调用才是同步的
+  void warmUpStoreDisposal();
 
   try {
     if (!settings.ready) await settings.load();
