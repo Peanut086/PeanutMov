@@ -12,6 +12,9 @@ import { computed, onScopeDispose, ref, type ComputedRef, type Ref } from 'vue';
 
 export const SLEEP_TIMER_MINUTES: readonly number[] = [15, 30, 45, 60, 90];
 
+/** 自定义时长上限（分钟）：预设档之外的自由设定封顶，避免误填出离谱倒计时 */
+export const SLEEP_TIMER_MAX_MINUTES = 180;
+
 /** null = 未开启；'episode' = 播完本集；数字 = 分钟 */
 export type SleepTimerChoice = number | 'episode';
 

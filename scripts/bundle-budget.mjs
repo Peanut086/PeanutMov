@@ -18,9 +18,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** 入口 chunk 基线（字节），× TOLERANCE 为上限。刷新自 2026-12-15 的 `npm run build:only` */
-const ENTRY_BASELINE_BYTES = 808399;
+const ENTRY_BASELINE_BYTES = 808882;
 /** dist/assets 全量 JS + CSS 基线（字节） */
-const TOTAL_BASELINE_BYTES = 3652559;
+const TOTAL_BASELINE_BYTES = 3676991;
 /** 允许的涨幅：5%。低于噪声又足以拦住"顺手加个库" */
 const TOLERANCE = 1.05;
 
