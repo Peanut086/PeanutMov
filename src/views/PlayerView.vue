@@ -64,6 +64,7 @@ import PlayerScreenLock from "@/components/player/PlayerScreenLock.vue";
 import NextEpisodePrompt from "@/components/player/NextEpisodePrompt.vue";
 import BottomSheet from "@/components/common/BottomSheet.vue";
 import ToggleSwitch from "@/components/common/ToggleSwitch.vue";
+import UiSlider from "@/components/ui/UiSlider.vue";
 import PosterImage from "@/components/common/PosterImage.vue";
 import IconChevron from "@/components/icons/IconChevron.vue";
 import EpisodeList from "@/components/media/EpisodeList.vue";
@@ -2465,12 +2466,12 @@ function onSetBrightness(value: number): void {
 }
 
 /** ⑥ fold 常驻滑杆：input 给的是字符串，转数值后与手势走同一条路 */
-function onFoldVolume(ev: Event): void {
-  onSetVolume(Number((ev.target as HTMLInputElement).value));
+function onFoldVolume(v: number): void {
+  onSetVolume(v);
 }
 
-function onFoldBrightness(ev: Event): void {
-  onSetBrightness(Number((ev.target as HTMLInputElement).value));
+function onFoldBrightness(v: number): void {
+  onSetBrightness(v);
 }
 
 /** 缓冲水位：player.buffered 是「已缓冲到的秒数」，换算成百分比才读得懂 */
@@ -3702,16 +3703,13 @@ watch(danmakuSidecarOpen, (open) => {
               <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4Z" />
               <path d="M15.4 9a4.2 4.2 0 0 1 0 6" />
             </svg>
-            <input
+            <UiSlider
               class="pl-rng"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              :value="player.volume"
-              :style="{ '--fill': `${player.volume}%` }"
-              aria-label="音量"
-              @input="onFoldVolume"
+              tone="player"
+              :max="100"
+              :model-value="player.volume"
+              label="音量"
+              @update:model-value="onFoldVolume($event as number)"
             />
             <span class="pl-num">{{ Math.round(player.volume) }}</span>
           </div>
@@ -3729,16 +3727,13 @@ watch(danmakuSidecarOpen, (open) => {
                 d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.5 1.5M16.9 16.9l1.5 1.5M18.4 5.6l-1.5 1.5M7.1 16.9l-1.5 1.5"
               />
             </svg>
-            <input
+            <UiSlider
               class="pl-rng"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              :value="player.brightness"
-              :style="{ '--fill': `${player.brightness}%` }"
-              aria-label="屏幕亮度"
-              @input="onFoldBrightness"
+              tone="player"
+              :max="100"
+              :model-value="player.brightness"
+              label="屏幕亮度"
+              @update:model-value="onFoldBrightness($event as number)"
             />
             <span class="pl-num">{{ Math.round(player.brightness) }}</span>
           </div>

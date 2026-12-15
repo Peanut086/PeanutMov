@@ -14,6 +14,7 @@ import { useDebounce } from '@/composables/useDebounce';
 
 import IconClose from '@/components/icons/IconClose.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
 import type { DanmakuContrastBlockReason } from '@/composables/useDanmakuContrast';
 import type { DanmakuSettings } from '@/types';
@@ -117,50 +118,68 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="panel-body">
-        <label class="panel-field">
+        <div class="panel-field">
           <span>字号 {{ local.fontSize }}px</span>
-          <input
-            type="range" min="10" max="36" step="1"
-            :value="local.fontSize"
-            @input="updateField('fontSize', Number(($event.target as HTMLInputElement).value))"
+          <UiSlider
+            :model-value="local.fontSize"
+            :min="10"
+            :max="36"
+            tone="player"
+            label="弹幕字号"
+            @update:model-value="updateField('fontSize', $event as number)"
           />
-        </label>
+        </div>
 
-        <label class="panel-field">
+        <div class="panel-field">
           <span>透明度 {{ Math.round(local.opacity * 100) }}%</span>
-          <input
-            type="range" min="10" max="100" step="5"
-            :value="Math.round(local.opacity * 100)"
-            @input="updateField('opacity', Number(($event.target as HTMLInputElement).value) / 100)"
+          <UiSlider
+            :model-value="Math.round(local.opacity * 100)"
+            :min="10"
+            :max="100"
+            :step="5"
+            tone="player"
+            label="弹幕透明度"
+            @update:model-value="updateField('opacity', ($event as number) / 100)"
           />
-        </label>
+        </div>
 
-        <label class="panel-field">
+        <div class="panel-field">
           <span>速度 {{ local.speed.toFixed(1) }}x（越大越慢）</span>
-          <input
-            type="range" min="0.5" max="3" step="0.1"
-            :value="local.speed"
-            @input="updateField('speed', Number(($event.target as HTMLInputElement).value))"
+          <UiSlider
+            :model-value="local.speed"
+            :min="0.5"
+            :max="3"
+            :step="0.1"
+            tone="player"
+            label="弹幕速度"
+            @update:model-value="updateField('speed', $event as number)"
           />
-        </label>
+        </div>
 
-        <label class="panel-field">
+        <div class="panel-field">
           <span>显示区域 {{ local.areaPercent }}%</span>
-          <input
-            type="range" min="10" max="100" step="5"
-            :value="local.areaPercent"
-            @input="updateField('areaPercent', Number(($event.target as HTMLInputElement).value))"
+          <UiSlider
+            :model-value="local.areaPercent"
+            :min="10"
+            :max="100"
+            :step="5"
+            tone="player"
+            label="弹幕显示区域"
+            @update:model-value="updateField('areaPercent', $event as number)"
           />
-        </label>
+        </div>
 
-        <label class="panel-field">
+        <div class="panel-field">
           <span>底部安全区 {{ local.safeBottomPercent }}%</span>
-          <input
-            type="range" min="0" max="50" step="5"
-            :value="local.safeBottomPercent"
-            @input="updateField('safeBottomPercent', Number(($event.target as HTMLInputElement).value))"
+          <UiSlider
+            :model-value="local.safeBottomPercent"
+            :max="50"
+            :step="5"
+            tone="player"
+            label="弹幕底部安全区"
+            @update:model-value="updateField('safeBottomPercent', $event as number)"
           />
-        </label>
+        </div>
 
         <div class="panel-divider" />
 
@@ -326,26 +345,6 @@ onBeforeUnmount(() => {
   gap: 4px;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.7);
-}
-
-.panel-field input[type="range"] {
-  width: 100%;
-  height: 4px;
-  -webkit-appearance: none;
-  appearance: none;
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 2px;
-  outline: none;
-}
-
-.panel-field input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--color-brand, #4fc3f7);
-  cursor: pointer;
 }
 
 .panel-row {

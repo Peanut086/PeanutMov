@@ -115,13 +115,12 @@
               <span>下载线程数</span>
               <span class="config-value">{{ threadCount }}</span>
             </div>
-            <input
-              type="range"
-              min="1"
-              max="8"
-              :value="threadCount"
-              @input="onThreadCountInput(Number(($event.target as HTMLInputElement).value))"
-              class="thread-slider"
+            <UiSlider
+              :min="1"
+              :max="8"
+              :model-value="threadCount"
+              label="下载线程数"
+              @update:model-value="onThreadCountInput($event as number)"
             />
             <div class="thread-labels">
               <span>1</span>
@@ -195,6 +194,7 @@ import { useUiStore } from '@/stores/uiStore';
 import { writeNetdiskConfig } from '@/services/netdiskConfig';
 import { sourceService } from '@/services/sourceService';
 import BottomSheet from '@/components/common/BottomSheet.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 
 const router = useRouter();
 const toast = useToast();
@@ -972,35 +972,6 @@ function goBack() {
   background: var(--color-brand);
   border-color: var(--color-brand);
   color: #fff;
-}
-
-.thread-slider {
-  width: 100%;
-  height: 4px;
-  background: var(--bg-tertiary, #2a2a2a);
-  border-radius: 2px;
-  outline: none;
-  -webkit-appearance: none;
-  appearance: none;
-}
-
-.thread-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 20px;
-  height: 20px;
-  background: var(--color-brand);
-  border-radius: 50%;
-  cursor: pointer;
-}
-
-.thread-slider::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
-  background: var(--color-brand);
-  border-radius: 50%;
-  cursor: pointer;
-  border: none;
 }
 
 .thread-labels {

@@ -10,10 +10,12 @@
  * `BottomSheet` 用透传桩替掉：它把内容 teleport 到 body 并带进出场动画，与这里要验的无关。
  */
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { SubtitleCharsetState, SubtitleSettings, SubtitleTrack } from '@/types';
 import SubtitleSheet from '@/components/player/SubtitleSheet.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 import {
   SUBTITLE_CHARSET_LABELS,
   SUBTITLE_OFFSET_LIMIT_SEC,
@@ -24,6 +26,25 @@ const SHEET_STUB = {
   props: ['modelValue', 'title'],
   template: '<div class="sheet"><slot /></div>',
 };
+
+/** 面板换用 UiSlider 后引入了 useHaptic → 设置 store，挂载需要 pinia 上下文 */
+beforeEach(() => {
+  setActivePinia(createPinia());
+});
+
+/** UiSlider 驱动口径：外发一次 update:modelValue（相当于拖动一帧到该值） */
+function sliderByDataTest(wrapper: VueWrapper, testId: string) {
+  const found = wrapper
+    .findAllComponents(UiSlider)
+    .find((s) => s.attributes('data-test') === testId);
+  if (!found) throw new Error(`未找到 [data-test=${testId}] 的 UiSlider`);
+  return found;
+}
+
+function driveSlider(wrapper: VueWrapper, slider: VueWrapper, value: number): Promise<void> {
+  slider.vm.$emit('update:modelValue', value);
+  return wrapper.vm.$nextTick();
+}
 
 const SETTINGS: SubtitleSettings = {
   size: 'medium',
@@ -267,21 +288,18 @@ describe('SubtitleSheet 单条偏移（MD-04 批次 D）', () => {
       [trackOf({ offsetSec: -12, trackOffsetSec: -12 })],
       'downloaded:t1:zh',
     );
-    const range = wrapper.find('[data-test="track-offset-range"]');
-    expect(range.attributes('min')).toBe(String(-SUBTITLE_OFFSET_LIMIT_SEC));
-    expect(range.attributes('max')).toBe(String(SUBTITLE_OFFSET_LIMIT_SEC));
+    const range = sliderByDataTest(wrapper, 'track-offset-range');
+    expect(range.props('min')).toBe(-SUBTITLE_OFFSET_LIMIT_SEC);
+    expect(range.props('max')).toBe(SUBTITLE_OFFSET_LIMIT_SEC);
     expect(wrapper.find('[data-test="track-offset-value"]').text()).toBe('-12.0s');
 
-    await range.setValue('480');
-    await range.trigger('input');
+    await driveSlider(wrapper, range, 480);
     expect(lastEmit(wrapper, 'track-offset')).toEqual(['downloaded:t1:zh', SUBTITLE_OFFSET_LIMIT_SEC]);
 
-    await range.setValue('-480');
-    await range.trigger('input');
+    await driveSlider(wrapper, range, -480);
     expect(lastEmit(wrapper, 'track-offset')).toEqual(['downloaded:t1:zh', -SUBTITLE_OFFSET_LIMIT_SEC]);
 
-    await range.setValue('0.5');
-    await range.trigger('input');
+    await driveSlider(wrapper, range, 0.5);
     expect(lastEmit(wrapper, 'track-offset')).toEqual(['downloaded:t1:zh', 0.5]);
   });
 
@@ -298,10 +316,9 @@ describe('SubtitleSheet 单条偏移（MD-04 批次 D）', () => {
 
   it('全局偏移仍限 ±5s（单条放宽到 ±60 不等于全局也跟着放宽）', async () => {
     const wrapper = mountSheet([trackOf()], null, { settings: { offsetSec: 1 } });
-    const global = wrapper.find('input[aria-label*="全局"]');
+    const global = wrapper.findAllComponents(UiSlider).find((s) => String(s.props('label')).includes('全局'))!;
 
-    await global.setValue('99');
-    await global.trigger('input');
+    await driveSlider(wrapper, global, 99);
     expect(lastEmit(wrapper, 'update-settings')).toEqual([{ offsetSec: 5 }]);
   });
 });

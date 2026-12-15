@@ -5,8 +5,11 @@
  * 氛围光的开关与强度写回 `player` 设置；关闭后播放层不再挂光晕 canvas，取样定时器一并停止。
  * 档位标签与说明取自 `player/displayModes`，与捏合 HUD（G-A09）同一口径。
  */
+import { ref, watch } from 'vue';
+
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 import { DISPLAY_MODE_OPTIONS as MODES } from '@/player/displayModes';
 import type { ResizeMode } from '@/types';
 
@@ -23,6 +26,15 @@ const emit = defineEmits<{
   (e: 'set-ambilight', value: boolean): void;
   (e: 'set-ambilight-intensity', value: number): void;
 }>();
+
+/* 拖动只动回显，松手 commit 才外发——与迁移前 @change 的写次口径一致 */
+const intensityDraft = ref(props.ambilightIntensity);
+watch(
+  () => props.ambilightIntensity,
+  (v) => {
+    intensityDraft.value = v;
+  },
+);
 
 function choose(mode: ResizeMode): void {
   emit('select', mode);
@@ -60,17 +72,17 @@ function choose(mode: ResizeMode): void {
         @update:model-value="emit('set-ambilight', $event)"
       />
     </div>
-    <label v-if="props.ambilight" class="ambilight-field">
-      <span>强度 {{ props.ambilightIntensity }}%</span>
-      <input
-        type="range"
-        min="0"
-        max="100"
-        step="5"
-        :value="props.ambilightIntensity"
-        @change="emit('set-ambilight-intensity', Number(($event.target as HTMLInputElement).value))"
+    <div v-if="props.ambilight" class="ambilight-field">
+      <span>强度 {{ intensityDraft }}%</span>
+      <UiSlider
+        :max="100"
+        :step="5"
+        :model-value="intensityDraft"
+        label="氛围光强度"
+        @update:model-value="intensityDraft = $event as number"
+        @change="emit('set-ambilight-intensity', $event as number)"
       />
-    </label>
+    </div>
     <p class="sheet-hint">取当前画面边缘主色为黑边补光；Web 引擎实时取样，原生引擎（ExoPlayer）拿不到画面时会自动关闭。</p>
   </BottomSheet>
 </template>

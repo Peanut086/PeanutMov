@@ -971,57 +971,7 @@ button.pl-chip:active {
   pointer-events: none;
 }
 
-/* ---------- range（音量 / 亮度 / 精细倍速）：统一 24px 行高 + 44 命中 ---------- */
-input[type="range"].pl-rng {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 24px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-input[type="range"].pl-rng::-webkit-slider-runnable-track {
-  height: var(--track-h);
-  border-radius: var(--r-pill);
-  background: linear-gradient(
-    90deg,
-    var(--brand) var(--fill, 50%),
-    var(--ov-track) var(--fill, 50%)
-  );
-}
-
-input[type="range"].pl-rng::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
-  margin-top: calc((var(--track-h) - 14px) / 2);
-  border-radius: 50%;
-  background: var(--ov-fill);
-  box-shadow: var(--sh-2);
-}
-
-input[type="range"].pl-rng::-moz-range-track {
-  height: var(--track-h);
-  border-radius: var(--r-pill);
-  background: var(--ov-track);
-}
-
-input[type="range"].pl-rng::-moz-range-progress {
-  height: var(--track-h);
-  border-radius: var(--r-pill);
-  background: var(--brand);
-}
-
-input[type="range"].pl-rng::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--ov-fill);
-}
-
+/* ---------- 滑条（音量 / 亮度 / 精细倍速）：控件本体在 UiSlider，这里只留行布局 ---------- */
 .pl-rng__row {
   display: flex;
   align-items: center;

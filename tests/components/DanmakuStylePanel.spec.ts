@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import DanmakuSettingsSheet from '@/components/player/DanmakuSettingsSheet.vue';
 import DanmakuStylePanel from '@/components/player/DanmakuStylePanel.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 
 vi.mock('@/composables/useDebounce', () => ({
   // 出口用例只管 close；350ms 防抖落盘由 settingsPersistDebounce.spec.ts 钉
@@ -102,7 +103,7 @@ describe('DanmakuSettingsSheet · 观感六项定主（P-J 红线 4）', () => {
   it('播放页里六项退成只读回显 + 「弹幕样式」直达，滑块一支都不留', async () => {
     const wrapper = mountSheet(true);
 
-    expect(wrapper.findAll('input[type="range"]')).toHaveLength(0);
+    expect(wrapper.findAllComponents(UiSlider)).toHaveLength(0);
     expect(wrapper.text()).toContain('字号 16px');
     expect(wrapper.text()).toContain('透明度 80%');
 
@@ -116,27 +117,27 @@ describe('DanmakuSettingsSheet · 观感六项定主（P-J 红线 4）', () => {
   it('设置页没有样式面板，六项照旧就地可写', () => {
     const wrapper = mountSheet(false);
 
-    expect(wrapper.findAll('input[type="range"]')).toHaveLength(5);
+    expect(wrapper.findAllComponents(UiSlider)).toHaveLength(5);
     expect(wrapper.text()).toContain('合并重复弹幕');
   });
 
   it('透明度与样式面板同口径：念「透明度」，10–100 步 5', () => {
     const wrapper = mountSheet(false);
-    const opacity = wrapper.findAll('input[type="range"]')[1]!;
+    const opacity = wrapper.findAllComponents(UiSlider)[1]!;
 
-    expect(opacity.attributes('min')).toBe('10');
-    expect(opacity.attributes('max')).toBe('100');
-    expect(opacity.attributes('step')).toBe('5');
-    expect(opacity.attributes('value')).toBe('80');
+    expect(opacity.props('min')).toBe(10);
+    expect(opacity.props('max')).toBe(100);
+    expect(opacity.props('step')).toBe(5);
+    expect(opacity.props('modelValue')).toBe(80);
     expect(wrapper.text()).toContain('透明度 80%');
     expect(wrapper.text()).not.toContain('不透明度');
   });
 
   it('速度步进跟着对齐样式面板（0.5 → 0.1）', () => {
     const wrapper = mountSheet(false);
-    const speed = wrapper.findAll('input[type="range"]')[2]!;
+    const speed = wrapper.findAllComponents(UiSlider)[2]!;
 
-    expect(speed.attributes('step')).toBe('0.1');
+    expect(speed.props('step')).toBe(0.1);
   });
 
   it('定主只动观感：开关、导入 XML、重新匹配这些数据类入口一个不少', () => {

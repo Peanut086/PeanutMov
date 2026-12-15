@@ -11,6 +11,7 @@ import { computed, ref, watch } from 'vue';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 import {
   getDandanplayCredentials,
   getDanmuApiBaseUrl,
@@ -69,6 +70,29 @@ const danmaku = computed<DanmakuSettings>(
 function patch(part: Partial<DanmakuSettings>): void {
   settings.updateNonBlocking({ danmaku: { ...danmaku.value, ...part } });
 }
+
+/* 拖动期间只动本地回显，松手 commit 才写 store——与迁移前 @change 的写次口径一致 */
+const sliderDraft = ref({
+  fontSize: danmaku.value.fontSize,
+  opacity: danmaku.value.opacity,
+  speed: danmaku.value.speed,
+  areaPercent: danmaku.value.areaPercent,
+  safeBottomPercent: danmaku.value.safeBottomPercent,
+});
+
+watch(
+  danmaku,
+  (next) => {
+    sliderDraft.value = {
+      fontSize: next.fontSize,
+      opacity: next.opacity,
+      speed: next.speed,
+      areaPercent: next.areaPercent,
+      safeBottomPercent: next.safeBottomPercent,
+    };
+  },
+  { immediate: true },
+);
 
 /* ---------- 弹弹play开放弹幕网络凭据（localStorage，不进备份） ---------- */
 
@@ -162,66 +186,69 @@ async function onRematch(ignoreYear = false): Promise<void> {
       </div>
 
       <template v-else>
-        <label class="danmaku-sheet__field">
-          <span>字号 {{ danmaku.fontSize }}px</span>
-          <input
-            type="range"
-            min="10"
-            max="36"
-            step="1"
-            :value="danmaku.fontSize"
-            @change="patch({ fontSize: Number(($event.target as HTMLInputElement).value) })"
+        <div class="danmaku-sheet__field">
+          <span>字号 {{ sliderDraft.fontSize }}px</span>
+          <UiSlider
+            :model-value="sliderDraft.fontSize"
+            :min="10"
+            :max="36"
+            label="弹幕字号"
+            @update:model-value="sliderDraft.fontSize = $event as number"
+            @change="patch({ fontSize: $event as number })"
           />
-        </label>
+        </div>
 
-        <label class="danmaku-sheet__field">
+        <div class="danmaku-sheet__field">
           <!-- 与样式面板同口径：百分比 + 步 5，避免出现「0.8」和「80%」两套说法 -->
-          <span>透明度 {{ Math.round(danmaku.opacity * 100) }}%</span>
-          <input
-            type="range"
-            min="10"
-            max="100"
-            step="5"
-            :value="Math.round(danmaku.opacity * 100)"
-            @change="patch({ opacity: Number(($event.target as HTMLInputElement).value) / 100 })"
+          <span>透明度 {{ Math.round(sliderDraft.opacity * 100) }}%</span>
+          <UiSlider
+            :model-value="Math.round(sliderDraft.opacity * 100)"
+            :min="10"
+            :max="100"
+            :step="5"
+            label="弹幕透明度"
+            @update:model-value="sliderDraft.opacity = ($event as number) / 100"
+            @change="patch({ opacity: ($event as number) / 100 })"
           />
-        </label>
+        </div>
 
-        <label class="danmaku-sheet__field">
-          <span>速度 {{ danmaku.speed.toFixed(1) }}x（越大越慢）</span>
-          <input
-            type="range"
-            min="0.5"
-            max="3"
-            step="0.1"
-            :value="danmaku.speed"
-            @change="patch({ speed: Number(($event.target as HTMLInputElement).value) })"
+        <div class="danmaku-sheet__field">
+          <span>速度 {{ sliderDraft.speed.toFixed(1) }}x（越大越慢）</span>
+          <UiSlider
+            :model-value="sliderDraft.speed"
+            :min="0.5"
+            :max="3"
+            :step="0.1"
+            label="弹幕速度"
+            @update:model-value="sliderDraft.speed = $event as number"
+            @change="patch({ speed: $event as number })"
           />
-        </label>
+        </div>
 
-        <label class="danmaku-sheet__field">
-          <span>显示区域 {{ danmaku.areaPercent }}%</span>
-          <input
-            type="range"
-            min="10"
-            max="100"
-            step="5"
-            :value="danmaku.areaPercent"
-            @change="patch({ areaPercent: Number(($event.target as HTMLInputElement).value) })"
+        <div class="danmaku-sheet__field">
+          <span>显示区域 {{ sliderDraft.areaPercent }}%</span>
+          <UiSlider
+            :model-value="sliderDraft.areaPercent"
+            :min="10"
+            :max="100"
+            :step="5"
+            label="弹幕显示区域"
+            @update:model-value="sliderDraft.areaPercent = $event as number"
+            @change="patch({ areaPercent: $event as number })"
           />
-        </label>
+        </div>
 
-        <label class="danmaku-sheet__field">
-          <span>底部安全区 {{ danmaku.safeBottomPercent }}%（避让字幕）</span>
-          <input
-            type="range"
-            min="0"
-            max="50"
-            step="5"
-            :value="danmaku.safeBottomPercent"
-            @change="patch({ safeBottomPercent: Number(($event.target as HTMLInputElement).value) })"
+        <div class="danmaku-sheet__field">
+          <span>底部安全区 {{ sliderDraft.safeBottomPercent }}%（避让字幕）</span>
+          <UiSlider
+            :model-value="sliderDraft.safeBottomPercent"
+            :max="50"
+            :step="5"
+            label="弹幕底部安全区"
+            @update:model-value="sliderDraft.safeBottomPercent = $event as number"
+            @change="patch({ safeBottomPercent: $event as number })"
           />
-        </label>
+        </div>
 
         <div class="danmaku-sheet__row">
           <span>合并重复弹幕</span>

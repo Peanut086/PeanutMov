@@ -23,6 +23,7 @@ import {
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -374,16 +375,14 @@ function setBackground(background: SubtitleSettings['background']): void {
             {{ trackOffsetLabel }}
           </span>
         </div>
-        <input
-          class="subtitle-offset__range"
-          type="range"
+        <UiSlider
+          data-test="track-offset-range"
           :min="-SUBTITLE_OFFSET_LIMIT_SEC"
           :max="SUBTITLE_OFFSET_LIMIT_SEC"
-          step="0.5"
-          :value="activeTrack.offsetSec ?? 0"
-          aria-label="这条字幕的独立偏移（秒）"
-          data-test="track-offset-range"
-          @input="setTrackOffset(Number(($event.target as HTMLInputElement).value))"
+          :step="0.5"
+          :model-value="activeTrack.offsetSec ?? 0"
+          label="这条字幕的独立偏移（秒）"
+          @update:model-value="setTrackOffset($event as number)"
         />
         <div class="subtitle-offset__hints">
           <span>-{{ SUBTITLE_OFFSET_LIMIT_SEC }}s</span>
@@ -483,15 +482,13 @@ function setBackground(background: SubtitleSettings['background']): void {
         <span class="subtitle-field__label">全局偏移</span>
         <span class="subtitle-offset__value">{{ offsetLabel }}</span>
       </div>
-      <input
-        class="subtitle-offset__range"
-        type="range"
-        min="-5"
-        max="5"
-        step="0.5"
-        :value="settings.offsetSec"
-        aria-label="字幕全局时间偏移（秒）"
-        @input="setOffset(Number(($event.target as HTMLInputElement).value))"
+      <UiSlider
+        :min="-5"
+        :max="5"
+        :step="0.5"
+        :model-value="settings.offsetSec"
+        label="字幕全局时间偏移（秒）"
+        @update:model-value="setOffset($event as number)"
       />
       <div class="subtitle-offset__hints">
         <span>-5s</span>
@@ -648,12 +645,6 @@ function setBackground(background: SubtitleSettings['background']): void {
   font: var(--text-label-strong);
   font-family: var(--font-family-number);
   color: var(--color-text-primary);
-}
-
-.subtitle-offset__range {
-  width: 100%;
-  accent-color: var(--color-brand);
-  min-height: 44px;
 }
 
 .subtitle-offset__hints {

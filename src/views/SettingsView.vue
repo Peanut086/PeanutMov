@@ -33,6 +33,7 @@ import AppHeader from '@/components/layout/AppHeader.vue';
 import SafeArea from '@/components/layout/SafeArea.vue';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 import DanmakuSettingsSheet from '@/components/player/DanmakuSettingsSheet.vue';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
@@ -186,6 +187,14 @@ const seekDetent = computed(() => playerSettings.value.seekDetent ?? 60);
 const seekDetentLabel = computed(() =>
   seekDetent.value === 0 ? '关闭' : `${seekDetent.value}%`,
 );
+/* 拖动只动本地草稿，松手 commit 才写库——与迁移前 @change 的写次口径一致 */
+const seekDetentDraft = ref(seekDetent.value);
+const seekDetentDraftLabel = computed(() =>
+  seekDetentDraft.value === 0 ? '关闭' : `${seekDetentDraft.value}%`,
+);
+watch(seekDetent, (v) => {
+  seekDetentDraft.value = v;
+});
 /** G-A09：双指捏合切画幅开关（默认开） */
 const pinchResizeEnabled = computed(() => playerSettings.value.pinchResizeEnabled !== false);
 const displayModeLabel = computed(() => {
@@ -1198,16 +1207,14 @@ async function exportLogs(): Promise<void> {
     <!-- G-A03：进度条磁吸强度 -->
     <BottomSheet v-model="seekDetentOpen" title="进度条磁吸">
       <div class="detent-field">
-        <span class="detent-field__value">{{ seekDetentLabel }}</span>
-        <input
-          class="detent-slider"
-          type="range"
-          min="0"
-          max="100"
-          step="5"
-          :value="seekDetent"
-          aria-label="磁吸强度"
-          @change="setSeekDetent(Number(($event.target as HTMLInputElement).value))"
+        <span class="detent-field__value">{{ seekDetentDraftLabel }}</span>
+        <UiSlider
+          :max="100"
+          :step="5"
+          :model-value="seekDetentDraft"
+          label="磁吸强度"
+          @update:model-value="seekDetentDraft = $event as number"
+          @change="setSeekDetent($event as number)"
         />
         <div class="detent-field__scale">
           <span>关闭</span>
@@ -1658,13 +1665,6 @@ async function exportLogs(): Promise<void> {
 .detent-field__value {
   font: var(--text-body-strong);
   color: var(--color-brand-text);
-}
-
-.detent-slider {
-  width: 100%;
-  /* 系统滑杆样式够用，这里只保证命中高度达到 44px 且跟随品牌色 */
-  min-height: 44px;
-  accent-color: var(--color-brand);
 }
 
 .detent-field__scale {

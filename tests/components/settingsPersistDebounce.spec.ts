@@ -41,6 +41,7 @@ vi.mock('@/native/netdiskPlugin', () => ({
 
 import DanmakuStylePanel from '@/components/player/DanmakuStylePanel.vue';
 import NetdiskSettingsView from '@/views/NetdiskSettingsView.vue';
+import UiSlider from '@/components/ui/UiSlider.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
 
 /**
@@ -52,11 +53,17 @@ function watchSettingsWrite(method: 'update' | 'updateNonBlocking' = 'update') {
   return vi.spyOn(useSettingsStore(), method);
 }
 
-function threadSlider(wrapper: VueWrapper): { setValue(v: string): Promise<void>; shown(): string } {
-  const input = wrapper.find<HTMLInputElement>('.thread-slider');
+/** UiSlider 不是原生 input：驱动口径 = 外发一次 update:modelValue（相当于拖动一帧） */
+async function driveSlider(wrapper: VueWrapper, slider: VueWrapper, value: number): Promise<void> {
+  slider.vm.$emit('update:modelValue', value);
+  await wrapper.vm.$nextTick();
+}
+
+function threadSlider(wrapper: VueWrapper): { setValue(v: number): Promise<void>; shown(): string } {
+  const input = wrapper.findComponent(UiSlider);
   const item = (input.element.closest('.config-item') as HTMLElement) ?? document.body;
   return {
-    setValue: (v) => input.setValue(v),
+    setValue: (v) => driveSlider(wrapper, input, v),
     shown: () => item.querySelector('.config-value')?.textContent?.trim() ?? '',
   };
 }
@@ -97,7 +104,7 @@ describe('网盘下载线程数的落盘', () => {
     await openAdvanced(wrapper);
 
     const slider = threadSlider(wrapper);
-    for (const v of ['1', '2', '3', '4', '5']) await slider.setValue(v);
+    for (const v of [1, 2, 3, 4, 5]) await slider.setValue(v);
 
     expect(update).not.toHaveBeenCalled();
     expect(slider.shown()).toBe('5');
@@ -114,7 +121,7 @@ describe('网盘下载线程数的落盘', () => {
     const wrapper = mount(NetdiskSettingsView);
     await openAdvanced(wrapper);
 
-    await threadSlider(wrapper).setValue('7');
+    await threadSlider(wrapper).setValue(7);
     wrapper.unmount();
     await vi.advanceTimersByTimeAsync(0);
 
@@ -129,7 +136,7 @@ describe('网盘下载线程数的落盘', () => {
     await openAdvanced(wrapper);
 
     const slider = threadSlider(wrapper);
-    await slider.setValue('6');
+    await slider.setValue(6);
     await vi.advanceTimersByTimeAsync(300);
 
     expect(mocks.toast.error).toHaveBeenCalledTimes(1);
@@ -144,7 +151,7 @@ describe('网盘下载线程数的落盘', () => {
     await openAdvanced(wrapper);
     await vi.advanceTimersByTimeAsync(1000);
 
-    expect(wrapper.find('.thread-slider').exists()).toBe(true);
+    expect(wrapper.findComponent(UiSlider).exists()).toBe(true);
     expect(update).not.toHaveBeenCalled();
   });
 });
@@ -159,8 +166,8 @@ describe('弹幕样式面板的落盘', () => {
     vi.useRealTimers();
   });
 
-  function fontSizeSlider(wrapper: VueWrapper) {
-    return wrapper.findAll<HTMLInputElement>('input[type="range"]')[0]!;
+  function fontSizeSlider(wrapper: VueWrapper): VueWrapper {
+    return wrapper.findAllComponents(UiSlider)[0]!;
   }
 
   it('拖动字号 4 帧只写一次，标题实时跟手', async () => {
@@ -168,7 +175,7 @@ describe('弹幕样式面板的落盘', () => {
     const wrapper = mount(DanmakuStylePanel, { props: { open: true } });
 
     const slider = fontSizeSlider(wrapper);
-    for (const v of ['12', '14', '18', '22']) await slider.setValue(v);
+    for (const v of [12, 14, 18, 22]) await driveSlider(wrapper, slider, v);
 
     expect(wrapper.find('.panel-field span').text()).toBe('字号 22px');
     expect(update).not.toHaveBeenCalled();
@@ -183,7 +190,7 @@ describe('弹幕样式面板的落盘', () => {
     const update = watchSettingsWrite('updateNonBlocking');
     const wrapper = mount(DanmakuStylePanel, { props: { open: true } });
 
-    await fontSizeSlider(wrapper).setValue('30');
+    await driveSlider(wrapper, fontSizeSlider(wrapper), 30);
     wrapper.unmount();
     await vi.advanceTimersByTimeAsync(0);
 

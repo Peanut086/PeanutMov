@@ -18,6 +18,7 @@ import { RATE_OPTIONS } from "@/player/constants";
 import { formatPlayerClock } from "@/shared/time";
 
 import SeekBar from "@/components/player/SeekBar.vue";
+import UiSlider from "@/components/ui/UiSlider.vue";
 import type { RhythmBand } from "@/player/cutRhythm";
 import IconBack from "@/components/icons/IconBack.vue";
 import { useHaptic } from "@/composables/useHaptic";
@@ -233,12 +234,6 @@ const miniBuffered = computed(() =>
     : 0,
 );
 /** 滑杆已填充比例（webkit 轨道渐变靠它，与 thumb 位置同源） */
-const rateFill = computed(
-  () => `${(((props.rate - 0.5) / 1.5) * 100).toFixed(1)}%`,
-);
-const volFill = computed(() => `${Math.round(props.volume)}%`);
-const briFill = computed(() => `${Math.round(props.brightness)}%`);
-
 function togglePop(name: "rate" | "av"): void {
   haptic("light");
   openPop.value = openPop.value === name ? null : name;
@@ -254,16 +249,16 @@ function onRatePreset(value: number): void {
   emit("set-rate", value);
 }
 
-function onFineRate(ev: Event): void {
-  emit("set-rate", Number((ev.target as HTMLInputElement).value));
+function onFineRate(v: number): void {
+  emit("set-rate", v);
 }
 
-function onVolume(ev: Event): void {
-  emit("set-volume", Number((ev.target as HTMLInputElement).value));
+function onVolume(v: number): void {
+  emit("set-volume", v);
 }
 
-function onBrightness(ev: Event): void {
-  emit("set-brightness", Number((ev.target as HTMLInputElement).value));
+function onBrightness(v: number): void {
+  emit("set-brightness", v);
 }
 
 /* 弹层打开时停掉自动隐藏，关闭后重新计时；控制条被隐藏时一并收起弹层 */
@@ -640,16 +635,15 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div class="pl-rng__row">
-                <input
+                <UiSlider
                   class="pl-rng"
-                  type="range"
-                  min="0.5"
-                  max="2"
-                  step="0.05"
-                  :value="rate"
-                  aria-label="精细倍速"
-                  :style="{ '--fill': rateFill }"
-                  @input="onFineRate"
+                  tone="player"
+                  :min="0.5"
+                  :max="2"
+                  :step="0.05"
+                  :model-value="rate"
+                  label="精细倍速"
+                  @update:model-value="onFineRate($event as number)"
                 />
               </div>
             </div>
@@ -694,15 +688,13 @@ onBeforeUnmount(() => {
                   <span>音量</span><b>{{ Math.round(volume) }}%</b>
                 </p>
                 <div class="pl-rng__row">
-                  <input
+                  <UiSlider
                     class="pl-rng"
-                    type="range"
-                    min="0"
-                    max="100"
-                    :value="volume"
-                    aria-label="音量"
-                    :style="{ '--fill': volFill }"
-                    @input="onVolume"
+                    tone="player"
+                    :max="100"
+                    :model-value="volume"
+                    label="音量"
+                    @update:model-value="onVolume($event as number)"
                   />
                 </div>
               </div>
@@ -711,15 +703,13 @@ onBeforeUnmount(() => {
                   <span>亮度</span><b>{{ Math.round(brightness) }}%</b>
                 </p>
                 <div class="pl-rng__row">
-                  <input
+                  <UiSlider
                     class="pl-rng"
-                    type="range"
-                    min="0"
-                    max="100"
-                    :value="brightness"
-                    aria-label="亮度"
-                    :style="{ '--fill': briFill }"
-                    @input="onBrightness"
+                    tone="player"
+                    :max="100"
+                    :model-value="brightness"
+                    label="亮度"
+                    @update:model-value="onBrightness($event as number)"
                   />
                 </div>
               </div>
