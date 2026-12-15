@@ -8,7 +8,6 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
 import { downloadService } from '@/services/downloadService';
-import { downloadRateLimiter, type RateStats } from '@/services/downloadRateLimiter';
 import { aggregateSummary } from '@/shared/downloadSummary';
 import { toErrorShape } from '@/shared/errors';
 import { logger } from '@/shared/logger';
@@ -41,8 +40,6 @@ export const useDownloadStore = defineStore('download', () => {
     progress?: number;
     reason?: string;
   }>>({});
-  /** EXT-04/FR-63：当前合计速率（3s 滑窗），由 UI 定时 `refreshSpeed()` 拉取 */
-  const speed = ref<RateStats>({ windowMs: 3000, totalBps: 0, tasks: [] });
 
   let unsubscribe: (() => void) | null = null;
 
@@ -293,12 +290,6 @@ export const useDownloadStore = defineStore('download', () => {
     }
   }
 
-  /** FR-63：刷新当前合计速率（UI 定时调用，3s 滑窗） */
-  function refreshSpeed(): RateStats {
-    speed.value = downloadRateLimiter.stats();
-    return speed.value;
-  }
-
   function $dispose(): void {
     unsubscribe?.();
     unsubscribe = null;
@@ -332,9 +323,7 @@ export const useDownloadStore = defineStore('download', () => {
     retryBatch,
     deleteBatch,
     setSpeedLimit,
-    refreshSpeed,
     postprocess,
-    speed,
     $dispose,
   };
 });

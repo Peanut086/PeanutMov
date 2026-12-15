@@ -28,14 +28,6 @@
   background-color: #000;
 }
 
-/* 竖屏时的 16:9 视频容器 */
-.player-stage--portrait {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  background-color: #000;
-}
-
 /* 字幕叠加层：不可交互，底部留出控制条高度 */
 .subtitle-overlay {
   position: absolute;
@@ -77,27 +69,6 @@
 
 .subtitle-overlay--no-bg > span {
   background: none;
-}
-
-/* 控制条上下渐变 */
-.player-scrim--top {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 96px;
-  background: var(--gradient-top-fade);
-  pointer-events: none;
-}
-
-.player-scrim--bottom {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 140px;
-  background: var(--gradient-bottom-fade);
-  pointer-events: none;
 }
 
 /* HUD 浮层（音量/亮度/快进） */

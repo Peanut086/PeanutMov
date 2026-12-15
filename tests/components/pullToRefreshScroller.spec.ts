@@ -13,7 +13,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import PullToRefresh from '@/components/common/PullToRefresh.vue';
-import SkipIntroPrompt from '@/components/player/SkipIntroPrompt.vue';
+import NextEpisodePrompt from '@/components/player/NextEpisodePrompt.vue';
 
 function setWindowScroll(y: number): void {
   Object.defineProperty(window, 'scrollY', { value: y, configurable: true, writable: true });
@@ -131,7 +131,10 @@ describe('下拉进度环底轨跟随主题（#4）', () => {
   });
 
   it('播放器 HUD 恒为深色底，默认底轨保持不变', () => {
-    const wrapper = mount(SkipIntroPrompt, { props: { zone: 'intro', countdown: 3, total: 3 } });
+    // 见证者从已删的 SkipIntroPrompt 换成同一枚 CountdownRing 的现役玩家侧消费者
+    const wrapper = mount(NextEpisodePrompt, {
+      props: { mode: 'auto-next', countdown: 3, nextLabel: '第 4 集' },
+    });
     expect(wrapper.get('.countdown-ring circle').attributes('stroke')).toBe('rgba(255, 255, 255, 0.2)');
   });
 });

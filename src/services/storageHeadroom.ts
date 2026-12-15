@@ -2,7 +2,7 @@
  * 入队前可用空间闸门（B2③ / O3）
  *
  * `downloadPreflight.summarizeStorage` 里已有「所需 = 估算 ×1.1」的相对判定，但那条链
- * 只在预检面板里用（`DownloadPreflightSheet` 无引用、`downloadStore.preflight` 无视图调用），
+ * 只在预检面板里用（面板 `DownloadPreflightSheet` 已随 U7 删除，`downloadStore.preflight` 无视图调用），
  * 详情页/播放页的「下载全部」直连 `downloadService.createMany`，绝对水位此前无人守。
  * 这里补最低可用空间闸门：低于阈值拒绝新建任务，取不到可用空间时放行
  * （与预检同一条「探测失败不误伤用户」口径，Android 原生查不到 / Web 无 estimate 都会回 null）。

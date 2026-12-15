@@ -8,7 +8,7 @@ import { DOWNLOAD_MIN_FREE_BYTES, STORAGE_HEADROOM_PROBE_TTL_MS } from '@/shared
  * B2③：入队前可用空间闸门
  *
  * 缺陷：预检链（`downloadPreflight.summarizeStorage`）里的空间判定根本接不到真实入口——
- * `DownloadPreflightSheet` 无人引用，详情页/播放页的「下载全部」直连
+ * 预检面板 `DownloadPreflightSheet` 已随 U7 删除，详情页/播放页的「下载全部」直连
  * `downloadService.createMany`，所以磁盘写到见底也不会有任何提示。
  *
  * 闸门口径：低于水位抛 `E_STORAGE_QUOTA`；探测不到空间时放行（不因读不到就误伤）；

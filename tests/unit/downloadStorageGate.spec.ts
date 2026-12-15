@@ -14,7 +14,7 @@ import { resetAll } from './helpers';
  * B2③ 接线证明：闸门必须挂在真实入口上
  *
  * 这一条是 B2 最容易做错的地方——`downloadPreflight` 里早就有空间判定，但那张判据
- * 谁都没调用（`DownloadPreflightSheet` 无引用、`downloadStore.preflight` 无视图调用），
+ * 谁都没调用（预检面板 `DownloadPreflightSheet` 已随 U7 删除、`downloadStore.preflight` 无视图调用），
  * 于是"代码写了"和"用户被拦"是两回事。所以这里不看单元，看 `downloadService.create`
  * 这条真路径（详情页 :1138 与播放页 :3048 的「下载全部」都汇到它）。
  *
