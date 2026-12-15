@@ -190,6 +190,8 @@ export async function promoteReplacement(candidateId: string): Promise<void> {
       hlsPlaylistFingerprint: null,
       completedSegments: candidate.completedSegments ?? [],
       contentDigest: candidate.contentDigest,
+      // D-H：弹幕缓存按「片名+季集」存，产物换了标记要跟着走；候选没预取则沿用旧行的缺键含义
+      ...(candidate.danmakuPrefetch ? { danmakuPrefetch: candidate.danmakuPrefetch } : {}),
       errorCode: null,
       errorMessage: null,
       completedAt: Date.now(),
@@ -252,6 +254,7 @@ export async function promoteReplacement(candidateId: string): Promise<void> {
       hlsPlaylistFingerprint: candidate.hlsPlaylistFingerprint ?? null,
       completedSegments: candidate.completedSegments ?? [],
       contentDigest: candidate.contentDigest,
+      ...(candidate.danmakuPrefetch ? { danmakuPrefetch: candidate.danmakuPrefetch } : {}),
       errorCode: null,
       errorMessage: null,
       completedAt: Date.now(),

@@ -222,6 +222,61 @@ describe('安全重下候选', () => {
     expect(h.records.has(candidate.id)).toBe(true);
   });
 
+  it('晋升时把候选的弹幕标记带到旧行（D-H：角标不随产物替换丢失）', async () => {
+    const mark = { count: 1200, provider: 'bilibili' as const, at: 1234 };
+    const candidate = await completedCandidate();
+    h.records.set(candidate.id, { ...candidate, danmakuPrefetch: mark });
+
+    await promoteReplacement(candidate.id);
+
+    expect(h.records.get('old')?.danmakuPrefetch).toEqual(mark);
+  });
+
+  it('候选没预取时保留旧行标记，两边都没有就不写键', async () => {
+    h.records.set('old', oldTask({ danmakuPrefetch: { count: 700, provider: 'dandanplay', at: 999 } }));
+    const candidate = await completedCandidate();
+    // createSafeReplacement 会把旧行的标记带进候选，这里剥掉以还原「候选这轮没预取」
+    const fresh = { ...candidate };
+    delete fresh.danmakuPrefetch;
+    h.records.set(candidate.id, fresh);
+
+    await promoteReplacement(candidate.id);
+
+    expect(h.records.get('old')?.danmakuPrefetch).toMatchObject({ count: 700 });
+
+    h.records.set('old', oldTask());
+    const second = await completedCandidate();
+    const secondFresh = { ...second };
+    delete secondFresh.danmakuPrefetch;
+    h.records.set(second.id, secondFresh);
+
+    await promoteReplacement(second.id);
+
+    expect('danmakuPrefetch' in (h.records.get('old') as DownloadTask)).toBe(false);
+  });
+
+  it('Blob 侧晋升同样带上候选的弹幕标记', async () => {
+    const old = oldTask({ sink: 'idb-blob', filePath: null, blobKey: 'old-blob' });
+    h.records.set('old', old);
+    h.blobs.set('old-blob', { size: 188 });
+    const candidate = await createSafeReplacement('old');
+    const mark = { count: 880, provider: 'mgtv' as const, at: 55 };
+    const completed: DownloadTask = {
+      ...candidate,
+      status: 'completed',
+      blobKey: 'candidate-blob',
+      downloadedBytes: 188,
+      totalBytes: 188,
+      danmakuPrefetch: mark,
+    };
+    h.records.set(completed.id, completed);
+    h.blobs.set('candidate-blob', { size: 188 });
+
+    await promoteReplacement(completed.id);
+
+    expect(h.records.get('old')?.danmakuPrefetch).toEqual(mark);
+  });
+
   it('复检通过后替换旧文件，旧任务 ID 和剧集信息保留', async () => {
     const candidate = await completedCandidate();
     const localIndex = candidate.hlsIndex!;
