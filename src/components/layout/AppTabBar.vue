@@ -13,6 +13,7 @@ import { countDownloadRecords } from '@/services/downloadBatch';
 import type { TabKey } from '@/stores/uiStore';
 import { useHaptic } from '@/composables/useHaptic';
 import { animateSpring, prefersReducedMotion } from '@/composables/useSpring';
+import UiTooltip from '@/components/ui/UiTooltip.vue';
 import { logger } from '@/shared/logger';
 import { scrollToTop } from '@/shared/scroll';
 
@@ -64,6 +65,13 @@ const activeTab = computed<TabKey>(() => {
 const pendingCount = computed(() => countDownloadRecords(downloads.tasks).active);
 
 const badgeText = computed(() => (pendingCount.value > 99 ? '99+' : String(pendingCount.value)));
+
+/** B2：只有带角标的「下载」Tab 补悬浮解读；其余 Tab 的标签就是可见文案，不重复念 */
+function tabTip(tab: TabItem): string {
+  return tab.key === 'downloads' && pendingCount.value > 0
+    ? `进行中下载任务 ${pendingCount.value} 项`
+    : '';
+}
 
 function go(tab: TabItem): void {
   haptic('light');
@@ -154,102 +162,107 @@ onBeforeUnmount(() => {
       :style="{ width: `${pillW}px`, transform: `translate(${pillX}px, -50%)` }"
       aria-hidden="true"
     />
-    <button
+    <UiTooltip
       v-for="(tab, index) in tabs"
       :key="tab.key"
-      :ref="(el) => setItemRef(el, index)"
-      class="tabbar__item"
-      :class="{ 'tabbar__item--active': activeTab === tab.key }"
-      type="button"
-      :aria-current="activeTab === tab.key ? 'page' : undefined"
-      :aria-label="
-        tab.key === 'downloads' && pendingCount > 0 ? `下载，进行中 ${pendingCount} 项` : undefined
-      "
-      @click="go(tab)"
+      :label="tabTip(tab)"
+      side="top"
     >
-      <span class="tabbar__icon-wrap">
-        <svg
-          v-if="tab.key === 'home'"
-          class="tabbar__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M3.5 10.6 12 3.6l8.5 7v9.1a1.3 1.3 0 0 1-1.3 1.3H4.8a1.3 1.3 0 0 1-1.3-1.3Z" />
-          <path d="M9.4 21V14h5.2v7" />
-        </svg>
-        <svg
-          v-else-if="tab.key === 'library'"
-          class="tabbar__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3.6" y="3.6" width="7" height="7" rx="1.6" />
-          <rect x="13.4" y="3.6" width="7" height="7" rx="1.6" />
-          <rect x="3.6" y="13.4" width="7" height="7" rx="1.6" />
-          <rect x="13.4" y="13.4" width="7" height="7" rx="1.6" />
-        </svg>
-        <svg
-          v-else-if="tab.key === 'live'"
-          class="tabbar__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3.2" y="6.4" width="17.6" height="13" rx="2" />
-          <path d="m8.4 3.2 3.6 3.2 3.6-3.2" />
-          <path d="m10.4 10.6 4.4 2.3-4.4 2.3Z" />
-        </svg>
-        <svg
-          v-else-if="tab.key === 'downloads'"
-          class="tabbar__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 3.6v11" />
-          <path d="m7.8 10.4 4.2 4.2 4.2-4.2" />
-          <path d="M4.6 19.4h14.8" />
-        </svg>
-        <svg
-          v-else
-          class="tabbar__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="8.4" r="3.9" />
-          <path d="M4.4 20.6c0-3.8 3.4-5.8 7.6-5.8s7.6 2 7.6 5.8" />
-        </svg>
-        <span
-          v-if="tab.key === 'downloads' && pendingCount > 0"
-          class="tabbar__badge"
-          aria-hidden="true"
-        >{{ badgeText }}</span>
-      </span>
-      <span class="tabbar__label">{{ tab.label }}</span>
-    </button>
+      <button
+        :ref="(el) => setItemRef(el, index)"
+        class="tabbar__item"
+        :class="{ 'tabbar__item--active': activeTab === tab.key }"
+        type="button"
+        :aria-current="activeTab === tab.key ? 'page' : undefined"
+        :aria-label="
+          tab.key === 'downloads' && pendingCount > 0 ? `下载，进行中 ${pendingCount} 项` : undefined
+        "
+        @click="go(tab)"
+      >
+        <span class="tabbar__icon-wrap">
+          <svg
+            v-if="tab.key === 'home'"
+            class="tabbar__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3.5 10.6 12 3.6l8.5 7v9.1a1.3 1.3 0 0 1-1.3 1.3H4.8a1.3 1.3 0 0 1-1.3-1.3Z" />
+            <path d="M9.4 21V14h5.2v7" />
+          </svg>
+          <svg
+            v-else-if="tab.key === 'library'"
+            class="tabbar__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3.6" y="3.6" width="7" height="7" rx="1.6" />
+            <rect x="13.4" y="3.6" width="7" height="7" rx="1.6" />
+            <rect x="3.6" y="13.4" width="7" height="7" rx="1.6" />
+            <rect x="13.4" y="13.4" width="7" height="7" rx="1.6" />
+          </svg>
+          <svg
+            v-else-if="tab.key === 'live'"
+            class="tabbar__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3.2" y="6.4" width="17.6" height="13" rx="2" />
+            <path d="m8.4 3.2 3.6 3.2 3.6-3.2" />
+            <path d="m10.4 10.6 4.4 2.3-4.4 2.3Z" />
+          </svg>
+          <svg
+            v-else-if="tab.key === 'downloads'"
+            class="tabbar__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3.6v11" />
+            <path d="m7.8 10.4 4.2 4.2 4.2-4.2" />
+            <path d="M4.6 19.4h14.8" />
+          </svg>
+          <svg
+            v-else
+            class="tabbar__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="8.4" r="3.9" />
+            <path d="M4.4 20.6c0-3.8 3.4-5.8 7.6-5.8s7.6 2 7.6 5.8" />
+          </svg>
+          <span
+            v-if="tab.key === 'downloads' && pendingCount > 0"
+            class="tabbar__badge"
+            aria-hidden="true"
+          >{{ badgeText }}</span>
+        </span>
+        <span class="tabbar__label">{{ tab.label }}</span>
+      </button>
+    </UiTooltip>
   </nav>
 </template>
 

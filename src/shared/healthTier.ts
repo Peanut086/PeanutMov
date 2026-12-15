@@ -34,6 +34,16 @@ export const HEALTH_TIER_LABELS: Record<HealthTier, string> = {
   unknown: '未检测',
 };
 
+/** 档位一句话释义（B2 UiTooltip 用；阈值口径引用上面的常量，不另写魔法数） */
+export const HEALTH_TIER_HINTS: Record<HealthTier, string> = {
+  fast: `≤${HEALTH_TIER_THRESHOLDS.fastMaxMs}ms，最流畅的一档`,
+  good: `≤${HEALTH_TIER_THRESHOLDS.goodMaxMs}ms，基本无感`,
+  fair: `≤${HEALTH_TIER_THRESHOLDS.fairMaxMs}ms，偶发回缓冲`,
+  slow: `>${HEALTH_TIER_THRESHOLDS.fairMaxMs}ms，明显拖沓`,
+  bad: '线路不可用或探测失败，建议换线',
+  unknown: '还没有探测结果',
+};
+
 /** 档位优先级（升序 = 越好越前）。排序与比较只认这个表 */
 export const HEALTH_TIER_ORDER: Record<HealthTier, number> = {
   fast: 0,

@@ -12,8 +12,9 @@
 import { computed } from 'vue';
 
 import type { ErrorCode, SourceHealth } from '@/types';
-import { HEALTH_TIER_LABELS } from '@/shared/healthTier';
+import { HEALTH_TIER_HINTS, HEALTH_TIER_LABELS } from '@/shared/healthTier';
 import type { HealthTier } from '@/shared/healthTier';
+import UiTooltip from '@/components/ui/UiTooltip.vue';
 
 type Tone = 'success' | 'danger' | 'info' | 'warning' | 'neutral' | 'fast';
 
@@ -83,19 +84,30 @@ const label = computed(() => {
 const tone = computed<Tone>(() =>
   props.tier === undefined ? failure.value.tone : TIER_TONE[props.tier],
 );
+
+/**
+ * B2：徽标只念档位词（「极速 128ms」），档位到底意味着什么由悬浮提示补上。
+ * 只给 tier 模式配提示；health 模式的文案（「连接超时」「网盘未登录」）本身已是结论，
+ * 再叠一层同义重复就是噪音。
+ */
+const hint = computed(() =>
+  props.tier === undefined ? '' : HEALTH_TIER_HINTS[props.tier],
+);
 </script>
 
 <template>
-  <span
-    class="health-badge"
-    :class="`health-badge--${tone}`"
-    :data-tier="tier ?? null"
-    :aria-label="label"
-  >
-    <span class="health-badge__dot" aria-hidden="true" />
-    <span v-if="withText">{{ label }}</span>
-    <span v-else class="health-badge__sr">{{ label }}</span>
-  </span>
+  <UiTooltip :label="hint">
+    <span
+      class="health-badge"
+      :class="`health-badge--${tone}`"
+      :data-tier="tier ?? null"
+      :aria-label="label"
+    >
+      <span class="health-badge__dot" aria-hidden="true" />
+      <span v-if="withText">{{ label }}</span>
+      <span v-else class="health-badge__sr">{{ label }}</span>
+    </span>
+  </UiTooltip>
 </template>
 
 <style scoped>

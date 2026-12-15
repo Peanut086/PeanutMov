@@ -19,6 +19,7 @@ import { formatPlayerClock } from "@/shared/time";
 
 import SeekBar from "@/components/player/SeekBar.vue";
 import UiSlider from "@/components/ui/UiSlider.vue";
+import UiTooltip from "@/components/ui/UiTooltip.vue";
 import type { RhythmBand } from "@/player/cutRhythm";
 import IconBack from "@/components/icons/IconBack.vue";
 import { useHaptic } from "@/composables/useHaptic";
@@ -147,6 +148,16 @@ const emit = defineEmits<{
 }>();
 
 const { haptic } = useHaptic();
+/** chip 的提示与 title 兜底同一出处，防两处漂移 */
+const danmakuChipNote = computed(
+  () => `弹幕：${props.danmakuEnabled ? props.danmakuReading || "开" : "关"}（点按开关）`,
+);
+const sidecarChipNote = computed(() =>
+  props.sidecarOut ? "弹幕已出画，点按移回画面" : "把弹幕整批搬到右侧窄列，画面让出 25%",
+);
+const lockBtnNote = computed(() =>
+  props.locked ? "解除屏幕锁定（K）" : "锁定屏幕（K）",
+);
 
 const rootRef = ref<HTMLElement | null>(null);
 /** 就地弹层：同一时刻只开一个 */
@@ -356,115 +367,127 @@ onBeforeUnmount(() => {
              （线路→抽屉「线路」页签，画质→抽屉「音画」页签），只去掉各占一格的注意力开销。
              源段说的是「这帧从哪来」，没有对应操作，因此保持不可点。 -->
         <div class="pl-src" :data-local="localSource ? '1' : undefined">
-          <span
-            v-if="sourceTier"
-            class="pl-src__tier"
-            :title="sourceTierNote"
-            aria-describedby="pl-src-tier-note"
-            >{{ sourceTier }}</span
-          >
+          <UiTooltip v-if="sourceTier" :label="sourceTierNote">
+            <span
+              class="pl-src__tier"
+              :title="sourceTierNote"
+              aria-describedby="pl-src-tier-note"
+              >{{ sourceTier }}</span
+            >
+          </UiTooltip>
           <span v-if="sourceTier" id="pl-src-tier-note" class="sr-only">{{ sourceTierNote }}</span>
-          <button
-            v-if="lineShort"
-            class="pl-src__part pl-src__part--line"
-            type="button"
-            aria-haspopup="dialog"
-            :aria-label="`线路 ${lineShort}，切换线路`"
-            title="切换线路（抽屉「线路」页签）"
-            @click="emit('open-line')"
-          >
-            {{ lineShort }}
-          </button>
-          <button
-            class="pl-src__part"
-            type="button"
-            aria-haspopup="dialog"
-            :aria-label="`画质 ${qualityLabel}，音画参数`"
-            title="画质与音画参数（抽屉「音画」页签首行）"
-            @click="emit('open-quality')"
-          >
-            {{ qualityLabel }}
-          </button>
+          <UiTooltip v-if="lineShort" label="切换线路（抽屉「线路」页签）">
+            <button
+              class="pl-src__part pl-src__part--line"
+              type="button"
+              aria-haspopup="dialog"
+              :aria-label="`线路 ${lineShort}，切换线路`"
+              title="切换线路（抽屉「线路」页签）"
+              @click="emit('open-line')"
+            >
+              {{ lineShort }}
+            </button>
+          </UiTooltip>
+          <UiTooltip label="画质与音画参数（抽屉「音画」页签首行）">
+            <button
+              class="pl-src__part"
+              type="button"
+              aria-haspopup="dialog"
+              :aria-label="`画质 ${qualityLabel}，音画参数`"
+              title="画质与音画参数（抽屉「音画」页签首行）"
+              @click="emit('open-quality')"
+            >
+              {{ qualityLabel }}
+            </button>
+          </UiTooltip>
         </div>
-        <button
-          class="pl-chip pl-chip--sub"
-          type="button"
-          :aria-pressed="subtitleActive"
-          @click="emit('open-subtitle')"
-        >
-          <span class="pl-chip__k">字幕</span
-          ><span class="pl-chip__v">{{ subtitleText }}</span>
-        </button>
+        <UiTooltip label="字幕设置（抽屉「字幕」页签）">
+          <button
+            class="pl-chip pl-chip--sub"
+            type="button"
+            :aria-pressed="subtitleActive"
+            @click="emit('open-subtitle')"
+          >
+            <span class="pl-chip__k">字幕</span
+            ><span class="pl-chip__v">{{ subtitleText }}</span>
+          </button>
+        </UiTooltip>
         <!-- P-F｜弹幕 chip 的第二段「出画」：把整批弹幕搬进右列窄栏读。
              第一段的开关语义、读数与 title 逐字未动；第二段只在有货可听时出现。 -->
         <div class="pl-dmk">
-          <button
-            class="pl-chip opt pl-chip--dmk"
-            type="button"
-            :aria-pressed="danmakuEnabled"
-            :title="`弹幕：${danmakuEnabled ? danmakuReading || '开' : '关'}（点按开关）`"
-            @click="emit('toggle-danmaku')"
-          >
-            <span class="pl-chip__k">弹幕</span
-            ><span class="pl-chip__v">{{
-              danmakuEnabled ? danmakuReading || "开" : "关"
-            }}</span>
-          </button>
-          <button
-            v-if="sidecarAvailable"
-            class="pl-chip opt pl-chip--out"
-            type="button"
-            :aria-pressed="sidecarOut"
-            :title="
-              sidecarOut
-                ? '弹幕已出画，点按移回画面'
-                : '把弹幕整批搬到右侧窄列，画面让出 25%'
-            "
-            @click="emit('toggle-sidecar')"
-          >
-            出画
-          </button>
+          <UiTooltip :label="danmakuChipNote">
+            <button
+              class="pl-chip opt pl-chip--dmk"
+              type="button"
+              :aria-pressed="danmakuEnabled"
+              :title="danmakuChipNote"
+              @click="emit('toggle-danmaku')"
+            >
+              <span class="pl-chip__k">弹幕</span
+              ><span class="pl-chip__v">{{
+                danmakuEnabled ? danmakuReading || "开" : "关"
+              }}</span>
+            </button>
+          </UiTooltip>
+          <UiTooltip v-if="sidecarAvailable" :label="sidecarChipNote">
+            <button
+              class="pl-chip opt pl-chip--out"
+              type="button"
+              :aria-pressed="sidecarOut"
+              :title="sidecarChipNote"
+              @click="emit('toggle-sidecar')"
+            >
+              出画
+            </button>
+          </UiTooltip>
         </div>
         <!-- 实时码率当前引擎读不到，这一格诚实显示缓冲水位 -->
-        <span class="pl-chip pl-chip--static pl-chip--net opt" title="缓冲水位">
-          <span class="pl-chip__v">缓冲 {{ bufferPercent }}%</span>
-        </span>
+        <UiTooltip label="缓冲水位">
+          <span
+            class="pl-chip pl-chip--static pl-chip--net opt"
+            title="缓冲水位"
+          >
+            <span class="pl-chip__v">缓冲 {{ bufferPercent }}%</span>
+          </span>
+        </UiTooltip>
       </div>
 
       <!-- 锁定屏幕：一级入口常驻顶栏（藏在「更多」里等于找不到） -->
-      <button
-        class="pl-ico"
-        type="button"
-        :aria-pressed="locked"
-        :aria-label="locked ? '解除屏幕锁定' : '锁定屏幕'"
-        :title="locked ? '解除屏幕锁定（K）' : '锁定屏幕（K）'"
-        @click="emit('toggle-lock')"
-      >
-        <svg
-          v-if="!locked"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          aria-hidden="true"
+      <UiTooltip :label="lockBtnNote">
+        <button
+          class="pl-ico"
+          type="button"
+          :aria-pressed="locked"
+          :aria-label="locked ? '解除屏幕锁定' : '锁定屏幕'"
+          :title="lockBtnNote"
+          @click="emit('toggle-lock')"
         >
-          <rect x="5" y="11" width="14" height="9" rx="2.4" />
-          <path d="M8.5 11V8a3.5 3.5 0 0 1 7 0" />
-        </svg>
-        <svg
-          v-else
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          aria-hidden="true"
-        >
-          <rect x="5" y="11" width="14" height="9" rx="2.4" />
-          <path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3" />
-        </svg>
-      </button>
+          <svg
+            v-if="!locked"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <rect x="5" y="11" width="14" height="9" rx="2.4" />
+            <path d="M8.5 11V8a3.5 3.5 0 0 1 7 0" />
+          </svg>
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <rect x="5" y="11" width="14" height="9" rx="2.4" />
+            <path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3" />
+          </svg>
+        </button>
+      </UiTooltip>
 
       <button
         class="pl-ico pl-ico--more"
@@ -593,26 +616,28 @@ onBeforeUnmount(() => {
             class="pl-cell pl-cell--end"
             :class="{ 'pl-cell--open': openPop === 'rate' }"
           >
-            <button
-              class="pl-btn"
-              type="button"
-              aria-haspopup="dialog"
-              :aria-expanded="openPop === 'rate'"
-              @click="togglePop('rate')"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                aria-hidden="true"
+            <UiTooltip label="调整倍速（预设档与精细滑杆）">
+              <button
+                class="pl-btn"
+                type="button"
+                aria-haspopup="dialog"
+                :aria-expanded="openPop === 'rate'"
+                @click="togglePop('rate')"
               >
-                <path d="M4.6 17a8.4 8.4 0 1 1 14.8 0" />
-                <path d="M12 17v-.2M15.6 11.4 13 13.6" />
-              </svg>
-              <span class="pl-btn__val">{{ rateLabel }}</span>
-            </button>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M4.6 17a8.4 8.4 0 1 1 14.8 0" />
+                  <path d="M12 17v-.2M15.6 11.4 13 13.6" />
+                </svg>
+                <span class="pl-btn__val">{{ rateLabel }}</span>
+              </button>
+            </UiTooltip>
             <div
               class="pl-pop"
               :open="openPop === 'rate' || null"

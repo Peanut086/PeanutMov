@@ -505,6 +505,7 @@
   --z-sheet: 1100;
   --z-dialog: 1150;
   --z-toast: 1200;
+  --z-tooltip: 1260;
 }
 
 @media (min-width: 600px) {
