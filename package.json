@@ -4,6 +4,9 @@
   "version": "0.2.0",
   "type": "module",
   "description": "PeanutMov —— 自用观影 App（本地优先，无服务端）",
+  "registries": {
+    "@shadcn-vue": "https://www.shadcn-vue.com/r/{name}.json"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
@@ -36,6 +39,7 @@
     "hls.js": "^1.5.18",
     "idb": "^8.0.1",
     "pinia": "^2.3.0",
+    "reka-ui": "2.12.0",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },
