@@ -23,9 +23,10 @@ import {
   watch,
   type ComputedRef,
   type Ref,
+  type ShallowRef,
 } from 'vue';
 
-import type { DanmakuSettings, ResizeMode } from '@/types';
+import type { DanmakuComment, DanmakuSettings, ResizeMode } from '@/types';
 import { DanmakuOverlay } from '@/player/DanmakuOverlay';
 import {
   isSameDanmakuIdentity,
@@ -38,6 +39,7 @@ import { useToast } from '@/composables/useToast';
 import { useCutRhythm } from '@/composables/useCutRhythm';
 import { useDanmakuContrast, type DanmakuContrastBlockReason } from '@/composables/useDanmakuContrast';
 import { useDanmakuPick, type DanmakuPickApi } from '@/composables/useDanmakuPick';
+import { danmakuLikeService, type LikeBook } from '@/services/danmakuLikeService';
 import { playTraceService, type TraceValue } from '@/services/playTraceService';
 import {
   DANMAKU_CHIP_MISS,
@@ -112,6 +114,13 @@ export interface DanmakuPanel {
   danmakuPicked: DanmakuPickApi['pick'];
   danmakuLiked: DanmakuPickApi['liked'];
   danmakuLikeCount: DanmakuPickApi['likeCount'];
+  /** P-F 旁听席：出画列的开关（几何在视图，数据与点赞在这三行） */
+  danmakuSidecarOpen: Ref<boolean>;
+  /** 画面正在渲染的那一份弹幕：出画列同源读它，不在视图里再算一遍偏移 */
+  danmakuComments: ShallowRef<DanmakuComment[]>;
+  danmakuLikes: ComputedRef<LikeBook>;
+  toggleDanmakuSidecar(): void;
+  likeDanmakuComment(comment: DanmakuComment): Promise<boolean>;
   toggleDanmaku(): Promise<void>;
   rematchDanmaku(): Promise<void>;
   rematchDanmakuIgnoringYear(): Promise<void>;
@@ -127,6 +136,14 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   const danmakuOpen = ref(false);
   const danmakuStylePanelOpen = ref(false);
   const danmakuOverlay = shallowRef<DanmakuOverlay | null>(null);
+  /**
+   * P-F：喂给渲染层的那一份弹幕（已含 offset、已按 `merge` 去重）。
+   *
+   * 只在这一处写、跟着 `overlay.load/clear` 同步，出画列才可能与画面上飘的字对不上号——
+   * 视图里再拉一次 `danmakuService` 会得出第二份顺序，那是双口径。
+   */
+  const danmakuComments = shallowRef<DanmakuComment[]>([]);
+  const danmakuSidecarOpen = ref(false);
 
   /** 响应式镜像：视图侧只给 getter，这里包一层 computed 供 watch / 子 composable 用 */
   const identityRef = computed(() => deps.identity());
@@ -141,6 +158,15 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   });
   watch(danmakuStylePanelOpen, (open) => {
     if (open) deps.pauseAutoHide();
+  });
+  // 旁听席与另两块面板同一待遇：开着就不让控制条自动收
+  watch(danmakuSidecarOpen, (open) => {
+    if (open) deps.pauseAutoHide();
+  });
+  // 无数据即无内容可听：切集/关弹幕/未命中把列表清空时，出画态跟着退，
+  // 否则顶栏第二段还亮着、右列却是一片空
+  watch(danmakuComments, (list) => {
+    if (list.length === 0) danmakuSidecarOpen.value = false;
   });
 
   const danmakuSettings = computed<DanmakuSettings>(
@@ -254,6 +280,15 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   }
 
   /**
+   * 弹幕整批撤出画面时唯一的清场动作：渲染层和出画列（P-F）一起收。
+   * 只清渲染层的话，右列还会念着画面上已经不存在的那一批。
+   */
+  function clearDanmakuRendered(overlay: DanmakuOverlay | null): void {
+    overlay?.clear();
+    danmakuComments.value = [];
+  }
+
+  /**
    * 同一集只跑一条匹配链路。
    *
    * 挂载那一跳（`danmakuReady`/`stageRef` 到位）和切集那一跳可能先后触发同一个集号，甚至落在
@@ -304,7 +339,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   ): Promise<DanmakuLoadOutcome> {
     const identity = identityRef.value;
     if (!identity || !danmakuSettings.value.enabled) {
-      danmakuOverlay.value?.clear();
+      clearDanmakuRendered(danmakuOverlay.value);
       return Promise.resolve({ kind: 'skipped' });
     }
     const key = `${identity.episodeId}|${identity.matchKey}`;
@@ -354,7 +389,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
         return { kind: 'skipped' };
       if (match === null || match.comments.length === 0) {
         // 上一集的弹幕不能留在这一集画面上：未命中先清空，界面才不会念「有弹幕」而飘着别集的字
-        overlay.clear();
+        clearDanmakuRendered(overlay);
         return {
           kind: 'miss',
           reason: missReason ?? (match === null ? 'no_result' : 'below_threshold'),
@@ -365,14 +400,15 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
         : match.comments;
       // 弹弹play 的 `shift`：缓存里存原始时间轴，偏移只在渲染时叠加（换源/重进不回写缓存）
       const offset = Number.isFinite(match.offsetSec) ? match.offsetSec : 0;
-      overlay.load(
+      const rendered =
         offset === 0
           ? base
           : base.map((comment) => ({
               ...comment,
               time: Math.max(0, comment.time + offset),
-            })),
-      );
+            }));
+      overlay.load(rendered);
+      danmakuComments.value = rendered;
       return { kind: 'shown', count: base.length };
     } catch (e) {
       /* 弹幕异常不打扰播放，但必须留痕：否则「弹幕不显示」在日志里是一片空白 */
@@ -476,7 +512,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
       danmaku: { ...danmakuSettings.value, enabled: next },
     });
     if (!next) {
-      danmakuOverlay.value?.clear();
+      clearDanmakuRendered(danmakuOverlay.value);
       toast.info('弹幕已关闭');
       return;
     }
@@ -584,17 +620,55 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   /* ---------- B-04：点中弹幕 → 冻结它 + 头顶出操作条 ---------- */
 
   const danmakuInteractive = computed(
-    () => danmakuSettings.value.enabled && danmakuSettings.value.interactive,
+    () =>
+      danmakuSettings.value.enabled &&
+      danmakuSettings.value.interactive &&
+      // P-F：出画时字不在画面上，点中一条去「冻结 + 头顶操作条」等于指着一片空白；
+      // 关掉这一路后互动层自己收掉已弹出的操作条，移回画面即恢复
+      !danmakuSidecarOpen.value,
   );
+
+  /** 分集桶：互动层与旁听席（P-F）的点赞同读这一个，别在两处各写一遍 `?? 0` */
+  const danmakuEpisodeNumber = computed(() => identityRef.value?.episodeNumber ?? null);
 
   const danmakuPick = useDanmakuPick({
     overlay: danmakuOverlay,
     enabled: danmakuInteractive,
     mediaId: mediaIdRef,
-    episodeNumber: computed(() => identityRef.value?.episodeNumber ?? null),
+    episodeNumber: danmakuEpisodeNumber,
     seek: (sec) => deps.seek(sec),
     copy: (text) => void copyDanmakuText(text),
   });
+
+  /* ---------- P-F：旁听席（把整批弹幕搬出画面，读右列） ---------- */
+
+  const danmakuLikes = computed<LikeBook>(
+    () =>
+      danmakuLikeService.countsRef(
+        mediaIdRef.value,
+        danmakuEpisodeNumber.value ?? 0,
+      ).value,
+  );
+
+  function toggleDanmakuSidecar(): void {
+    const next = !danmakuSidecarOpen.value;
+    danmakuSidecarOpen.value = next;
+    // 点赞表只在真要读右列时拉：没出画过的集不该多一次 kv 读
+    if (next) {
+      void danmakuLikeService.loadLikes(
+        mediaIdRef.value,
+        danmakuEpisodeNumber.value ?? 0,
+      );
+    }
+  }
+
+  function likeDanmakuComment(comment: DanmakuComment): Promise<boolean> {
+    return danmakuLikeService.toggleLike(
+      mediaIdRef.value,
+      danmakuEpisodeNumber.value ?? 0,
+      comment,
+    );
+  }
 
   // 模板只自动解包顶层 ref，嵌套在对象里的要摊平出来
   const danmakuPicked = danmakuPick.pick;
@@ -636,6 +710,11 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     danmakuPicked,
     danmakuLiked,
     danmakuLikeCount,
+    danmakuSidecarOpen,
+    danmakuComments,
+    danmakuLikes,
+    toggleDanmakuSidecar,
+    likeDanmakuComment,
     toggleDanmaku,
     rematchDanmaku,
     rematchDanmakuIgnoringYear,

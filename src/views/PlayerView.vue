@@ -130,6 +130,7 @@ import type { GestureIntent } from "@/player/GestureRecognizer";
 import DanmakuSettingsSheet from "@/components/player/DanmakuSettingsSheet.vue";
 import DanmakuStylePanel from "@/components/player/DanmakuStylePanel.vue";
 import DanmakuActions from "@/components/player/DanmakuActions.vue";
+import DanmakuSidecar from "@/components/player/DanmakuSidecar.vue";
 import { useToast } from "@/composables/useToast";
 import { useScopedPalette } from "@/composables/useScopedPalette";
 import { useAuthedPoster } from "@/composables/useAuthedPoster";
@@ -2995,6 +2996,12 @@ const {
   danmakuPicked,
   danmakuLiked,
   danmakuLikeCount,
+  danmakuSidecarOpen,
+  danmakuComments,
+  danmakuLikes,
+  toggleDanmakuSidecar,
+  likeDanmakuComment,
+  copyDanmakuText,
   toggleDanmaku,
   rematchDanmaku,
   rematchDanmakuIgnoringYear,
@@ -3187,6 +3194,29 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
   pipAutoEnter: () => settings.settings?.pipAutoEnter ?? false,
 });
 
+/* ---------- P-F 弹幕旁听席：入口条件与让位互斥 ---------- */
+
+/** 「无数据＝无入口」：只有画面撑得下窄列（横屏）且真有弹幕可搬时，顶栏才长出第二段 */
+const danmakuSidecarAvailable = computed(
+  () => immersive.value && !pipActive.value && danmakuComments.value.length > 0,
+);
+
+/**
+ * 让位条件一消失就收回旁听席，而不是把 `data-sidecar="1"` 留在那儿。
+ *
+ * 三种情形都属于「看不出来坏」：窄列压根没渲染（竖屏容器查询不命中、PiP 里被隐藏、
+ * 抽屉占了同一侧），但画面内互动仍被 `danmakuSidecarOpen` 压着——弹幕既搬不出画，
+ * 也点不回操作条。抽屉那一路还会让 `.pl-stage` 吃两次 `padding-right`，画面挤到三成宽。
+ */
+watch([immersive, pipActive, drawerOpen], ([land, inPip, drawer]) => {
+  if (!land || inPip || drawer) danmakuSidecarOpen.value = false;
+});
+
+/** 反向同理：从顶栏点开画时把抽屉收起，同一侧只留一列，画面只让一次位 */
+watch(danmakuSidecarOpen, (open) => {
+  if (open) drawerOpen.value = false;
+});
+
 </script>
 
 <template>
@@ -3210,6 +3240,7 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
       :data-locked="screenLocked ? '1' : '0'"
       :data-danmaku="danmakuSettings.enabled ? '1' : '0'"
       :data-drawer="drawerOpen ? '1' : '0'"
+      :data-sidecar="danmakuSidecarOpen ? '1' : '0'"
       :data-keynav="keyNav ? '1' : '0'"
       @pointerdown="keyNav = false"
     >
@@ -3355,6 +3386,8 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
               :local-source="localSource"
               :danmaku-enabled="danmakuSettings.enabled"
               :danmaku-reading="danmakuChipReading"
+              :sidecar-available="danmakuSidecarAvailable"
+              :sidecar-out="danmakuSidecarOpen"
               :seek-step="playerSettings.seekStepSec"
               :volume="player.volume"
               :brightness="player.brightness"
@@ -3383,6 +3416,7 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
               @open-episodes="openDrawer('ep')"
               @open-more="openDrawer('more')"
               @toggle-danmaku="toggleDanmaku"
+              @toggle-sidecar="toggleDanmakuSidecar"
               @toggle-fullscreen="toggleFullscreen"
               @toggle-lock="toggleScreenLock"
               @skip="skipIntro.skip"
@@ -4279,6 +4313,23 @@ const { pipSupported, pipActive, togglePip } = usePlayerPip({
           </ul>
         </template>
       </PlayerDrawer>
+
+      <!-- ⑤″ P-F 弹幕旁听席：横屏下把整批弹幕搬到右列，画面随之让位。
+           数据直接吃渲染层那一份 `danmakuComments`，与画面里飘的严格同源；
+           列本身只在有内容时挂载（无数据＝无入口，也不留一列空白）。 -->
+      <DanmakuSidecar
+        v-if="danmakuComments.length > 0"
+        :comments="danmakuComments"
+        :current-sec="player.currentTime"
+        :likes="danmakuLikes"
+        :inert="screenLocked || undefined"
+        @seek="(sec) => void seek(sec)"
+        @copy="(text) => void copyDanmakuText(text)"
+        @like="(comment) => void likeDanmakuComment(comment)"
+        @back="toggleDanmakuSidecar"
+        @open-style="danmakuStylePanelOpen = true"
+        @open-settings="danmakuOpen = true"
+      />
 
       <!-- OPT-10：手势帮助浮层（暂停态长按帮助阈值 / 「更多 → 手势说明」）
            挂在壳层而不是画面矩形内（稿里 help 在 picture 下）：稿的竖屏没有信息区，

@@ -150,6 +150,8 @@
   --z-sub: 3;
   --z-mini: 4;
   --z-hud: 5;
+  /* P-F 旁听席：压在画面/弹幕/HUD 之上、控制条之下（既有档位一律不动） */
+  --z-sidecar: 6;
   --z-chrome: 10;
   --z-lock: 20;
   --z-drawer: 30;
@@ -162,6 +164,8 @@
   --chrome-top-h: 60px;
   --chrome-bottom-h: 124px;
   --touch: var(--touch-min);
+  /* P-F 旁听席：右列宽度＝画面让位量。两处读同一枚变量，不让列宽与让位宽度各算各的 */
+  --sidecar-w: clamp(180px, 25%, 360px);
   --track-h: 4px;
   --mini-h: 3px;
 
@@ -318,7 +322,9 @@
   opacity: 0;
   pointer-events: none;
   z-index: var(--z-mini);
-  transition: opacity var(--d-base) var(--ease);
+  transition:
+    opacity var(--d-base) var(--ease),
+    right var(--d-sheet) var(--ease-out);
 }
 
 .pl-mini__buf,
@@ -360,7 +366,9 @@
   gap: var(--s2);
   padding: var(--safe-t) var(--gutter-x) var(--s1);
   background: var(--scrim-top);
-  transition: opacity var(--d-slow) var(--ease);
+  transition:
+    opacity var(--d-slow) var(--ease),
+    right var(--d-sheet) var(--ease-out);
 }
 
 .pl-top__id {
@@ -554,6 +562,27 @@ button.pl-chip:active {
   border-color: var(--warn-line);
 }
 
+/* ---------- P-F｜弹幕 chip 的分段「出画」 ----------
+   同一话题（弹幕在哪儿看）两个动作（开/关、出画/回画）并作一枚分段药丸，
+   而不是并列两枚：分段让「出画」明显从属于弹幕键，不会被读成又一个总开关。
+   单枚时（无弹幕数据）直角裁切靠 `:not(:last-child)` 自动失效，不必 JS 判分支。 */
+.pl-dmk {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.pl-dmk .pl-chip--dmk:not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.pl-dmk .pl-chip--out {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-color: transparent;
+}
+
 /* ---------- P-A｜源身份徽标：顶栏右侧只讲「这帧从哪来」 ----------
    源 / 线路 / 画质三段并作一枚合成徽标。线路与画质仍是各自入口（点开抽屉「线路」页签、
    「音画」页签，与升级前两枚 chip 同源同动作）；源段是状态不是操作对象，保持只读。
@@ -679,7 +708,9 @@ button.pl-chip:active {
   gap: var(--s1);
   padding: 0 var(--gutter-x) calc(var(--s3) + var(--safe-b));
   background: var(--scrim-bottom);
-  transition: opacity var(--d-slow) var(--ease);
+  transition:
+    opacity var(--d-slow) var(--ease),
+    right var(--d-sheet) var(--ease-out);
 }
 
 .pl-shell[data-chrome="hidden"] .pl-top,
@@ -1307,6 +1338,67 @@ input[type="range"].pl-rng::-moz-range-thumb {
     opacity: 1;
     pointer-events: auto;
   }
+}
+
+/* ===== P-F 旁听席：弹幕出画 =====
+   把整批弹幕搬进右侧窄列，画面让位。让位走的是抽屉同一招——给 `.pl-stage` 加 `padding-right`：
+   视频矩形（`.pl-picture` → `[data-player-host]` → `.player-canvas`）跟着变窄，原生 Surface 靠
+   `NativeEngine.watchRect` 的 ResizeObserver 读到新矩形再 `setRect`，所以这里只动几何、不动监听。
+   闸门与抽屉同档：只有横屏形状成立；竖屏画面本就只有 ~26% 高，让位等于没画面。
+   字幕不用额外避让——`.subtitle-overlay` 住在 `.pl-picture` 里，画幅收窄它自己就跟着收，
+   设计稿那句 `right: calc(25% + 5%)` 是「画幅不让位」方案的补偿，本方案不需要。 */
+.pl-side {
+  display: none;
+}
+
+@container player (min-aspect-ratio: 1/1) {
+  .pl-side {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-sidecar);
+    width: var(--sidecar-w);
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: var(--s2);
+    padding: var(--s3) var(--s2) calc(var(--s3) + var(--safe-b));
+    border-left: 1px solid var(--glass-line);
+    background: var(--glass-strong);
+    backdrop-filter: var(--blur-glass);
+    -webkit-backdrop-filter: var(--blur-glass);
+    box-shadow: var(--sh-4);
+    /* 收着时整列移出画面并退出无障碍树与 Tab 序（它常驻 DOM，只在有货可听时挂载） */
+    visibility: hidden;
+    transform: translateX(102%);
+    transition:
+      transform var(--d-sheet) var(--ease-out),
+      visibility var(--d-sheet) linear;
+  }
+
+  .pl-shell[data-sidecar="1"] .pl-side {
+    visibility: visible;
+    transform: none;
+  }
+
+  /* 画面让位 */
+  .pl-shell[data-sidecar="1"] .pl-stage {
+    padding-right: var(--sidecar-w);
+  }
+
+  /* 顶栏/底栏/微进度不额外避让：`.pl-chrome` 住在 `.pl-picture` 里，画幅收到 75% 时
+     它们已经跟着收。真机读数（MuMu 12，800×450）：host 800→600、顶栏 600，
+     再补一条 `right: var(--sidecar-w)` 会在 600 的坐标系里二次扣到 420（clamp 落到 180 下限）。 */
+
+  /* 出画＝画面上不再飘字；渲染层仍在跑，移回画面不必重新对齐时间轴 */
+  .pl-shell[data-sidecar="1"] .danmaku-overlay {
+    opacity: 0;
+  }
+}
+
+/* PiP 小窗只该有画面（与 `.pl-top/.pl-bottom` 同一条清理） */
+.player-root--pip .pl-side {
+  display: none;
 }
 
 /* ===== ⑥ 竖屏下方信息区 FOLD =====
