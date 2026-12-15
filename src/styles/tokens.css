@@ -129,11 +129,6 @@
     rgba(0, 0, 0, 0.86) 62%,
     #000000 100%
   );
-  --gradient-top-fade: linear-gradient(
-    180deg,
-    rgba(0, 0, 0, 0.68) 0%,
-    rgba(0, 0, 0, 0) 100%
-  );
   --gradient-bottom-fade: linear-gradient(
     0deg,
     rgba(0, 0, 0, 0.8) 0%,
@@ -242,11 +237,6 @@
     rgba(237, 239, 243, 0) 0%,
     rgba(237, 239, 243, 0.88) 62%,
     #edeff3 100%
-  );
-  --gradient-top-fade: linear-gradient(
-    180deg,
-    rgba(0, 0, 0, 0.5) 0%,
-    rgba(0, 0, 0, 0) 100%
   );
   --gradient-bottom-fade: linear-gradient(
     0deg,
@@ -417,6 +407,11 @@
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
 
+  /* 等宽：日志、崩溃堆栈、口令码等机器可读文本 */
+  --font-family-mono: ui-monospace, 'Cascadia Code', 'Source Code Pro', Menlo, Consolas, monospace;
+  /* 段落式说明文本的松行高，叠在 `font: var(--text-caption)` 之后覆写行高 */
+  --line-height-relaxed: 1.6;
+
   --letter-spacing-tight: -0.02em; /* 大标题收紧 */
   --letter-spacing-normal: 0;
   --letter-spacing-wide: 0.06em; /* 分组小标题 */
@@ -440,6 +435,8 @@
     var(--line-height-14) var(--font-family-base);
   --text-caption: var(--font-weight-regular) var(--font-size-12) /
     var(--line-height-12) var(--font-family-base);
+  --text-footnote-medium: var(--font-weight-medium) var(--font-size-13) /
+    var(--line-height-13) var(--font-family-base);
   --text-button: var(--font-weight-semibold) 15px / 20px var(--font-family-base);
   --text-button-sm: var(--font-weight-medium) 13px / 18px
     var(--font-family-base);
@@ -476,7 +473,6 @@
 
   /* 触控与行高 */
   --touch-min: 44px;
-  --row-height: 46px;
 }
 
 /* ---------- 5. 布局 ---------- */
@@ -495,7 +491,6 @@
   --layout-grid-columns: 2; /* 默认手机竖屏 2 列 */
   --layout-grid-gap: 12px;
   --layout-poster-ratio: 2 / 3;
-  --fade-height: 118px; /* TabBar 上方渐隐遮罩高度 */
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);

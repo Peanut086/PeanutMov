@@ -2481,7 +2481,7 @@ async function splitMergeClass(): Promise<void> {
   min-height: 34px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-border);
   background-color: transparent;
   color: var(--color-text-secondary);
   font: var(--text-label);
@@ -2511,7 +2511,7 @@ async function splitMergeClass(): Promise<void> {
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   background-color: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   color: var(--color-text-primary);
   font: var(--text-label);

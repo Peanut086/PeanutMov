@@ -396,7 +396,7 @@ function deleteSuggestion(text: string): void {
   top: calc(100% + var(--space-1));
   left: 0;
   right: 0;
-  z-index: var(--z-dropdown);
+  z-index: var(--z-overlay);
 }
 
 @media (prefers-reduced-motion: reduce) {

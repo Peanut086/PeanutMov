@@ -1866,8 +1866,8 @@ async function clearCatchup(): Promise<void> {
   padding: var(--space-5) var(--space-4);
   margin: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg);
-  background-color: var(--color-surface-elevated);
-  border: 1px solid var(--color-border-subtle);
+  background-color: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
 }
 
 .live-dead-guide__title {

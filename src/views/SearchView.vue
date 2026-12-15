@@ -2188,12 +2188,12 @@ function openSourceManage(): void {
 /* sheet 过渡 */
 .sheet-fade-enter-active,
 .sheet-fade-leave-active {
-  transition: opacity var(--duration-normal, 250ms) var(--ease-standard, ease);
+  transition: opacity var(--duration-base) var(--ease-standard);
 }
 
 .sheet-fade-enter-active .source-select-sheet__panel,
 .sheet-fade-leave-active .source-select-sheet__panel {
-  transition: transform var(--duration-normal, 250ms) var(--ease-standard, ease);
+  transition: transform var(--duration-base) var(--ease-standard);
 }
 
 .sheet-fade-enter-from,

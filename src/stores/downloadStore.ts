@@ -14,13 +14,12 @@ import { logger } from '@/shared/logger';
 import type {
   AppErrorShape,
   CreateDownloadInput,
-  DownloadSpeedLimit,
   DownloadSummary,
   DownloadTask,
   HlsQuality,
   LoadState,
 } from '@/types';
-import type { PreflightOptions, PreflightResult } from '@/services/downloadPreflight';
+import type { PreflightResult } from '@/services/downloadPreflight';
 import type { StorageUsage } from '@/services/downloadService';
 
 /** 空批次口径与 `aggregateSummary([])` 保持一致，避免卡片初始值和刷新后的值打架 */
@@ -206,31 +205,7 @@ export const useDownloadStore = defineStore('download', () => {
     return downloadService.calculateStorageUsage();
   }
 
-  /* ---------------- EXT-04：预检 / 批量 / 限速 ---------------- */
-
-  /** FR-65：下载前预检（1~50 条） */
-  async function preflight(inputs: CreateDownloadInput[], options: PreflightOptions = {}): Promise<PreflightResult> {
-    error.value = null;
-    try {
-      return await downloadService.preflight(inputs, options);
-    } catch (e) {
-      const shape = toErrorShape(e);
-      if (shape.code !== 'E_ABORTED') error.value = shape;
-      throw e;
-    }
-  }
-
-  /** FR-65：批量预检（同 master 复用清单缓存） */
-  async function preflightBatch(inputs: CreateDownloadInput[], options: PreflightOptions = {}): Promise<PreflightResult> {
-    error.value = null;
-    try {
-      return await downloadService.preflightBatch(inputs, options);
-    } catch (e) {
-      const shape = toErrorShape(e);
-      if (shape.code !== 'E_ABORTED') error.value = shape;
-      throw e;
-    }
-  }
+  /* ---------------- EXT-04：批量 ---------------- */
 
   /** FR-61：批量创建（容量裁决 + batchId） */
   async function createBatch(
@@ -279,17 +254,6 @@ export const useDownloadStore = defineStore('download', () => {
     }
   }
 
-  /** FR-63：切换限速档位 */
-  async function setSpeedLimit(limit: DownloadSpeedLimit): Promise<void> {
-    error.value = null;
-    try {
-      await downloadService.setSpeedLimit(limit);
-    } catch (e) {
-      error.value = toErrorShape(e);
-      throw e;
-    }
-  }
-
   function $dispose(): void {
     unsubscribe?.();
     unsubscribe = null;
@@ -317,12 +281,9 @@ export const useDownloadStore = defineStore('download', () => {
     clearFailed,
     stopAndDeleteFiles,
     calculateStorageUsage,
-    preflight,
-    preflightBatch,
     createBatch,
     retryBatch,
     deleteBatch,
-    setSpeedLimit,
     postprocess,
     $dispose,
   };

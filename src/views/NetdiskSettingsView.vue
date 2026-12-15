@@ -1060,7 +1060,7 @@ function goBack() {
   color: var(--text-primary, #fff);
   border: 1px solid var(--border-color, #333);
   border-radius: 8px;
-  font-family: ui-monospace, 'Cascadia Code', 'Source Code Pro', Menlo, Consolas, monospace;
+  font-family: var(--font-family-mono);
   font-size: 13px;
   line-height: 1.5;
   resize: vertical;

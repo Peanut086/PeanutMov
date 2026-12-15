@@ -313,7 +313,7 @@ onMounted(() => {
 }
 
 .skeleton {
-  background: linear-gradient(90deg, var(--color-bg-skeleton) 25%, var(--color-bg-skeleton-highlight) 50%, var(--color-bg-skeleton) 75%);
+  background: linear-gradient(90deg, var(--color-bg-skeleton) 25%, var(--color-bg-skeleton-shine) 50%, var(--color-bg-skeleton) 75%);
   background-size: 200% 100%;
   animation: skeleton-pulse 1.5s ease-in-out infinite;
   border-radius: var(--radius-sm);

@@ -56,7 +56,7 @@ import {
   selectRetryable,
   tasksOfBatch,
 } from '@/services/downloadBatch';
-import { downloadPreflight, type PreflightOptions, type PreflightResult } from '@/services/downloadPreflight';
+import { downloadPreflight, type PreflightResult } from '@/services/downloadPreflight';
 import { assertEnqueueHeadroom } from '@/services/storageHeadroom';
 import { ensureStoragePersisted } from '@/services/storagePersistence';
 import { isOfflineFileInUse, markOfflineFileInUse } from '@/services/offlineRemuxMigration';
@@ -1173,18 +1173,6 @@ export const downloadService = {
     return { batchId, deleted };
   },
 
-  /** EXT-04 / FR-65：下载前预检（1~50 条，不创建任务、不写库） */
-  async preflight(inputs: CreateDownloadInput[], options: PreflightOptions = {}): Promise<PreflightResult> {
-    assertBatchSize(inputs.length);
-    return downloadPreflight.preflight(inputs, options);
-  },
-
-  /** EXT-04 / FR-65：批量预检（同 master 复用 60s 清单缓存，见 `downloadPreflight`） */
-  async preflightBatch(inputs: CreateDownloadInput[], options: PreflightOptions = {}): Promise<PreflightResult> {
-    assertBatchSize(inputs.length);
-    return downloadPreflight.preflight(inputs, options);
-  },
-
   /** EXT-04 / FR-63：切换全局限速档位（≤3s 生效，Android 同步下发原生桶） */
   async setSpeedLimit(limit: DownloadSpeedLimit | { limit: DownloadSpeedLimit }): Promise<SpeedLimitApplied> {
     const value = typeof limit === 'string' ? limit : limit?.limit;
@@ -1206,11 +1194,6 @@ export const downloadService = {
       limit: downloadRateLimiter.getLimit(),
       bytesPerSec: downloadRateLimiter.getBytesPerSec(),
     };
-  },
-
-  /** 3s 滑窗速率统计（AC-148/AC-149；UI「当前合计速率」） */
-  rateStats(): RateStats {
-    return downloadRateLimiter.stats();
   },
 
   /** 兼容命名：当前合计速率 */

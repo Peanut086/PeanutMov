@@ -1771,7 +1771,7 @@ onUnmounted(() => {
 .backup-report__signpost,
 .backup-report__dropped {
   margin: 0;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
 }
 
 .backup-report__dropped {
@@ -1795,7 +1795,7 @@ onUnmounted(() => {
 
 .backup-report__step-count {
   text-align: right;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
 }
 
 .backup-report__step--fail {

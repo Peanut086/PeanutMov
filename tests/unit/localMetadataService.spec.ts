@@ -574,8 +574,9 @@ describe('代次闸门与中止', () => {
 
     localMetadataService.requestCollect(rootA);
     localMetadataService.requestCollect(rootB);
-    await tick(2);
-    expect(gate.release).not.toBeNull();
+    // 闸门是否被撞上取决于调度链拍了几个 await，不赌固定拍数：轮询到出现为止
+    for (let i = 0; i < 30 && gate.release === null; i += 1) await tick(1);
+    expect(gate.release, 'rootA 没走到整根游标读，现场没造出来').not.toBeNull();
 
     localMetadataService.cancel();
     gate.release?.();

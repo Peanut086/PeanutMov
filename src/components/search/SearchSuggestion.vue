@@ -137,7 +137,7 @@ function escapeRegex(str: string): string {
   background-color: var(--color-bg-elevated);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-dropdown);
+  box-shadow: var(--shadow-float);
   max-height: 320px;
   overflow-y: auto;
 }

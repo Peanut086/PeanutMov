@@ -929,7 +929,7 @@ function formatTime(ts: number): string {
 .logs-filter__chip--active {
   color: var(--color-accent);
   border-color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
 }
 
 .logs-filter__search {
@@ -999,7 +999,7 @@ function formatTime(ts: number): string {
 
 .logs-histogram__bar:disabled {
   cursor: default;
-  background: var(--color-divider-soft);
+  background: var(--color-divider);
   height: 2px !important;
   opacity: 1;
 }
@@ -1052,7 +1052,7 @@ function formatTime(ts: number): string {
   align-items: center;
   gap: var(--space-2);
   padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--color-divider-soft);
+  border-bottom: 1px solid var(--color-divider);
   cursor: pointer;
 }
 
@@ -1108,7 +1108,7 @@ function formatTime(ts: number): string {
   padding: var(--space-1) var(--space-3);
   font: var(--font-weight-medium) 12px / 1.6 var(--font-family-base);
   color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
   border: 1px solid var(--color-accent);
   border-radius: 999px;
   box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
@@ -1196,7 +1196,7 @@ function formatTime(ts: number): string {
 .date-list__item--active,
 .export-list__item--active {
   color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
 }
 
 .tag-list__count,
@@ -1216,7 +1216,7 @@ function formatTime(ts: number): string {
   padding: var(--space-3);
   font: var(--font-weight-medium) 14px / 1.4 var(--font-family-base);
   color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
   border: 1px solid var(--color-accent);
   border-radius: var(--radius-md);
   cursor: pointer;
@@ -1253,7 +1253,7 @@ function formatTime(ts: number): string {
 .ctx__line--focus {
   padding-left: var(--space-1);
   color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
   border-radius: var(--radius-sm);
 }
 
@@ -1276,6 +1276,6 @@ function formatTime(ts: number): string {
 .ctx__btn--primary {
   color: var(--color-accent);
   border-color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
 }
 </style>

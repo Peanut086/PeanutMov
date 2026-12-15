@@ -8,7 +8,9 @@
  * - 网络请求优先走 LocalProxy（CapacitorHttp 拒 3xx），代理不可用才直连；
  * - 只做"清单 + 1 个分片 64KB"探测，**不逐分片 HEAD**、不发密钥请求（避免触发防盗链/限流）。
  *
- * UI 不直接 import 本模块（只能经 `downloadService.preflight` / `downloadStore.preflight`）。
+ * UI 不直接 import 本模块。U7 撤下预检面板后，`downloadService` / `downloadStore` 的预检包装入口
+ * 一并删除，本模块只剩 `createBatch` 的 `preflight` 入参接缝与 `digestOf` 落库摘要仍接在链路上——
+ * 也就是说没有视图会再驱动一次整链预检，判据与探测留在原地是为重新启用时不必重写口径。
  */
 import {
   DOWNLOAD_PREFLIGHT_CACHE_MAX,

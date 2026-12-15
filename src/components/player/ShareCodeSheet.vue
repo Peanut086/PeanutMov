@@ -257,7 +257,7 @@ async function onSave(): Promise<void> {
   border-radius: var(--radius-sm);
   background-color: var(--color-bg-sunken);
   color: var(--color-text-primary);
-  font-family: var(--font-family-mono, ui-monospace, monospace);
+  font-family: var(--font-family-mono);
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;

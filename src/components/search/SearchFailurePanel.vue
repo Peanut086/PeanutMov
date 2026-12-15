@@ -158,7 +158,7 @@ function onRetry(): void {
 
 .fail-panel__title--muted {
   color: var(--color-text-secondary);
-  font-weight: var(--font-weight-normal);
+  font-weight: var(--font-weight-regular);
 }
 
 .fail-panel__reasons {

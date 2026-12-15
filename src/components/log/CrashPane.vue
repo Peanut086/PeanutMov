@@ -313,7 +313,7 @@ async function shareEvent(): Promise<void> {
 .crash-detail__btn--primary {
   color: var(--color-accent);
   border-color: var(--color-accent);
-  background: var(--color-accent-soft);
+  background: var(--color-brand-soft);
 }
 
 .crash-detail__btn:disabled {

@@ -394,7 +394,7 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-full);
-  background-color: var(--color-overlay-hover);
+  background-color: var(--color-overlay-press);
   color: var(--color-text-tertiary);
   transition: background-color var(--duration-fast) var(--ease-standard);
 }

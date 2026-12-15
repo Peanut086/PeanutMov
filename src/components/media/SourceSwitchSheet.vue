@@ -261,7 +261,7 @@ function playabilityDotClass(status: SourceCandidate['playability']): string {
   min-height: 44px;
   padding: var(--space-3);
   background-color: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   color: var(--color-text-primary);
   font: var(--text-label);

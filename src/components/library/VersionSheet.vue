@@ -150,7 +150,7 @@ function choose(episodeKey: string, versionId: string): void {
   color: var(--color-text-secondary);
 }
 .version-sheet__hint--error {
-  color: var(--color-error);
+  color: var(--color-danger);
 }
 .version-sheet__episode {
   border: 1px solid var(--border-default);
@@ -216,7 +216,7 @@ function choose(episodeKey: string, versionId: string): void {
   color: var(--color-accent);
 }
 .version-sheet__bad {
-  color: var(--color-error);
+  color: var(--color-danger);
 }
 .version-sheet__kept {
   color: var(--color-warning);
