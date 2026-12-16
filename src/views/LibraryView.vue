@@ -1303,7 +1303,7 @@ function openSettings(): void {
 
 <template>
   <SafeArea tabbar data-route="library">
-    <AppHeader title="媒体库" :settings="true" :search="true" @search="openSearch" @settings="openSettings" />
+    <AppHeader title="媒体库" :settings="true" :search="true" command @search="openSearch" @settings="openSettings" @command="ui.openPalette()" />
 
     <OfflineBanner v-if="isOffline" />
 

@@ -13,6 +13,7 @@ import IconBack from '@/components/icons/IconBack.vue';
 import IconSearch from '@/components/icons/IconSearch.vue';
 import IconSettings from '@/components/icons/IconSettings.vue';
 import markSrc from '@/assets/brand/logo-mark.png';
+import { canHover } from '@/composables/useHoverUi';
 
 const props = withDefaults(
   defineProps<{
@@ -25,8 +26,10 @@ const props = withDefaults(
     settings?: boolean;
     /** 标题左侧是否有品牌标记（仅一级页） */
     brand?: boolean;
+    /** B6：桌面 Web 显示命令面板入口（触屏/安卓恒不显示） */
+    command?: boolean;
   }>(),
-  { back: false, search: false, settings: false, brand: false },
+  { back: false, search: false, settings: false, brand: false, command: false },
 );
 
 const emit = defineEmits<{
@@ -34,12 +37,15 @@ const emit = defineEmits<{
   (e: 'search'): void;
   (e: 'settings'): void;
   (e: 'action'): void;
+  (e: 'command'): void;
 }>();
 
 const router = useRouter();
 const instance = getCurrentInstance();
 
 const showActions = computed(() => props.search || props.settings);
+/** B6：命令面板入口只在桌面 Web 出现，交给 canHover；具体开合由消费端接 @command */
+const showCommand = computed(() => props.command && canHover());
 
 function goBack(): void {
   emit('back');
@@ -93,6 +99,29 @@ function goBack(): void {
           <IconSettings :size="20" />
         </button>
       </template>
+      <button
+        v-if="showCommand"
+        class="app-header__icon"
+        type="button"
+        aria-label="命令面板（Ctrl K）"
+        @click="emit('command')"
+      >
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <path d="M3 9.5h18" />
+          <path d="M7 14.5h10" />
+        </svg>
+      </button>
     </div>
   </header>
 </template>
@@ -169,5 +198,11 @@ function goBack(): void {
 
 .app-header__icon:active {
   background-color: var(--color-overlay-press-strong);
+}
+
+/* 键盘唤起命令面板时给可见焦点环（此前仅有 :active，键盘用户看不见落点） */
+.app-header__icon:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 </style>

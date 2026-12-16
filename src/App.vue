@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onErrorCaptured, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onErrorCaptured, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import AppTabBar from '@/components/layout/AppTabBar.vue';
@@ -13,6 +13,7 @@ import { useToast } from '@/composables/useToast';
 import { useEdgeBackSwipe } from '@/composables/useEdgeBackSwipe';
 import { canGoBack } from '@/composables/useBackButton';
 import { finishSharedCoverRewind, sharedCoverActive } from '@/composables/useSharedElement';
+import { canHover } from '@/composables/useHoverUi';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useAchievementStore } from '@/stores/achievementStore';
 import type { StoreDisposalReport } from '@/stores/storeDisposal';
@@ -31,6 +32,7 @@ import type { Reminder } from '@/types';
  * - `RouterView` 页面渲染（方向感知过渡动画，见 §过渡）
  * - `ToastHost`（全局轻提示宿主，uiStore 驱动）
  * - `ConfirmDialog`（全局确认框宿主，uiStore.confirm 驱动）
+ * - `CommandPalette`（全局命令面板宿主，uiStore.paletteOpen 驱动；异步加载 + 仅桌面 Web 挂载，触屏不下载）
  * - 主题挂载（data-theme）与设置同步
  * - 网络状态同步（OfflineBanner 由各页读取 uiStore.isOffline）
  * - 错误边界：捕获子树未处理异常 → 可恢复错误页（NFR-R04）
@@ -44,6 +46,17 @@ import type { Reminder } from '@/types';
 const route = useRoute();
 const router = useRouter();
 const showTabBar = computed(() => route.meta.requiresLayout === true);
+
+/*
+ * 命令面板只在桌面 Web 用得上，且它经 UiCommand 静态引入 reka 的 Dialog + Combobox
+ * （实测入口 chunk +114 KB）。静态挂在 App.vue 会把这份重依赖拖进首屏关键路径——
+ * 与 `004bda2`（拆 storeDisposal 保入口体积）的方向正相反。改成异步 + 触屏门控：
+ * Android 首屏既不下载也不实例化它，桌面 Web 挂载后备加载（Ctrl+K 早于加载完成时只是空操作）。
+ */
+const CommandPalette = defineAsyncComponent(
+  () => import('@/components/common/CommandPalette.vue'),
+);
+const webPalette = canHover();
 
 /*
  * 退出收口不常驻入口 chunk：静态引入 `storeDisposal` 会把 libraryStore →
@@ -346,6 +359,7 @@ function recover(): void {
 
       <ToastHost />
       <ConfirmDialog />
+      <CommandPalette v-if="webPalette" />
     </template>
   </div>
 </template>

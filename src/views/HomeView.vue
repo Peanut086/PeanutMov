@@ -34,6 +34,7 @@ import { useLibraryStore } from '@/stores/libraryStore';
 import { useSourceStore } from '@/stores/sourceStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useAchievementStore } from '@/stores/achievementStore';
+import { useUiStore } from '@/stores/uiStore';
 import { useToast } from '@/composables/useToast';
 import { useHaptic } from '@/composables/useHaptic';
 // G-B08：把「继续观看」的位置变成停在哪儿的那一帧（只认本机已下载成品）
@@ -62,6 +63,7 @@ const toast = useToast();
 const { isOffline } = useOnlineStatus();
 const settings = useSettingsStore();
 const achievements = useAchievementStore();
+const ui = useUiStore();
 const { haptic } = useHaptic();
 
 /* F2：连看成就徽章入口（彩蛋开关 gate；点按重温仪式） */
@@ -285,7 +287,7 @@ async function onPullRefresh(): Promise<void> {
 
 <template>
   <SafeArea tabbar data-route="home">
-    <AppHeader title="我的片库" brand search @search="openSearch" />
+    <AppHeader title="我的片库" brand search command @search="openSearch" @command="ui.openPalette()" />
 
     <PullToRefresh :loading="pullRefreshing" @refresh="onPullRefresh">
     <div class="home-body" data-scroll="page">

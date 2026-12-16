@@ -23,6 +23,8 @@ export const useUiStore = defineStore('ui', () => {
   const toasts = ref<ToastMessage[]>([]);
   const isOffline = ref(false);
   const confirmState = ref<ConfirmState | null>(null);
+  /** B6 · Web 命令面板的开关（纯界面态，不碰 IndexedDB；宿主在 App.vue，Ctrl+K / 顶栏入口唤起） */
+  const paletteOpen = ref(false);
 
   /** 全局页面级 loading（仅欢迎页等少数场景使用） */
   const globalState = shallowRef<LoadState>('idle');
@@ -106,12 +108,24 @@ export const useUiStore = defineStore('ui', () => {
     resolver?.(value);
   }
 
+  /** B6 · 命令面板：同一时刻只一个，开合由宿主组件（App.vue 的 CommandPalette）读 `paletteOpen` 驱动 */
+  function openPalette(): void {
+    paletteOpen.value = true;
+  }
+  function closePalette(): void {
+    paletteOpen.value = false;
+  }
+  function togglePalette(): void {
+    paletteOpen.value = !paletteOpen.value;
+  }
+
   /** 测试辅助 */
   function reset(): void {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     toasts.value = [];
     isOffline.value = false;
+    paletteOpen.value = false;
     resolveConfirm(false);
   }
 
@@ -120,6 +134,7 @@ export const useUiStore = defineStore('ui', () => {
     isOffline,
     confirmState,
     globalState,
+    paletteOpen,
     hasToasts,
     toast,
     dismiss,
@@ -127,6 +142,9 @@ export const useUiStore = defineStore('ui', () => {
     setGlobalState,
     confirm,
     resolveConfirm,
+    openPalette,
+    closePalette,
+    togglePalette,
     reset,
   };
 });
