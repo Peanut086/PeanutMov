@@ -65,6 +65,7 @@ import NextEpisodePrompt from "@/components/player/NextEpisodePrompt.vue";
 import BottomSheet from "@/components/common/BottomSheet.vue";
 import ToggleSwitch from "@/components/common/ToggleSwitch.vue";
 import PosterImage from "@/components/common/PosterImage.vue";
+import IconChevron from "@/components/icons/IconChevron.vue";
 import EpisodeList from "@/components/media/EpisodeList.vue";
 import LineSelector from "@/components/media/LineSelector.vue";
 import { useDownloadStore } from "@/stores/downloadStore";
@@ -3886,431 +3887,376 @@ watch(danmakuSidecarOpen, (open) => {
         </template>
 
         <template #more>
-          <p class="pl-pane__note">
-            灰底是这行的能力归属，黄底是此刻被闸门挡住；平台压根没有的能力会整行不出现。
-          </p>
-          <ul class="sheet-list">
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="openDetail"
-              >
+          <div class="sheet-group">
+            <h3 class="sheet-group__title">播放</h3>
+            <ul class="sheet-list">
+              <li class="sheet-list__row">
                 <span class="sheet-list__label">
-                  查看详情
+                  后台播放
                   <small class="sheet-list__note">
-                    回详情页；这一集的进度按常规写入节拍落库
+                    锁屏或切到后台后继续播放
                   </small>
                 </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="openShareCode"
-              >
-                <span class="sheet-list__label">
-                  生成观影口令
-                  <small class="sheet-list__note">
-                    纯元数据票根，复制或分享；对方粘到搜索框续上
-                  </small>
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  postcardOpen = true;
-                "
-              >
-                <span class="sheet-list__label">
-                  一帧明信片
-                  <small class="sheet-list__note">
-                    海报或本机画面 + 台词，交给系统分享，不落相册
-                  </small>
-                </span>
-                <span
-                  class="sheet-list__gate"
-                  :class="{ 'sheet-list__gate--note': postcardLocalPath }"
-                >
-                  {{ postcardLocalPath ? "本机画面可用" : "只有海报可用" }}
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="pickerOpen = true"
-              >
-                <span class="sheet-list__label">
-                  下载本集
-                  <small class="sheet-list__note">
-                    与竖屏信息区那颗磁贴是同一动作的两个入口
-                  </small>
-                </span>
-              </button>
-            </li>
-            <!-- FIX-PLAY-C3 / P2-2：自检只对本机文件产物有意义（blob 兜底没有文件可扫）；工具按容器分：TS 查包对齐，MP4 查轨道/时长/定位 -->
-            <li v-if="canScanLocalFile">
-              <button
-                class="sheet-list__item"
-                type="button"
-                :disabled="localScan?.running"
-                @click="runLocalFileScan"
-              >
-                <span class="sheet-list__label">
-                  {{ localScan?.running ? "正在自检文件…" : "文件自检" }}
-                  <small class="sheet-list__note">
-                    按容器分档查：结论跟在行下方
-                  </small>
-                </span>
-                <span class="sheet-list__gate sheet-list__gate--note">
-                  需本机成品
-                </span>
-                <span class="sheet-list__value">{{
-                  localScanIsTs ? "TS 分片对齐诊断" : "MP4 轨道/时长/定位"
+                <span class="sheet-list__reason">{{
+                  engineIsNative ? "" : "需原生引擎"
                 }}</span>
-              </button>
-              <p
-                v-if="localScan && !localScan.running"
-                class="sheet-list__note local-scan__result"
-              >
-                {{ localScan.text }}
-              </p>
-            </li>
-            <!-- OPT-26（P2-⑬）：决策链诊断包——排查"这一集为什么播不了"时不必连电脑捞日志 -->
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                :disabled="playTraceExporting"
-                @click="exportPlayTrace"
-              >
+                <ToggleSwitch
+                  :model-value="backgroundPlayback"
+                  :disabled="!engineIsNative"
+                  label="后台播放"
+                  @change="toggleBackgroundPlayback"
+                />
+              </li>
+              <li class="sheet-list__row">
                 <span class="sheet-list__label">
-                  {{
-                    playTraceExporting ? "正在整理决策链…" : "播放诊断包"
-                  }}
+                  纯音频
                   <small class="sheet-list__note">
-                    本轮起播的链路与日志，黑匣子在这里可见
+                    只听声音，省电省流量
                   </small>
                 </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="skipMarkOpen = true"
-              >
-                <span class="sheet-list__label">
-                  片头 / 片尾标记
-                  <small class="sheet-list__note">
-                    此刻 · 清除 · ±5s ±30s · 套用整季 · 锁定本集 · 自动跳过
-                  </small>
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  sleepOpen = true;
-                "
-              >
-                <span class="sheet-list__label">
-                  睡眠定时
-                  <small class="sheet-list__note">
-                    15/30/45/60/90 分钟，或播完本集
-                  </small>
-                </span>
-                <span
-                  class="sheet-list__value"
-                  :class="{ 'sheet-list__value--on': sleepActive }"
+                <span class="sheet-list__reason">{{
+                  engineIsNative ? "" : "需原生引擎"
+                }}</span>
+                <ToggleSwitch
+                  :model-value="audioOnly"
+                  :disabled="!engineIsNative"
+                  label="纯音频模式"
+                  @change="setAudioOnly"
+                />
+              </li>
+              <li v-if="pipSupported">
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    togglePip();
+                  "
                 >
-                  {{ sleepLabel }}
-                </span>
-              </button>
-            </li>
-            <!-- P-G：引擎闸门从「随状态改写的那句说明」换成徽标——说明句在两种状态下
-                 会整句换词，读的人不知道该找哪个字；徽标只回答一件事：这行现在能不能用。 -->
-            <li class="sheet-list__row">
-              <span class="sheet-list__label">
-                后台播放
-                <small class="sheet-list__note">
-                  切到后台或锁屏后继续播放
-                </small>
-              </span>
-              <span
-                class="sheet-list__gate"
-                :class="{ 'sheet-list__gate--note': engineIsNative }"
-              >
-                {{ engineIsNative ? "仅原生引擎" : "需原生引擎" }}
-              </span>
-              <ToggleSwitch
-                :model-value="backgroundPlayback"
-                :disabled="!engineIsNative"
-                label="后台播放"
-                @change="toggleBackgroundPlayback"
-              />
-            </li>
-            <li class="sheet-list__row">
-              <span class="sheet-list__label">
-                纯音频
-                <small class="sheet-list__note">
-                  收起画面只听声音，省电省流量
-                </small>
-              </span>
-              <span
-                class="sheet-list__gate"
-                :class="{ 'sheet-list__gate--note': engineIsNative }"
-              >
-                {{ engineIsNative ? "仅原生引擎" : "需原生引擎" }}
-              </span>
-              <ToggleSwitch
-                :model-value="audioOnly"
-                :disabled="!engineIsNative"
-                label="纯音频模式"
-                @change="setAudioOnly"
-              />
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                :aria-pressed="isFavorite"
-                :disabled="favoritePending"
-                @click="onToggleFavorite"
-              >
-                <span class="sheet-list__label">
-                  收藏
-                  <small class="sheet-list__note">
-                    与竖屏信息区那颗磁贴是同一个标记
-                  </small>
-                </span>
-                <span
-                  class="sheet-list__value"
-                  :class="{ 'sheet-list__value--on': isFavorite }"
+                  <span class="sheet-list__label">
+                    {{ pipActive ? "退出画中画" : "画中画" }}
+                  </span>
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  :disabled="castSupported === false"
+                  @click="
+                    drawerOpen = false;
+                    onCast();
+                  "
                 >
-                  {{ isFavorite ? "已收藏" : "未收藏" }}
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                :disabled="castSupported === false"
-                @click="
-                  drawerOpen = false;
-                  onCast();
-                "
-              >
-                <span class="sheet-list__label">
-                  投屏
-                  <small class="sheet-list__note">
-                    直接拉系统选择器，不含 App 内 DLNA 设备列表
-                  </small>
-                </span>
-                <!-- 探测中（null）不给徽标：还不知道结论就不许冒充知道（红线 10） -->
-                <span
-                  v-if="castSupported === false"
-                  class="sheet-list__gate"
+                  <span class="sheet-list__label">投屏</span>
+                  <!-- 探测中（null）不给原因：还不知道结论就不许冒充知道（红线 10） -->
+                  <span
+                    v-if="castSupported === false"
+                    class="sheet-list__reason"
+                  >
+                    当前平台不支持
+                  </span>
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    sleepOpen = true;
+                  "
                 >
-                  当前平台不支持
-                </span>
-              </button>
-            </li>
-            <li v-if="pipSupported">
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  togglePip();
-                "
-              >
-                <span class="sheet-list__label">
-                  {{ pipActive ? "退出画中画" : "画中画" }}
-                  <small class="sheet-list__note">
-                    原生 Activity 小窗与浏览器 Web PiP 双路
-                  </small>
-                </span>
-                <span class="sheet-list__gate sheet-list__gate--note">
-                  需平台支持
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  showGestureHelp();
-                "
-              >
-                <span class="sheet-list__label">
-                  手势说明
-                  <small class="sheet-list__note">
-                    当前真能用上的手势与键盘档；暂停态长按画面也能呼出
-                  </small>
-                </span>
-              </button>
-            </li>
-          </ul>
+                  <span class="sheet-list__label">睡眠定时</span>
+                  <span
+                    class="sheet-list__value"
+                    :class="{ 'sheet-list__value--on': sleepActive }"
+                  >
+                    {{ sleepLabel }}
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div class="sheet-group">
+            <h3 class="sheet-group__title">内容</h3>
+            <ul class="sheet-list">
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  :aria-pressed="isFavorite"
+                  :disabled="favoritePending"
+                  @click="onToggleFavorite"
+                >
+                  <span class="sheet-list__label">收藏</span>
+                  <span
+                    class="sheet-list__value"
+                    :class="{ 'sheet-list__value--on': isFavorite }"
+                  >
+                    {{ isFavorite ? "已收藏" : "未收藏" }}
+                  </span>
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="pickerOpen = true"
+                >
+                  <span class="sheet-list__label">下载本集</span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="openDetail"
+                >
+                  <span class="sheet-list__label">查看详情</span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="openShareCode"
+                >
+                  <span class="sheet-list__label">
+                    生成观影口令
+                    <small class="sheet-list__note">
+                      复制或分享给好友续播
+                    </small>
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    postcardOpen = true;
+                  "
+                >
+                  <span class="sheet-list__label">
+                    一帧明信片
+                    <small class="sheet-list__note">
+                      海报或本机画面 + 台词
+                    </small>
+                  </span>
+                  <span class="sheet-list__value">
+                    {{ postcardLocalPath ? "本机画面可用" : "只有海报可用" }}
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div class="sheet-group">
+            <h3 class="sheet-group__title">工具</h3>
+            <ul class="sheet-list">
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="skipMarkOpen = true"
+                >
+                  <span class="sheet-list__label">片头 / 片尾标记</span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <!-- FIX-PLAY-C3 / P2-2：自检只对本机文件产物有意义（blob 兜底没有文件可扫）；工具按容器分：TS 查包对齐，MP4 查轨道/时长/定位 -->
+              <li v-if="canScanLocalFile">
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  :disabled="localScan?.running"
+                  @click="runLocalFileScan"
+                >
+                  <span class="sheet-list__label">
+                    {{ localScan?.running ? "正在自检文件…" : "文件自检" }}
+                  </span>
+                  <span class="sheet-list__value">{{
+                    localScanIsTs ? "TS 分片对齐" : "MP4 轨道/时长"
+                  }}</span>
+                </button>
+                <p
+                  v-if="localScan && !localScan.running"
+                  class="sheet-list__note local-scan__result"
+                >
+                  {{ localScan.text }}
+                </p>
+              </li>
+              <!-- OPT-26（P2-⑬）：决策链诊断包——排查"这一集为什么播不了"时不必连电脑捞日志 -->
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  :disabled="playTraceExporting"
+                  @click="exportPlayTrace"
+                >
+                  <span class="sheet-list__label">
+                    {{
+                      playTraceExporting ? "正在整理决策链…" : "播放诊断包"
+                    }}
+                    <small class="sheet-list__note">
+                      导出本轮起播链路与日志
+                    </small>
+                  </span>
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    showGestureHelp();
+                  "
+                >
+                  <span class="sheet-list__label">
+                    手势说明
+                    <small class="sheet-list__note">
+                      手势与键盘快捷键
+                    </small>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </div>
         </template>
 
         <!-- ⑥「音画」页签：画质/画面比例/字幕/音轨/弹幕设置/弹幕样式收在一处。
              倍速不在这一页——它在底栏与竖屏参数带就地弹层（P-C 已恢复入口）。 -->
         <template #av>
-          <p class="pl-pane__note">
-            顶栏「画质」那颗打开的是这一页，不是清晰度面板；倍速不在这里，在底栏就地弹层。
-          </p>
-          <ul class="sheet-list">
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  qualityOpen = true;
-                "
-              >
-                <span class="sheet-list__label">
-                  画质
-                  <small class="sheet-list__note">
-                    档位是引擎回报原文；单码率源没有第二档可切
-                  </small>
-                </span>
-                <span class="sheet-list__value">{{ qualityLabel }}</span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  displayModeOpen = true;
-                "
-              >
-                <span class="sheet-list__label">
-                  画面比例
-                  <small class="sheet-list__note">
-                    适应 · 铺满 · 拉伸，氛围光与强度也在这层
-                  </small>
-                </span>
-                <span class="sheet-list__value">
-                  {{ displayModeLabel(currentResizeMode) }}
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                :data-test="engineIsNative ? 'open-subtitle-tracks' : undefined"
-                @click="
-                  drawerOpen = false;
-                  openSubtitlePanel();
-                "
-              >
-                <span class="sheet-list__label">
-                  字幕
-                  <small class="sheet-list__note">
-                    原生走字幕轨菜单，内置内核走样式面板（字号/颜色/偏移）
-                  </small>
-                </span>
-                <span
-                  class="sheet-list__value"
-                  :class="{ 'sheet-list__value--on': subtitleOn }"
+          <div class="sheet-group">
+            <h3 class="sheet-group__title">画面</h3>
+            <ul class="sheet-list">
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    qualityOpen = true;
+                  "
                 >
-                  {{ subtitleOn ? "已开启" : "未开启" }}
-                </span>
-              </button>
-            </li>
-            <!-- EXT-07：内嵌音轨仅原生引擎可切，WebView 引擎没有内嵌轨 -->
-            <li v-if="engineIsNative">
-              <button
-                class="sheet-list__item"
-                type="button"
-                data-test="open-audio-tracks"
-                @click="
-                  drawerOpen = false;
-                  openEmbeddedAudioMenu();
-                "
-              >
-                <span class="sheet-list__label">
-                  音轨
-                  <small class="sheet-list__note">
-                    语言 · 声道数；只有一条默认轨时给空态
-                  </small>
-                </span>
-                <span class="sheet-list__gate sheet-list__gate--note">
-                  仅原生
-                </span>
-                <!-- P-C：值改成「当前生效轨名」（与竖屏 pill 同一份 `audioTrackText`），
-                     原先这里只写条数，与 pill 各说各话；条数作为补充信息留在后面 -->
-                <span class="sheet-list__value">
-                  {{
-                    embeddedTracks.audio.length > 1
-                      ? `${audioTrackText} · ${embeddedTracks.audio.length} 条`
-                      : audioTrackText
-                  }}
-                </span>
-              </button>
-            </li>
-            <li>
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  danmakuOpen = true;
-                "
-              >
-                <span class="sheet-list__label">
-                  弹幕设置
-                  <small class="sheet-list__note">
-                    字号/不透明度/速度/区域/安全区，导入 XML、重新匹配、聚合服务与凭据
-                  </small>
-                </span>
-                <span
-                  class="sheet-list__value"
-                  :class="{ 'sheet-list__value--on': danmakuSettings.enabled }"
+                  <span class="sheet-list__label">画质</span>
+                  <span class="sheet-list__value">{{ qualityLabel }}</span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    displayModeOpen = true;
+                  "
                 >
-                  {{ danmakuSettings.enabled ? "已开启" : "已关闭" }}
-                </span>
-              </button>
-            </li>
-            <li v-if="danmakuSettings.enabled">
-              <button
-                class="sheet-list__item"
-                type="button"
-                @click="
-                  drawerOpen = false;
-                  danmakuStylePanelOpen = true;
-                "
-              >
-                <span class="sheet-list__label">
-                  弹幕样式
-                  <small class="sheet-list__note">
-                    加粗/描边/智能配色/节奏带/密度/过滤顶底/点击互动
-                  </small>
-                </span>
-                <span class="sheet-list__gate sheet-list__gate--note">
-                  需弹幕已开
-                </span>
-              </button>
-            </li>
-          </ul>
+                  <span class="sheet-list__label">画面比例</span>
+                  <span class="sheet-list__value">
+                    {{ displayModeLabel(currentResizeMode) }}
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div class="sheet-group">
+            <h3 class="sheet-group__title">字幕与音轨</h3>
+            <ul class="sheet-list">
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  :data-test="engineIsNative ? 'open-subtitle-tracks' : undefined"
+                  @click="
+                    drawerOpen = false;
+                    openSubtitlePanel();
+                  "
+                >
+                  <span class="sheet-list__label">字幕</span>
+                  <span
+                    class="sheet-list__value"
+                    :class="{ 'sheet-list__value--on': subtitleOn }"
+                  >
+                    {{ subtitleOn ? "已开启" : "未开启" }}
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <!-- EXT-07：内嵌音轨仅原生引擎可切，WebView 引擎没有内嵌轨 -->
+              <li v-if="engineIsNative">
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  data-test="open-audio-tracks"
+                  @click="
+                    drawerOpen = false;
+                    openEmbeddedAudioMenu();
+                  "
+                >
+                  <span class="sheet-list__label">音轨</span>
+                  <span class="sheet-list__value">
+                    {{
+                      embeddedTracks.audio.length > 1
+                        ? `${audioTrackText} · ${embeddedTracks.audio.length} 条`
+                        : audioTrackText
+                    }}
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div class="sheet-group">
+            <h3 class="sheet-group__title">弹幕</h3>
+            <ul class="sheet-list">
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    danmakuOpen = true;
+                  "
+                >
+                  <span class="sheet-list__label">弹幕设置</span>
+                  <span
+                    class="sheet-list__value"
+                    :class="{ 'sheet-list__value--on': danmakuSettings.enabled }"
+                  >
+                    {{ danmakuSettings.enabled ? "已开启" : "已关闭" }}
+                  </span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+              <li v-if="danmakuSettings.enabled">
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="
+                    drawerOpen = false;
+                    danmakuStylePanelOpen = true;
+                  "
+                >
+                  <span class="sheet-list__label">弹幕样式</span>
+                  <IconChevron :size="16" class="sheet-list__chev" />
+                </button>
+              </li>
+            </ul>
+          </div>
         </template>
       </PlayerDrawer>
 
@@ -4874,25 +4820,49 @@ watch(danmakuSidecarOpen, (open) => {
   flex: 0 0 auto;
 }
 
-.sheet-list {
-  display: grid;
-  gap: var(--space-1);
+.sheet-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
-/* P-G（稿 `di`）｜行项从「分隔线行」改成胶囊行：一屏十四行靠细线切，扫读时没有落点，
-   触控热区也全靠 52px 硬撑。底色与悬浮取岛上的叠色档——这里若用 `--color-bg-*`，
-   浅色皮肤会把抽屉里的行洗成浅底深字，而 chrome 层是恒定暗色。 */
-.sheet-list__item {
+.sheet-group__title {
+  margin: 0;
+  padding: 0 var(--space-1);
+  font: var(--text-caption);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
+}
+
+/* 组内行共享一张圆角卡片，细分隔线代替逐行独立灰块；底色与分隔只吃岛上的叠色档，
+   浅色皮肤下也不会被洗成浅底深字。 */
+.sheet-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--player-ov-hair);
+  overflow: hidden;
+}
+
+.sheet-list > li + li {
+  border-top: 1px solid var(--player-ov-line);
+}
+
+.sheet-list__item,
+.sheet-list__row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  min-height: 46px;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--player-ov-hair);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  background: transparent;
   color: var(--color-text-primary);
-  font: var(--text-body-strong);
+  font: var(--text-label-strong);
   text-align: left;
   transition: background var(--duration-fast) var(--ease-standard);
 }
@@ -4905,35 +4875,18 @@ watch(danmakuSidecarOpen, (open) => {
   color: var(--color-text-disabled);
 }
 
-.sheet-list__value {
-  margin-left: auto;
-  color: var(--color-text-tertiary);
-  font: var(--text-label);
-  font-variant-numeric: tabular-nums;
-}
-
-.sheet-list__value--on {
-  color: var(--color-brand-text);
-}
-
-.sheet-list__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-height: 46px;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--player-ov-hair);
+.sheet-list__item:disabled .sheet-list__note {
+  color: var(--color-text-disabled);
 }
 
 .sheet-list__label {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  color: var(--color-text-primary);
-  font: var(--text-body-strong);
+  color: inherit;
+  font: inherit;
 }
 
 .sheet-list__note {
@@ -4942,29 +4895,41 @@ watch(danmakuSidecarOpen, (open) => {
   line-height: 1.35;
 }
 
-/* P-G（稿 `gate`）｜能力闸门上屏：触屏没有 title，「这行为什么是灰的」只能写在行上。
-   两档语义——亮档 = 此刻被闸门挡住（用户需要知道），灰档 = 前提说明（此刻满足）。
-   颜色只是加强，判据本身在字里，高对比模式丢色不丢信息。 */
-.sheet-list__gate {
+.sheet-list__value {
   flex: none;
-  padding: 2px var(--space-1);
-  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  font: var(--text-caption);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sheet-list__value--on {
+  color: var(--color-brand-text);
+}
+
+/* 能力闸门只说「为什么这行现在不能用」，可用时不占位；亮色只用于加强，判据仍在字里 */
+.sheet-list__reason {
+  flex: none;
   color: var(--player-warn);
-  background: var(--player-warn-16);
-  box-shadow: inset 0 0 0 1px var(--player-warn-line);
-  font: var(--text-label);
+  font: var(--text-caption);
+  white-space: nowrap;
 }
 
-.sheet-list__gate--note {
-  color: var(--color-text-disabled);
-  background: var(--player-ov-hair);
-  box-shadow: inset 0 0 0 1px var(--player-ov-line);
+.sheet-list__reason:empty {
+  display: none;
 }
 
-/* FIX-PLAY-C3：自检结果跟在按钮后。P-G 之后行项不再画分隔线，结论就贴在胶囊下方 */
+.sheet-list__chev {
+  flex: none;
+  color: var(--color-text-tertiary);
+  opacity: 0.7;
+}
+
+/* FIX-PLAY-C3：自检结果跟在行下方，卡片内缩进与行内容对齐 */
 .local-scan__result {
   display: block;
-  padding: var(--space-1) var(--space-2) 0;
+  padding: 0 var(--space-3) var(--space-2);
   line-height: 1.5;
   text-align: left;
 }

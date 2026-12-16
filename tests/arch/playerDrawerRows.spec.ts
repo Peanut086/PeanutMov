@@ -1,23 +1,18 @@
 /**
- * 播放抽屉行项的同源守卫（P-G 红线 1）
+ * 播放抽屉行项的同源守卫
  *
- * P-G 把「更多 / 音画」两页从「分隔线行」改成胶囊行，并给每一行补上行上说明与能力徽标。
- * 稿子要求的是**读法改版、能力集合不动**——一行都不许多，也不许少；已有的显隐条件、
- * 禁用条件、点击动作、测试钩子都得原样留着。这类「只动皮」的批次最怕的就是顺手改判据，
- * 所以把对账钉在源码形态上：
+ * P-G 定了「更多 / 音画」两页的行集合（14 + 6）；分组卡片改版只重排读法：
+ * 按语义分成三组卡片、删掉写给开发者看的说明、能力闸门退成「不可用时才出现的短原因」。
+ * 这类「只动皮」的批次最怕顺手改判据，所以把对账钉在源码形态上：
  *
- * 1. **行计数**：更多 14 行、音画 6 行，`sheet-list__label` 一行的主人只有一个；
- * 2. **条件表达式一个字不动**：5 处既有 `v-if` 与 4 处 `:disabled` 逐字保留，
+ * 1. **行计数**：更多 14 行、音画 6 行，分布在三组卡片里；
+ * 2. **条件表达式一个字不动**：既有 `v-if` 与 `:disabled` 逐字保留，
  *    `ToggleSwitch` 的原生引擎闸门（`:disabled="!engineIsNative"`）仍是两颗；
  * 3. **入口钩子保留**：`open-more-sheet` / `open-audio-tracks` / `open-subtitle-tracks`；
- * 4. **倍速与锁屏不进抽屉**：P-C 把倍速放回底栏与竖屏参数带就地弹层，锁屏是壳层状态，
- *    两者都不许在抽屉里再开第二个入口（红线 3）；
- * 5. **徽标不编造状态**（红线 10）：投屏只在 `castSupported === false` 时给徽标，
- *    探测中（`null`）整颗徽标不出现；亮档徽标只属于「此刻真被闸门挡住」的那几行；
- * 6. **行上文案里的数字都从主人推导**：睡眠档位与片头微调步长在说明句里写成了具体值，
- *    主人（`SLEEP_TIMER_MINUTES`、`SkipMarkSheet` 的 `NUDGES`）一改，这条断言就得先红——
- *    不然就是一句会慢慢变成假话的说明。手势阈值那个数在 P-H 里已经退出抽屉文案，
- *    改由帮助卡与引导层绑定常量，对账见 `gestureHelpParity.spec.ts`。
+ * 4. **倍速与锁屏不进抽屉**：P-C 把倍速放回底栏与竖屏参数带就地弹层，锁屏是壳层状态；
+ * 5. **闸门只说真话**：投屏只在明确不支持时给原因，探测中不出现；原生引擎的「需原生引擎」
+ *    只在不可用时出现，可用时不占位；
+ * 6. **行上文案不再复述参数表**：睡眠档位、片头微调步长、手势条数留在各自主人那里。
  *
  * 每条扫描都配正控制，防止锚点字符串失配时把「抓不到」当成「通过」。
  */
@@ -25,8 +20,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-
-import { SLEEP_TIMER_MINUTES } from '@/composables/useSleepTimer';
 
 // happy-dom 下 import.meta.url 不是 file: 协议，取进程工作目录（vitest 以仓库根启动）。
 const ROOT = process.cwd();
@@ -80,17 +73,27 @@ const MORE_ROWS = [
 
 const AV_ROWS = ['画质', '画面比例', '字幕', '音轨', '弹幕设置', '弹幕样式'];
 
-describe('行计数与行名原样（稿「只动读法」）', () => {
-  it('更多 14 行、音画 6 行，说明与行名一一对应', () => {
+describe('行计数与分组卡片（只动读法，行集合不动）', () => {
+  it('更多 14 行、音画 6 行，各分三组卡片', () => {
     const more = pane('more');
     const av = pane('av');
     expect(more).not.toBe('');
     expect(av).not.toBe('');
     expect(countOf(more, 'sheet-list__label')).toBe(14);
     expect(countOf(av, 'sheet-list__label')).toBe(6);
-    // 行内说明只有一个类名；多出来的那一处是自检结论（挂在胶囊下方）
-    expect(countOf(more, 'sheet-list__note')).toBe(15);
-    expect(countOf(av, 'sheet-list__note')).toBe(6);
+    expect(countOf(more, 'class="sheet-group"')).toBe(3);
+    expect(countOf(av, 'class="sheet-group"')).toBe(3);
+    expect(countOf(more, 'class="sheet-list"')).toBe(3);
+    expect(countOf(av, 'class="sheet-list"')).toBe(3);
+    for (const title of ['播放', '内容', '工具']) {
+      expect(more).toContain(`>${title}</h3>`);
+    }
+    for (const title of ['画面', '字幕与音轨', '弹幕']) {
+      expect(av).toContain(`>${title}</h3>`);
+    }
+    // 说明句已瘦身：更多只剩 7 条短注（含自检结论），音画页不再有说明句
+    expect(countOf(more, 'sheet-list__note')).toBe(7);
+    expect(countOf(av, 'sheet-list__note')).toBe(0);
     expect(countOf(more, 'sheet-list__desc')).toBe(0);
   });
 
@@ -102,6 +105,17 @@ describe('行计数与行名原样（稿「只动读法」）', () => {
     // 正控制：抽屉里没有「清晰度」第二入口，也没有「换源」这类串页的动作名
     expect(more).not.toContain('清晰度');
     expect(av).not.toContain('换一条线路');
+  });
+
+  it('设计稿旁白与开发口径已撤出抽屉', () => {
+    const more = pane('more');
+    const av = pane('av');
+    expect(more).not.toContain('pl-pane__note');
+    expect(av).not.toContain('pl-pane__note');
+    expect(more).not.toContain('能力归属');
+    expect(more).not.toContain('写入节拍');
+    expect(more).not.toContain('两个入口');
+    expect(av).not.toContain('内置内核');
   });
 });
 
@@ -150,7 +164,7 @@ describe('倍速与锁屏都不在抽屉里（P-C 的入口归一 + 红线 3）'
     const drawer = pane('ep') + pane('line') + pane('more') + pane('av');
     expect(drawer).not.toContain('speedOpen');
     expect(drawer).not.toContain('screenLocked');
-    // 「倍速不在这里」是页签说明句，行名才算入口：只钉 `>` 与 `<` 之间的裸词
+    // 行名才算入口：只钉 `>` 与 `<` 之间的裸词
     expect(drawer).not.toMatch(/>\s*倍速\s*(?:<|{{)/);
     expect(drawer).not.toMatch(/>\s*锁屏\s*(?:<|{{)/);
     expect(countOf(pane('more'), '<ToggleSwitch')).toBe(2);
@@ -162,59 +176,65 @@ describe('倍速与锁屏都不在抽屉里（P-C 的入口归一 + 红线 3）'
   });
 });
 
-describe('闸门徽标只说真话（红线 10 + 触屏没有 title）', () => {
-  it('投屏只在明确不支持时给徽标：探测中（null）整颗不出现', () => {
+describe('闸门只说真话（红线 10 + 触屏没有 title）', () => {
+  it('投屏只在明确不支持时给原因：探测中（null）整颗不出现', () => {
     const more = pane('more');
     expect(more).toContain('v-if="castSupported === false"');
     expect(more).not.toContain('castSupported === null');
     expect(more).not.toContain('castSupported === true');
   });
 
-  it('亮档只给「此刻被闸门挡住」的四处，前提说明走灰档', () => {
+  it('不再使用黄/灰胶囊徽标；原因只在不可用时出现', () => {
     const more = pane('more');
     const av = pane('av');
-    // 亮档静态：投屏；亮档随状态切换：明信片 / 后台播放 / 纯音频
-    expect(countOf(more, 'class="sheet-list__gate"')).toBe(4);
-    expect(countOf(more, "'sheet-list__gate--note':")).toBe(3);
-    // 灰档静态（前提此刻满足，只做归属说明）：自检 / 画中画 / 音轨 / 弹幕样式
-    expect(countOf(more, 'class="sheet-list__gate sheet-list__gate--note"')).toBe(2);
-    expect(countOf(av, 'class="sheet-list__gate sheet-list__gate--note"')).toBe(2);
+    expect(countOf(more, 'sheet-list__gate')).toBe(0);
+    expect(countOf(av, 'sheet-list__gate')).toBe(0);
+    // 更多页三颗原因：两颗开关的原生引擎闸门 + 投屏不支持
+    expect(countOf(more, 'sheet-list__reason')).toBe(3);
+    expect(countOf(av, 'sheet-list__reason')).toBe(0);
+    // 原生引擎：两颗开关的「需原生引擎」只在不可用时出现，可用时不占位
+    expect(countOf(pane('more'), 'engineIsNative ? "" : "需原生引擎"')).toBe(2);
+    expect(more).not.toContain('仅原生');
+    // 行本就按条件显隐的，不再给「需平台支持 / 需本机成品 / 需弹幕已开」这类冗余徽标
+    expect(more).not.toContain('需平台支持');
+    expect(more).not.toContain('需本机成品');
+    expect(av).not.toContain('需弹幕已开');
   });
 
   it('手势说明既不写死条数也不写死秒数：清单与阈值都由浮层那一份主人 owns', () => {
-    expect(pane('more')).toMatch(/手势与键盘档/);
+    expect(pane('more')).toMatch(/手势与键盘快捷键/);
     expect(pane('more')).not.toMatch(/共\s*\d+\s*[条项]/);
     expect(pane('more')).not.toMatch(/长按\s*\d+\s*秒/);
   });
 });
 
 describe('版式改动只落在岛内 token（恒定暗色，不随浅色皮肤翻转）', () => {
-  it('胶囊行与徽标的底色取叠色档，不取主题背景长名', () => {
+  it('分组卡片与分隔线取叠色档，不取主题背景长名', () => {
+    expect(drawerCss).toContain('.sheet-group');
+    expect(drawerCss).toContain('.sheet-group__title');
     expect(drawerCss).toContain('.sheet-list__item:disabled');
     expect(drawerCss).toContain('background: var(--player-ov-hair)');
     expect(drawerCss).toContain('background: var(--player-ov-line)');
+    expect(drawerCss).toContain('border-top: 1px solid var(--player-ov-line)');
     expect(drawerCss).toContain('color: var(--player-warn)');
-    expect(drawerCss).toContain('background: var(--player-warn-16)');
     expect(drawerCss).not.toMatch(/\.sheet-list[^{]*\{[^}]*--color-bg-/s);
     expect(drawerCss).not.toMatch(/\.sheet-list[^{]*\{[^}]*border-bottom/s);
     // 正控制：死类名跟着版式一起删掉，不留「看着还在生效」的假规则
+    expect(drawerCss).not.toContain('.sheet-list__gate');
     expect(drawerCss).not.toContain('.local-scan__item');
     expect(view).not.toContain('local-scan__item');
   });
 });
 
-describe('行上文案里的数字跟着主人走（R2/R4：一个参数一个主人）', () => {
-  it('睡眠档位列出的就是 `SLEEP_TIMER_MINUTES` 那一张表，外加「播完本集」', () => {
-    expect(pane('more')).toContain(
-      `${SLEEP_TIMER_MINUTES.join('/')} 分钟，或播完本集`,
+describe('行上文案不再复述参数表（一个参数一个主人）', () => {
+  it('睡眠档位只留在 SleepTimerSheet 那一张表，抽屉不再逐档列出', () => {
+    expect(pane('more')).not.toContain('15/30/45/60/90');
+    expect(read('src', 'components', 'player', 'SleepTimerSheet.vue')).toContain(
+      'SLEEP_TIMER_MINUTES',
     );
   });
 
-  it('抽屉只说「长按画面能呼出」，秒数留给浮层与引导层那两处绑定', () => {
-    expect(pane('more')).toContain('暂停态长按画面也能呼出');
-  });
-
-  it('片头微调步长取 `SkipMarkSheet` 自己的 `NUDGES`，不在抽屉里另立一档', () => {
+  it('片头微调步长留在 SkipMarkSheet 的 NUDGES，抽屉不复述 ±5s ±30s', () => {
     const sheet = read('src', 'components', 'player', 'SkipMarkSheet.vue');
     const declared = /const NUDGES = \[([^\]]*)\]/.exec(sheet);
     expect(declared).not.toBeNull();
@@ -226,7 +246,7 @@ describe('行上文案里的数字跟着主人走（R2/R4：一个参数一个�
       ),
     ].sort((a, b) => a - b);
     expect(steps).toEqual([5, 30]);
-    expect(pane('more')).toContain(steps.map((sec) => `±${sec}s`).join(' '));
+    expect(pane('more')).not.toMatch(/±\d+s/);
   });
 });
 
