@@ -166,6 +166,28 @@ function openRecordMenu(rec: HistoryRecord): void {
   menuOpen.value = true;
 }
 
+/*
+ * B7 · 桌面右键菜单：不改任何既有动作，只是「把当前目标写进 menu ref → 调那张 ⋯ 弹层用的同一个函数」。
+ * 于是「删除这条/整部」继续走原来的删除+撤销 toast（未新造 ConfirmDialog）、「详情/下载」继续走同一跳转，
+ * 单一真源、零行为分叉。sheet 里的同名函数开头会 menuOpen=false，这里 sheet 本就关着，无副作用。
+ */
+function onWorkContext(kind: 'toggle' | 'detail' | 'download' | 'delete', card: WorkHistoryRecord): void {
+  menuWork.value = card;
+  menuRecord.value = null;
+  if (kind === 'toggle') toggleWorkFromMenu();
+  else if (kind === 'detail') viewDetail();
+  else if (kind === 'download') download();
+  else void removeWorkGroup();
+}
+
+function onRecordContext(kind: 'detail' | 'download' | 'delete', rec: HistoryRecord): void {
+  menuRecord.value = rec;
+  menuWork.value = null;
+  if (kind === 'detail') viewDetail();
+  else if (kind === 'download') download();
+  else void removeOne();
+}
+
 async function removeOne(): Promise<void> {
   const rec = menuRecord.value;
   if (!rec) return;
@@ -344,6 +366,8 @@ async function retry(): Promise<void> {
                 @menu="openWorkMenu"
                 @play-source="playRecord"
                 @menu-source="openRecordMenu"
+                @context="onWorkContext"
+                @context-source="onRecordContext"
               />
             </li>
           </ul>

@@ -330,6 +330,40 @@ describe('整组删除与撤销（决策 W4）', () => {
     expect(await workHistoryRepo.get('士兵突击')).not.toBeNull();
   });
 
+  it('桌面右键走的是同一批动作：删整部带撤销，删单条只走一行', async () => {
+    await historyRepo.saveMany([
+      historyRow({ sourceId: 'src-a', mediaId: 'm1', updatedAt: T0 - 500_000 }),
+      historyRow({ sourceId: 'src-b', mediaId: 'm1', updatedAt: T0 - 300_000 }),
+    ]);
+    const view = await mountHistory();
+    const target = useHistoryStore().works[0];
+    expect(target.historyIds).toEqual(['src-a:m1', 'src-b:m1']);
+
+    // 右键「删除整部作品」调的就是 ⋯ 弹层里那个函数：三面同动 + 撤销 toast，没有第二套删除逻辑
+    view.findComponent(WorkHistoryItem).vm.$emit('context', 'delete', target);
+    await settleUntil(() => useHistoryStore().works.length === 0);
+    expect(await historyRepo.get('src-a:m1')).toBeNull();
+    expect(await historyRepo.get('src-b:m1')).toBeNull();
+    expect(useUiStore().toasts[0]?.action?.label).toBe('撤销');
+    await actionButton().trigger('click');
+    await settleUntil(() => useHistoryStore().works.length === 1);
+
+    // 展开层里单条源行的右键「删除这条记录」只带走那一行，卡照旧在
+    view.find('.work-row__expand').trigger('click');
+    await settleUntil(() => view.findAllComponents(HistoryListItem).length === 2);
+    view
+      .findAllComponents(HistoryListItem)[1]!
+      .vm.$emit('context', 'delete', historyRow({ sourceId: 'src-b', mediaId: 'm1', updatedAt: T0 - 300_000 }));
+    await settleUntil(() => useHistoryStore().items.map((r) => r.id).join('|') === 'src-a:m1');
+    expect(view.findAllComponents(WorkHistoryItem)).toHaveLength(1);
+
+    // 右键「展开各源进度」复用同一入口：先收干净，再经 context 走 toggleWork（与展开臂同一个函数）
+    view.find('.work-row__expand').trigger('click');
+    await settleUntil(() => view.findAllComponents(HistoryListItem).length === 0);
+    view.findComponent(WorkHistoryItem).vm.$emit('context', 'toggle', useHistoryStore().works[0]!);
+    await settleUntil(() => view.findAllComponents(HistoryListItem).length === 1);
+  });
+
   it('清空历史连投影与重建标记一起清掉，页面回到空态', async () => {
     await historyRepo.saveMany([historyRow()]);
     const view = await mountHistory();

@@ -6,16 +6,19 @@
  * 收在展开层里，展开时按卡上的账本实时读事实行（不把各源摘要固化进投影）。
  * 视觉沿用 `HistoryListItem` 的那一套（行高、海报槽、进度条、相对时间），只是多了展开臂。
  */
+import { computed } from 'vue';
 import type { HistoryRecord, WorkHistoryRecord } from '@/types';
 import { formatClock, formatProgress, formatRelativeTime } from '@/shared/time';
 
 import PosterImage from '@/components/common/PosterImage.vue';
 import HistoryListItem from '@/components/media/HistoryListItem.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
+import UiContextMenu, { type UiContextMenuItem } from '@/components/ui/UiContextMenu.vue';
+import { canHover } from '@/composables/useHoverUi';
 import { IMG_W_INLINE } from '@/shared/imageSize';
 import { toPercent } from '@/components/common/format';
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     record: WorkHistoryRecord;
     /** 是否展开（决定箭头朝向与展开层是否渲染） */
@@ -35,10 +38,27 @@ const emit = defineEmits<{
   (e: 'toggle', record: WorkHistoryRecord): void;
   (e: 'play-source', record: HistoryRecord, origin?: HTMLElement): void;
   (e: 'menu-source', record: HistoryRecord): void;
+  /** B7 · 作品卡右键菜单的动作（展开/详情/下载/删除整部） */
+  (e: 'context', kind: 'toggle' | 'detail' | 'download' | 'delete', record: WorkHistoryRecord): void;
+  /** B7 · 展开层里单条源行右键动作，原样上抛给 HistoryView */
+  (e: 'context-source', kind: 'detail' | 'download' | 'delete', record: HistoryRecord): void;
 }>();
+
+/* B7 · 作品卡右键菜单镜像既有 ⋯ 弹层的四项动作；触屏透传插槽，⋯ 与展开臂的既有行为不动 */
+const menuEnabled = canHover();
+const CARD_MENU = computed<UiContextMenuItem[]>(() => [
+  { id: 'toggle', label: props.expanded ? '收起各源进度' : '展开各源进度' },
+  { id: 'detail', label: '查看详情' },
+  { id: 'download', label: '下载' },
+  { id: 'delete', label: '删除整部作品', danger: true, separatorBefore: true },
+]);
+function onCardContext(id: string): void {
+  emit('context', id as 'toggle' | 'detail' | 'download' | 'delete', props.record);
+}
 </script>
 
 <template>
+  <UiContextMenu :items="CARD_MENU" :enabled="menuEnabled" label="历史记录操作" @select="onCardContext">
   <div class="work-row" :data-expanded="expanded">
     <button
       class="work-row__main"
@@ -115,6 +135,7 @@ const emit = defineEmits<{
       </svg>
     </button>
   </div>
+  </UiContextMenu>
 
   <!-- 展开层：决策 W6——各源进度实时读事实行，卡片只记账不存摘要 -->
   <ul v-if="sources !== null" class="work-row__sources">
@@ -127,6 +148,7 @@ const emit = defineEmits<{
         :source-removed="removedSourceIds.has(rec.sourceId)"
         @select="(row, origin) => emit('play-source', row, origin)"
         @menu="(row) => emit('menu-source', row)"
+        @context="(kind, row) => emit('context-source', kind, row)"
       />
     </li>
   </ul>

@@ -16,8 +16,10 @@ import PosterImage from '@/components/common/PosterImage.vue';
 import IconCheck from '@/components/icons/IconCheck.vue';
 import IconHeart from '@/components/icons/IconHeart.vue';
 import IconDownload from '@/components/icons/IconDownload.vue';
+import UiContextMenu, { type UiContextMenuItem } from '@/components/ui/UiContextMenu.vue';
 import { mediaTypeLabel } from '@/components/common/format';
 import { useHaptic } from '@/composables/useHaptic';
+import { canHover } from '@/composables/useHoverUi';
 import { prefersReducedMotion } from '@/composables/useSpring';
 import { beginSharedCover } from '@/composables/useSharedElement';
 import type { PeekAnchorRect, PeekRequest } from '@/services/peekPreviewService';
@@ -60,6 +62,34 @@ const emit = defineEmits<{
 }>();
 
 const { haptic } = useHaptic();
+
+/*
+ * B7 · 桌面 Web 右键菜单：只镜像扇形快捷盘（长按）已有的四个动作，走同一批 emits，
+ * 因此消费者侧无需新增任何接线。`quickActions` 关掉时（如 PosterGrid 只转发 select/longpress/peek）
+ * 本卡没有可复用的收藏/下载/分享落点，菜单一并关掉——触屏更是直接透传插槽，零开销。
+ */
+const menuEnabled = computed(() => props.quickActions && canHover());
+const CARD_MENU: UiContextMenuItem[] = [
+  { id: 'detail', label: '查看详情' },
+  { id: 'favorite', label: '收藏' },
+  { id: 'download', label: '下载' },
+  { id: 'share', label: '分享', separatorBefore: true },
+];
+function onContextSelect(id: string): void {
+  if (id === 'favorite') emit('quick-favorite', props.item);
+  else if (id === 'download') emit('quick-download', props.item);
+  else if (id === 'share') emit('quick-share', props.item);
+  else emit('select', props.item);
+}
+
+/**
+ * 原生右键菜单只在**没有**自家菜单时压掉（触屏/安卓、以及 quickActions 关）。
+ * 桌面有菜单时不能再无条件 `.prevent`：本卡自己的 handler 排在 ContextMenuTrigger 之前，
+ * 一旦提前 preventDefault，reka 的 composeEventHandlers 会因 defaultPrevented 直接跳过开菜单。
+ */
+function guardContextMenu(ev: MouseEvent): void {
+  if (!menuEnabled.value) ev.preventDefault();
+}
 
 /** 演示角标：显式传入或由数据自身 isDemo 决定（避免调用方漏传） */
 const showDemo = computed(() => props.demo || props.item.isDemo);
@@ -321,6 +351,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <UiContextMenu :items="CARD_MENU" :enabled="menuEnabled" label="海报操作" @select="onContextSelect">
   <button
     ref="card"
     class="poster-card"
@@ -332,7 +363,7 @@ onBeforeUnmount(() => {
     @pointerup="cancelPress"
     @pointerleave="onPointerLeave"
     @pointercancel="cancelPress"
-    @contextmenu.prevent
+    @contextmenu="guardContextMenu"
     @click="onClick"
     @keydown="onCardKeydown"
   >
@@ -377,6 +408,7 @@ onBeforeUnmount(() => {
       {{ item.year ?? '未知年份' }} · {{ mediaTypeLabel(item.type) }}
     </span>
   </button>
+  </UiContextMenu>
 
   <!-- M4：扇形快捷盘（Teleport 到 body，避免按钮嵌套与网格裁切） -->
   <Teleport to="body">

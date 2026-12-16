@@ -8,10 +8,12 @@ import type { HistoryRecord } from '@/types';
 import { formatClock, formatRelativeTime, formatProgress } from '@/shared/time';
 
 import PosterImage from '@/components/common/PosterImage.vue';
+import UiContextMenu, { type UiContextMenuItem } from '@/components/ui/UiContextMenu.vue';
+import { canHover } from '@/composables/useHoverUi';
 import { IMG_W_INLINE } from '@/shared/imageSize';
 import { toPercent } from '@/components/common/format';
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     record: HistoryRecord;
     /** 源已被删除 */
@@ -24,10 +26,24 @@ const emit = defineEmits<{
   /** `origin` 供父级做封面共享元素转场（点击的整行按钮） */
   (e: 'select', record: HistoryRecord, origin?: HTMLElement): void;
   (e: 'menu', record: HistoryRecord): void;
+  /** B7 · 桌面右键菜单的动作（详情/下载/删除这条记录） */
+  (e: 'context', kind: 'detail' | 'download' | 'delete', record: HistoryRecord): void;
 }>();
+
+/* B7 · 单条源记录行的右键菜单；触屏透传插槽，长按/⋯ 按钮的既有行为一律不动 */
+const menuEnabled = canHover();
+const ROW_MENU: UiContextMenuItem[] = [
+  { id: 'detail', label: '查看详情' },
+  { id: 'download', label: '下载' },
+  { id: 'delete', label: '删除这条记录', danger: true, separatorBefore: true },
+];
+function onContextSelect(id: string): void {
+  emit('context', id as 'detail' | 'download' | 'delete', props.record);
+}
 </script>
 
 <template>
+  <UiContextMenu :items="ROW_MENU" :enabled="menuEnabled" label="历史记录操作" @select="onContextSelect">
   <div class="history-row">
     <button class="history-row__main" type="button" @click="emit('select', record, $event.currentTarget as HTMLElement)">
       <span class="history-row__poster">
@@ -80,6 +96,7 @@ const emit = defineEmits<{
       </svg>
     </button>
   </div>
+  </UiContextMenu>
 </template>
 
 <style scoped>
