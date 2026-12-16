@@ -13,8 +13,10 @@ import { computed, ref } from 'vue';
 import type { PlayLine } from '@/types';
 import type { LineHealthStatus } from '@/services/lineHealthService';
 
+import { canHover } from '@/composables/useHoverUi';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
+import UiSelect from '@/components/ui/UiSelect.vue';
 
 const props = defineProps<{
   lines: PlayLine[];
@@ -30,6 +32,9 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
 const sheetOpen = ref(false);
+
+/** B5：桌面 Web 走 UiSelect 锚定下拉；触屏/安卓保持收起态按钮 + BottomSheet 列表 */
+const webDropdown = computed(() => canHover());
 
 const useSegmented = computed(() => props.lines.length > 0 && props.lines.length <= 4);
 
@@ -70,6 +75,10 @@ function isRecommended(lineId: string): boolean {
   return props.recommendedLineId === lineId;
 }
 
+function qualityOf(lineId: string): string | null {
+  return props.lines.find((l) => l.id === lineId)?.quality ?? null;
+}
+
 function statusOf(lineId: string): LineHealthStatus {
   return props.lineStatuses?.get(lineId) ?? 'unknown';
 }
@@ -104,38 +113,77 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
       @update:model-value="choose"
     />
 
-    <button v-else class="line-selector__trigger" type="button" @click="sheetOpen = true">
-      <span class="line-selector__label">线路</span>
-      <span class="line-selector__value">{{ currentName }}</span>
-      <span v-if="currentLineIsDead" class="line-selector__warn">不可用</span>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <path d="m6 9.5 6 6 6-6" />
-      </svg>
-    </button>
+    <UiSelect
+      v-else-if="webDropdown"
+      :model-value="modelValue"
+      :options="options"
+      label="播放线路"
+      @update:model-value="choose"
+    >
+      <template #trigger>
+        <span class="line-selector__label">线路</span>
+        <span class="line-selector__value">{{ currentName }}</span>
+        <span v-if="currentLineIsDead" class="line-selector__warn">不可用</span>
+        <svg
+          class="line-selector__chev"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="m6 9.5 6 6 6-6" />
+        </svg>
+      </template>
+      <template #item="{ option, active }">
+        <span :class="['line-list__status', statusClass(option.value)]" aria-hidden="true"></span>
+        <span class="line-list__name">{{ option.label }}</span>
+        <span v-if="qualityOf(option.value)" class="line-list__quality">{{ qualityOf(option.value) }}</span>
+        <span
+          v-if="metaLabel(option.value)"
+          :class="['line-list__meta', statusOf(option.value) === 'fail' ? 'line-list__meta--fail' : 'line-list__meta--ok']"
+          >{{ metaLabel(option.value) }}</span
+        >
+        <span v-if="isRecommended(option.value)" class="line-list__recommended">推荐</span>
+        <span v-if="active" class="line-list__current">当前</span>
+      </template>
+    </UiSelect>
 
-    <BottomSheet v-model="sheetOpen" title="选择线路">
-      <ul class="line-list">
-        <li v-for="line in lines" :key="line.id">
-          <button
-            class="line-list__item"
-            :class="{ 'line-list__item--active': line.id === modelValue }"
-            type="button"
-            @click="chooseFromSheet(line.id)"
-          >
-            <span :class="['line-list__status', statusClass(line.id)]" aria-hidden="true"></span>
-            <span class="line-list__name">{{ line.name }}</span>
-            <span v-if="line.quality" class="line-list__quality">{{ line.quality }}</span>
-            <span
-              v-if="metaLabel(line.id)"
-              :class="['line-list__meta', statusOf(line.id) === 'fail' ? 'line-list__meta--fail' : 'line-list__meta--ok']"
-              >{{ metaLabel(line.id) }}</span
+    <template v-else>
+      <button class="line-selector__trigger" type="button" @click="sheetOpen = true">
+        <span class="line-selector__label">线路</span>
+        <span class="line-selector__value">{{ currentName }}</span>
+        <span v-if="currentLineIsDead" class="line-selector__warn">不可用</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="m6 9.5 6 6 6-6" />
+        </svg>
+      </button>
+
+      <BottomSheet v-model="sheetOpen" title="选择线路">
+        <ul class="line-list">
+          <li v-for="line in lines" :key="line.id">
+            <button
+              class="line-list__item"
+              :class="{ 'line-list__item--active': line.id === modelValue }"
+              type="button"
+              @click="chooseFromSheet(line.id)"
             >
-            <span v-if="isRecommended(line.id)" class="line-list__recommended">推荐</span>
-            <span v-if="line.id === modelValue" class="line-list__current">当前</span>
-          </button>
-        </li>
-      </ul>
-    </BottomSheet>
+              <span :class="['line-list__status', statusClass(line.id)]" aria-hidden="true"></span>
+              <span class="line-list__name">{{ line.name }}</span>
+              <span v-if="line.quality" class="line-list__quality">{{ line.quality }}</span>
+              <span
+                v-if="metaLabel(line.id)"
+                :class="['line-list__meta', statusOf(line.id) === 'fail' ? 'line-list__meta--fail' : 'line-list__meta--ok']"
+                >{{ metaLabel(line.id) }}</span
+              >
+              <span v-if="isRecommended(line.id)" class="line-list__recommended">推荐</span>
+              <span v-if="line.id === modelValue" class="line-list__current">当前</span>
+            </button>
+          </li>
+        </ul>
+      </BottomSheet>
+    </template>
   </div>
 </template>
 
@@ -174,6 +222,13 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
 .line-selector__trigger svg {
   width: 16px;
   height: 16px;
+}
+
+/* B5：Web 下拉收起态的箭头（trigger 插槽内容，随消费者作用域） */
+.line-selector__chev {
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-tertiary);
 }
 
 .line-selector__label {

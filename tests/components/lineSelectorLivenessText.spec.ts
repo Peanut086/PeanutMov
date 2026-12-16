@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 
 import type { PlayLine } from '@/types';
@@ -10,6 +10,13 @@ import type { LineHealthStatus } from '@/services/lineHealthService';
  *
  * 只有色点时，27 条线路里哪条是死的用户看不出来，收起态更是一片盲。
  * 现在补文字口径（可播 · 耗时 / 不可用），并把「当前线路不可用」提到 trigger 上。
+ */
+
+/**
+ * B5：桌面 Web 分支走 UiSelect 锚定下拉（vitest 里 isWeb + matchMedia(hover) 命中
+ * canHover）。reka Select 的收起态靠 keydown(Enter) 打开——点击只会聚焦不会展开，
+ * 故 openSheet 用键盘路径；行内的 `.line-list__*` 富内容在打开后经 #item 插槽渲染。
+ * ≤4 条仍走 SegmentedControl（不进下拉），收起态「不可用」字样在 trigger 插槽里。
  */
 
 import LineSelector from '@/components/media/LineSelector.vue';
@@ -43,12 +50,14 @@ function mountSelector(overrides: {
       lineStatuses: new Map(Object.entries(overrides.statuses ?? {})),
       lineLatencies: new Map(Object.entries(overrides.latencies ?? {})),
     },
-    global: { plugins: [pinia], stubs: { teleport: true } },
+    // reka Select 用自家 Teleport：置成渲染 slot 的桩，浮层就地可读
+    global: { plugins: [pinia], stubs: { teleport: { template: '<div><slot /></div>' } } },
   });
 }
 
 async function openSheet(wrapper: ReturnType<typeof mountSelector>): Promise<void> {
-  await wrapper.find('.line-selector__trigger').trigger('click');
+  await wrapper.get('[data-test="ui-select-trigger"]').trigger('keydown', { key: 'Enter' });
+  await flushPromises();
 }
 
 describe('LineSelector 可用性文字', () => {
