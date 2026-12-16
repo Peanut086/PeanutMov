@@ -79,6 +79,17 @@ export function toSavedViewQuery(query: LibraryQueryInput): LocalSavedViewQuery 
 }
 
 /**
+ * 码位比较，不用 `localeCompare`。
+ *
+ * 不带 locale 的 `localeCompare` 跟运行时语言走：`甲`/`乙` 在 zh 按拼音是 甲在前，在 en/root
+ * 按码位是 乙在前。同毫秒保存的两条视图若用它兜底，chip 顺序会随设备语言变，单测也跟着漂
+ * （CI 与本机分叉过）。
+ */
+function compareNames(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
  * 防御式读整表。
  *
  * 顺序按 `createdAt` 升序（保存的先后）而不是 `updatedAt`：保存会顶新 `updatedAt`，若按它排，
@@ -111,7 +122,7 @@ export async function listLocalSavedViews(): Promise<LocalSavedView[]> {
       updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : 0,
     });
   }
-  out.sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name));
+  out.sort((a, b) => a.createdAt - b.createdAt || compareNames(a.name, b.name));
   return out;
 }
 

@@ -172,15 +172,53 @@ describe('localSavedViewService 命名', () => {
 
 describe('localSavedViewService 重命名与删除', () => {
   it('重命名撞名拒绝，且不改动任何一条', async () => {
-    await saveLocalSavedView('甲', { mediaKind: 'movie' });
-    const yi = await saveLocalSavedView('乙', { mediaKind: 'series' });
-    await expect(renameLocalSavedView(yi.id, '甲')).rejects.toMatchObject({
+    // 直接播种两条并错开 createdAt：走 saveLocalSavedView 会撞在同一毫秒，顺序落到名字兜底，
+    // 这条断言就变成对运行时 locale 的赌局（CI 与本机分叉过）
+    await kvRepo.set(KV_KEY_LOCAL_SAVED_VIEWS, [
+      {
+        id: 'v-jia',
+        name: '甲',
+        query: toSavedViewQuery({ mediaKind: 'movie' }),
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      },
+      {
+        id: 'v-yi',
+        name: '乙',
+        query: toSavedViewQuery({ mediaKind: 'series' }),
+        createdAt: 2_000,
+        updatedAt: 2_000,
+      },
+    ]);
+    await expect(renameLocalSavedView('v-yi', '甲')).rejects.toMatchObject({
       code: 'E_INVALID_INPUT',
       message: expect.stringContaining('甲'),
     });
     const views = await listLocalSavedViews();
     expect(views.map((v) => v.name)).toEqual(['甲', '乙']);
     expect(views[1]?.query.mediaKind).toBe('series');
+  });
+
+  it('同毫秒的两条按码位定序，不随运行时 locale 漂', async () => {
+    await kvRepo.set(KV_KEY_LOCAL_SAVED_VIEWS, [
+      {
+        id: 'v-jia',
+        name: '甲',
+        query: toSavedViewQuery({}),
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      },
+      {
+        id: 'v-yi',
+        name: '乙',
+        query: toSavedViewQuery({}),
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      },
+    ]);
+    // 乙 U+4E59 < 甲 U+7532；zh 拼音 collation 会给出相反顺序，正是 CI 判红的那条路径
+    const views = await listLocalSavedViews();
+    expect(views.map((v) => v.name)).toEqual(['乙', '甲']);
   });
 
   it('重命名只改名字，条件与应用时间不动', async () => {
