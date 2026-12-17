@@ -50,6 +50,7 @@ const NO_MATCH: Record<string, unknown> = {
   'mesh.if.iqiyi.com': { code: '0', data: { templates: [] } },
   'search.youku.com': { pageComponentList: [] },
   'jadeite.migu.cn': { code: 200, body: { contentInfoList: [] } },
+  'm.so.tv.sohu.com': { status: 200, data: { items: [] } },
   'so.le.com': '',
   'api.dandanplay.net': { success: true, isMatched: false, matches: [] },
 };
@@ -156,7 +157,7 @@ describe('danmakuService 回退链（AC-126）', () => {
     globalThis.localStorage?.removeItem(DANMAKU_YEAR_OVERRIDE_KEY);
   });
 
-  it('配置了聚合服务基址时：七个直连源之后、dandanplay 之前命中 danmu-api', async () => {
+  it('配置了聚合服务基址时：八个直连源之后、dandanplay 之前命中 danmu-api', async () => {
     setDanmuApiBaseUrl('http://danmu.test');
     const urls: string[] = [];
     route((url) => {
@@ -181,7 +182,7 @@ describe('danmakuService 回退链（AC-126）', () => {
     expect(result!.provider).toBe('danmu-api');
     expect(result!.comments[0]).toEqual({ time: 10, mode: 'scroll', color: 0xffffff, text: '聚合弹幕' });
     expect(result!.comments).toHaveLength(DANMAKU_MIN_COMMENTS);
-    // 七个直连源排在前面；聚合源命中即停，不再打弹弹play官方接口
+    // 八个直连源排在前面；聚合源命中即停，不再打弹弹play官方接口
     const danmuIdx = urls.findIndex((url) => host(url, 'danmu.test'));
     expect(danmuIdx).toBeGreaterThan(0);
     expect(urls.slice(0, danmuIdx).some((url) => url.includes('api.bilibili.com'))).toBe(true);
@@ -273,7 +274,7 @@ describe('danmakuService 回退链（AC-126）', () => {
     // 芒果/爱奇艺与腾讯同轮发起（串行时它们排在腾讯四跳之后，白等一次腾讯的往返）
     expect(urls.some((url) => host(url, 'mobileso.bz.mgtv.com'))).toBe(true);
     expect(urls.some((url) => host(url, 'mesh.if.iqiyi.com'))).toBe(true);
-    // 命中即停的仍是「未进入串行兜底」：优酷/咪咕/乐视/两个聚合源都没被打扰
+    // 命中即停的仍是「未进入串行兜底」：优酷/咪咕/搜狐/乐视/两个聚合源都没被打扰
     expect(urls.some((url) => url.includes('search.youku.com'))).toBe(false);
     expect(urls.some((url) => url.includes('dandanplay'))).toBe(false);
   });

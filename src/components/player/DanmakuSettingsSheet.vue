@@ -346,7 +346,7 @@ async function onRematchWithYear(year: number): Promise<void> {
         <button type="button" class="btn btn--secondary btn--sm" @click="saveDanmuApiBase">保存地址</button>
         <p class="field__hint">
           能匹配到哪些平台取决于部署时的 SOURCE_ORDER：上游默认只含豆瓣/360/人人/韩剧。
-          想补咪咕，请把 migu 加进该变量（无需凭据，但仅长剧有弹幕）；
+          咪咕/搜狐已由本应用直连，无需在这里重复开启；
           巴哈等境外源需配 PROXY_URL，B 站完整弹幕需配 BILIBILI_COOKIE。
           本应用不内置公共实例，地址需由你自己部署。
         </p>
