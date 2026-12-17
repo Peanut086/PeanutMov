@@ -138,6 +138,14 @@ function groupShape(groups: SearchResultGroup[]): string[] {
     .sort();
 }
 
+const createdStores: Array<ReturnType<typeof useLibraryStore>> = [];
+
+function createStore(): ReturnType<typeof useLibraryStore> {
+  const store = useLibraryStore();
+  createdStores.push(store);
+  return store;
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   stats.groupCalls = 0;
@@ -148,12 +156,13 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  for (const store of createdStores.splice(0)) store.$dispose();
   vi.restoreAllMocks();
 });
 
 describe('搜索分组重算的合并窗口（P1-5）', () => {
-  it('窗口内的多次渐进追加只重算一次，而不是每次追加全量重算', async () => {
-    const store = useLibraryStore();
+  it('首批结果立即发布，后续窗口内的多次渐进追加只重算一次', async () => {
+    const store = createStore();
     const stop = renderGroups(store);
     const pipe = stubSearch();
 
@@ -161,8 +170,12 @@ describe('搜索分组重算的合并窗口（P1-5）', () => {
     await tick();
     stats.groupCalls = 0;
 
+    pipe.emit('s1', [makeItem('s1', '庆余年')]);
+    await tick();
+    // 首批非空结果不等合并窗口
+    expect(stats.groupCalls).toBe(1);
+
     const batches = [
-      [makeItem('s1', '庆余年')],
       [makeItem('s2', '庆余年 第二季')],
       [makeItem('s1', '庆余年 第三季')],
       [makeItem('s2', '庆余年 第四季')],
@@ -171,11 +184,11 @@ describe('搜索分组重算的合并窗口（P1-5）', () => {
       pipe.emit('s1', batch);
       await tick();
     }
-    // 4 次追加都落在同一个窗口里：此刻一次重算都不该发生
-    expect(stats.groupCalls).toBe(0);
+    // 后续 3 次追加都落在同一个窗口里：此刻不额外重算
+    expect(stats.groupCalls).toBe(1);
 
     await sleep(SEARCH_AGGREGATE_MERGE_MS + 60);
-    expect(stats.groupCalls).toBe(1);
+    expect(stats.groupCalls).toBe(2);
     expect(store.searchGroups).toHaveLength(4);
 
     pipe.settle(result());
@@ -184,8 +197,41 @@ describe('搜索分组重算的合并窗口（P1-5）', () => {
     stop();
   });
 
+  it('首批结果立即对齐快照，不必等合并窗口', async () => {
+    const store = createStore();
+    const stop = renderGroups(store);
+    const pipe = stubSearch();
+
+    const pending = store.search('庆余年');
+    await tick();
+    pipe.emit('s1', [makeItem('s1', '庆余年')]);
+    await tick();
+
+    expect(store.searchResults).toHaveLength(1);
+    expect(store.searchGroups).toHaveLength(1);
+
+    pipe.settle(result());
+    await pending;
+    stop();
+  });
+
+  it('空结果不触发分组重算', async () => {
+    const store = createStore();
+    const stop = renderGroups(store);
+    const pipe = stubSearch();
+
+    const pending = store.search('庆余年');
+    await tick();
+    pipe.settle(result());
+    await pending;
+
+    expect(store.searchState).toBe('empty');
+    expect(stats.groupCalls).toBe(0);
+    stop();
+  });
+
   it('搜索结束立刻对齐终态，最后一批不必再等一个窗口', async () => {
-    const store = useLibraryStore();
+    const store = createStore();
     const stop = renderGroups(store);
     const pipe = stubSearch();
 
@@ -213,7 +259,7 @@ describe('搜索分组重算的合并窗口（P1-5）', () => {
     async function runInOrder(batches: MediaItem[][]): Promise<SearchResultGroup[]> {
       setActivePinia(createPinia());
       useSourceStore().sources = [makeSource('s1'), makeSource('s2')];
-      const scoped = useLibraryStore();
+      const scoped = createStore();
       const pipe = stubSearch();
       const pending = scoped.search('庆余年');
       await tick();
@@ -244,7 +290,7 @@ describe('搜索分组重算的合并窗口（P1-5）', () => {
   });
 
   it('换词与清空当场归零，不把上一词的结果留给新词', async () => {
-    const store = useLibraryStore();
+    const store = createStore();
     const stop = renderGroups(store);
     const pipe = stubSearch();
 
@@ -270,7 +316,7 @@ describe('搜索分组重算的合并窗口（P1-5）', () => {
   });
 
   it('空结果扩展命中后当场可见，不再多等一个合并窗口', async () => {
-    const store = useLibraryStore();
+    const store = createStore();
     const stop = renderGroups(store);
     vi.spyOn(libraryService, 'search').mockImplementation(async (params) => {
       if (params.keyword !== '庆余年第8季') return result();

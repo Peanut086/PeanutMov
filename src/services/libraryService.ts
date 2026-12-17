@@ -165,6 +165,11 @@ export interface LibraryService {
       done: number;
       total: number;
     }) => void;
+    /**
+     * 本地缓存扫描完成即回调，不等远程扇出；远程源完成仍走 onPartial。
+     * 取消后不再回调。
+     */
+    onLocalResults?: (event: { items: MediaItem[]; truncated: boolean }) => void;
   }): Promise<SearchResult>;
   /** F7：批量预热爬虫源（启动后 / 导入完成后）；返回实际加载成功的源数 */
   warmupSources(opts?: { delayMs?: number }): Promise<number>;
@@ -1950,18 +1955,25 @@ export const libraryService: LibraryService = {
     if (keyword.length === 0)
       return { items: [], sourceIds: [], failed: [], candidates: 0, filteredOut: 0, skippedSourceIds: [], localTruncated: false };
     const pageSize = params.pageSize ?? SEARCH_LOCAL_LIMIT;
-    const hideDemo = await hideDemoEnabled();
-
-    const online = isOnline();
 
     // 本地缓存也认主演：搜演员时能捞回已缓存/已看过的同名作品（换源候选那条路径不开，见 mediaRepo）
-    const localScan = await mediaRepo.searchByTitle(keyword, SEARCH_LOCAL_LIMIT, { matchActors: true });
-    // OPT-21：本地库太大时这一趟被时间预算收口，命中只代表「主键序靠前的一段」。
-    // visited 进日志：命中数下降时可取证，不必重跑（真机日志走 LogsView 导出）。
-    if (localScan.truncated) {
-      logger.debug('本地子串扫描被时间预算截断', { keyword, visited: localScan.visited });
-    }
-    const local = hideDemo ? localScan.items.filter((item) => !item.isDemo) : localScan.items;
+    const localScanPromise = mediaRepo.searchByTitle(keyword, SEARCH_LOCAL_LIMIT, { matchActors: true });
+    const hideDemoPromise = hideDemoEnabled();
+    const localReady = Promise.all([localScanPromise, hideDemoPromise]).then(([localScan, hideDemo]) => {
+      // OPT-21：本地库太大时这一趟被时间预算收口，命中只代表「主键序靠前的一段」。
+      // visited 进日志：命中数下降时可取证，不必重跑（真机日志走 LogsView 导出）。
+      if (localScan.truncated) {
+        logger.debug('本地子串扫描被时间预算截断', { keyword, visited: localScan.visited });
+      }
+      const local = hideDemo ? localScan.items.filter((item) => !item.isDemo) : localScan.items;
+      if (!params.signal?.aborted) {
+        params.onLocalResults?.({ items: local, truncated: localScan.truncated });
+      }
+      return { local, truncated: localScan.truncated };
+    });
+    void localReady.catch(() => {});
+    const hideDemo = await hideDemoPromise;
+    const online = isOnline();
 
     const allSources = await sourceRepo.list();
     const eligible = allSources.filter(
@@ -2071,6 +2083,8 @@ export const libraryService: LibraryService = {
       launched = enabled.length;
     }
 
+    const { local, truncated: localTruncated } = await localReady;
+
     // A5：先结算源健康再判全失败抛错——「所有源都挂了」正是最需要定罪的轮次
     await settleSearchHealth(deterministicFails, aliveIds);
 
@@ -2106,7 +2120,7 @@ export const libraryService: LibraryService = {
             filteredOut,
             failedSourceIds: failed.map((f) => f.sourceId),
             // OPT-21：全源失败是抛错返回的，本地截断这件事不能随结果一起丢
-            localTruncated: localScan.truncated,
+            localTruncated,
           },
         });
       }
@@ -2120,7 +2134,7 @@ export const libraryService: LibraryService = {
       candidates: enabled.length,
       filteredOut,
       skippedSourceIds,
-      localTruncated: localScan.truncated,
+      localTruncated,
     };
   },
 

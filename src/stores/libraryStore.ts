@@ -190,7 +190,13 @@ export const useLibraryStore = defineStore('library', () => {
 
   watch(
     searchResultsAll,
-    () => {
+    (items) => {
+      if (items.length === 0 || searchResultsBatch.value === items) return;
+      // 当前快照还没有任何结果时，首批直接发布，不等合并窗口
+      if (searchResultsBatch.value.length === 0) {
+        publishSearchResults();
+        return;
+      }
       // 窗口已开就不续期：结果源源不断时也保证每窗口至少发布一次，不会被饿死
       if (aggregatePublishTimer !== null) return;
       aggregatePublishTimer = setTimeout(() => {
@@ -921,6 +927,23 @@ export const useLibraryStore = defineStore('library', () => {
     await loadFirstPage(false);
   }
 
+  function appendSearchResults(items: MediaItem[], filterSource = false): void {
+    if (items.length === 0) return;
+    const seen = new Set(searchResultsAll.value.map((item) => item.id));
+    const fresh = items.filter((item) => {
+      if (seen.has(item.id)) return false;
+      if (filterSource) {
+        const source = sourceStore.sources.find((s) => s.id === item.sourceId);
+        if (!source || !source.enabled) return false;
+      }
+      seen.add(item.id);
+      return true;
+    });
+    if (fresh.length > 0) {
+      searchResultsAll.value = [...searchResultsAll.value, ...fresh];
+    }
+  }
+
   async function search(
     keyword: string,
     opts?: { forceAll?: boolean; sourceIds?: string[] },
@@ -963,10 +986,12 @@ export const useLibraryStore = defineStore('library', () => {
             recordTimeoutStreak(sourceId, sourceError.code);
             return;
           }
-          if (items.length > 0) {
-            // v2.0：直接追加到 searchResultsAll，去重/排序由 computed 处理
-            searchResultsAll.value = [...searchResultsAll.value, ...items];
-          }
+          appendSearchResults(items);
+        },
+        onLocalResults: ({ items, truncated }) => {
+          if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
+          if (truncated) searchLocalTruncated.value = true;
+          appendSearchResults(items, true);
         },
       });
       if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
@@ -977,20 +1002,8 @@ export const useLibraryStore = defineStore('library', () => {
       searchSkippedIds.value = result.skippedSourceIds;
       searchLocalTruncated.value = result.localTruncated;
 
-      // 阶段 5：把 result.items 中未上屏的本地缓存条目并入 searchResultsAll
-      // 这样曾经成功过的源会稳定出现在「N 个来源」里，不再完全看当次网络脸色
-      const seenIds = new Set(searchResultsAll.value.map((item) => item.id));
-      const freshItems = result.items.filter((item) => {
-        if (seenIds.has(item.id)) return false;
-        // 只并入源仍存在并启用的条目
-        const source = sourceStore.sources.find((s) => s.id === item.sourceId);
-        if (!source || !source.enabled) return false;
-        seenIds.add(item.id);
-        return true;
-      });
-      if (freshItems.length > 0) {
-        searchResultsAll.value = [...searchResultsAll.value, ...freshItems];
-      }
+      // 阶段 5：最终结果再对齐一次——早到的本地命中已在回调中上屏，这里兜底去重并过滤不可用来源
+      appendSearchResults(result.items, true);
 
       // P1-5：扇出已结束，先把最后一批结果发布再判终态，不能让空态/成功态基于旧快照
       publishSearchResults();
