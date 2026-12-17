@@ -152,7 +152,7 @@ describe('leshiProvider', () => {
 
     const result = await leshiProvider.match({ title: '白鹿原', year: 2012, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2017] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 

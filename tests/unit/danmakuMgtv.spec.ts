@@ -94,7 +94,7 @@ describe('mgtvProvider', () => {
 
     const result = await mgtvProvider.match({ title: '士兵突击', year: 2013, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2006] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -200,7 +200,7 @@ describe('mgtvProvider', () => {
 
     const result = await mgtvProvider.match({ title: '国色芳华', year: 2021, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2019, 2025] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 

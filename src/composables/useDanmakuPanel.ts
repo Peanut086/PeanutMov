@@ -58,11 +58,11 @@ import {
  * 提示语只在这一处拼，别再在模板里写第二套。
  */
 export type DanmakuLoadOutcome =
-  | { kind: 'shown'; count: number }
+  | { kind: 'shown'; count: number; yearRelaxed?: boolean }
   | { kind: 'skipped' }
   | { kind: 'not-mounted' }
   | { kind: 'error' }
-  | { kind: 'miss'; reason: DanmakuMissReason };
+  | { kind: 'miss'; reason: DanmakuMissReason; candidateYears?: number[] };
 
 export interface DanmakuPanelDeps {
   /** 本集弹幕身份（片名 / 年份 / 集号 + matchKey），未就绪为 null */
@@ -105,6 +105,8 @@ export interface DanmakuPanel {
   danmakuChipReading: ComputedRef<string>;
   /** 本集是否具备「忽略年份重匹配」的条件 */
   canIgnoreDanmakuYear: ComputedRef<boolean>;
+  /** 未命中且年份被拦时源站同名池的候选年份（空数组 = 无），设置面板据此给「按某年重试」 */
+  danmakuCandidateYears: ComputedRef<number[]>;
   /** 智能配色自动关闭的原因（null = 正常在跑） */
   danmakuContrastBlocked: Ref<DanmakuContrastBlockReason | null>;
   /** 镜头节奏带数据（取样路关掉时为 null） */
@@ -124,6 +126,7 @@ export interface DanmakuPanel {
   toggleDanmaku(): Promise<void>;
   rematchDanmaku(): Promise<void>;
   rematchDanmakuIgnoringYear(): Promise<void>;
+  rematchDanmakuWithYear(year: number): Promise<void>;
   importLocalDanmaku(file: File): Promise<void>;
   onDanmakuLike(): void;
   copyDanmakuText(text: string): Promise<void>;
@@ -199,15 +202,24 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
 
   /** 自动链路（挂载/切集）的提示：一次进入本页只说一次，切集不再刷屏 */
   const danmakuAutoHintShown = ref(false);
+  /** 自动放宽年份的披露：同一次进入本页只说一次（手动重试每次都说） */
+  const danmakuYearRelaxHintShown = ref(false);
 
   function describeDanmakuOutcome(
     outcome: DanmakuLoadOutcome,
   ): Record<string, TraceValue> {
-    if (outcome.kind === 'shown') return { count: outcome.count };
+    if (outcome.kind === 'shown')
+      return {
+        count: outcome.count,
+        ...(outcome.yearRelaxed === true ? { yearRelaxed: true } : {}),
+      };
     if (outcome.kind === 'miss')
       return {
         reason: outcome.reason,
         guidance: DANMAKU_MISS_GUIDANCE[outcome.reason].text,
+        ...(outcome.candidateYears !== undefined && outcome.candidateYears.length > 0
+          ? { candidateYears: outcome.candidateYears.join('/') }
+          : {}),
       };
     return {};
   }
@@ -216,10 +228,20 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
    * 把结局念出来（提示语来自 `DANMAKU_MISS_GUIDANCE`，与主因词表同源）。
    *
    * `manual`（弹幕开关、导入本地 xml）每次都答——用户刚点了东西，没有回应比坏消息更糟；
-   * 自动路径只在第一次未命中时说一次。
+   * 自动路径只在第一次未命中时说一次。自动放宽年份命中也要披露（否则用户不知道弹幕是按别的年份取的）。
    */
   function announceDanmaku(outcome: DanmakuLoadOutcome, manual: boolean): void {
-    if (outcome.kind === 'shown' || outcome.kind === 'skipped') return;
+    if (outcome.kind === 'shown') {
+      if (outcome.yearRelaxed === true) {
+        if (!manual) {
+          if (danmakuYearRelaxHintShown.value) return;
+          danmakuYearRelaxHintShown.value = true;
+        }
+        toast.info('源站年份与本机不同，已自动放宽年份匹配了弹幕', 2800);
+      }
+      return;
+    }
+    if (outcome.kind === 'skipped') return;
     if (!manual) {
       if (danmakuAutoHintShown.value) return;
       danmakuAutoHintShown.value = true;
@@ -319,8 +341,13 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
       year !== null &&
       year !== undefined &&
       outcome?.kind === 'miss' &&
-      outcome.reason === 'no_result'
+      (outcome.reason === 'no_result' || outcome.reason === 'year_blocked')
     );
+  });
+
+  const danmakuCandidateYears = computed<number[]>(() => {
+    const outcome = danmakuOutcome.value;
+    return outcome?.kind === 'miss' ? (outcome.candidateYears ?? []) : [];
   });
 
   /**
@@ -384,7 +411,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
       return { kind: 'not-mounted' };
     }
     try {
-      const { match, missReason } = await fetcher(title, year, episode);
+      const { match, missReason, yearRelaxed, candidateYears } = await fetcher(title, year, episode);
       if (!isSameDanmakuIdentity(identityRef.value, identity))
         return { kind: 'skipped' };
       if (match === null || match.comments.length === 0) {
@@ -393,6 +420,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
         return {
           kind: 'miss',
           reason: missReason ?? (match === null ? 'no_result' : 'below_threshold'),
+          ...(candidateYears !== undefined && candidateYears.length > 0 ? { candidateYears } : {}),
         };
       }
       const base = danmakuSettings.value.merge
@@ -409,7 +437,11 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
             }));
       overlay.load(rendered);
       danmakuComments.value = rendered;
-      return { kind: 'shown', count: base.length };
+      return {
+        kind: 'shown',
+        count: base.length,
+        ...(yearRelaxed === true ? { yearRelaxed: true } : {}),
+      };
     } catch (e) {
       /* 弹幕异常不打扰播放，但必须留痕：否则「弹幕不显示」在日志里是一片空白 */
       logger.warn('弹幕加载异常（不影响播放）', { title, episode }, e);
@@ -470,8 +502,10 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
    *
    * 没有这个入口时，用户唯一的重试手段是退出重进（而缓存 30 天有效，退出重进也只会把同一条再端
    * 回来）；「命中了串片」「当时源正在限流」这两种情况在界面上就都没有第二次机会。
+   *
+   * `ignoreYear` / `overrideYear` 是用户显式放宽年份（覆盖会被记住，同类片名下次自动沿用）。
    */
-  async function runDanmakuRematch(ignoreYear: boolean): Promise<void> {
+  async function runDanmakuRematch(ignoreYear: boolean, overrideYear?: number): Promise<void> {
     const identity = identityRef.value;
     if (!identity) {
       logger.warn('重新匹配弹幕时当前集不存在', { title: deps.titleOf() });
@@ -483,18 +517,22 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
       });
     }
     toast.info(
-      ignoreYear
-        ? '正在忽略年份重新匹配本集弹幕…'
-        : '正在重新匹配本集弹幕…',
+      overrideYear !== undefined
+        ? `正在按 ${overrideYear} 年重新匹配本集弹幕…`
+        : ignoreYear
+          ? '正在忽略年份重新匹配本集弹幕…'
+          : '正在重新匹配本集弹幕…',
       1600,
     );
     // 上一轮可能还在途（它用的仍是旧缓存）：作废后按「清缓存 + 重跑」那条链再来一次
     danmakuInFlight.clear();
-    const outcome = await loadDanmaku((title, year, episode) =>
-      ignoreYear
+    const outcome = await loadDanmaku((title, year, episode) => {
+      if (overrideYear !== undefined)
+        return danmakuService.rematch(title, year, episode, { overrideYear });
+      return ignoreYear
         ? danmakuService.rematch(title, year, episode, { ignoreYear: true })
-        : danmakuService.rematch(title, year, episode),
-    );
+        : danmakuService.rematch(title, year, episode);
+    });
     announceDanmaku(outcome, true);
   }
 
@@ -504,6 +542,10 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
 
   async function rematchDanmakuIgnoringYear(): Promise<void> {
     await runDanmakuRematch(true);
+  }
+
+  async function rematchDanmakuWithYear(year: number): Promise<void> {
+    await runDanmakuRematch(false, year);
   }
 
   async function toggleDanmaku(): Promise<void> {
@@ -704,6 +746,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     danmakuReady,
     danmakuChipReading,
     canIgnoreDanmakuYear,
+    danmakuCandidateYears,
     danmakuContrastBlocked,
     rhythmBandData,
     danmakuPick,
@@ -718,6 +761,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     toggleDanmaku,
     rematchDanmaku,
     rematchDanmakuIgnoringYear,
+    rematchDanmakuWithYear,
     importLocalDanmaku,
     onDanmakuLike,
     copyDanmakuText,

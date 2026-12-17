@@ -71,6 +71,68 @@ function danmakuCacheKey(title: string, year: number | null, episode: number): s
   return `${normalizeTitleForMatch(title)}:${year ?? 'na'}:${episode}`;
 }
 
+/* ---------- 年份覆盖记忆 ---------- */
+
+/**
+ * 源站年份与本机对不上是常态（资源站 `vod_year` 常在重播/换季时标错，如 2006 年《士兵突击》
+ * 被标成 2013）。用户点过一次「忽略年份」/「按某年重试」，或自动放宽年份命中后，把结论按
+ * 归一化片名记下来（数字 = 按该年查，null = 忽略年份），同一部片名下次直接按记忆的年份查。
+ *
+ * 与缓存主键无关：缓存仍按调用方年份落盘（`MatchRun.year`），记忆只改变实际查询年份。
+ * 用 localStorage 而非 IndexedDB：不加 DB 版位、不进备份，清掉也只是下次重新放宽一次。
+ */
+export const DANMAKU_YEAR_OVERRIDE_KEY = 'peanutmov.danmaku.yearOverride';
+const YEAR_OVERRIDE_MAX = 200;
+type YearOverride = number | null;
+type YearOverrideBook = Record<string, YearOverride>;
+
+function readYearOverrideBook(): YearOverrideBook {
+  const store = globalThis.localStorage;
+  if (!store) return {};
+  try {
+    const parsed: unknown = JSON.parse(store.getItem(DANMAKU_YEAR_OVERRIDE_KEY) ?? '{}');
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const book: YearOverrideBook = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (value === null || (typeof value === 'number' && Number.isFinite(value))) book[key] = value;
+    }
+    return book;
+  } catch {
+    return {};
+  }
+}
+
+function lookupYearOverride(title: string): YearOverride | undefined {
+  const key = normalizeTitleForMatch(title);
+  if (key.length === 0) return undefined;
+  const book = readYearOverrideBook();
+  return Object.prototype.hasOwnProperty.call(book, key) ? book[key] : undefined;
+}
+
+/** 记住本片名的年份覆盖（null = 忽略年份；数字 = 按该年份查询）；写不进静默放弃（最坏只是下次再放宽一次） */
+export function rememberDanmakuYearOverride(title: string, override: YearOverride): void {
+  const key = normalizeTitleForMatch(title);
+  const store = globalThis.localStorage;
+  if (key.length === 0 || !store) return;
+  const book = readYearOverrideBook();
+  delete book[key];
+  book[key] = override;
+  const keys = Object.keys(book);
+  for (const stale of keys.slice(0, Math.max(0, keys.length - YEAR_OVERRIDE_MAX))) delete book[stale];
+  try {
+    store.setItem(DANMAKU_YEAR_OVERRIDE_KEY, JSON.stringify(book));
+  } catch {
+    // localStorage 配额满/隐私模式：记忆只是省一次点击，不阻断弹幕链
+  }
+}
+
+/** 实际查询年份：调用方年份经记忆覆盖；调用方本来就是 null（用户已选忽略）时不查记忆 */
+function resolveEffectiveYear(title: string, year: number | null): number | null {
+  if (year === null) return null;
+  const remembered = lookupYearOverride(title);
+  return remembered === undefined ? year : remembered;
+}
+
 /**
  * 单个源的结局。
  *
@@ -83,6 +145,7 @@ export type DanmakuAttemptOutcome =
   | 'hit'
   | 'no_result'
   | 'title_mismatch'
+  | 'year_blocked'
   | 'below_threshold'
   | 'failed'
   | 'timeout'
@@ -97,17 +160,23 @@ export interface DanmakuAttempt {
   count?: number;
   /** 失败原因（`outcome === 'failed'`） */
   error?: string;
+  /** `year_blocked` 时同名池内可校验的候选年份（去重升序） */
+  candidateYears?: number[];
+  /** 来自「年份被拦 → 自动放宽年份」第二轮 */
+  relaxed?: boolean;
 }
 
 /**
  * 未命中的主因。多个结局并存时按「用户下一步最不同」取主因：
- * `title_mismatch`（拦下了疑似串片）> `below_threshold`（有但太少）>
- * `no_result`（源正常应答但没有这条剧）> `timeout`（有源在预算内没答完）>
- * `failed`（一个源都没答上来）> `all_unavailable`（本机没有任何弹幕源可用：未配置或被设置关掉）。
+ * `title_mismatch`（拦下了疑似串片）> `year_blocked`（片名对上了但年份全不符，已按年份拦下）>
+ * `below_threshold`（有但太少）> `no_result`（源正常应答但没有这条剧）>
+ * `timeout`（有源在预算内没答完）> `failed`（一个源都没答上来）>
+ * `all_unavailable`（本机没有任何弹幕源可用：未配置或被设置关掉）。
  * 全部细节留在 `attempts` 里，主因只决定提示语。
  */
 export type DanmakuMissReason =
   | 'title_mismatch'
+  | 'year_blocked'
   | 'below_threshold'
   | 'no_result'
   | 'timeout'
@@ -123,6 +192,10 @@ export interface DanmakuMatchResult {
   missReason: DanmakuMissReason | null;
   /** 逐源结局（含被跳过的源），供日志与诊断导出 */
   attempts: DanmakuAttempt[];
+  /** 命中来自「年份被拦 → 自动放宽年份」第二轮（界面据此披露） */
+  yearRelaxed?: boolean;
+  /** 未命中且年份被拦时，源站同名池内的候选年份（去重升序），供界面按年份重试 */
+  candidateYears?: number[];
 }
 
 /** 失败原因收敛成一句话（进 `attempts` 和未命中日志；堆栈只在 debug 里，不进提示语） */
@@ -139,6 +212,7 @@ export const DANMAKU_MISS_GUIDANCE: Record<DanmakuMissReason, { text: string; op
   all_unavailable: { text: '本机还没有可用的弹幕源', openSettings: true },
   failed: { text: '弹幕源都没有响应，稍后可以重试', openSettings: true },
   title_mismatch: { text: '疑似串片（同名剧/别的季），已拦下', openSettings: true },
+  year_blocked: { text: '源站年份与本机不符，已按年份拦下', openSettings: true },
   below_threshold: {
     text: `这条剧的弹幕不足 ${DANMAKU_MIN_COMMENTS} 条，已按门槛拦下`,
     openSettings: false,
@@ -150,6 +224,7 @@ export const DANMAKU_MISS_GUIDANCE: Record<DanmakuMissReason, { text: string; op
 /** 主因 → 顶栏弹幕那一格的短读数（提示语是整句，读数只放两三个字；口径与上表同源） */
 export const DANMAKU_CHIP_MISS: Record<DanmakuMissReason, string> = {
   title_mismatch: '串片',
+  year_blocked: '年份',
   below_threshold: '太少',
   no_result: '未找到',
   timeout: '超时',
@@ -161,6 +236,7 @@ export const DANMAKU_CHIP_MISS: Record<DanmakuMissReason, string> = {
 function missReasonOf(attempts: DanmakuAttempt[]): DanmakuMissReason {
   const outcomes = new Set(attempts.map((attempt) => attempt.outcome));
   if (outcomes.has('title_mismatch')) return 'title_mismatch';
+  if (outcomes.has('year_blocked')) return 'year_blocked';
   if (outcomes.has('below_threshold')) return 'below_threshold';
   if (outcomes.has('no_result')) return 'no_result';
   if (outcomes.has('timeout')) return 'timeout';
@@ -184,8 +260,11 @@ function logDanmakuMiss(
     localXmlTried,
     attempts: attempts.map((a) => `${a.provider}:${a.outcome}`).join(' '),
     detail: attempts
-      .filter((a) => a.error || a.matchedTitle || a.count !== undefined)
-      .map((a) => `${a.provider}${a.error ? ` = ${a.error}` : ''}${a.matchedTitle ? ` 「${a.matchedTitle}」` : ''}${a.count !== undefined ? ` ${a.count} 条` : ''}`)
+      .filter((a) => a.error || a.matchedTitle || a.count !== undefined || a.candidateYears !== undefined)
+      .map(
+        (a) =>
+          `${a.provider}${a.relaxed ? '~(放宽)' : ''}${a.error ? ` = ${a.error}` : ''}${a.matchedTitle ? ` 「${a.matchedTitle}」` : ''}${a.count !== undefined ? ` ${a.count} 条` : ''}${a.candidateYears !== undefined ? ` 候选年 ${a.candidateYears.join('/')}` : ''}`,
+      )
       .join(' | '),
   });
 }
@@ -222,6 +301,17 @@ async function evaluateProvider(provider: DanmakuProvider, query: DanmakuQuery):
   try {
     const result = await provider.match(query);
     if (result === null) return { attempt: { provider: provider.id, outcome: 'no_result' }, match: null };
+    if ('yearBlocked' in result) {
+      // 片名/季号已收敛进同名池，只是池内年份全不符：交回候选年份，由服务层决定自动放宽或留给用户选
+      return {
+        attempt: {
+          provider: provider.id,
+          outcome: 'year_blocked',
+          candidateYears: result.candidateYears,
+        },
+        match: null,
+      };
+    }
     if (!isTitleMatched(query.title, result.matchedTitle)) {
       // 源自己按片名搜到了东西，但题名过不了校验：这类命中正是串片的形态，必须留下痕迹
       logger.info(`弹幕源 ${provider.id} 题名不符（命中「${result.matchedTitle}」），回退下一级`);
@@ -269,7 +359,7 @@ async function evaluateProvider(provider: DanmakuProvider, query: DanmakuQuery):
 }
 
 /** 采用一个源的结果：写缓存 + 留一行命中日志（缓存只由胜出者写，落选与迟到的结果不会走到这里） */
-async function commitHit(cacheKey: string, match: DanmakuMatch, episode: number): Promise<void> {
+async function commitHit(cacheKey: string, match: DanmakuMatch, episode: number, yearRelaxed = false): Promise<void> {
   await cacheRepo.putDanmaku(cacheKey, match);
   // 命中留痕：事后只能从画面内容反推「弹幕对不上」，有源 + 题名 + 偏移 + 条数才查得动
   logger.info('弹幕命中', {
@@ -278,6 +368,7 @@ async function commitHit(cacheKey: string, match: DanmakuMatch, episode: number)
     episode,
     count: match.comments.length,
     offsetSec: match.offsetSec,
+    ...(yearRelaxed ? { yearRelaxed: true } : {}),
   });
 }
 
@@ -322,11 +413,190 @@ function raceProviders(providers: DanmakuProvider[], query: DanmakuQuery): Promi
   });
 }
 
+/** 从逐源结局里收集「年份被拦」源交回的候选年份（去重升序） */
+function collectCandidateYears(attempts: DanmakuAttempt[]): number[] {
+  const years = new Set<number>();
+  for (const attempt of attempts) {
+    for (const year of attempt.candidateYears ?? []) years.add(year);
+  }
+  return [...years].sort((a, b) => a - b);
+}
+
+interface MatchRun {
+  title: string;
+  /** 调用方年份：缓存主键口径（不随记忆覆盖或自动放宽改变） */
+  year: number | null;
+  /** 实际查询年份：调用方年份经记忆覆盖，或用户显式忽略/指定 */
+  effectiveYear: number | null;
+  episode: number;
+  localXml: (() => string | null) | null;
+  scene: DanmakuQueryScene;
+}
+
+/**
+ * 年份被拦后自动放宽第二轮：只在「有源报 year_blocked 且候选年份唯一」时试一次。
+ * 片名与季号已经在选片闸门里通过（池内只有同名同季候选），这里只松开年份（year = null），
+ * 不引入第二套判据；命中后把候选年份记进年份覆盖记忆，下次直接按该年查。
+ * 候选年份不唯一（源站有多部同名剧）时不自动放宽，留给界面按年份让用户选。
+ */
+async function tryYearRelaxed(
+  run: MatchRun,
+  cacheKey: string,
+  attempts: DanmakuAttempt[],
+): Promise<DanmakuMatchResult | null> {
+  if (run.effectiveYear === null) return null;
+  const relaxableIds = new Set<string>();
+  for (const attempt of attempts) {
+    if (attempt.outcome === 'year_blocked' && attempt.candidateYears?.length === 1) relaxableIds.add(attempt.provider);
+  }
+  if (relaxableIds.size === 0) return null;
+  const providers = [...PARALLEL_PROVIDERS, ...SERIAL_PROVIDERS].filter(
+    (provider) => relaxableIds.has(provider.id) && provider.available(),
+  );
+  if (providers.length === 0) return null;
+  const relaxedQuery: DanmakuQuery = {
+    title: run.title,
+    searchTitle: cleanDanmakuSearchTitle(run.title),
+    year: null,
+    episode: run.episode,
+    scene: run.scene,
+  };
+  logger.info('弹幕年份不符，自动放宽年份重试', {
+    title: run.title,
+    year: run.effectiveYear,
+    episode: run.episode,
+    scene: run.scene,
+    providers: providers.map((provider) => provider.id).join(' '),
+  });
+  let hit: DanmakuMatch | null = null;
+  if (run.scene === 'playback') {
+    const race = await raceProviders(providers, relaxedQuery);
+    for (const outcome of race.outcomes) attempts.push({ ...outcome.attempt, relaxed: true });
+    hit = race.hit?.match ?? null;
+  } else {
+    for (const provider of providers) {
+      const outcome = await evaluateProvider(provider, relaxedQuery);
+      attempts.push({ ...outcome.attempt, relaxed: true });
+      if (outcome.match !== null) {
+        hit = outcome.match;
+        break;
+      }
+    }
+  }
+  if (hit === null) return null;
+  const candidateYears = collectCandidateYears(attempts);
+  rememberDanmakuYearOverride(run.title, candidateYears.length === 1 ? (candidateYears[0] ?? null) : null);
+  await commitHit(cacheKey, hit, run.episode, true);
+  return {
+    match: hit,
+    via: 'provider',
+    missReason: null,
+    attempts,
+    yearRelaxed: true,
+    ...(candidateYears.length > 0 ? { candidateYears } : {}),
+  };
+}
+
+async function runMatch(run: MatchRun): Promise<DanmakuMatchResult> {
+  const { title, year, effectiveYear, episode, localXml, scene } = run;
+  const query: DanmakuQuery = {
+    title,
+    searchTitle: cleanDanmakuSearchTitle(title),
+    year: effectiveYear,
+    episode,
+    scene,
+  };
+  const attempts: DanmakuAttempt[] = [];
+
+  // ① 缓存（主键按调用方年份：记忆覆盖只改查询年份，不另立第二套缓存键）
+  const cacheKey = danmakuCacheKey(title, year, episode);
+  const cached = await cacheRepo.getDanmaku(cacheKey);
+  if (cached) {
+    // 离线弹幕是否生效、命中过的是哪一条，全靠这一行（缓存命中是「没发请求」的唯一证据）
+    logger.info('弹幕缓存命中', {
+      provider: cached.provider,
+      matchedTitle: cached.matchedTitle,
+      episode,
+      scene,
+      count: cached.comments.length,
+      offsetSec: cached.offsetSec,
+    });
+    return { match: cached, via: 'cache', missReason: null, attempts };
+  }
+
+  // ② 网络源（远端题名与查询片名归一化相等才采用，防串片）
+  //
+  // 实时播放：覆盖面最广的四个内置直连源并行发起，先给出可用结果的胜出；剩下的按原序串行兜底。
+  // 预取：保持串行——下载完成的整季批量 × 4 并发会打进场源风控区（见 `DanmakuQuery.scene`）。
+  if (scene === 'playback') {
+    const group: DanmakuProvider[] = [];
+    for (const provider of PARALLEL_PROVIDERS) {
+      if (provider.available()) group.push(provider);
+      else attempts.push({ provider: provider.id, outcome: 'unavailable' });
+    }
+    if (group.length > 0) {
+      const race = await raceProviders(group, query);
+      for (const outcome of race.outcomes) attempts.push(outcome.attempt);
+      const hit = race.hit?.match;
+      if (hit !== null && hit !== undefined) {
+        await commitHit(cacheKey, hit, episode);
+        return { match: hit, via: 'provider', missReason: null, attempts };
+      }
+    }
+  }
+
+  const providers = scene === 'playback' ? SERIAL_PROVIDERS : [...PARALLEL_PROVIDERS, ...SERIAL_PROVIDERS];
+  for (const provider of providers) {
+    if (!provider.available()) {
+      // 未配置基址/凭据、或在设置里被关掉：不写这条，主因会被念成「源都没答上来」而不是「没配源」
+      attempts.push({ provider: provider.id, outcome: 'unavailable' });
+      continue;
+    }
+    const outcome = await evaluateProvider(provider, query);
+    attempts.push(outcome.attempt);
+    if (outcome.match === null) continue;
+    await commitHit(cacheKey, outcome.match, episode, effectiveYear !== year);
+    return { match: outcome.match, via: 'provider', missReason: null, attempts };
+  }
+
+  // ②.5 年份自动放宽（带闸门：只在候选年份唯一时试一次）
+  const relaxed = await tryYearRelaxed(run, cacheKey, attempts);
+  if (relaxed !== null) return relaxed;
+
+  // ③ 本地 xml 兜底
+  const xml = localXml?.() ?? null;
+  if (xml) {
+    const comments = localXmlProvider.parse(xml);
+    if (comments !== null) {
+      const match: DanmakuMatch = { provider: 'local-xml', matchedTitle: title, offsetSec: 0, comments };
+      await cacheRepo.putDanmaku(cacheKey, match);
+      logger.info('本地弹幕 XML 命中', { episode, count: comments.length });
+      return { match, via: 'local-xml', missReason: null, attempts };
+    }
+    // 用户给了文件却一条没解析出来，和「没给文件」是两件事，必须分开留痕
+    logger.warn('本地弹幕 XML 解析不出条目', { title, episode, bytes: xml.length });
+    attempts.push({ provider: 'local-xml', outcome: 'failed', error: '解析不出 <d> 条目' });
+  }
+
+  logDanmakuMiss(query, attempts, xml !== null);
+  const candidateYears = collectCandidateYears(attempts);
+  return {
+    match: null,
+    via: null,
+    missReason: missReasonOf(attempts),
+    attempts,
+    ...(candidateYears.length > 0 ? { candidateYears } : {}),
+  };
+}
+
 export const danmakuService = {
   /**
    * 匹配一集的弹幕。缓存 → 网络源三级回退 → 本地 xml；结局与主因见 `DanmakuMatchResult`。
    * `localXml` 传入本地 xml 内容读取函数（有值时优先级最低，兜底离线）。
    * `scene` 缺省 `playback`；预取路径必须显式传 `prefetch`，见 `DanmakuQuery.scene`。
+   *
+   * 年份口径：调用方 `year` 仍是缓存主键；实际查询年份先查年份覆盖记忆（`danmakuYearOverride`），
+   * 全部源都因年份不符被拦且候选年份唯一时自动放宽年份再试一轮（`yearRelaxed` 标记）。
    */
   async match(
     title: string,
@@ -335,77 +605,8 @@ export const danmakuService = {
     localXml: (() => string | null) | null = null,
     scene: DanmakuQueryScene = 'playback',
   ): Promise<DanmakuMatchResult> {
-    const query: DanmakuQuery = { title, searchTitle: cleanDanmakuSearchTitle(title), year, episode, scene };
-    const attempts: DanmakuAttempt[] = [];
-
-    // ① 缓存
-    const cacheKey = danmakuCacheKey(title, year, episode);
-    const cached = await cacheRepo.getDanmaku(cacheKey);
-    if (cached) {
-      // 离线弹幕是否生效、命中过的是哪一条，全靠这一行（缓存命中是「没发请求」的唯一证据）
-      logger.info('弹幕缓存命中', {
-        provider: cached.provider,
-        matchedTitle: cached.matchedTitle,
-        episode,
-        scene,
-        count: cached.comments.length,
-        offsetSec: cached.offsetSec,
-      });
-      return { match: cached, via: 'cache', missReason: null, attempts };
-    }
-
-    // ② 网络源（远端题名与查询片名归一化相等才采用，防串片）
-    //
-    // 实时播放：覆盖面最广的四个内置直连源并行发起，先给出可用结果的胜出；剩下的按原序串行兜底。
-    // 预取：保持串行——下载完成的整季批量 × 4 并发会打进场源风控区（见 `DanmakuQuery.scene`）。
-    if (scene === 'playback') {
-      const group: DanmakuProvider[] = [];
-      for (const provider of PARALLEL_PROVIDERS) {
-        if (provider.available()) group.push(provider);
-        else attempts.push({ provider: provider.id, outcome: 'unavailable' });
-      }
-      if (group.length > 0) {
-        const race = await raceProviders(group, query);
-        for (const outcome of race.outcomes) attempts.push(outcome.attempt);
-        const hit = race.hit?.match;
-        if (hit !== null && hit !== undefined) {
-          await commitHit(cacheKey, hit, episode);
-          return { match: hit, via: 'provider', missReason: null, attempts };
-        }
-      }
-    }
-
-    const providers = scene === 'playback' ? SERIAL_PROVIDERS : [...PARALLEL_PROVIDERS, ...SERIAL_PROVIDERS];
-    for (const provider of providers) {
-      if (!provider.available()) {
-        // 未配置基址/凭据、或在设置里被关掉：不写这条，主因会被念成「源都没答上来」而不是「没配源」
-        attempts.push({ provider: provider.id, outcome: 'unavailable' });
-        continue;
-      }
-      const outcome = await evaluateProvider(provider, query);
-      attempts.push(outcome.attempt);
-      if (outcome.match === null) continue;
-      await commitHit(cacheKey, outcome.match, episode);
-      return { match: outcome.match, via: 'provider', missReason: null, attempts };
-    }
-
-    // ③ 本地 xml 兜底
-    const xml = localXml?.() ?? null;
-    if (xml) {
-      const comments = localXmlProvider.parse(xml);
-      if (comments !== null) {
-        const match: DanmakuMatch = { provider: 'local-xml', matchedTitle: title, offsetSec: 0, comments };
-        await cacheRepo.putDanmaku(cacheKey, match);
-        logger.info('本地弹幕 XML 命中', { episode, count: comments.length });
-        return { match, via: 'local-xml', missReason: null, attempts };
-      }
-      // 用户给了文件却一条没解析出来，和「没给文件」是两件事，必须分开留痕
-      logger.warn('本地弹幕 XML 解析不出条目', { title, episode, bytes: xml.length });
-      attempts.push({ provider: 'local-xml', outcome: 'failed', error: '解析不出 <d> 条目' });
-    }
-
-    logDanmakuMiss(query, attempts, xml !== null);
-    return { match: null, via: null, missReason: missReasonOf(attempts), attempts };
+    const effectiveYear = resolveEffectiveYear(title, year);
+    return runMatch({ title, year, effectiveYear, episode, localXml, scene });
   },
 
   /** 弹幕去重（设置 merge 开启时由渲染层调用）：同文本且与上一条保留项相差 ≤1s 时合并 */
@@ -451,15 +652,24 @@ export const danmakuService = {
    *
    * 手动重试必须清缓存——未命中本来就不写缓存，但「命中了串片/命中了旧规则」这两种情况下，
    * 不清就直接把同一条坏结果再端回来，界面看起来像「重试没用」。
+   *
+   * `ignoreYear`（忽略年份）/ `overrideYear`（按指定年份）是用户显式覆盖，优先于年份覆盖记忆；
+   * 命中后把这次覆盖记进记忆，并且缓存仍写在调用方年份的主键下（下次 match 直接命中缓存）。
    */
   async rematch(
     title: string,
     year: number | null,
     episode: number,
-    options?: { ignoreYear?: boolean },
+    options?: { ignoreYear?: boolean; overrideYear?: number },
   ): Promise<DanmakuMatchResult> {
     const originalKey = danmakuCacheKey(title, year, episode);
-    const effectiveYear = options?.ignoreYear ? null : year;
+    const explicit = options?.overrideYear !== undefined || options?.ignoreYear === true;
+    const effectiveYear =
+      options?.overrideYear !== undefined
+        ? options.overrideYear
+        : options?.ignoreYear === true
+          ? null
+          : resolveEffectiveYear(title, year);
     const effectiveKey = danmakuCacheKey(title, effectiveYear, episode);
     await cacheRepo.deleteDanmaku(originalKey);
     if (effectiveKey !== originalKey) await cacheRepo.deleteDanmaku(effectiveKey);
@@ -470,10 +680,10 @@ export const danmakuService = {
       yearRelaxed: options?.ignoreYear === true,
       episode,
     });
-    const result = await this.match(title, effectiveYear, episode, null, 'playback');
-    if (result.match !== null && effectiveKey !== originalKey) {
-      await cacheRepo.putDanmaku(originalKey, result.match);
-      logger.info('弹幕命中：已回填原年份缓存别名', { title, queryYear: year, effectiveYear, episode });
+    const result = await runMatch({ title, year, effectiveYear, episode, localXml: null, scene: 'playback' });
+    if (result.match !== null && explicit && effectiveYear !== year && result.yearRelaxed !== true) {
+      rememberDanmakuYearOverride(title, effectiveYear);
+      logger.info('弹幕命中：已记住年份覆盖', { title, queryYear: year, effectiveYear, episode });
     }
     return result;
   },

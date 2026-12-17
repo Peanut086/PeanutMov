@@ -16,9 +16,10 @@
 import { md5 } from './md5';
 import { requestResponse, requestWithHeaders } from './nativeHttp';
 import { episodeNumberOf, fetchInBatches, parseDurationSec } from './segments';
-import { pickCandidate, titleMatchScore } from './titlePick';
+import { pickCandidateDetailed, titleMatchScore, type PickResult } from './titlePick';
 import type { DanmakuComment } from '@/types';
-import type { DanmakuProvider, DanmakuQuery } from './provider';
+import { yearBlockedResult } from './provider';
+import type { DanmakuProvider, DanmakuProviderYearBlocked, DanmakuQuery } from './provider';
 
 const APP_KEY = '24679788';
 const SEARCH_URL = 'https://search.youku.com/api/search';
@@ -102,7 +103,7 @@ function yearOf(feature: string | undefined): number | null {
 }
 
 /** 片名精度优先于年份（年份只在同分候选内优选）；没有 showId 的卡片不可用，先排除 */
-function pickShow(cards: YoukuSearchCard[], query: DanmakuQuery): YoukuSearchCard | null {
+function pickShow(cards: YoukuSearchCard[], query: DanmakuQuery): PickResult<{ card: YoukuSearchCard; score: number; year: number | null }> {
   const candidates = cards
     .filter((card) => card.showId !== undefined && card.showId.length > 0)
     .map((card) => ({
@@ -110,10 +111,10 @@ function pickShow(cards: YoukuSearchCard[], query: DanmakuQuery): YoukuSearchCar
       score: titleMatchScore(card.titleDTO?.displayName ?? '', query.title),
       year: yearOf(card.feature),
     }));
-  return pickCandidate(candidates, query.year)?.card ?? null;
+  return pickCandidateDetailed(candidates, query.year);
 }
 
-async function searchShow(query: DanmakuQuery): Promise<YoukuSearchCard | null> {
+async function searchShow(query: DanmakuQuery): Promise<YoukuSearchCard | DanmakuProviderYearBlocked | null> {
   const params = new URLSearchParams({
     keyword: query.searchTitle ?? query.title,
     site: '1',
@@ -133,7 +134,9 @@ async function searchShow(query: DanmakuQuery): Promise<YoukuSearchCard | null> 
     },
   );
   const cards = (response.pageComponentList ?? []).map((component) => component.commonData);
-  return pickShow(cards.filter((card): card is YoukuSearchCard => card !== undefined), query);
+  const pick = pickShow(cards.filter((card): card is YoukuSearchCard => card !== undefined), query);
+  if (pick.picked !== null) return pick.picked.card;
+  return pick.yearBlocked ? yearBlockedResult(pick.candidateYears) : null;
 }
 
 /* ---------- 分集 ---------- */
@@ -455,7 +458,9 @@ export const youkuProvider: DanmakuProvider = {
   async match(query) {
     if (query.episode < 1) return null;
     const show = await searchShow(query);
-    if (show === null || show.showId === undefined) return null;
+    if (show === null) return null;
+    if ('yearBlocked' in show) return show;
+    if (show.showId === undefined) return null;
 
     const episode = await resolveEpisode(show.showId, query.episode, query.signal);
     if (episode === null || episode.durationSec < MIN_FEATURE_LENGTH_SEC) return null;

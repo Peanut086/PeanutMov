@@ -6,7 +6,13 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { cleanDanmakuSearchTitle, pickCandidate, titleMatchScore, type Scored } from '@/services/danmaku/titlePick';
+import {
+  cleanDanmakuSearchTitle,
+  pickCandidate,
+  pickCandidateDetailed,
+  titleMatchScore,
+  type Scored,
+} from '@/services/danmaku/titlePick';
 import { seasonOfTitle } from '@/sources/douban/playMatch';
 
 describe('cleanDanmakuSearchTitle', () => {
@@ -64,6 +70,46 @@ describe('pickCandidate', () => {
     expect(pickCandidate([cand('无关', 0, 2013)], 2013)).toBeNull();
     expect(pickCandidate([], 2013)).toBeNull();
     expect(pickCandidate([cand('甲', 1, null)], null)?.item).toBe('甲');
+  });
+});
+
+describe('pickCandidateDetailed', () => {
+  function cand(item: string, score: number, year: number | null): Scored & { item: string } {
+    return { item, score, year };
+  }
+
+  it('年份不符时交回最高分池内的候选年份（去重升序），而不是静默返回 null', () => {
+    const pool = [cand('甲', 2, 2024), cand('乙', 2, 2019), cand('丙', 2, 2024), cand('低分', 1, 2018)];
+    expect(pickCandidateDetailed(pool, 2006)).toEqual({
+      picked: null,
+      yearBlocked: true,
+      candidateYears: [2019, 2024],
+    });
+  });
+
+  it('年份指向低分候选时同样归入 yearBlocked，且只报最高分池内的年份', () => {
+    const pool = [cand('士兵突击 第2季', 1, 2013), cand('士兵突击', 2, 2006)];
+    expect(pickCandidateDetailed(pool, 2013)).toEqual({
+      picked: null,
+      yearBlocked: true,
+      candidateYears: [2006],
+    });
+  });
+
+  it('最高分池内没有任何年份时不拦，按顺序取首条', () => {
+    expect(pickCandidateDetailed([cand('甲', 2, null), cand('乙', 2, 2013)], 2013)).toEqual({
+      picked: { item: '乙', score: 2, year: 2013 },
+      yearBlocked: false,
+      candidateYears: [],
+    });
+  });
+
+  it('无候选达到精度门槛时不算 yearBlocked', () => {
+    expect(pickCandidateDetailed([cand('无关', 0, 2013)], 2013)).toEqual({
+      picked: null,
+      yearBlocked: false,
+      candidateYears: [],
+    });
   });
 });
 

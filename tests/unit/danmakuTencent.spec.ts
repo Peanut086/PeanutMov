@@ -111,7 +111,7 @@ describe('tencentProvider', () => {
     // 2024 只有「庆余年第二季」，与查询「庆余年」只满足去噪同名；完全同名那条是 2019
     const result = await tencentProvider.match({ title: '庆余年', year: 2024, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2019] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -143,7 +143,7 @@ describe('tencentProvider', () => {
 
     const result = await tencentProvider.match({ title: '士兵突击', year: 2013, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2006] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 
@@ -152,7 +152,7 @@ describe('tencentProvider', () => {
 
     const result = await tencentProvider.match({ title: '庆余年第二季', year: 2019, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2024] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 

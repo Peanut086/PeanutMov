@@ -188,7 +188,7 @@ function comments(count: number): DanmakuComment[] {
   })) as unknown as DanmakuComment[];
 }
 
-function hit(count: number, offsetSec = 0): DanmakuMatchResult {
+function hit(count: number, offsetSec = 0, yearRelaxed = false): DanmakuMatchResult {
   return {
     match: {
       provider: 'dandanplay',
@@ -199,11 +199,18 @@ function hit(count: number, offsetSec = 0): DanmakuMatchResult {
     via: 'provider',
     missReason: null,
     attempts: [],
+    ...(yearRelaxed ? { yearRelaxed: true } : {}),
   };
 }
 
-function miss(reason: DanmakuMissReason): DanmakuMatchResult {
-  return { match: null, via: null, missReason: reason, attempts: [] };
+function miss(reason: DanmakuMissReason, candidateYears?: number[]): DanmakuMatchResult {
+  return {
+    match: null,
+    via: null,
+    missReason: reason,
+    attempts: [],
+    ...(candidateYears !== undefined ? { candidateYears } : {}),
+  };
 }
 
 const firstOverlay = () => stub.overlays[0];
@@ -503,6 +510,49 @@ describe('useDanmakuPanel · 自动路径不刷屏，手动路径每次都答', 
     await settled();
     expect(stub.toastInfo).toHaveBeenCalledWith('弹幕加载出错了，可在弹幕设置里重试', 2800);
     expect(panel.danmakuChipReading.value).toBe('出错');
+  });
+});
+
+describe('useDanmakuPanel · 年份放宽与按年份重试', () => {
+  const RELAX_HINT = '源站年份与本机不同，已自动放宽年份匹配了弹幕';
+
+  it('自动放宽命中只披露一次，手动重匹配每次都答', async () => {
+    const { source, panel } = setup(async () => hit(6, 0, true));
+    await settled();
+    expect(toastTimes(RELAX_HINT)).toBe(1);
+
+    source.identity.value = EP2;
+    await settled();
+    expect(toastTimes(RELAX_HINT)).toBe(1);
+
+    stub.rematch.mockResolvedValue(hit(6, 0, true));
+    await panel.rematchDanmaku();
+    expect(toastTimes(RELAX_HINT)).toBe(2);
+  });
+
+  it('普通命中不念年份披露', async () => {
+    setup(async () => hit(3));
+    await settled();
+    expect(toastTimes(RELAX_HINT)).toBe(0);
+  });
+
+  it('年份被拦也允许忽略年份，候选年份交给按年份重试', async () => {
+    const { panel } = setup(async () => miss('year_blocked', [2019, 2024]));
+    await settled();
+    expect(panel.canIgnoreDanmakuYear.value).toBe(true);
+    expect(panel.danmakuCandidateYears.value).toEqual([2019, 2024]);
+
+    stub.rematch.mockResolvedValue(hit(5));
+    await panel.rematchDanmakuWithYear(2024);
+    expect(stub.toastInfo).toHaveBeenCalledWith('正在按 2024 年重新匹配本集弹幕…', 1600);
+    expect(stub.rematch).toHaveBeenCalledWith('测试剧', 2024, 1, { overrideYear: 2024 });
+    expect(panel.danmakuChipReading.value).toBe('5 条');
+  });
+
+  it('命中后候选年份清空', async () => {
+    const { panel } = setup(async () => hit(2));
+    await settled();
+    expect(panel.danmakuCandidateYears.value).toEqual([]);
   });
 });
 

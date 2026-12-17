@@ -3008,6 +3008,7 @@ const {
   danmakuSettings,
   danmakuChipReading,
   canIgnoreDanmakuYear,
+  danmakuCandidateYears,
   danmakuContrastBlocked,
   rhythmBandData,
   danmakuPick,
@@ -3023,6 +3024,7 @@ const {
   toggleDanmaku,
   rematchDanmaku,
   rematchDanmakuIgnoringYear,
+  rematchDanmakuWithYear,
   importLocalDanmaku,
   onDanmakuLike,
 } = useDanmakuPanel({
@@ -4421,6 +4423,8 @@ watch(danmakuSidecarOpen, (open) => {
       :import-xml="importLocalDanmaku"
       :rematch="rematchDanmaku"
       :rematch-ignore-year="canIgnoreDanmakuYear ? rematchDanmakuIgnoringYear : null"
+      :candidate-years="danmakuCandidateYears"
+      :rematch-with-year="rematchDanmakuWithYear"
       appearance-read-only
       @open-style="
         danmakuOpen = false;

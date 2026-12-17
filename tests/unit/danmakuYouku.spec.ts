@@ -173,7 +173,7 @@ describe('youkuProvider', () => {
 
     const result = await youkuProvider.match({ title: '甄嬛传', year: 2024, episode: 1 });
 
-    expect(result).toBeNull();
+    expect(result).toMatchObject({ yearBlocked: true, candidateYears: [2011] });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 

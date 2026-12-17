@@ -6,11 +6,12 @@
  * 注意：搜索接口缺 `Origin: https://v.qq.com` 会返回 ret=20607（空结果），不是 403。
  */
 import { requestWithHeaders } from './nativeHttp';
-import { pickCandidate, titleMatchScore } from './titlePick';
+import { pickCandidateDetailed, titleMatchScore, type PickResult } from './titlePick';
 import { seasonOfTitle } from '@/sources/douban/playMatch';
 import { DANMAKU_MIN_COMMENTS } from '@/shared/constants';
 import { logger } from '@/shared/logger';
 import type { DanmakuComment } from '@/types';
+import { yearBlockedResult } from './provider';
 import type { DanmakuProvider, DanmakuQuery } from './provider';
 
 const SEARCH_URL =
@@ -127,7 +128,7 @@ interface CoverCandidate {
  * 再按「片名精确度 > 年份」选——年份只在最高分候选内做优选，
  * 不许把去噪同名的候选顶到完全同名候选前面（站点错标年份时会整集串片）。
  */
-function pickCover(items: TenSearchItem[], query: DanmakuQuery): CoverCandidate | null {
+function pickCover(items: TenSearchItem[], query: DanmakuQuery): PickResult<CoverCandidate> {
   const querySeason = seasonOfTitle(query.title);
 
   const candidates: CoverCandidate[] = [];
@@ -144,7 +145,7 @@ function pickCover(items: TenSearchItem[], query: DanmakuQuery): CoverCandidate 
     const year = item.videoInfo?.year;
     candidates.push({ cid, title, year: year && year > 0 ? year : null, score });
   }
-  return pickCandidate(candidates, query.year);
+  return pickCandidateDetailed(candidates, query.year);
 }
 
 /** 分集 vid 按正片顺序返回（float_vinfo2 的 video_ids 与选集一一对应） */
@@ -240,8 +241,11 @@ export const tencentProvider: DanmakuProvider = {
   async match(query) {
     if (query.episode < 1) return null;
     const items = await searchItems(query.searchTitle ?? query.title, query.signal);
-    const cover = pickCover(items, query);
-    if (cover === null) return null;
+    const pick = pickCover(items, query);
+    if (pick.picked === null) {
+      return pick.yearBlocked ? yearBlockedResult(pick.candidateYears) : null;
+    }
+    const cover = pick.picked;
 
     const { title, videoIds } = await fetchEpisodeVids(cover.cid, query.signal);
     if (videoIds.length < query.episode) {

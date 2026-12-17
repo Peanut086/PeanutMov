@@ -8,9 +8,10 @@
  */
 import { requestWithHeaders } from './nativeHttp';
 import { episodeNumberOf, fetchInBatches, indexByNumber, parseDurationSec } from './segments';
-import { pickCandidate, titleMatchScore } from './titlePick';
+import { pickCandidateDetailed, titleMatchScore, type PickResult } from './titlePick';
 import type { DanmakuComment } from '@/types';
-import type { DanmakuProvider, DanmakuQuery } from './provider';
+import { yearBlockedResult } from './provider';
+import type { DanmakuProvider, DanmakuProviderYearBlocked, DanmakuQuery } from './provider';
 
 const SEARCH_URL = 'https://mobileso.bz.mgtv.com/applet/search/v1';
 const EPISODES_URL = 'https://pcweb.api.mgtv.com/episode/list';
@@ -77,14 +78,14 @@ function yearOf(desc: string[] | undefined): number | null {
  * 搜索结果选正片：片名精确度优先于年份（年份只在同分候选内优选）。
  * 芒果的同名条目常是「正片（无标注）+ 第N季/精华版」，让年份越级就会串片。
  */
-function pickVideoId(items: MgtvSearchItem[], query: DanmakuQuery): string | null {
+function pickVideoId(items: MgtvSearchItem[], query: DanmakuQuery): PickResult<{ vid: string; score: number; year: number | null }> {
   const candidates = items
     .filter((item) => item.vid !== undefined)
     .map((item) => {
       const title = (item.title ?? '').replace(/<[^>]*>/g, '').trim();
       return { vid: String(item.vid), score: titleMatchScore(title, query.title), year: yearOf(item.desc) };
     });
-  return pickCandidate(candidates, query.year)?.vid ?? null;
+  return pickCandidateDetailed(candidates, query.year);
 }
 
 /** `/b/615428/22328413.html` → 专辑号 cid（弹幕接口必填） */
@@ -119,13 +120,15 @@ async function fetchEpisodes(
   return { list, title };
 }
 
-async function searchVideoId(query: DanmakuQuery): Promise<string | null> {
+async function searchVideoId(query: DanmakuQuery): Promise<string | DanmakuProviderYearBlocked | null> {
   const response = await requestWithHeaders<MgtvSearchResponse>(
     `${SEARCH_URL}?q=${encodeURIComponent(query.searchTitle ?? query.title)}&pn=1&pc=20`,
     { headers: MGTV_HEADERS, responseType: 'json', timeoutMs: 8000, retries: 0, signal: query.signal },
   );
   const items = (response.data?.contents ?? []).flatMap((group) => group.data ?? []);
-  return pickVideoId(items, query);
+  const pick = pickVideoId(items, query);
+  if (pick.picked !== null) return pick.picked.vid;
+  return pick.yearBlocked ? yearBlockedResult(pick.candidateYears) : null;
 }
 
 /**
@@ -154,6 +157,7 @@ export const mgtvProvider: DanmakuProvider = {
     if (query.episode < 1) return null;
     const videoId = await searchVideoId(query);
     if (videoId === null) return null;
+    if (typeof videoId !== 'string') return videoId;
 
     const { list, title } = await fetchEpisodes(videoId, query.episode, query.signal);
     const target = pickEpisode(list, query.episode);

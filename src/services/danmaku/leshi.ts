@@ -15,10 +15,11 @@
  * 版权现状：乐视片库大量下架，搜索能命中本名才继续，命中不到直接放弃（不拿花絮/cut 版顶）。
  */
 import { requestWithHeaders } from './nativeHttp';
-import { pickCandidate, titleMatchScore } from './titlePick';
+import { pickCandidateDetailed, titleMatchScore, type PickResult } from './titlePick';
 import { fetchInBatches, parseDurationSec } from './segments';
 import { stripTitleNoise } from '@/sources/douban/playMatch';
 import type { DanmakuComment } from '@/types';
+import { yearBlockedResult } from './provider';
 import type { DanmakuProvider, DanmakuQuery } from './provider';
 
 const SEARCH_URL = 'https://so.le.com/s';
@@ -103,13 +104,13 @@ function parseResults(html: string): LeResult[] {
  * 候选按片名精度选：归一化相等优先，年份只在同分候选内做优选。
  * cut 版/花絮/纪录片与前缀同名的衍生条目在精度分层里自然落到低分。
  */
-function pickResult(results: LeResult[], query: DanmakuQuery): LeResult | null {
+function pickResult(results: LeResult[], query: DanmakuQuery): PickResult<{ item: LeResult; score: number; year: number | null }> {
   const candidates = results.map((item) => ({
     item,
     score: titleMatchScore(item.title, query.title),
     year: item.year,
   }));
-  return pickCandidate(candidates, query.year)?.item ?? null;
+  return pickCandidateDetailed(candidates, query.year);
 }
 
 /* ---------- 本集时长与类型 ---------- */
@@ -185,8 +186,11 @@ export const leshiProvider: DanmakuProvider = {
       `${SEARCH_URL}?from=pc&wd=${encodeURIComponent(query.searchTitle ?? query.title)}`,
       { headers: LE_HEADERS, responseType: 'text', timeoutMs: 8000, retries: 0, signal: query.signal },
     );
-    const result = pickResult(parseResults(html), query);
-    if (result === null) return null;
+    const pick = pickResult(parseResults(html), query);
+    if (pick.picked === null) {
+      return pick.yearBlocked ? yearBlockedResult(pick.candidateYears) : null;
+    }
+    const result = pick.picked.item;
 
     const vid =
       query.episode === 1

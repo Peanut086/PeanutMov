@@ -12,9 +12,10 @@ import { decompress } from 'brotli';
 import { md5 } from './md5';
 import { requestBytes, requestWithHeaders } from './nativeHttp';
 import { episodeNumberOf, fetchInBatches, parseDurationSec } from './segments';
-import { pickCandidate, titleMatchScore, type Scored } from './titlePick';
+import { pickCandidateDetailed, titleMatchScore, type PickResult, type Scored } from './titlePick';
 import type { DanmakuComment } from '@/types';
-import type { DanmakuProvider, DanmakuQuery } from './provider';
+import { yearBlockedResult } from './provider';
+import type { DanmakuProvider, DanmakuProviderYearBlocked, DanmakuQuery } from './provider';
 
 const SEARCH_URL = 'https://mesh.if.iqiyi.com/portal/lw/search/homePageV3';
 const EPISODES_URL = 'https://pcw-api.iqiyi.com/albums/album/avlistinfo';
@@ -92,7 +93,7 @@ function toHit(album: IqiyiAlbum | undefined): AlbumHit | null {
   return { albumId: String(id), title: (album.title ?? '').replace(/<[^>]*>/g, '').trim() };
 }
 
-function pickAlbum(albums: IqiyiAlbum[], query: DanmakuQuery): AlbumHit | null {
+function pickAlbum(albums: IqiyiAlbum[], query: DanmakuQuery): PickResult<AlbumHit & Scored> {
   const candidates: Array<AlbumHit & Scored> = [];
   for (const album of albums) {
     if (!isEpisodeNumbered(album)) continue;
@@ -101,12 +102,11 @@ function pickAlbum(albums: IqiyiAlbum[], query: DanmakuQuery): AlbumHit | null {
     candidates.push({ ...hit, score: titleMatchScore(hit.title, query.title), year: yearOf(album) });
   }
   // 片名精确度优先于年份：爱奇艺的搜后卡片同名不同年很多，让年份越级就会串到另一季
-  const chosen = pickCandidate(candidates, query.year);
-  return chosen === null ? null : { albumId: chosen.albumId, title: chosen.title };
+  return pickCandidateDetailed(candidates, query.year);
 }
 
 /** 搜索接口被风控时 code 为 -1；空结果不是错误，返回 null 由调用方回退下一源 */
-async function searchAlbum(query: DanmakuQuery): Promise<AlbumHit | null> {
+async function searchAlbum(query: DanmakuQuery): Promise<AlbumHit | DanmakuProviderYearBlocked | null> {
   const params = new URLSearchParams({
     key: query.searchTitle ?? query.title,
     current_page: '1',
@@ -140,7 +140,9 @@ async function searchAlbum(query: DanmakuQuery): Promise<AlbumHit | null> {
     if (template.albumInfo) albums.push(template.albumInfo);
     albums.push(...(template.intentAlbumInfos ?? []));
   }
-  return pickAlbum(albums, query);
+  const pick = pickAlbum(albums, query);
+  if (pick.picked !== null) return { albumId: pick.picked.albumId, title: pick.picked.title };
+  return pick.yearBlocked ? yearBlockedResult(pick.candidateYears) : null;
 }
 
 /** 分集列表：接口每页 30 条，按 `total` 或目标集号提前收敛 */
@@ -314,6 +316,7 @@ export const iqiyiProvider: DanmakuProvider = {
     if (query.episode < 1) return null;
     const album = await searchAlbum(query);
     if (album === null) return null;
+    if ('yearBlocked' in album) return album;
 
     const episode = await fetchEpisode(album.albumId, query.episode, query.signal);
     const tvid = episode?.tvId === undefined ? null : String(episode.tvId);

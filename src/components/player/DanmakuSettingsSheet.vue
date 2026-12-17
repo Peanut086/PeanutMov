@@ -30,6 +30,9 @@ const props = withDefaults(defineProps<{
   rematch?: (() => void | Promise<void>) | null;
   /** 仅在源站年份可疑且本轮未命中时出现，由播放页决定是否可放宽年份。 */
   rematchIgnoreYear?: (() => void | Promise<void>) | null;
+  /** 源站年份被拦且候选年份唯一时不自动放宽，改为让用户按候选年份重试（空数组 = 不展示） */
+  candidateYears?: number[];
+  rematchWithYear?: ((year: number) => void | Promise<void>) | null;
   /**
    * P-J：播放页里观感参数（字号/透明度/速度/区域/安全区/合并）的主人是弹幕样式面板，
    * 两处都能写就会互相顶掉，所以这里退成回显 + 直达。设置页没有样式面板，保持可写。
@@ -39,6 +42,8 @@ const props = withDefaults(defineProps<{
   importXml: null,
   rematch: null,
   rematchIgnoreYear: null,
+  candidateYears: () => [],
+  rematchWithYear: null,
   appearanceReadOnly: false,
 });
 const emit = defineEmits<{
@@ -157,6 +162,16 @@ async function onRematch(ignoreYear = false): Promise<void> {
   try {
     if (ignoreYear) await props.rematchIgnoreYear?.();
     else await props.rematch?.();
+  } finally {
+    rematching.value = false;
+  }
+}
+
+async function onRematchWithYear(year: number): Promise<void> {
+  if (rematching.value) return;
+  rematching.value = true;
+  try {
+    await props.rematchWithYear?.(year);
   } finally {
     rematching.value = false;
   }
@@ -296,6 +311,24 @@ async function onRematch(ignoreYear = false): Promise<void> {
         <p class="danmaku-sheet__hint">只放宽年份，仍会校验片名与季号；命中后本集直接记住结果。</p>
       </div>
 
+      <div v-if="props.rematchWithYear && props.candidateYears.length > 0" class="danmaku-sheet__field">
+        <p class="danmaku-sheet__hint">
+          源站同名条目有多个年份，未自动选择，点一个年份重试本集（命中后会记住这个选择）：
+        </p>
+        <div class="danmaku-sheet__years">
+          <button
+            v-for="year in props.candidateYears"
+            :key="year"
+            type="button"
+            class="btn btn--secondary btn--sm"
+            :disabled="rematching"
+            @click="onRematchWithYear(year)"
+          >
+            {{ rematching ? "正在重新匹配…" : `按 ${year} 年重试` }}
+          </button>
+        </div>
+      </div>
+
       <div class="danmaku-sheet__field">
         <label class="field__label" for="danmaku-danmuapi-base">自建弹幕聚合服务地址（可选，danmu_api / LogVar 弹幕 API）</label>
         <input
@@ -312,8 +345,10 @@ async function onRematch(ignoreYear = false): Promise<void> {
         />
         <button type="button" class="btn btn--secondary btn--sm" @click="saveDanmuApiBase">保存地址</button>
         <p class="field__hint">
-          能匹配到哪些平台取决于你部署时的 SOURCE_ORDER（上游默认只含豆瓣/360/人人/韩剧，
-          咪咕、巴哈、B 站等需自行加进该变量）。
+          能匹配到哪些平台取决于部署时的 SOURCE_ORDER：上游默认只含豆瓣/360/人人/韩剧。
+          想补咪咕，请把 migu 加进该变量（无需凭据，但仅长剧有弹幕）；
+          巴哈等境外源需配 PROXY_URL，B 站完整弹幕需配 BILIBILI_COOKIE。
+          本应用不内置公共实例，地址需由你自己部署。
         </p>
         <p v-if="danmuApiInvalid" class="field__error" role="alert">
           地址无效：需以 http:// 或 https:// 开头，且不含账号密码。未保存，原地址仍可用。
@@ -389,5 +424,11 @@ async function onRematch(ignoreYear = false): Promise<void> {
   margin: 0;
   font: var(--text-caption);
   color: var(--color-text-secondary);
+}
+
+.danmaku-sheet__years {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 </style>

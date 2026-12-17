@@ -216,7 +216,7 @@ export interface DanmakuProvider {
   /** 该 Provider 当前是否可用（凭据缺失等） */
   available(): boolean;
   /** 匹配成功返回弹幕、远端回传的题名（供阈值校验）与该源的时间轴偏移；无匹配返回 null */
-  match(query: DanmakuQuery): Promise<DanmakuProviderMatch | null>;
+  match(query: DanmakuQuery): Promise<DanmakuProviderResult>;
 }
 
 /** Provider 命中结果 */
@@ -225,6 +225,26 @@ export interface DanmakuProviderMatch {
   matchedTitle: string | null;
   /** 弹幕时间轴偏移（秒），缺省 0 */
   offsetSec?: number;
+}
+
+/**
+ * 年份被选片闸门拦下：片名/季号已收敛进同名池，但池内年份全与查询不符。
+ * 交回池内候选年份，让服务层决定是否自动放宽年份重试，或交给用户按年份重试。
+ */
+export interface DanmakuProviderYearBlocked {
+  readonly yearBlocked: true;
+  /** 池内可校验的候选年份（去重升序） */
+  readonly candidateYears: number[];
+  /** 与 DanmakuProviderMatch 对齐的空载荷：调用方只看 yearBlocked，但旧调用点可直接取字段 */
+  readonly comments: DanmakuComment[];
+  readonly matchedTitle: null;
+  readonly offsetSec?: number;
+}
+
+export type DanmakuProviderResult = DanmakuProviderMatch | DanmakuProviderYearBlocked | null;
+
+export function yearBlockedResult(candidateYears: number[]): DanmakuProviderYearBlocked {
+  return { yearBlocked: true, candidateYears, comments: [], matchedTitle: null };
 }
 
 /** 文件名形态的查询串：弹弹play 的文件识别按文件名做模糊匹配 */

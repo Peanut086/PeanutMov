@@ -248,7 +248,10 @@ describe('iqiyiProvider', () => {
       return Promise.resolve({});
     }) as never);
 
-    expect(await iqiyiProvider.match({ title: '狂飙', year: 2019, episode: 1 })).toBeNull();
+    expect(await iqiyiProvider.match({ title: '狂飙', year: 2019, episode: 1 })).toMatchObject({
+      yearBlocked: true,
+      candidateYears: [2023],
+    });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 

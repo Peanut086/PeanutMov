@@ -10,6 +10,7 @@ import { tencentProvider } from '@/services/danmaku/tencent';
 import {
   DANMAKU_CHIP_MISS,
   DANMAKU_MISS_GUIDANCE,
+  DANMAKU_YEAR_OVERRIDE_KEY,
   danmakuService,
   thinComments,
   type DanmakuMissReason,
@@ -89,7 +90,7 @@ describe('danmakuService 回退链（AC-126）', () => {
     }) as never);
   }
 
-  function routeTencentSoldiers(): void {
+  function routeTencentSoldiers(title = '士兵突击', platformYear = 2006): void {
     route((url) => {
       if (host(url, 'pbaccess.video.qq.com')) {
         return {
@@ -98,14 +99,14 @@ describe('danmakuService 回退链（AC-126）', () => {
             areaBoxList: [
               {
                 boxId: 'MainNeed',
-                itemList: [{ doc: { id: 'soldiers2006' }, videoInfo: { title: '士兵突击', year: 2006 } }],
+                itemList: [{ doc: { id: 'soldiers2006' }, videoInfo: { title, year: platformYear } }],
               },
             ],
           },
         };
       }
       if (host(url, 'node.video.qq.com')) {
-        return { c: { title: '士兵突击', video_ids: Array.from({ length: 30 }, (_, index) => `soldierEp${index + 1}`) } };
+        return { c: { title, video_ids: Array.from({ length: 30 }, (_, index) => `soldierEp${index + 1}`) } };
       }
       if (url.includes('/barrage/base/')) {
         return { segment_index: { '0': { segment_start: '0', segment_name: 't/v1/0/30000' } } };
@@ -150,6 +151,8 @@ describe('danmakuService 回退链（AC-126）', () => {
     globalThis.localStorage?.setItem('peanutmov.danmaku.dandanplay.secret', 'test-secret');
     // 自建聚合源默认停用，个别用例显式配置基址
     setDanmuApiBaseUrl('');
+    // 年份覆盖记忆落 localStorage，跨用例会串味
+    globalThis.localStorage?.removeItem(DANMAKU_YEAR_OVERRIDE_KEY);
   });
 
   it('配置了聚合服务基址时：六个直连源之后、dandanplay 之前命中 danmu-api', async () => {
@@ -438,27 +441,144 @@ describe('danmakuService 回退链（AC-126）', () => {
     expect(result.match?.provider).toBe('dandanplay');
   });
 
-  it('源站错标年份时，手动忽略年份可命中并回填原年份缓存', async () => {
+  it('源站错标年份时自动放宽年份命中并记住候选年，下一集直接按记住的年份查', async () => {
     routeTencentSoldiers();
 
-    const strict = await danmakuService.match('士兵突击', 2013, 10);
-    expect(strict.match).toBeNull();
-
-    const rematch = danmakuService.rematch as unknown as (
-      title: string,
-      year: number | null,
-      episode: number,
-      options?: { ignoreYear?: boolean },
-    ) => ReturnType<typeof danmakuService.rematch>;
-    const relaxed = await rematch.call(danmakuService, '士兵突击', 2013, 10, { ignoreYear: true });
-    expect(relaxed.match?.provider).toBe('tencent');
-    expect(relaxed.match?.comments).toHaveLength(DANMAKU_MIN_COMMENTS);
+    const auto = await danmakuService.match('士兵突击', 2013, 10);
+    expect(auto.match?.provider).toBe('tencent');
+    expect(auto.match?.comments).toHaveLength(DANMAKU_MIN_COMMENTS);
+    expect(auto.yearRelaxed).toBe(true);
+    expect(auto.candidateYears).toEqual([2006]);
+    expect(auto.attempts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: 'tencent', outcome: 'year_blocked', candidateYears: [2006] }),
+        expect.objectContaining({ provider: 'tencent', outcome: 'hit', relaxed: true }),
+      ]),
+    );
+    expect(JSON.parse(globalThis.localStorage.getItem(DANMAKU_YEAR_OVERRIDE_KEY) ?? '{}')).toEqual({
+      士兵突击: 2006,
+    });
 
     mockedRequest.mockClear();
     const cached = await danmakuService.match('士兵突击', 2013, 10);
     expect(cached.via).toBe('cache');
     expect(cached.match?.provider).toBe('tencent');
     expect(mockedRequest).not.toHaveBeenCalled();
+
+    // 下一集不再经过 year_blocked 那一轮，直接用记住的 2006 年发请求
+    const tencentMatch = vi.spyOn(tencentProvider, 'match');
+    try {
+      const next = await danmakuService.match('士兵突击', 2013, 14);
+      expect(next.match?.provider).toBe('tencent');
+      expect(next.yearRelaxed).toBeUndefined();
+      expect(tencentMatch).toHaveBeenCalledWith(
+        expect.objectContaining({ title: '士兵突击', year: 2006, episode: 14 }),
+      );
+      expect(tencentMatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ episode: 14, year: 2013 }),
+      );
+    } finally {
+      tencentMatch.mockRestore();
+    }
+  });
+
+  it('候选年份不唯一时不自动放宽，按用户选定的年份重试并记住这个选择', async () => {
+    route((url) => {
+      if (host(url, 'pbaccess.video.qq.com')) {
+        return {
+          ret: 0,
+          data: {
+            areaBoxList: [
+              {
+                boxId: 'MainNeed',
+                itemList: [
+                  { doc: { id: 'multi2024' }, videoInfo: { title: '多云剧', year: 2024 } },
+                  { doc: { id: 'multi2019' }, videoInfo: { title: '多云剧', year: 2019 } },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (host(url, 'node.video.qq.com')) {
+        return { c: { title: '多云剧', video_ids: Array.from({ length: 30 }, (_, index) => `multiEp${index + 1}`) } };
+      }
+      if (url.includes('/barrage/base/')) {
+        return { segment_index: { '0': { segment_start: '0', segment_name: 't/v1/0/30000' } } };
+      }
+      if (url.includes('/barrage/segment/')) {
+        return {
+          barrage_list: Array.from({ length: DANMAKU_MIN_COMMENTS }, (_, index) => ({
+            content: `多云弹幕${index}`,
+            time_offset: `${index * 5000}`,
+          })),
+        };
+      }
+      return undefined;
+    });
+
+    const blocked = await danmakuService.match('多云剧', 2013, 15);
+    expect(blocked.match).toBeNull();
+    expect(blocked.missReason).toBe('year_blocked');
+    expect(blocked.candidateYears).toEqual([2019, 2024]);
+    expect(blocked.attempts.find((a) => a.provider === 'tencent')).toMatchObject({
+      outcome: 'year_blocked',
+      candidateYears: [2019, 2024],
+    });
+    expect(globalThis.localStorage.getItem(DANMAKU_YEAR_OVERRIDE_KEY)).toBeNull();
+
+    mockedRequest.mockClear();
+    const chosen = await danmakuService.rematch('多云剧', 2013, 15, { overrideYear: 2024 });
+    expect(chosen.match?.provider).toBe('tencent');
+    expect(chosen.match?.comments[0]?.text).toBe('多云弹幕0');
+    expect(chosen.yearRelaxed).toBeUndefined();
+    const nodeCall = mockedRequest.mock.calls.find(([url]) => host(String(url), 'node.video.qq.com'));
+    expect(String(nodeCall?.[0])).toContain('cid=multi2024');
+    expect(JSON.parse(globalThis.localStorage.getItem(DANMAKU_YEAR_OVERRIDE_KEY) ?? '{}')).toEqual({
+      多云剧: 2024,
+    });
+
+    const tencentMatch = vi.spyOn(tencentProvider, 'match');
+    try {
+      const next = await danmakuService.match('多云剧', 2013, 16);
+      expect(next.match?.provider).toBe('tencent');
+      expect(tencentMatch).toHaveBeenCalledWith(
+        expect.objectContaining({ title: '多云剧', year: 2024, episode: 16 }),
+      );
+    } finally {
+      tencentMatch.mockRestore();
+    }
+  });
+
+  it('手动忽略年份命中后记住「忽略年份」，下一集不再按原年份被拦', async () => {
+    routeTencentSoldiers('忽略年剧', 2006);
+
+    const relaxed = await danmakuService.rematch('忽略年剧', 2000, 20, { ignoreYear: true });
+    expect(relaxed.match?.provider).toBe('tencent');
+    expect(JSON.parse(globalThis.localStorage.getItem(DANMAKU_YEAR_OVERRIDE_KEY) ?? '{}')).toEqual({
+      忽略年剧: null,
+    });
+
+    const tencentMatch = vi.spyOn(tencentProvider, 'match');
+    try {
+      const next = await danmakuService.match('忽略年剧', 2000, 21);
+      expect(next.match?.provider).toBe('tencent');
+      expect(tencentMatch).toHaveBeenCalledWith(
+        expect.objectContaining({ title: '忽略年剧', year: null, episode: 21 }),
+      );
+    } finally {
+      tencentMatch.mockRestore();
+    }
+  });
+
+  it('预取也走自动放宽年份并记住候选年', async () => {
+    routeTencentSoldiers('预取错年剧', 2006);
+
+    const prefetched = await danmakuService.prefetch('预取错年剧', 2013, 1);
+    expect(prefetched).toEqual({ count: DANMAKU_MIN_COMMENTS, provider: 'tencent' });
+    expect(JSON.parse(globalThis.localStorage.getItem(DANMAKU_YEAR_OVERRIDE_KEY) ?? '{}')).toEqual({
+      预取错年剧: 2006,
+    });
   });
 
   it('手动忽略年份仍拒绝同名第二季，不能把放宽年份变成串片', async () => {
@@ -488,13 +608,7 @@ describe('danmakuService 回退链（AC-126）', () => {
 
     const tencentMatch = vi.spyOn(tencentProvider, 'match');
     try {
-      const rematch = danmakuService.rematch as unknown as (
-        title: string,
-        year: number | null,
-        episode: number,
-        options?: { ignoreYear?: boolean },
-      ) => ReturnType<typeof danmakuService.rematch>;
-      const relaxed = await rematch.call(danmakuService, '士兵突击', 2013, 12, { ignoreYear: true });
+      const relaxed = await danmakuService.rematch('士兵突击', 2013, 12, { ignoreYear: true });
       expect(tencentMatch).toHaveBeenCalledWith(expect.objectContaining({ title: '士兵突击', year: null }));
       expect(relaxed.match).toBeNull();
       expect(relaxed.missReason).toBe('title_mismatch');
@@ -615,7 +729,7 @@ describe('danmakuService 回退链（AC-126）', () => {
   it('每个主因都有界面提示（新增主因不会没有话说）', () => {
     const reasons = Object.keys(DANMAKU_MISS_GUIDANCE) as DanmakuMissReason[];
     expect(reasons.sort()).toEqual(
-      ['all_unavailable', 'below_threshold', 'failed', 'no_result', 'timeout', 'title_mismatch'].sort(),
+      ['all_unavailable', 'below_threshold', 'failed', 'no_result', 'timeout', 'title_mismatch', 'year_blocked'].sort(),
     );
     for (const reason of reasons) {
       expect(DANMAKU_MISS_GUIDANCE[reason].text.length).toBeGreaterThan(0);

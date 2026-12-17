@@ -47,22 +47,40 @@ export interface Scored {
   year: number | null;
 }
 
+/** 选片结果：`picked` 为 null 时，`yearBlocked` 说明是被年份拦下还是压根没有同名候选 */
+export interface PickResult<T extends Scored> {
+  picked: T | null;
+  /** 最高分池内年份能校验却全都对不上（宁缺毋滥拦下）；此时 `picked` 恒为 null */
+  yearBlocked: boolean;
+  /** 被年份拦下时池内可校验的候选年份（去重升序）；未被拦下为空数组 */
+  candidateYears: number[];
+}
+
 /**
  * 从候选里挑一条：先在最高片名精度的池内选，年份只作池内优选。
- * 池内没有年份命中、但存在带年份的候选时返回 null，交给调用方继续回退下一个源。
+ * 池内没有年份命中、但存在带年份的候选时返回 `yearBlocked`（交给调用方回退或放宽年份重试）。
  */
-export function pickCandidate<T extends Scored>(candidates: T[], queryYear: number | null): T | null {
+export function pickCandidateDetailed<T extends Scored>(candidates: T[], queryYear: number | null): PickResult<T> {
+  const none: PickResult<T> = { picked: null, yearBlocked: false, candidateYears: [] };
   let best = 0;
   for (const candidate of candidates) {
     if (candidate.score > best) best = candidate.score;
   }
-  if (best === 0) return null;
+  if (best === 0) return none;
   const pool = candidates.filter((candidate) => candidate.score === best);
   if (queryYear !== null) {
     const sameYear = pool.find((candidate) => candidate.year === queryYear);
-    if (sameYear !== undefined) return sameYear;
+    if (sameYear !== undefined) return { picked: sameYear, yearBlocked: false, candidateYears: [] };
+    const years = [...new Set(pool.filter((candidate) => candidate.year !== null).map((candidate) => candidate.year as number))].sort(
+      (a, b) => a - b,
+    );
     // 年份能校验却全都对不上，宁可无弹幕也不串到别的季
-    if (pool.some((candidate) => candidate.year !== null)) return null;
+    if (years.length > 0) return { picked: null, yearBlocked: true, candidateYears: years };
   }
-  return pool[0] ?? null;
+  return { picked: pool[0] ?? null, yearBlocked: false, candidateYears: [] };
+}
+
+/** 只要选中结果（不需要区分「年份拦下」的调用方用这个） */
+export function pickCandidate<T extends Scored>(candidates: T[], queryYear: number | null): T | null {
+  return pickCandidateDetailed(candidates, queryYear).picked;
 }
