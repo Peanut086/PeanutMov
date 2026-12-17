@@ -4,7 +4,7 @@
  * 回退顺序（`danmakuService.match` 按序尝试）：
  *
  * 实时播放（`scene='playback'`）时 1~4 四个内置直连源**并行**发起，先给出「题名匹配且过门槛」
- * 的结果胜出，整组 12 秒预算；5~8 仍按下面的顺序串行兜底。预取（`scene='prefetch'`）全程串行，
+ * 的结果胜出，整组 12 秒预算；5~9 仍按下面的顺序串行兜底。预取（`scene='prefetch'`）全程串行，
  * 避免整季批量 × 4 并发打进场源风控区。
  *
  * 1. `bilibili` —— B 站直连（见 `./bilibili`），无凭据主力源；XML 触到弹幕池上限时按 360s 分片补量
@@ -13,16 +13,17 @@
  * 3. `mgtv` —— 芒果TV 直连（见 `./mgtv`），芒果独播剧/综艺；
  * 4. `iqiyi` —— 爱奇艺直连（见 `./iqiyi`），爱系独播（Brotli + protobuf 分片）；
  * 5. `youku` —— 优酷直连（见 `./youku`），优系独播（mtop 匿名 token 签名）；
- * 6. `leshi` —— 乐视直连（见 `./leshi`），长尾版权兜底；
- * 7. `danmu-api` —— 用户自建的 danmu_api（LogVar 弹幕 API）聚合服务，需要填写基址（用户在
+ * 6. `migu` —— 咪咕视频直连（见 `./migu`），只覆盖长剧（`isLong`），分片响应 AES-256-ECB 加密；
+ * 7. `leshi` —— 乐视直连（见 `./leshi`），长尾版权兜底；
+ * 8. `danmu-api` —— 用户自建的 danmu_api（LogVar 弹幕 API）聚合服务，需要填写基址（用户在
  *    设置里配置前**不启用**）。它按弹弹play接口规范在服务端扇出到二十来个源，用来补我们直连不到的
  *    长尾平台；但**覆盖面是部署者 env 的函数**：上游 `SOURCE_ORDER` 默认只有
  *    `douban,360,renren,hanjutv`，咪咕/巴哈/B 站要显式加进去（巴哈还需配 `PROXY_URL`，B 站完整
  *    弹幕需 `BILIBILI_COOKIE`）；基址由用户提供，不内置任何公共实例；
- * 8. `dandanplay` —— 弹弹play开放弹幕网络（www.dandanplay.com），需要 appId/secret（用户在
+ * 9. `dandanplay` —— 弹弹play开放弹幕网络（www.dandanplay.com），需要 appId/secret（用户在
  *    设置里配置前**不启用**，避免无凭据请求打官方接口）。用官方推荐的「凭证模式」
  *    （`X-AppId` + `X-AppSecret`），命中结果带 `shift` 时间轴偏移；
- * 9. `local-xml` —— 用户本地 B 站格式 xml（播放页「弹幕设置 → 导入本地弹幕 XML」），纯解析不发请求。
+ * 10. `local-xml` —— 用户本地 B 站格式 xml（播放页「弹幕设置 → 导入本地弹幕 XML」），纯解析不发请求。
  *
  * 匹配口径与豆瓣借播一致（`stripTitleNoise`）：片名归一化相等 + 集号由调用方传入。
  * 隐私约束：请求只携带片名/年份/集号，绝不携带用户标识。

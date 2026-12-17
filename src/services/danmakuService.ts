@@ -19,6 +19,7 @@ import { tencentProvider } from '@/services/danmaku/tencent';
 import { mgtvProvider } from '@/services/danmaku/mgtv';
 import { iqiyiProvider } from '@/services/danmaku/iqiyi';
 import { youkuProvider } from '@/services/danmaku/youku';
+import { miguProvider } from '@/services/danmaku/migu';
 import { leshiProvider } from '@/services/danmaku/leshi';
 import { danmuApiProvider, dandanplayProvider, localXmlProvider, type DanmakuProvider, type DanmakuQuery, type DanmakuQueryScene } from '@/services/danmaku/provider';
 import { cleanDanmakuSearchTitle } from '@/services/danmaku/titlePick';
@@ -277,7 +278,7 @@ function logDanmakuMiss(
  */
 const PARALLEL_PROVIDERS = [bilibiliProvider, tencentProvider, mgtvProvider, iqiyiProvider];
 /** 并行组之后的串行兜底（原序不变） */
-const SERIAL_PROVIDERS = [youkuProvider, leshiProvider, danmuApiProvider, dandanplayProvider];
+const SERIAL_PROVIDERS = [youkuProvider, miguProvider, leshiProvider, danmuApiProvider, dandanplayProvider];
 /**
  * 并行组整体预算，而不是单源预算：多跳源（腾讯四跳）和分片补量（B 站最多 10 片）的合法耗时
  * 本来就有十几秒，给单源设 4 秒闸门会把「慢但正常」的源念成超时。预算到期只影响等待，
