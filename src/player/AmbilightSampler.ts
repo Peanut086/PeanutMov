@@ -13,6 +13,8 @@
  * `<video>` 会污染画布。这里一律返回 `null`，由调用方关掉氛围光——不许黑屏。
  */
 
+import type { ContentBox } from '@/player/frameLuma';
+
 export const AMBILIGHT_SAMPLE_W = 32;
 export const AMBILIGHT_SAMPLE_H = 18;
 
@@ -29,6 +31,48 @@ const BAND_SPAN = 0.5;
 const PEAK_ALPHA = 0.85;
 
 const EDGES: AmbilightEdge[] = ['top', 'bottom', 'left', 'right'];
+
+/**
+ * 这一侧的均色能不能发光：纯黑（信箱黑边、未出帧）与近灰（雪原、字幕条）不产生光晕。
+ * 原生回传与 Web 取样共用这一道门槛，免得两个引擎在暗场/雪景上表现不一致。
+ */
+export function qualifyEdge(rgb: Rgb): Rgb | null {
+  const luma = Math.max(rgb[0], rgb[1], rgb[2]);
+  const chroma = luma - Math.min(rgb[0], rgb[1], rgb[2]);
+  if (luma < MIN_LUMA || chroma < MIN_CHROMA) return null;
+  return rgb;
+}
+
+/**
+ * 原生引擎回传的四边均值 → AmbilightEdges（沿用同一道门槛）。
+ * 某条边缺失/null 都按"这一侧不发光"处理。
+ */
+export function edgesFromNative(
+  raw:
+    | {
+        top?: number[] | null;
+        bottom?: number[] | null;
+        left?: number[] | null;
+        right?: number[] | null;
+      }
+    | null
+    | undefined,
+): AmbilightEdges {
+  const pick = (value: number[] | null | undefined): Rgb | null => {
+    if (!Array.isArray(value) || value.length < 3) return null;
+    return qualifyEdge([
+      Math.round(value[0] ?? 0),
+      Math.round(value[1] ?? 0),
+      Math.round(value[2] ?? 0),
+    ]);
+  };
+  return {
+    top: pick(raw?.top),
+    bottom: pick(raw?.bottom),
+    left: pick(raw?.left),
+    right: pick(raw?.right),
+  };
+}
 
 /**
  * 取最外一圈的平均色。
@@ -58,10 +102,7 @@ export function averageEdge(
 
   if (n === 0) return null;
   const rgb: Rgb = [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
-  const luma = Math.max(rgb[0], rgb[1], rgb[2]);
-  const chroma = luma - Math.min(rgb[0], rgb[1], rgb[2]);
-  if (luma < MIN_LUMA || chroma < MIN_CHROMA) return null;
-  return rgb;
+  return qualifyEdge(rgb);
 }
 
 /** 降采样 + 四边平均。取不到像素（污染画布 / 原生 surface / 尺寸为 0）返回 null。 */
@@ -103,6 +144,8 @@ export function glowCanvasSize(cssWidth: number, cssHeight: number, dpr: number)
 /**
  * 把四边颜色画成向内衰减的渐变带。
  * @param intensity 0~100（设置项），映射到 `PEAK_ALPHA`
+ * @param contentBox 内容区在画布里的归一化矩形。给定时光带被裁到内容区之外——
+ *   原生引擎的画面在 WebView 之上/下都不透明，光晕只能落在信箱区，不能盖到画面上
  */
 export function paintAmbilight(
   ctx: CanvasRenderingContext2D,
@@ -110,10 +153,23 @@ export function paintAmbilight(
   width: number,
   height: number,
   intensity: number,
+  contentBox?: ContentBox | null,
 ): void {
   const alpha = Math.min(1, Math.max(0, intensity / 100)) * PEAK_ALPHA;
   ctx.clearRect(0, 0, width, height);
   if (alpha <= 0) return;
+
+  if (contentBox) {
+    const left = Math.min(width, Math.max(0, contentBox.left * width));
+    const top = Math.min(height, Math.max(0, contentBox.top * height));
+    const right = Math.min(width, Math.max(0, (contentBox.left + contentBox.width) * width));
+    const bottom = Math.min(height, Math.max(0, (contentBox.top + contentBox.height) * height));
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    if (right > left && bottom > top) ctx.rect(left, top, right - left, bottom - top);
+    ctx.clip('evenodd');
+  }
 
   const bands: Array<{ edge: AmbilightEdge; x: number; y: number; w: number; h: number; from: [number, number]; to: [number, number] }> = [
     { edge: 'top', x: 0, y: 0, w: width, h: height * 0.42, from: [0, 0], to: [0, height * BAND_SPAN] },
@@ -131,4 +187,6 @@ export function paintAmbilight(
     ctx.fillStyle = gradient;
     ctx.fillRect(band.x, band.y, band.w, band.h);
   }
+
+  if (contentBox) ctx.restore();
 }

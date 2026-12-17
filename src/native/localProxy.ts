@@ -43,3 +43,30 @@ export async function localProxyUrl(playback: PlaybackSource): Promise<string | 
     return null;
   }
 }
+
+/** 本机回环代理地址（`http://127.0.0.1:<port>/p/<token>`） */
+const PROXY_PATH_RE = /^http:\/\/127\.0\.0\.1:\d+\/p\//;
+
+export function isLocalProxyUrl(url: string): boolean {
+  return PROXY_PATH_RE.test(url);
+}
+
+/**
+ * C-09 氛围光：WebView `<video>` 想读像素，跨域源必须带 ACAO 头。
+ * Android 上把 http(s) 直链也登记给 LocalProxy 走回环转发（代理统一补 ACAO），
+ * 代理不可用/失败 → null，调用方沿用直连地址且不设 crossOrigin。
+ */
+export async function pixelProxyUrl(
+  url: string,
+  headers?: Record<string, string>,
+): Promise<string | null> {
+  try {
+    const result = await LocalProxy.proxy({
+      url,
+      headers: headers && Object.keys(headers).length > 0 ? headers : undefined,
+    });
+    return result.url ?? null;
+  } catch {
+    return null;
+  }
+}

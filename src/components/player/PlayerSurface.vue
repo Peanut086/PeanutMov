@@ -163,16 +163,17 @@ watch(blocked, (reason) => {
   transition: opacity var(--duration-slow) var(--ease-standard);
 }
 
-/* 视频底色透明：光晕只在信箱区透出，画面本体不受影响 */
-.player-surface--ambilight :deep(video) {
-  background-color: transparent;
-}
-
 .player-surface__host :deep(video) {
   width: 100%;
   height: 100%;
   object-fit: contain;
   background-color: #000;
+}
+
+/* 视频底色透明：光晕只在信箱区透出，画面本体不受影响。
+   权重必须高于上面那条 #000：同权重时后写的会赢，光晕会被视频自己的黑底整块遮住 */
+.player-surface--ambilight .player-surface__host :deep(video) {
+  background-color: transparent;
 }
 
 .player-surface__dim {

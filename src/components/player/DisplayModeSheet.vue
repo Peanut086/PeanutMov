@@ -83,7 +83,7 @@ function choose(mode: ResizeMode): void {
         @change="emit('set-ambilight-intensity', $event as number)"
       />
     </div>
-    <p class="sheet-hint">取当前画面边缘主色为黑边补光；Web 引擎实时取样，原生引擎（ExoPlayer）拿不到画面时会自动关闭。</p>
+    <p class="sheet-hint">取当前画面边缘主色为黑边补光；Web 与原生引擎（ExoPlayer）都支持实时取样，个别源取不到画面时只暂停本次播放。</p>
   </BottomSheet>
 </template>
 

@@ -12,8 +12,10 @@ import {
   AMBILIGHT_SAMPLE_H,
   AMBILIGHT_SAMPLE_W,
   averageEdge,
+  edgesFromNative,
   glowCanvasSize,
   paintAmbilight,
+  qualifyEdge,
   sampleEdges,
   type AmbilightEdges,
   type AmbilightEdge,
@@ -101,6 +103,9 @@ function makeCtx(frame: Uint8ClampedArray): FakeCtx {
   });
   ctx.save = vi.fn();
   ctx.restore = vi.fn();
+  ctx.beginPath = vi.fn();
+  ctx.rect = vi.fn();
+  ctx.clip = vi.fn();
   ctx.fillStyle = null;
   return ctx;
 }
@@ -239,5 +244,77 @@ describe('paintAmbilight 渐变光带', () => {
     const ctx = makeCtx(blankFrame());
     paintAmbilight(ctx as unknown as CanvasRenderingContext2D, ALL, 400, 200, 250);
     expect(ctx.fillRects[0]?.gradient.stops[0]).toBe('rgba(200, 40, 40, 0.850)');
+  });
+
+  it('给定内容区矩形：先按 evenodd 挖掉内容区再画光带（原生引擎只补信箱区）', () => {
+    const ctx = makeCtx(blankFrame());
+    paintAmbilight(ctx as unknown as CanvasRenderingContext2D, ALL, 400, 200, 80, {
+      left: 0,
+      top: 0.25,
+      width: 1,
+      height: 0.5,
+    });
+    expect(ctx.clip).toHaveBeenCalledWith('evenodd');
+    expect(ctx.rect).toHaveBeenCalledWith(0, 0, 400, 200);
+    expect(ctx.rect).toHaveBeenCalledWith(0, 50, 400, 100);
+    expect(ctx.save).toHaveBeenCalled();
+    expect(ctx.restore).toHaveBeenCalled();
+    expect(ctx.fillRects).toHaveLength(4);
+  });
+
+  it('内容区矩形超出画布时按画布边界钳制', () => {
+    const ctx = makeCtx(blankFrame());
+    paintAmbilight(ctx as unknown as CanvasRenderingContext2D, ALL, 400, 200, 80, {
+      left: -0.5,
+      top: -0.5,
+      width: 2,
+      height: 2,
+    });
+    expect(ctx.rect).toHaveBeenNthCalledWith(1, 0, 0, 400, 200);
+    // 内容区钳到整块画布：内孔与画布等大
+    expect(ctx.rect).toHaveBeenNthCalledWith(2, 0, 0, 400, 200);
+  });
+});
+
+describe('qualifyEdge 单色门槛', () => {
+  it('纯黑与近黑不发光', () => {
+    expect(qualifyEdge([0, 0, 0])).toBeNull();
+    expect(qualifyEdge([10, 12, 14])).toBeNull();
+  });
+
+  it('近灰（雪原 / 字幕条）不发光', () => {
+    expect(qualifyEdge([210, 208, 212])).toBeNull();
+  });
+
+  it('够亮且有彩：原样返回', () => {
+    expect(qualifyEdge([200, 40, 40])).toEqual([200, 40, 40]);
+  });
+});
+
+describe('edgesFromNative 原生四边回传', () => {
+  it('逐边过门槛：黑边/缺边为 null，正常边取整', () => {
+    const edges = edgesFromNative({
+      top: [200.4, 40.6, 39.5],
+      bottom: [0, 0, 0],
+      left: null,
+      right: [230, 200, 40],
+    });
+    expect(edges).toEqual({
+      top: [200, 41, 40],
+      bottom: null,
+      left: null,
+      right: [230, 200, 40],
+    });
+  });
+
+  it('整个回传缺失：四边全 null 而不是抛错', () => {
+    expect(edgesFromNative(null)).toEqual({ top: null, bottom: null, left: null, right: null });
+    expect(edgesFromNative(undefined)).toEqual({ top: null, bottom: null, left: null, right: null });
+  });
+
+  it('缺维度的数组按无效处理', () => {
+    const edges = edgesFromNative({ top: [200, 40], right: [] });
+    expect(edges.top).toBeNull();
+    expect(edges.right).toBeNull();
   });
 });

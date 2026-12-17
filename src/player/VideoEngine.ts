@@ -8,6 +8,8 @@
 import type { AppErrorShape, PlaybackSource, ResizeMode } from '@/types';
 import { AppError, toErrorShape } from '@/shared/errors';
 import { logger } from '@/shared/logger';
+import { isAndroid } from '@/shared/platform';
+import { isLocalProxyUrl, pixelProxyUrl } from '@/native/localProxy';
 
 import type { EngineCapabilities, PlayableEngine } from '@/player/types';
 import { videoFrameLumaSource } from '@/player/frameLuma';
@@ -49,6 +51,8 @@ export class VideoEngine implements PlayableEngine {
   private firstFrameSent = false;
   /** 时长未到时挂起的一次定位，见 seek / flushPendingSeek */
   private pendingSeekSec: number | null = null;
+  /** 加载代次：android 像素代理要等桥，期间可能已被下一次 load / destroy 顶掉 */
+  private loadSeq = 0;
   private readonly frameLuma = videoFrameLumaSource(() => this.container);
 
   constructor(private readonly events: VideoEngineEvents) {
@@ -57,8 +61,8 @@ export class VideoEngine implements PlayableEngine {
     this.video.setAttribute('webkit-playsinline', 'true');
     this.video.preload = 'metadata';
     this.video.controls = false;
-    // 不设置 `crossOrigin`：匿名跨域会让未返回 ACAO 头的源站直接加载失败；
-    // 黑帧取样遇到 Canvas 污染时由调用方降级，不能为诊断牺牲播放兼容性。
+    // crossOrigin 按每次加载的地址决定（见 load）：走回环代理补了 ACAO 才设 anonymous，
+    // 直连不设——匿名跨域会让未返回 ACAO 头的源站直接加载失败，不能为氛围光牺牲兼容性。
     this.bindNativeEvents();
   }
 
@@ -71,56 +75,112 @@ export class VideoEngine implements PlayableEngine {
 
   /** 某些源需要 cookie/凭据；首版统一带 `use-credentials` 会造成 CORS 失败，故保持默认 */
   load(source: PlaybackSource): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (this.destroyed) {
-        reject(new Error('engine destroyed'));
-        return;
-      }
-      this.loading = true;
-      this.cancelFrameCallback();
-      this.firstFrameSent = false;
-      // 换源以后旧定位目标已无意义（新流的时长/可寻址范围都变了）
-      this.pendingSeekSec = null;
-      const url = withHeadersHint(source.url, source.headers);
-      const onLoaded = (): void => {
-        cleanup();
-        resolve();
-      };
-      const onError = (): void => {
-        cleanup();
-        this.cancelFrameCallback();
-        // P1-2：按 MediaError.code 映射具体错误码，不再统一折叠为 E_DECODE
-        const mediaError = this.video.error;
-        // A8② 真机：WebView 在 `code 4` 上给的是**空串**，`??` 只挡 null/undefined，
-        // 拼出来就是「格式不支持：」这种悬空冒号。空串也要退兜底词。
-        const reason = mediaError?.message?.trim() || '未给出原因';
-        switch (mediaError?.code) {
-          case MediaError.MEDIA_ERR_NETWORK:
-            reject(new AppError('E_NETWORK', `网络错误：${reason}`));
-            break;
-          case MediaError.MEDIA_ERR_DECODE:
-            reject(new AppError('E_DECODE', `解码错误：${reason}`));
-            break;
-          case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
-            // OPT-26（P0-②-1）：这一族的成因是「本机接不住」，不是种子——
-            // 挂上子原因，界面才不会给出「本 App 不做种子下载」这种对不上号的话
-            reject(new AppError('E_UNSUPPORTED_FORMAT', `格式不支持：${reason}`, { reason: 'player_capability' }));
-            break;
-          default:
-            reject(new AppError('E_DECODE', `播放失败：${reason}`));
+    const direct = withHeadersHint(source.url, source.headers);
+    const seq = ++this.loadSeq;
+    this.loading = true;
+    this.cancelFrameCallback();
+    this.firstFrameSent = false;
+    // 换源以后旧定位目标已无意义（新流的时长/可寻址范围都变了）
+    this.pendingSeekSec = null;
+
+    if (isLocalProxyUrl(direct)) {
+      // 调用方已按防盗链头代理过一次：补 crossOrigin 就能读像素，CORS 不通再退回无 CORS
+      return this.loadAttempts(seq, [
+        { url: direct, crossOrigin: true },
+        { url: direct, crossOrigin: false },
+      ]);
+    }
+    if (
+      isAndroid()
+      && !source.isLocal
+      && source.format !== 'hls'
+      && /^https?:\/\//i.test(direct)
+      && !/\.m3u8?($|[?#])/i.test(direct)
+    ) {
+      return pixelProxyUrl(direct, source.headers).then((proxied) => {
+        if (this.destroyed || seq !== this.loadSeq) {
+          throw new AppError('E_ABORTED', '播放器已切换，本次加载作废');
         }
+        if (!proxied || proxied === direct) {
+          return this.loadAttempts(seq, [{ url: direct, crossOrigin: false }]);
+        }
+        // 回环代理统一补 ACAO：带 crossOrigin 读得到画面像素；代理链路出问题退回直连保播放
+        return this.loadAttempts(seq, [
+          { url: proxied, crossOrigin: true },
+          { url: direct, crossOrigin: false },
+        ]);
+      });
+    }
+    return this.loadAttempts(seq, [{ url: direct, crossOrigin: false }]);
+  }
+
+  private loadAttempts(
+    seq: number,
+    attempts: Array<{ url: string; crossOrigin: boolean }>,
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let index = 0;
+      const run = (): void => {
+        if (this.destroyed || seq !== this.loadSeq) {
+          this.loading = false;
+          reject(new AppError('E_ABORTED', '播放器已切换，本次加载作废'));
+          return;
+        }
+        const attempt = attempts[index];
+        const onLoaded = (): void => {
+          cleanup();
+          this.loading = false;
+          resolve();
+        };
+        const onError = (): void => {
+          cleanup();
+          if (index + 1 < attempts.length) {
+            index += 1;
+            logger.warn('WebView <video> 载入失败，改用后备地址重试', {
+              attempt: index,
+              crossOrigin: attempt.crossOrigin,
+            });
+            run();
+            return;
+          }
+          this.loading = false;
+          this.cancelFrameCallback();
+          reject(this.mediaError());
+        };
+        const cleanup = (): void => {
+          this.video.removeEventListener('loadedmetadata', onLoaded);
+          this.video.removeEventListener('error', onError);
+        };
+        if (attempt.crossOrigin) this.video.crossOrigin = 'anonymous';
+        else this.video.removeAttribute('crossorigin');
+        this.video.addEventListener('loadedmetadata', onLoaded, { once: true });
+        this.video.addEventListener('error', onError, { once: true });
+        this.video.src = attempt.url;
+        this.observeFirstFrame();
+        this.video.load();
       };
-      const cleanup = (): void => {
-        this.loading = false;
-        this.video.removeEventListener('loadedmetadata', onLoaded);
-        this.video.removeEventListener('error', onError);
-      };
-      this.video.addEventListener('loadedmetadata', onLoaded, { once: true });
-      this.video.addEventListener('error', onError, { once: true });
-      this.video.src = url;
-      this.observeFirstFrame();
-      this.video.load();
+      run();
     });
+  }
+
+  /** P1-2：按 MediaError.code 映射具体错误码，不再统一折叠为 E_DECODE */
+  private mediaError(): AppErrorShape {
+    const mediaError = this.video.error;
+    // A8② 真机：WebView 在 `code 4` 上给的是**空串**，`??` 只挡 null/undefined，
+    // 拼出来就是「格式不支持：」这种悬空冒号。空串也要退兜底词。
+    const reason = mediaError?.message?.trim() || '未给出原因';
+    switch (mediaError?.code) {
+      case MediaError.MEDIA_ERR_NETWORK:
+        return new AppError('E_NETWORK', `网络错误：${reason}`);
+      case MediaError.MEDIA_ERR_DECODE:
+        return new AppError('E_DECODE', `解码错误：${reason}`);
+      case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
+        // OPT-26（P0-②-1）：这一族的成因是「本机接不住」，不是种子——
+        // 挂上子原因，界面才不会给出「本 App 不做种子下载」这种对不上号的话
+        return new AppError('E_UNSUPPORTED_FORMAT', `格式不支持：${reason}`, { reason: 'player_capability' });
+      default:
+        return new AppError('E_DECODE', `播放失败：${reason}`);
+    }
   }
 
   async play(): Promise<void> {

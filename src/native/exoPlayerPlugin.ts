@@ -89,6 +89,21 @@ export interface ExoFrameLuma {
   box?: { left: number; top: number; width: number; height: number };
 }
 
+/** 氛围光取色结果（C-09）：四边最外一圈的平均 RGB，0~255；null = 该边没有像素 */
+export interface ExoFrameEdges {
+  unsupported?: boolean;
+  available?: boolean;
+  surfaceInvalid?: boolean;
+  generation?: number;
+  box?: { left: number; top: number; width: number; height: number };
+  edges?: {
+    top?: number[] | null;
+    bottom?: number[] | null;
+    left?: number[] | null;
+    right?: number[] | null;
+  };
+}
+
 export type ExoPlayerUnavailableReason = 'plugin_missing' | 'safe_mode' | 'unsupported';
 
 export interface ExoPlayerStatus {
@@ -135,6 +150,11 @@ export interface ExoPlayerPlugin {
    * 整块弹幕画布上。拿不到帧的两种口径见 `ExoFrameLuma`。
    */
   sampleFrameLuma(options: { cols: number; rows: number }): Promise<ExoFrameLuma>;
+  /**
+   * C-09 氛围光：抓当前视频帧，回四边最外一圈的平均 RGB 与内容区矩形。
+   * 与 sampleFrameLuma 走同一条 PixelCopy 管线（同互斥位），两者互相让路而不是排队。
+   */
+  sampleFrameEdges(): Promise<ExoFrameEdges>;
   /** v1.8 优化：获取播放质量指标 */
   getPlaybackStats(): Promise<{
     bufferEvents: number;

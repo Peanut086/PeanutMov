@@ -690,9 +690,16 @@ const subtitleSettings = computed<SubtitleSettings>(
 const currentResizeMode = computed(
   () => playerSettings.value.resizeMode ?? "contain",
 );
-/** C-09 氛围光：减少动效下整层不挂载（不是"变慢一点"，是不做持续变化的效果） */
+/**
+ * C-09 氛围光：减少动效下整层不挂载（不是"变慢一点"，是不做持续变化的效果）。
+ * 取样失败时只降级这一轮播放（ambilightBlocked），不写设置。
+ */
+const ambilightBlocked = ref<AmbilightBlockReason | null>(null);
 const ambilightEnabled = computed(
-  () => playerSettings.value.ambilight !== false && !prefersReducedMotion(),
+  () =>
+    playerSettings.value.ambilight !== false &&
+    !prefersReducedMotion() &&
+    ambilightBlocked.value === null,
 );
 const ambilightIntensity = computed(
   () => playerSettings.value.ambilightIntensity ?? 85,
@@ -2839,6 +2846,8 @@ const {
 });
 
 function setAmbilight(on: boolean): void {
+  // 用户手动重新打开 = 要重试一轮，不能被上一轮的降级原因挡住
+  if (on) ambilightBlocked.value = null;
   settings.updateNonBlocking({
     player: { ...playerSettings.value, ambilight: on },
   });
@@ -2850,18 +2859,25 @@ function setAmbilightIntensity(value: number): void {
   });
 }
 
+// 跨域污染按源站而定：换源/换集就把降级原因清掉，让新一轮播放重新试
+watch(
+  () => currentPlayback.value?.url ?? null,
+  () => {
+    ambilightBlocked.value = null;
+  },
+);
+
 /**
- * 取不到画面帧时把开关落回关闭并说明原因。
- * 这是**能力**问题（原生引擎没有 DOM 视频元素 / 画布被跨域污染），不是抖动，
- * 所以直接持久化，避免每次进播放页都白跑一遍取样定时器。
+ * 本次播放取不到画面帧：只降级这一轮，不改用户设置。
+ * 画布被跨域污染只说明这个源站读不到像素，写死成关会让换源后的好源也永远没机会。
  */
 function onAmbilightBlocked(reason: AmbilightBlockReason): void {
   if (reason === "reduced-motion") return;
-  setAmbilight(false);
+  ambilightBlocked.value = reason;
   toast.info(
     reason === "no-video"
-      ? "原生引擎取不到画面像素，氛围光已自动关闭"
-      : "画面像素不可读取（源站未开放跨域），氛围光已自动关闭",
+      ? "当前引擎取不到画面帧，本次播放暂停氛围光"
+      : "画面像素不可读取（源站未开放跨域），本次播放暂停氛围光",
     2600,
   );
 }
@@ -3258,9 +3274,7 @@ watch(danmakuSidecarOpen, (open) => {
             :brightness="player.brightness"
             :mask="player.levelSource === 'app'"
             :immersive="immersive"
-            :ambilight-enabled="
-              ambilightEnabled && !engineIsNative && !pipActive
-            "
+            :ambilight-enabled="ambilightEnabled && !pipActive"
             :ambilight-intensity="ambilightIntensity"
             :native-engine="engineIsNative"
             @ambilight-blocked="onAmbilightBlocked"

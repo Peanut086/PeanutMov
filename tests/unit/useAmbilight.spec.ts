@@ -20,12 +20,29 @@ vi.mock('@/composables/useSpring', () => ({
   prefersReducedMotion: vi.fn(() => false),
 }));
 
+const { sampleFrameEdgesMock } = vi.hoisted(() => ({
+  sampleFrameEdgesMock: vi.fn(),
+}));
+
+vi.mock('@/native/exoPlayerPlugin', () => ({
+  ExoPlayer: { sampleFrameEdges: sampleFrameEdgesMock },
+}));
+
 const reducedMock = vi.mocked(prefersReducedMotion);
 
 const SAMPLE_W = 32;
 const SAMPLE_H = 18;
-/** 高端机 8Hz；低端机（≤4 核）4Hz */
+/** 高端机 Web 引擎 8Hz；低端机（≤4 核）4Hz */
 const HIGH_PERIOD = 125;
+/** 原生引擎过桥 + PixelCopy 更贵：高端机 4Hz，低端机 2Hz */
+const NATIVE_HIGH_PERIOD = 250;
+const NATIVE_LOW_PERIOD = 500;
+
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
 
 /** 当前喂给取样画布的像素——换色调的用例直接改它 */
 let frame = solidFrame(220, 40, 40);
@@ -67,6 +84,10 @@ class FakeCtx {
   });
   save = vi.fn();
   restore = vi.fn();
+  /** 原生引擎内容区裁切（paintAmbilight 传了 contentBox 时会用到） */
+  beginPath = vi.fn();
+  rect = vi.fn();
+  clip = vi.fn();
 }
 
 const ctxByCanvas = new WeakMap<object, FakeCtx>();
@@ -176,6 +197,9 @@ beforeEach(() => {
   undrawable = false;
   frame = solidFrame(220, 40, 40);
   reducedMock.mockReturnValue(false);
+  sampleFrameEdgesMock.mockReset();
+  // 默认：原生取帧路永久不通（WebView 用例不会走这里）
+  sampleFrameEdgesMock.mockResolvedValue({ unsupported: true });
 
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
     this: HTMLCanvasElement,
@@ -236,14 +260,12 @@ describe('useAmbilight 取样与关档', () => {
     expect(h1.glow.clears).toBeGreaterThan(clears);
   });
 
-  it('原生引擎（DOM 里没有 video）：连续取不到帧后自动关闭并报 no-video', () => {
+  it('原生引擎取帧路永久不通（unsupported）：首次取样即自动关闭并报 no-video', async () => {
     const h1 = boot({ video: false, native: true });
-
-    tick(11);
-    expect(h1.api.blocked.value).toBeNull();
-    expect(timers.size).toBe(1);
+    expect([...periods.values()]).toEqual([NATIVE_HIGH_PERIOD]);
 
     tick(1);
+    await settle();
     expect(h1.api.blocked.value).toBe('no-video');
     expect(timers.size).toBe(0);
     expect(h1.api.edges.value).toBeNull();
@@ -252,6 +274,7 @@ describe('useAmbilight 取样与关档', () => {
     expect(clears).toBeGreaterThan(0);
 
     tick(30);
+    await settle();
     expect(h1.glow.clears).toBe(clears);
   });
 
@@ -345,7 +368,8 @@ describe('useAmbilight 取样与关档', () => {
 
   it('自动关闭后重新打开：清掉 blocked 并重新起定时器', async () => {
     const h1 = boot({ video: false, native: true });
-    tick(12);
+    tick(1);
+    await settle();
     expect(h1.api.blocked.value).toBe('no-video');
 
     h1.enabled.value = false;
@@ -354,7 +378,117 @@ describe('useAmbilight 取样与关档', () => {
     await nextTick();
 
     expect(h1.api.blocked.value).toBeNull();
+    expect([...periods.values()]).toEqual([NATIVE_HIGH_PERIOD]);
+  });
+});
+
+describe('useAmbilight 原生引擎取样（PixelCopy 四边均色）', () => {
+  const NATIVE_EDGES = {
+    top: [200, 40, 40],
+    bottom: [40, 60, 220],
+    left: null,
+    right: [230, 200, 40],
+  };
+
+  it('原生回传四边均色：画非空的三条光带，并按内容区矩形裁切', async () => {
+    sampleFrameEdgesMock.mockResolvedValue({
+      available: true,
+      generation: 1,
+      box: { left: 0, top: 0.2, width: 1, height: 0.6 },
+      edges: NATIVE_EDGES,
+    });
+    const h1 = boot({ video: false, native: true });
+
+    tick(1);
+    await settle();
+    expect((h1.api.edges.value as AmbilightEdges).top).toEqual([200, 40, 40]);
+    expect((h1.api.edges.value as AmbilightEdges).left).toBeNull();
+    expect(h1.glow.fills).toBe(3);
+    expect(h1.glow.clip).toHaveBeenCalled();
+    expect(h1.api.blocked.value).toBeNull();
+    // DOM 里没有 video 也不影响原生路
+    expect([...periods.values()]).toEqual([NATIVE_HIGH_PERIOD]);
+  });
+
+  it('低端机原生取样降到 2Hz（PixelCopy 成本翻倍于 Web 引擎）', () => {
+    Object.defineProperty(navigator, 'hardwareConcurrency', {
+      configurable: true,
+      writable: true,
+      value: 4,
+    });
+    boot({ video: false, native: true });
+    expect([...periods.values()]).toEqual([NATIVE_LOW_PERIOD]);
+  });
+
+  it('surface 暂时截不到（surfaceInvalid）：挂起等 1Hz 探测，恢复后继续取样', async () => {
+    sampleFrameEdgesMock.mockResolvedValue({ surfaceInvalid: true });
+    const h1 = boot({ video: false, native: true });
+
+    tick(1);
+    await settle();
+    expect(h1.api.blocked.value).toBeNull();
     expect(timers.size).toBe(1);
+    expect([...periods.values()]).toEqual([PROBE_PERIOD]);
+    expect(h1.api.edges.value).toBeNull();
+
+    sampleFrameEdgesMock.mockResolvedValue({
+      available: true,
+      generation: 2,
+      edges: NATIVE_EDGES,
+    });
+    tick(1); // 探测轮发现可截帧
+    await settle();
+    expect([...periods.values()]).toEqual([NATIVE_HIGH_PERIOD]);
+    expect(h1.api.edges.value).not.toBeNull();
+  });
+
+  it('桥调用抛错（插件缺失）：同样干净降级报 no-video，不影响播放', async () => {
+    sampleFrameEdgesMock.mockRejectedValue(new Error('not implemented'));
+    const h1 = boot({ video: false, native: true });
+
+    tick(1);
+    await settle();
+    expect(h1.api.blocked.value).toBe('no-video');
+    expect(timers.size).toBe(0);
+  });
+
+  it('surface 代次变化：旧色调先擦掉，再按新帧重画', async () => {
+    sampleFrameEdgesMock.mockResolvedValue({
+      available: true,
+      generation: 1,
+      edges: { top: [220, 40, 40], bottom: null, left: null, right: null },
+    });
+    const h1 = boot({ video: false, native: true });
+    tick(1);
+    await settle();
+    const clears = h1.glow.clears;
+    const fills = h1.glow.fills;
+
+    sampleFrameEdgesMock.mockResolvedValue({
+      available: true,
+      generation: 2,
+      edges: { top: [40, 90, 210], bottom: null, left: null, right: null },
+    });
+    tick(1);
+    await settle();
+    expect((h1.api.edges.value as AmbilightEdges).top).toEqual([40, 90, 210]);
+    // 一次来自换代作废，一次来自本轮重画前的清空
+    expect(h1.glow.clears).toBeGreaterThanOrEqual(clears + 2);
+    expect(h1.glow.fills).toBe(fills + 1);
+  });
+
+  it('桥在飞的轮次跳过：不重复发请求', async () => {
+    let resolveBridge: ((v: unknown) => void) | null = null;
+    sampleFrameEdgesMock.mockImplementation(
+      () => new Promise((resolve) => (resolveBridge = resolve)),
+    );
+    const h1 = boot({ video: false, native: true });
+
+    tick(3);
+    expect(sampleFrameEdgesMock).toHaveBeenCalledTimes(1);
+    resolveBridge!({ available: false });
+    await settle();
+    expect(h1.api.blocked.value).toBeNull();
   });
 });
 

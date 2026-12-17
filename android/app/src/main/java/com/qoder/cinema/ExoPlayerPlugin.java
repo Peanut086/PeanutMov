@@ -1555,6 +1555,31 @@ public class ExoPlayerPlugin extends Plugin {
             call.reject("cols/rows 超出范围");
             return;
         }
+        sampleFrame(call, "cells", (dest, row) -> lumaCells(dest, row, cols, rows));
+    }
+
+    /**
+     * 氛围光：取当前画面四条边最外一圈的平均 RGB。
+     * 与 sampleFrameLuma 共用同一条 PixelCopy 管线（同互斥位、同位图），只是换成算四边均色；
+     * 纯黑/无彩的阈值判定留在 JS 侧，与 WebView 引擎的 averageEdge 同一口径。
+     */
+    @PluginMethod
+    @OptIn(markerClass = UnstableApi.class)
+    public void sampleFrameEdges(PluginCall call) {
+        sampleFrame(call, "edges", (dest, row) -> edgeSummary(dest, row));
+    }
+
+    /** 抓帧后在降采样线程上算回执载荷 */
+    private interface FramePayload {
+        Object build(Bitmap dest, int[] row);
+    }
+
+    /**
+     * 抓一帧交给 payload 计算回执载荷（只允许在主线程调用）。
+     * 回执结构与旧 sampleFrameLuma 一致，只是载荷字段名按调用方区分。
+     */
+    @OptIn(markerClass = UnstableApi.class)
+    private void sampleFrame(PluginCall call, String payloadKey, FramePayload payload) {
         getBridge().executeOnMainThread(() -> {
             lumaReads += 1;
             if (playerView == null) {
@@ -1601,7 +1626,7 @@ public class ExoPlayerPlugin extends Plugin {
             // SurfaceView 版 PixelCopy 只有异步回调（Window 版才同步返回状态），框架也不保证
             // 一定会回调，所以这一轮用 settled 收口一次：兜底超时与回调都排在 mainHandler 上，天然串行。
             final boolean[] settled = new boolean[1];
-            final Runnable deadline = () -> settleLuma(call, settled, null, null, generation);
+            final Runnable deadline = () -> settleFrame(call, settled, null, null, generation, payloadKey);
             lumaBusy = true;
             lumaCopyStartedAt = SystemClock.elapsedRealtime();
             mainHandler.postDelayed(deadline, LUMA_COPY_TIMEOUT_MS);
@@ -1610,43 +1635,43 @@ public class ExoPlayerPlugin extends Plugin {
                     mainHandler.removeCallbacks(deadline);
                     if (result != PixelCopy.SUCCESS) {
                         // 超时 / surface 暂无 buffer（切集、进 PiP、纯音频）：本轮无帧
-                        settleLuma(call, settled, null, null, generation);
+                        settleFrame(call, settled, null, null, generation, payloadKey);
                         return;
                     }
                     // PixelCopy 只能整帧拷贝，逐格求均值放到专用线程，别在播放的主线程上卡出掉帧
                     lumaExecutor().execute(() -> {
-                        JSArray computed = null;
+                        Object computed = null;
                         try {
-                            computed = lumaCells(dest, row, cols, rows);
+                            computed = payload.build(dest, row);
                         } catch (Throwable e) {
-                            com.qoder.cinema.AppLog.w("ExoPlayerPlugin", "lumaCells failed: " + e);
+                            com.qoder.cinema.AppLog.w("ExoPlayerPlugin", payloadKey + " compute failed: " + e);
                         }
-                        final JSArray cells = computed;
-                        mainHandler.post(() -> settleLuma(call, settled, cells, box, generation));
+                        final Object value = computed;
+                        mainHandler.post(() -> settleFrame(call, settled, value, box, generation, payloadKey));
                     });
                 }, mainHandler);
             } catch (Throwable e) {
                 mainHandler.removeCallbacks(deadline);
-                com.qoder.cinema.AppLog.w("ExoPlayerPlugin", "sampleFrameLuma failed: " + e);
-                settleLuma(call, settled, null, null, generation);
+                com.qoder.cinema.AppLog.w("ExoPlayerPlugin", "sampleFrame(" + payloadKey + ") failed: " + e);
+                settleFrame(call, settled, null, null, generation, payloadKey);
             }
         });
     }
 
     /**
-     * 结束一轮取样：cells 为 null 表示本轮没有帧。
+     * 结束一轮取样：payload 为 null 表示本轮没有帧。
      * 只在主线程调用，所以 settled / lumaBusy 都不需要额外同步。
      */
-    private void settleLuma(PluginCall call, boolean[] settled, JSArray cells, JSObject box, int generation) {
+    private void settleFrame(PluginCall call, boolean[] settled, Object value, JSObject box, int generation, String payloadKey) {
         if (settled[0]) return;
         settled[0] = true;
         lumaBusy = false;
         long elapsedMs = SystemClock.elapsedRealtime() - lumaCopyStartedAt;
         // 抓帧期间 surface 换了一代（切集 / 纯音频 / 离开播放页）：这张图属于旧画面，不交出去
         boolean stale = generation != surfaceGeneration;
-        if (stale) cells = null;
+        if (stale) value = null;
         if (lumaRetired) disposeLumaScratch();
-        if (cells == null || box == null) {
+        if (value == null || box == null) {
             logLumaTransition(stale ? "stale-generation" : "no-frame", elapsedMs);
             resolveLumaUnavailable(call);
             return;
@@ -1654,7 +1679,7 @@ public class ExoPlayerPlugin extends Plugin {
         logLumaTransition("sampling", elapsedMs);
         JSObject ret = new JSObject();
         ret.put("available", true);
-        ret.put("cells", cells);
+        ret.put(payloadKey, value);
         ret.put("box", box);
         ret.put("generation", generation);
         call.resolve(ret);
@@ -1748,6 +1773,53 @@ public class ExoPlayerPlugin extends Plugin {
             }
         }
         return out;
+    }
+
+    /**
+     * 氛围光：内容画面四条边最外一圈的平均 RGB。
+     * top/bottom 取整行；left/right 最多抽 128 条扫描线（1080p 逐行读没必要）。
+     * 只回原始均值，null/纯黑/无彩的判定留给 JS 的 averageEdge 口径。
+     */
+    private static JSObject edgeSummary(Bitmap src, int[] row) {
+        int width = src.getWidth();
+        int height = src.getHeight();
+        long[][] sum = new long[4][3];
+        int[] count = new int[4];
+        src.getPixels(row, 0, width, 0, 0, width, 1);
+        accumulateEdge(row, 0, width, sum[0], count, 0);
+        src.getPixels(row, 0, width, 0, height - 1, width, 1);
+        accumulateEdge(row, 0, width, sum[1], count, 1);
+        int step = Math.max(1, height / 128);
+        for (int y = 0; y < height; y += step) {
+            src.getPixels(row, 0, width, 0, y, width, 1);
+            accumulateEdge(row, 0, 1, sum[2], count, 2);
+            accumulateEdge(row, width - 1, width, sum[3], count, 3);
+        }
+        JSObject out = new JSObject();
+        out.put("top", edgeArray(sum[0], count[0]));
+        out.put("bottom", edgeArray(sum[1], count[1]));
+        out.put("left", edgeArray(sum[2], count[2]));
+        out.put("right", edgeArray(sum[3], count[3]));
+        return out;
+    }
+
+    private static void accumulateEdge(int[] row, int from, int to, long[] sum, int[] count, int slot) {
+        for (int x = from; x < to; x++) {
+            int px = row[x];
+            sum[0] += (px >> 16) & 0xff;
+            sum[1] += (px >> 8) & 0xff;
+            sum[2] += px & 0xff;
+            count[slot] += 1;
+        }
+    }
+
+    private static JSArray edgeArray(long[] sum, int count) {
+        if (count <= 0) return null;
+        JSArray arr = new JSArray();
+        arr.put((int) Math.round((double) sum[0] / count));
+        arr.put((int) Math.round((double) sum[1] / count));
+        arr.put((int) Math.round((double) sum[2] / count));
+        return arr;
     }
 
     /** 离开播放页 / 销毁：把取样用的整帧位图还给系统 */
