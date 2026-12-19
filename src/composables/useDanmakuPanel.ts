@@ -34,6 +34,10 @@ import {
   type DanmakuPlaybackIdentity,
 } from '@/player/danmakuIdentity';
 import type { RhythmBand } from '@/player/cutRhythm';
+import {
+  densityBandOf,
+  type DanmakuDensityBand,
+} from '@/player/danmakuDensity';
 import { logger } from '@/shared/logger';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useToast } from '@/composables/useToast';
@@ -112,6 +116,8 @@ export interface DanmakuPanel {
   danmakuContrastBlocked: Ref<DanmakuContrastBlockReason | null>;
   /** 镜头节奏带数据（取样路关掉时为 null） */
   rhythmBandData: ComputedRef<RhythmBand | null>;
+  /** 进度条弹幕密度带（X7；弹幕没加载或太少时为 null） */
+  densityBandData: ComputedRef<DanmakuDensityBand | null>;
   /** 互动层 API（模板要 `copyText` / `locate` / `close`） */
   danmakuPick: DanmakuPickApi;
   danmakuPicked: DanmakuPickApi['pick'];
@@ -680,6 +686,18 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     if (!on) cutRhythm.reset();
   });
 
+  /**
+   * X7：进度条弹幕密度带。
+   *
+   * 只认 `danmakuComments` 这一个真相源：弹幕关掉、本集未命中、被屏蔽词挡掉，这份列表自己
+   * 就空了，带子跟着消失——再设一个开关去复刻这些条件，只会多出一处「屏上有弹幕、带上没有」
+   * 的裂口。分母取整到秒：引擎每帧都往 store 里 patch 时长，HLS 追加切片时会亚秒级爬行，
+   * 不量化就等于让几万条弹幕每帧重数一遍，而带子的分辨率本来就不需要那一层精度。
+   */
+  const densityBandData = computed(() =>
+    densityBandOf(danmakuComments.value, Math.round(deps.duration())),
+  );
+
   // 播放进度驱动弹幕时间轴（store.currentTime 由 timeupdate 事件更新）
   // 用 rAF 合并：多次 currentTime 变化合并为一帧 tick，避免高频 watch 开销
   let danmakuRafId = 0;
@@ -819,6 +837,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     danmakuCandidateYears,
     danmakuContrastBlocked,
     rhythmBandData,
+    densityBandData,
     danmakuPick,
     danmakuPicked,
     danmakuLiked,

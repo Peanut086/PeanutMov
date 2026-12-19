@@ -4,6 +4,8 @@ import { mount } from '@vue/test-utils';
 
 import PlayerControls from '@/components/player/PlayerControls.vue';
 import SeekBar from '@/components/player/SeekBar.vue';
+import { DENSITY_BINS, densityBandOf } from '@/player/danmakuDensity';
+import type { DanmakuComment } from '@/types';
 
 function mountControls(overrides: Record<string, unknown> = {}) {
   return mount(PlayerControls, {
@@ -273,5 +275,40 @@ describe('PlayerControls 拖动状态透传', () => {
     expect(wrapper.emitted('scrub')).toEqual([[true], [false]]);
     // 第一发来自弹层打开，第二发来自松手补发：宿主结束拖动时会重新计时，这里再停掉
     expect(wrapper.emitted('pause-auto-hide')).toHaveLength(2);
+  });
+});
+
+/**
+ * X7：密度带的三层接线（PlayerView → PlayerControls → SeekBar）。
+ *
+ * 算法与画法各有专项单测，这里只钉「别在中间某层漏传」——漏传不会报错，只会静默不画，
+ * 而带子不画正是它「与升级前一致」的那条承诺，任何断链都看不出来。夹具用真函数造，
+ * 免得手搓出一个算法层根本产不出的形状。
+ */
+describe('PlayerControls 透传弹幕密度带（X7）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('没给带子时透传 null，进度条保持升级前形态', () => {
+    const wrapper = mountControls();
+    expect(wrapper.findComponent(SeekBar).props('density')).toBeNull();
+    expect(wrapper.find('.seekbar__density').exists()).toBe(false);
+  });
+
+  it('给了就一路传到进度条并画出来', () => {
+    const comments = Array.from({ length: 24 }, (_, i) => ({
+      time: i * 4,
+      text: `#${i}`,
+      color: 16777215,
+      mode: 'scroll',
+    })) as unknown as DanmakuComment[];
+    const band = densityBandOf(comments, 100);
+    expect(band).not.toBeNull();
+
+    const wrapper = mountControls({ density: band });
+    // 走 toEqual：props 递进去的是响应式包装，身份比不过但载荷一字不差
+    expect(wrapper.findComponent(SeekBar).props('density')).toEqual(band);
+    expect(wrapper.findAll('.seekbar__density-bar')).toHaveLength(DENSITY_BINS);
   });
 });

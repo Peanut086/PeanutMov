@@ -19,6 +19,7 @@ import { formatPlayerClock } from "@/shared/time";
 import { CONFIDENCE_CONFIRMED } from "@/services/skipProjection";
 import type { SkipBoundary } from "@/types";
 import type { RhythmBand } from "@/player/cutRhythm";
+import type { DanmakuDensityBand } from "@/player/danmakuDensity";
 
 const props = withDefaults(
   defineProps<{
@@ -64,8 +65,14 @@ const props = withDefaults(
      * `null` = 还没有足够数据，轨面与升级前逐像素一致。
      */
     rhythm?: RhythmBand | null;
+    /**
+     * X7：弹幕密度带（每集一条，原料就是画面上那一份已过屏蔽词的弹幕）。
+     * `null` = 弹幕没加载或太少，与升级前逐像素一致。格数与节奏带同为 60，
+     * 两条带子同时在场时按同一把尺上下对齐，读得出「这一段又碎又热闹」。
+     */
+    density?: DanmakuDensityBand | null;
   }>(),
-  { buffered: 0, disabled: false, seekEnabled: true, seekStep: 10, film: null, marks: null, detent: 0, cells: 0, rhythm: null },
+  { buffered: 0, disabled: false, seekEnabled: true, seekStep: 10, film: null, marks: null, detent: 0, cells: 0, rhythm: null, density: null },
 );
 
 const emit = defineEmits<{
@@ -314,16 +321,19 @@ function barHeight(value: number): string {
   return `${Math.round(clamp(value, 0.08, 1) * 100)}%`;
 }
 
-/** 指针（拖动优先，其次 hover）落在第几格 */
-const pointerBin = computed(() => {
-  const count = rhythmBars.value.length;
-  if (!showRhythm.value || count === 0) return -1;
+/** 指针（拖动优先，其次 hover）落在第几格。两条带子同取 60 格，共用这一把尺 */
+function binAtPointer(count: number, shown: boolean): number {
+  if (!shown || count === 0) return -1;
   const ratio =
     dragging.value
       ? percent.value / 100
       : clamp((hoverPercent.value ?? 0) / 100, 0, 1);
   return Math.min(count - 1, Math.max(0, Math.floor(ratio * count)));
-});
+}
+
+const pointerBin = computed(() =>
+  binAtPointer(rhythmBars.value.length, showRhythm.value),
+);
 
 /** 指针压住换镜点时说一句——点击本身走原来的命中层，不再加一套手势 */
 const peakLabel = computed(() =>
@@ -331,6 +341,46 @@ const peakLabel = computed(() =>
     ? "换镜密集点"
     : "",
 );
+
+/* ---------- X7 弹幕密度带 ---------- */
+
+const densityBars = computed(() => props.density?.values ?? []);
+const densityPeakBins = computed(() => new Set(props.density?.peaks ?? []));
+/** 同节奏带：能不能画只看父级给没给，阈值住在 `danmakuDensity`，两处各设迟早算出两个答案 */
+const showDensity = computed(
+  () =>
+    !seekDisabled.value &&
+    safeDuration.value > 0 &&
+    props.density !== null &&
+    densityBars.value.length > 0,
+);
+const densityBin = computed(() =>
+  binAtPointer(densityBars.value.length, showDensity.value),
+);
+/**
+ * 只在峰值那一格说话：低密度的事实带子自己已经画出来了，气泡每格都念反而吵。
+ * 念的是条数而不是归一后的高度——高度只有「比最密那格矮」一层意思，
+ * 「这格 42 条」才是用户拿来决定要不要跳过去的数。
+ */
+const densityLabel = computed(() => {
+  const bin = densityBin.value;
+  if (bin < 0 || !densityPeakBins.value.has(bin)) return "";
+  return `弹幕密集 · ${props.density?.counts[bin] ?? 0} 条`;
+});
+
+/**
+ * 一格的高度。0 条就真的是空洞——这条带子没有「还没看过」那一档，
+ * 空洞读出来就是「这几分钟确实没人发」，正是有人要找的信息。
+ * 非零最低按 1px 起（`--void` 之外都带 min-height），一条弹幕的格子塌成 0.1 像素
+ * 就和没人发长得一样，那等于把带子唯一的读数抹平。
+ */
+function densityBarHeight(value: number): string {
+  if (value <= 0) return "0%";
+  return `${Math.round(clamp(value, 0.06, 1) * 100)}%`;
+}
+
+/** 两条带子同时在场时要挤进同一段留白：各自收窄，谁都不许把另一条顶出命中区 */
+const stacked = computed(() => showRhythm.value && showDensity.value);
 
 /** 上一次落在第几格：跨界只认"变了没有"，起步那一格不算跨界 */
 let lastCellIndex = -1;
@@ -479,7 +529,11 @@ const ariaText = computed(() =>
 <template>
   <div
     class="seekbar"
-    :class="{ 'seekbar--dragging': dragging, 'seekbar--disabled': seekDisabled }"
+    :class="{
+      'seekbar--dragging': dragging,
+      'seekbar--disabled': seekDisabled,
+      'seekbar--stacked': stacked,
+    }"
     :data-scrub="dragging ? '1' : '0'"
   >
     <!-- 时间行在上、轨道在下（B 站/YouTube 口径）；右侧是剩余时间 -->
@@ -546,6 +600,10 @@ const ariaText = computed(() =>
           <span v-if="peakLabel && !snappedLabel" class="seekbar__snap seekbar__snap--peak">{{
             peakLabel
           }}</span>
+          <!-- X7：压住弹幕峰值格那一秒报条数。一个气泡只留一句补充，所以优先级是吸附 > 换镜 > 弹幕 -->
+          <span v-if="densityLabel && !snappedLabel && !peakLabel" class="seekbar__snap seekbar__snap--density">{{
+            densityLabel
+          }}</span>
           <span class="seekbar__bubble-arrow" aria-hidden="true" />
         </div>
       </Transition>
@@ -571,6 +629,20 @@ const ariaText = computed(() =>
             'seekbar__rhythm-bar--blank': !Number.isFinite(value),
           }"
           :style="{ height: barHeight(value) }"
+        />
+      </div>
+
+      <!-- X7 弹幕密度带：与节奏带同格数同一把尺，靠轨那一侧；点它等于点进度条同一秒 -->
+      <div v-if="showDensity" class="seekbar__density" aria-hidden="true">
+        <span
+          v-for="(value, index) in densityBars"
+          :key="index"
+          class="seekbar__density-bar"
+          :class="{
+            'seekbar__density-bar--peak': densityPeakBins.has(index),
+            'seekbar__density-bar--void': value <= 0,
+          }"
+          :style="{ height: densityBarHeight(value) }"
         />
       </div>
 
@@ -915,6 +987,68 @@ const ariaText = computed(() =>
 
 .seekbar__snap--peak {
   opacity: 0.85;
+}
+
+/* ---------- X7 弹幕密度带 ---------- */
+
+/* 单独在场时与节奏带占同一段留白；两条同屏由 .seekbar--stacked 分道 */
+.seekbar__density {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(50% + 4px);
+  height: 9px;
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  pointer-events: none;
+  /* 与节奏带同一套出现时机：静置时属于画面，只有要选位置时才把疏密还给你 */
+  opacity: 0;
+  transition: opacity var(--d-base, 200ms)
+    var(--ease, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.seekbar[data-scrub="1"] .seekbar__density,
+.seekbar__hit:focus-visible .seekbar__density {
+  opacity: 0.5;
+}
+
+/* 密度带不给斜纹垫底：那道纹在节奏带里读作「还没看过」，这里每一格都是数过的 */
+.seekbar__density-bar {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 1px;
+  border-radius: 1px;
+  background: var(--ov-track, rgba(255, 255, 255, 0.16));
+}
+
+.seekbar__density-bar--peak {
+  /* 与换镜的琥珀分色：两条带子同屏时必须一眼看出这句读数属于谁 */
+  background: var(--info, #60a5fa);
+}
+
+.seekbar__density-bar--void {
+  min-height: 0;
+  background: transparent;
+}
+
+.seekbar__snap--density {
+  opacity: 0.85;
+}
+
+/* 两条同屏：9px 装不下两条 9px，各收到 4px。分道仍锁在节奏带今天用到的 4~13px 这段
+   留白里，外沿一米都不多占——静置态不会因此顶到时间行，也不会去抢 52px 的播放键。
+   密度带贴内侧（起点与节奏带单独在场时相同，被 scaleY(2.14) 长大的轨体吃掉的那 0.28px
+   也和今天一致），中间留 1px 缝，两条带子才读得出是两件事。 */
+.seekbar--stacked .seekbar__density {
+  height: 4px;
+  bottom: calc(50% + 4px);
+}
+
+.seekbar--stacked .seekbar__rhythm {
+  height: 4px;
+  bottom: calc(50% + 9px);
 }
 
 /* ---------- 滑块：视觉 12 → 交互态 19.2 / hover 14.4，只改 scale ---------- */

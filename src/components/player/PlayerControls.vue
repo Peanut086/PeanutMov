@@ -21,6 +21,7 @@ import SeekBar from "@/components/player/SeekBar.vue";
 import UiSlider from "@/components/ui/UiSlider.vue";
 import UiTooltip from "@/components/ui/UiTooltip.vue";
 import type { RhythmBand } from "@/player/cutRhythm";
+import type { DanmakuDensityBand } from "@/player/danmakuDensity";
 import IconBack from "@/components/icons/IconBack.vue";
 import { useHaptic } from "@/composables/useHaptic";
 
@@ -90,6 +91,8 @@ const props = withDefaults(
     seekCells?: number;
     /** G-C05：镜头节奏带（null = 没有数据，进度条与升级前一致） */
     rhythm?: RhythmBand | null;
+    /** X7：进度条弹幕密度带（null = 没有弹幕数据，进度条与升级前一致） */
+    density?: DanmakuDensityBand | null;
   }>(),
   {
     epIndex: 0,
@@ -115,6 +118,7 @@ const props = withDefaults(
     seekDetent: 0,
     seekCells: 0,
     rhythm: null,
+    density: null,
   },
 );
 
@@ -545,6 +549,7 @@ onBeforeUnmount(() => {
           :detent="seekDetent"
           :cells="seekCells"
           :rhythm="rhythm"
+          :density="density"
           @seek="emit('seek', $event)"
           @seeking="emit('seeking', $event)"
           @scrub="onScrub"

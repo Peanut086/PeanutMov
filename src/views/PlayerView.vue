@@ -3074,6 +3074,7 @@ const {
   danmakuCandidateYears,
   danmakuContrastBlocked,
   rhythmBandData,
+  densityBandData,
   danmakuPick,
   danmakuPicked,
   danmakuLiked,
@@ -3489,6 +3490,7 @@ watch(danmakuSidecarOpen, (open) => {
               :seek-detent="seekDetent"
               :seek-cells="seekCells"
               :rhythm="rhythmBandData"
+              :density="densityBandData"
               @back="goBack"
               @toggle-play="togglePlay"
               @prev="goToPrevEpisode"

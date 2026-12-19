@@ -828,3 +828,58 @@ describe('useDanmakuPanel · 屏蔽词（X1/X2）', () => {
     expect(stub.update.mock.calls.length).toBe(updates);
   });
 });
+
+/**
+ * X7：进度条弹幕密度带只认 `danmakuComments` 这一个真相源。
+ *
+ * 钉的是「带子念的数与画面上飘的字永远同一份」——所以三条链路都从渲染层那份列表走：
+ * 命中、屏蔽词收紧、整批关弹幕。任何一处需要面板自己再判一次开关，就说明又多了一个真相源。
+ * （夹具时长 1200s、弹幕落在第 0~19 秒，60 格每格 20s，因此全部计入第 0 格。）
+ */
+describe('useDanmakuPanel · 弹幕密度带与画面同源（X7）', () => {
+  it('命中即出带子：条数就是渲染层那一份，峰值落在夹具那一格', async () => {
+    const { panel } = setup(async () => hit(20));
+    await settled();
+
+    const band = panel.densityBandData.value;
+    expect(band).not.toBeNull();
+    expect(band!.counts.reduce((a, b) => a + b, 0)).toBe(20);
+    expect(band!.topBin).toBe(0);
+    expect(band!.peaks).toEqual([0]);
+  });
+
+  it('未命中不给带子（空带子会被读成「这片没人发弹幕」）', async () => {
+    const { panel } = setup(async () => miss('no_result'));
+    await settled();
+    expect(panel.danmakuChipReading.value).not.toBe('0 条');
+    expect(panel.densityBandData.value).toBeNull();
+  });
+
+  it('条数太少也不给：门槛住在算法层，面板不重复一套阈值', async () => {
+    const { panel } = setup(async () => hit(6));
+    await settled();
+    expect(panel.danmakuComments.value).toHaveLength(6);
+    expect(panel.densityBandData.value).toBeNull();
+  });
+
+  it('屏蔽词拦掉几条，带子就少几条：画面与带子不会各说一套', async () => {
+    const { panel } = setup(async () => hit(20), {
+      blocklist: [{ text: '#5', mode: 'exact' }],
+    });
+    await settled();
+
+    const band = panel.densityBandData.value;
+    expect(panel.danmakuComments.value).toHaveLength(19);
+    expect(band!.counts.reduce((a, b) => a + b, 0)).toBe(19);
+  });
+
+  it('关掉弹幕带子一起收：不另设开关去复刻这些条件', async () => {
+    const { panel } = setup(async () => hit(20));
+    await settled();
+    expect(panel.densityBandData.value).not.toBeNull();
+
+    await panel.toggleDanmaku();
+    expect(panel.danmakuComments.value).toEqual([]);
+    expect(panel.densityBandData.value).toBeNull();
+  });
+});
