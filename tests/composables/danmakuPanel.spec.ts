@@ -23,6 +23,7 @@ const stub = vi.hoisted(() => ({
     detached: number;
     cleared: number;
     loadedTimes: number[][];
+    prunedTimes: number[][];
     pushedSettings: Array<Record<string, unknown>>;
   }>,
   match: vi.fn(),
@@ -36,6 +37,9 @@ const stub = vi.hoisted(() => ({
   toastAction: vi.fn(),
   /** 互动层拿到的入参：用来验面板把 `seek` 与互动闸门接对了线 */
   pickInput: null as Record<string, unknown> | null,
+  /** 点中状态与收起动作：X1 点按屏蔽要靠它构造现场并验操作条收起 */
+  pick: null as { value: unknown } | null,
+  closePick: vi.fn(),
   state: { settings: {} as Record<string, unknown> },
 }));
 
@@ -80,7 +84,10 @@ vi.mock('@/player/DanmakuOverlay', () => {
     detached = 0;
     cleared = 0;
     loadedTimes: number[][] = [];
+    /** prune 后余下的条目时间（X1/X2 收窄走 prune，不整批重载） */
+    prunedTimes: number[][] = [];
     pushedSettings: Array<Record<string, unknown>> = [];
+    private kept: unknown[] = [];
 
     constructor() {
       stub.overlays.push(this);
@@ -95,10 +102,17 @@ vi.mock('@/player/DanmakuOverlay', () => {
     }
 
     load(comments: unknown[]): void {
+      this.kept = [...comments];
       this.loadedTimes.push(comments.map((c) => (c as { time: number }).time));
     }
 
+    prune(keep: (comment: unknown) => boolean): void {
+      this.kept = this.kept.filter(keep);
+      this.prunedTimes.push(this.kept.map((c) => (c as { time: number }).time));
+    }
+
     clear(): void {
+      this.kept = [];
       this.cleared += 1;
     }
 
@@ -119,15 +133,17 @@ vi.mock('@/composables/useDanmakuPick', async () => {
   return {
     useDanmakuPick: (input: Record<string, unknown>) => {
       stub.pickInput = input;
+      const pick = ref<unknown>(null);
+      stub.pick = pick;
       return {
-        pick: ref(null),
+        pick,
         liked: ref(false),
         likeCount: ref(0),
         tapAt: () => false,
         toggleLike: vi.fn(async () => true),
         locate: vi.fn(),
         copyText: vi.fn(),
-        close: vi.fn(),
+        close: stub.closePick,
       };
     },
   };
@@ -176,6 +192,7 @@ function DEFAULT_SETTINGS(): Record<string, unknown> {
     filterBottom: false,
     interactive: true,
     autoContrast: true,
+    blocklist: [],
   };
 }
 
@@ -257,12 +274,15 @@ function setup(
     pageLoading?: boolean;
     /** 本集身份与画面区域都还没到位（用来复现挂载竞态） */
     pending?: boolean;
+    /** 屏蔽词表（X1/X2）：缺省空表 = 不拦 */
+    blocklist?: Array<{ text: string; mode: 'exact' | 'contains' }>;
   } = {},
 ): Harness {
   stub.state.settings.danmaku = {
     ...DEFAULT_SETTINGS(),
     enabled: opts.enabled ?? true,
     interactive: opts.interactive ?? true,
+    blocklist: opts.blocklist ?? [],
   };
   stub.match.mockImplementation(fetcher);
   const seek = vi.fn();
@@ -312,6 +332,8 @@ function loadedTimes(): number[][] {
 beforeEach(() => {
   stub.overlays.length = 0;
   stub.pickInput = null;
+  stub.pick = null;
+  stub.closePick.mockReset();
   stub.match.mockReset();
   stub.rematch.mockReset();
   stub.importLocalXml.mockReset();
@@ -683,5 +705,126 @@ describe('useDanmakuPanel · 与视图的接缝', () => {
     expect(firstOverlay().detached).toBe(0);
     unmount();
     expect(firstOverlay().detached).toBe(1);
+  });
+});
+
+/** 文本互相包含的三条：exact 与 contains 两档的差别只有靠它们才分得开 */
+const overlapping: DanmakuComment[] = [
+  { time: 0, text: '#1', color: 16777215, mode: 'scroll' },
+  { time: 1, text: '#11', color: 16777215, mode: 'scroll' },
+  { time: 2, text: 'x#1x', color: 16777215, mode: 'scroll' },
+] as unknown as DanmakuComment[];
+
+function hitList(list: DanmakuComment[]): DanmakuMatchResult {
+  return {
+    match: {
+      provider: 'dandanplay',
+      matchedTitle: '测试剧',
+      offsetSec: 0,
+      comments: list,
+    },
+    via: 'provider',
+    missReason: null,
+    attempts: [],
+  };
+}
+
+describe('useDanmakuPanel · 屏蔽词（X1/X2）', () => {
+  it('空表逐条一致：过滤前后输出与现行为完全相同（回归口径）', async () => {
+    const { panel } = setup(async () => hit(5));
+    await settled();
+    expect(loadedTimes()).toEqual([[0, 1, 2, 3, 4]]);
+    expect(panel.danmakuComments.value).toHaveLength(5);
+    expect(panel.danmakuChipReading.value).toBe('5 条');
+  });
+
+  it('contains 档子串过滤在喂渲染层之前：含词 0 条上屏，顶栏条数跟着掉', async () => {
+    const { panel } = setup(async () => hit(5), {
+      blocklist: [{ text: '#1', mode: 'contains' }],
+    });
+    await settled();
+    expect(loadedTimes()).toEqual([[0, 2, 3, 4]]);
+    expect(panel.danmakuChipReading.value).toBe('4 条');
+  });
+
+  it('exact 档只拦整条相同：同文本 0 条上屏，把该文本当子串的弹幕一条不动', async () => {
+    const { panel } = setup(async () => hitList(overlapping), {
+      blocklist: [{ text: '#1', mode: 'exact' }],
+    });
+    await settled();
+    expect(panel.danmakuComments.value.map((c) => c.text)).toEqual(['#11', 'x#1x']);
+    expect(loadedTimes()).toEqual([[1, 2]]);
+  });
+
+  it('contains 档子串连坐：同样三条全拦（与 exact 档的差别就在这）', async () => {
+    const { panel } = setup(async () => hitList(overlapping), {
+      blocklist: [{ text: '#1', mode: 'contains' }],
+    });
+    await settled();
+    expect(panel.danmakuComments.value).toEqual([]);
+  });
+
+  it('X1 点按屏蔽：完整原文进 exact 档、操作条收起；同文本即刻 0 条在列、其余条数不变', async () => {
+    const { panel } = setup(async () => hit(5));
+    await settled();
+    expect(loadedTimes()).toEqual([[0, 1, 2, 3, 4]]);
+
+    stub.pick!.value = {
+      comment: { time: 1, text: '#1', color: 16777215, mode: 'scroll' },
+      rect: { left: 0, top: 0, width: 10, height: 10 },
+    };
+    panel.blockPickedDanmaku();
+    await settled();
+
+    expect(stub.closePick).toHaveBeenCalled();
+    expect(stub.update).toHaveBeenCalledWith({
+      danmaku: expect.objectContaining({ blocklist: [{ text: '#1', mode: 'exact' }] }),
+    });
+    // 收窄走 prune 不整批重载：其余 4 条一条不动
+    expect(firstOverlay().prunedTimes[0]).toEqual([0, 2, 3, 4]);
+    expect(firstOverlay().loadedTimes).toHaveLength(1);
+    expect(panel.danmakuComments.value.map((c) => c.text)).toEqual(['#0', '#2', '#3', '#4']);
+    expect(panel.danmakuChipReading.value).toBe('4 条');
+    expect(stub.toastSuccess).toHaveBeenCalledWith('已屏蔽这条弹幕（可在弹幕设置里解除）');
+  });
+
+  it('取消屏蔽恢复：词表一放宽，被拦的条目整批重灌回来', async () => {
+    const { panel } = setup(async () => hit(5), {
+      blocklist: [{ text: '#1', mode: 'exact' }],
+    });
+    await settled();
+    expect(loadedTimes()).toEqual([[0, 2, 3, 4]]);
+
+    stub.state.settings.danmaku = {
+      ...(stub.state.settings.danmaku as Record<string, unknown>),
+      blocklist: [],
+    };
+    await oneTick();
+    expect(loadedTimes()).toEqual([
+      [0, 2, 3, 4],
+      [0, 1, 2, 3, 4],
+    ]);
+    expect(panel.danmakuComments.value).toHaveLength(5);
+    expect(panel.danmakuChipReading.value).toBe('5 条');
+  });
+
+  it('同文本整条屏蔽是幂等的：再点一次不写第二条，也不再折腾画面', async () => {
+    const { panel } = setup(async () => hit(5));
+    await settled();
+    stub.pick!.value = {
+      comment: { time: 1, text: '#1', color: 16777215, mode: 'scroll' },
+      rect: { left: 0, top: 0, width: 10, height: 10 },
+    };
+    panel.blockPickedDanmaku();
+    await settled();
+    const updates = stub.update.mock.calls.length;
+
+    stub.pick!.value = {
+      comment: { time: 1, text: '#1', color: 16777215, mode: 'scroll' },
+      rect: { left: 0, top: 0, width: 10, height: 10 },
+    };
+    panel.blockPickedDanmaku();
+    await settled();
+    expect(stub.update.mock.calls.length).toBe(updates);
   });
 });

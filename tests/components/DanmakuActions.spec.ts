@@ -4,7 +4,7 @@
  * 命中几何由渲染层给，这里只核对「挂得对不对」和「按钮各走各的出口」：
  * - 挂在弹幕头顶，头顶留白不足 56px 就翻到下方，别把半截裁掉；
  * - 横向锚点取弹幕矩形水平中点（贴边夹取写在 CSS 的 clamp 里，JS 不参与）；
- * - 点赞态（实心爱心 + aria-pressed + 数字）与四个出口互不串台。
+ * - 点赞态（实心爱心 + aria-pressed + 数字）与五个出口互不串台。
  */
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
@@ -76,7 +76,7 @@ describe('DanmakuActions · 点赞态与出口', () => {
     expect(mountBar(pick(300, 120, 88.5)).text()).toContain('定位 1:28');
   });
 
-  it('点赞 / 复制 / 定位 / 关闭四个出口互不串台', async () => {
+  it('点赞 / 复制 / 屏蔽 / 定位 / 关闭五个出口互不串台', async () => {
     const wrapper = mountBar(pick(300, 120));
     const buttons = wrapper.findAll('button');
 
@@ -88,9 +88,13 @@ describe('DanmakuActions · 点赞态与出口', () => {
     expect(wrapper.emitted('copy')).toHaveLength(1);
 
     await buttons[2]!.trigger('click');
-    expect(wrapper.emitted('locate')).toHaveLength(1);
+    expect(wrapper.emitted('block')).toHaveLength(1);
+    expect(wrapper.emitted('locate')).toBeUndefined();
 
     await buttons[3]!.trigger('click');
+    expect(wrapper.emitted('locate')).toHaveLength(1);
+
+    await buttons[4]!.trigger('click');
     expect(wrapper.emitted('close')).toHaveLength(1);
     expect(wrapper.emitted('locate')).toHaveLength(1);
   });

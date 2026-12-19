@@ -3027,6 +3027,7 @@ const {
   rematchDanmakuWithYear,
   importLocalDanmaku,
   onDanmakuLike,
+  blockPickedDanmaku,
 } = useDanmakuPanel({
   identity: () => danmakuIdentity.value,
   pageLoading: () => pageLoading.value,
@@ -3338,6 +3339,7 @@ watch(danmakuSidecarOpen, (open) => {
               :like-count="danmakuLikeCount"
               @like="onDanmakuLike"
               @copy="danmakuPick.copyText"
+              @block="blockPickedDanmaku"
               @locate="danmakuPick.locate"
               @close="danmakuPick.close"
             />

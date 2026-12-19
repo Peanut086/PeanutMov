@@ -22,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'like'): void;
   (e: 'copy'): void;
+  (e: 'block'): void;
   (e: 'locate'): void;
   (e: 'close'): void;
 }>();
@@ -65,6 +66,8 @@ const anchorStyle = computed<Record<string, string>>(() => ({
     </button>
 
     <button class="danmaku-actions__btn" type="button" @click="emit('copy')">复制</button>
+    <!-- X1 点按屏蔽：写入屏蔽词表（整条相同档），同文本即刻不再上屏 -->
+    <button class="danmaku-actions__btn" type="button" aria-label="屏蔽这条弹幕" @click="emit('block')">屏蔽</button>
     <button class="danmaku-actions__btn" type="button" @click="emit('locate')">
       定位 {{ formatClock(pick.comment.time) }}
     </button>

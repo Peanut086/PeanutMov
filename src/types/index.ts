@@ -2780,6 +2780,15 @@ export interface DanmakuMatch {
   comments: DanmakuComment[];
 }
 
+/**
+ * 弹幕屏蔽词条目（X1/X2 同一张表）：exact = 整条相同才拦（点按「屏蔽」写入完整原文），
+ * contains = 子串包含即拦（关键词表）。
+ */
+export interface DanmakuBlockRule {
+  text: string;
+  mode: 'exact' | 'contains';
+}
+
 export interface DanmakuSettings {
   enabled: boolean;
   fontSize: number;
@@ -2814,6 +2823,8 @@ export interface DanmakuSettings {
    * 换镜点可当作跳转落点。它没有第二条取样路——关掉智能配色就没有数据，带子跟着空。
    */
   rhythmBand?: boolean;
+  /** 屏蔽词表（X1/X2）：命中即不上屏；缺省/空表 = 不拦，与旧行为逐条一致 */
+  blocklist?: DanmakuBlockRule[];
 }
 
 /**

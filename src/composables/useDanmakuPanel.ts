@@ -28,6 +28,7 @@ import {
 
 import type { DanmakuComment, DanmakuSettings, ResizeMode } from '@/types';
 import { DanmakuOverlay } from '@/player/DanmakuOverlay';
+import { isDanmakuBlocked } from '@/player/danmakuBlock';
 import {
   isSameDanmakuIdentity,
   type DanmakuPlaybackIdentity,
@@ -118,7 +119,7 @@ export interface DanmakuPanel {
   danmakuLikeCount: DanmakuPickApi['likeCount'];
   /** P-F 旁听席：出画列的开关（几何在视图，数据与点赞在这三行） */
   danmakuSidecarOpen: Ref<boolean>;
-  /** 画面正在渲染的那一份弹幕：出画列同源读它，不在视图里再算一遍偏移 */
+  /** 过屏蔽词后画面正在渲染的那一份弹幕：出画列同源读它，不在视图里再算一遍偏移 */
   danmakuComments: ShallowRef<DanmakuComment[]>;
   danmakuLikes: ComputedRef<LikeBook>;
   toggleDanmakuSidecar(): void;
@@ -129,6 +130,8 @@ export interface DanmakuPanel {
   rematchDanmakuWithYear(year: number): Promise<void>;
   importLocalDanmaku(file: File): Promise<void>;
   onDanmakuLike(): void;
+  /** X1 点按屏蔽：把当前点中那条的完整原文写进屏蔽词表（exact 档）并收起操作条 */
+  blockPickedDanmaku(): void;
   copyDanmakuText(text: string): Promise<void>;
 }
 
@@ -140,12 +143,15 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   const danmakuStylePanelOpen = ref(false);
   const danmakuOverlay = shallowRef<DanmakuOverlay | null>(null);
   /**
-   * P-F：喂给渲染层的那一份弹幕（已含 offset、已按 `merge` 去重）。
+   * P-F：喂给渲染层的那一份弹幕（已含 offset、已按 `merge` 去重、已过屏蔽词）。
    *
-   * 只在这一处写、跟着 `overlay.load/clear` 同步，出画列才可能与画面上飘的字对不上号——
-   * 视图里再拉一次 `danmakuService` 会得出第二份顺序，那是双口径。
+   * 与 `danmakuRaw` 配对：raw 是过屏蔽词前的全量，词表一变从它重过滤，不用重走匹配链。
+   * 这两份只在这一个模块里写、跟着 `overlay.load/prune/clear` 同步，出画列才可能与
+   * 画面上飘的字对不上号——视图里再拉一次 `danmakuService` 会得出第二份顺序，那是双口径。
    */
   const danmakuComments = shallowRef<DanmakuComment[]>([]);
+  /** 过屏蔽词前的全量：点按屏蔽/改词表时从它重过滤，匹配结果与缓存都不动 */
+  const danmakuRaw = shallowRef<DanmakuComment[]>([]);
   const danmakuSidecarOpen = ref(false);
 
   /** 响应式镜像：视图侧只给 getter，这里包一层 computed 供 watch / 子 composable 用 */
@@ -189,6 +195,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
         filterBottom: false,
         interactive: true,
         autoContrast: true,
+        blocklist: [],
       },
   );
 
@@ -308,6 +315,38 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   function clearDanmakuRendered(overlay: DanmakuOverlay | null): void {
     overlay?.clear();
     danmakuComments.value = [];
+    danmakuRaw.value = [];
+  }
+
+  /**
+   * 屏蔽词过滤的唯一收口（X1/X2）：raw → 可见 → 喂渲染层。
+   * 只是收窄（规则变多）就 `prune` 摘掉命中条，其余照常滚；有规则被移除才整批重载，
+   * 让被放行的条目回来。
+   */
+  function applyBlocklist(): void {
+    const rules = danmakuSettings.value.blocklist ?? [];
+    const raw = danmakuRaw.value;
+    const rendered =
+      rules.length === 0 ? raw : raw.filter((comment) => !isDanmakuBlocked(comment.text, rules));
+    const previous = danmakuComments.value;
+    const outcome = danmakuOutcome.value;
+    if (outcome?.kind === 'shown') {
+      // 顶栏条数与上屏条数同源：屏蔽掉几条，读数就得跟着掉
+      danmakuOutcome.value = { ...outcome, count: rendered.length };
+    }
+    const overlay = danmakuOverlay.value;
+    if (overlay === null) {
+      danmakuComments.value = rendered;
+      return;
+    }
+    const before = new Set(previous);
+    if (rendered.every((comment) => before.has(comment))) {
+      overlay.prune((comment) => !isDanmakuBlocked(comment.text, rules));
+      danmakuComments.value = rendered;
+    } else {
+      overlay.load(rendered);
+      danmakuComments.value = rendered;
+    }
   }
 
   /**
@@ -435,11 +474,11 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
               ...comment,
               time: Math.max(0, comment.time + offset),
             }));
-      overlay.load(rendered);
-      danmakuComments.value = rendered;
+      danmakuRaw.value = rendered;
+      applyBlocklist();
       return {
         kind: 'shown',
-        count: base.length,
+        count: danmakuComments.value.length,
         ...(yearRelaxed === true ? { yearRelaxed: true } : {}),
       };
     } catch (e) {
@@ -592,6 +631,16 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     deep: true,
   });
 
+  /**
+   * 屏蔽词一变就把已取到的那份重过滤（X1/X2 的即时生效路径）。
+   * 序列化成键再 watch：`sanitize` 每次都重建数组，直接盯引用会把字号/速度等任何
+   * 弹幕设置改动都误当成词表变化，白跑一遍 O(n) 重过滤。
+   */
+  watch(
+    () => JSON.stringify(danmakuSettings.value.blocklist ?? []),
+    () => applyBlocklist(),
+  );
+
   /** 智能配色（11-17）：缺省开——老设置里没有这个键 */
   const danmakuAutoContrast = computed(
     () => danmakuSettings.value.autoContrast !== false,
@@ -730,6 +779,27 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     void danmakuPick.toggleLike();
   }
 
+  /**
+   * X1 点按屏蔽：把那条弹幕的完整原文写进屏蔽词表（exact 档）。
+   * exact 自包含保证「同文本 0 条上屏」，又不误伤把该文本当子串的其它弹幕（其余条数不变）。
+   */
+  async function blockDanmakuText(text: string): Promise<void> {
+    const trimmed = text.trim();
+    if (trimmed === '') return;
+    const rules = [...(danmakuSettings.value.blocklist ?? [])];
+    if (rules.some((rule) => rule.mode === 'exact' && rule.text === trimmed)) return;
+    rules.push({ text: trimmed, mode: 'exact' });
+    await settings.update({ danmaku: { ...danmakuSettings.value, blocklist: rules } });
+    toast.success('已屏蔽这条弹幕（可在弹幕设置里解除）');
+  }
+
+  function blockPickedDanmaku(): void {
+    const comment = danmakuPick.pick.value?.comment;
+    if (!comment) return;
+    danmakuPick.close();
+    void blockDanmakuText(comment.text);
+  }
+
   onBeforeUnmount(() => {
     if (danmakuRafId) {
       cancelAnimationFrame(danmakuRafId);
@@ -764,6 +834,7 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
     rematchDanmakuWithYear,
     importLocalDanmaku,
     onDanmakuLike,
+    blockPickedDanmaku,
     copyDanmakuText,
   };
 }

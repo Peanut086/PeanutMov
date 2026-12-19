@@ -43,6 +43,7 @@ import { AppError } from '@/shared/errors';
 import type {
   AppSettings,
   BackupSettings,
+  DanmakuBlockRule,
   DanmakuSettings,
   DeepPartial,
   DownloadSettings,
@@ -157,6 +158,30 @@ function sanitizeSessionCacheCaps(input: Partial<SessionCacheCaps> | undefined):
   };
 }
 
+/** 屏蔽词表条目上限与单条文本上限：手改备份塞进来一张千行表也不许把设置撑爆 */
+const DANMAKU_BLOCKLIST_MAX = 200;
+const DANMAKU_BLOCK_TEXT_MAX = 200;
+
+/**
+ * 屏蔽词表清洗：去空、去重（text+mode 同视为一条）、封顶。
+ * 超长文本直接丢弃而不是截断——截断会把 `exact` 条目改成匹配另一串文本。
+ */
+function sanitizeDanmakuBlocklist(input: unknown): DanmakuBlockRule[] {
+  if (!Array.isArray(input)) return [];
+  const out: DanmakuBlockRule[] = [];
+  for (const item of input) {
+    if (out.length >= DANMAKU_BLOCKLIST_MAX) break;
+    if (typeof item !== 'object' || item === null) continue;
+    const raw = item as { text?: unknown; mode?: unknown };
+    const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+    if (text === '' || text.length > DANMAKU_BLOCK_TEXT_MAX) continue;
+    if (raw.mode !== 'exact' && raw.mode !== 'contains') continue;
+    if (out.some((rule) => rule.text === text && rule.mode === raw.mode)) continue;
+    out.push({ text, mode: raw.mode });
+  }
+  return out;
+}
+
 export function defaultSettings(now: number = Date.now()): AppSettings {
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -224,6 +249,7 @@ export function defaultSettings(now: number = Date.now()): AppSettings {
       interactive: true,
       autoContrast: true,
       rhythmBand: true,
+      blocklist: [],
     },
     /* v1.8/P4：网盘画质与线程配置 */
     netdisk: {
@@ -391,6 +417,7 @@ function sanitize(input: AppSettings): AppSettings {
   danmaku.autoContrast = danmaku.autoContrast !== false;
   // 节奏带同样缺省即开；它没有独立取样路，取样关掉时 PlayerView 会把带子一起收掉
   danmaku.rhythmBand = danmaku.rhythmBand !== false;
+  danmaku.blocklist = sanitizeDanmakuBlocklist(danmaku.blocklist);
 
   const merged: AppSettings = {
     ...defaults,

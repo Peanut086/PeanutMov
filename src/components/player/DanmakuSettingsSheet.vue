@@ -20,7 +20,7 @@ import {
   setDanmuApiBaseUrl,
 } from '@/services/danmaku/provider';
 import { useSettingsStore } from '@/stores/settingsStore';
-import type { DanmakuSettings } from '@/types';
+import type { DanmakuBlockRule, DanmakuSettings } from '@/types';
 
 /** `importXml` 由播放页传入（有当前这一集才有意义）；设置页里不传即不渲染导入入口 */
 const props = withDefaults(defineProps<{
@@ -133,6 +133,30 @@ function saveDanmuApiBase(): void {
   // 回显归一化结果：末尾斜杠与 `/api/v2` 尾巴会被摘掉，显示成用户填的样子反而误导
   danmuApiBase.value = setDanmuApiBaseUrl(danmuApiBase.value) ?? '';
   danmuApiSaved.value = true;
+}
+
+/* ---------- 屏蔽词表（X1/X2 同一张表）：这里手动加的走含词档，点按屏蔽写入的是整条档 ---------- */
+
+const blockRules = computed(() => danmaku.value.blocklist ?? []);
+const newBlockText = ref('');
+
+function addBlockRule(): void {
+  const text = newBlockText.value.trim();
+  if (text === '') return;
+  const rules = [...blockRules.value];
+  if (rules.some((rule) => rule.text === text && rule.mode === 'contains')) {
+    newBlockText.value = '';
+    return;
+  }
+  rules.push({ text, mode: 'contains' });
+  patch({ blocklist: rules });
+  newBlockText.value = '';
+}
+
+function removeBlockRule(rule: DanmakuBlockRule): void {
+  patch({
+    blocklist: blockRules.value.filter((r) => !(r.text === rule.text && r.mode === rule.mode)),
+  });
 }
 
 /* ---------- 本地弹幕 XML（B 站格式，只作用于当前这一集） ---------- */
@@ -270,6 +294,44 @@ async function onRematchWithYear(year: number): Promise<void> {
           <ToggleSwitch :model-value="danmaku.merge" @update:model-value="patch({ merge: $event })" />
         </div>
       </template>
+
+      <!-- X2 屏蔽词：不属于观感六项，两种上下文都可写（P-J 只锁观感） -->
+      <div class="danmaku-sheet__field">
+        <span class="field__label">屏蔽词</span>
+        <p class="danmaku-sheet__hint">
+          含词的弹幕不上屏；点弹幕出操作条选「屏蔽」是整条相同的精确屏蔽。
+        </p>
+        <div v-if="blockRules.length > 0" class="danmaku-sheet__blocklist">
+          <span
+            v-for="rule in blockRules"
+            :key="`${rule.mode}:${rule.text}`"
+            class="danmaku-sheet__chip"
+          >
+            {{ rule.text }}
+            <i class="danmaku-sheet__chip-tag">{{ rule.mode === 'exact' ? '整条' : '含词' }}</i>
+            <button
+              type="button"
+              class="danmaku-sheet__chip-remove"
+              :aria-label="`解除屏蔽 ${rule.text}`"
+              @click="removeBlockRule(rule)"
+            >
+              ✕
+            </button>
+          </span>
+        </div>
+        <div class="danmaku-sheet__block-add">
+          <input
+            v-model="newBlockText"
+            class="field__input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="输入要屏蔽的词"
+            @keyup.enter="addBlockRule"
+          />
+          <button type="button" class="btn btn--secondary btn--sm" @click="addBlockRule">添加</button>
+        </div>
+      </div>
 
       <div v-if="props.importXml" class="danmaku-sheet__field">
         <button type="button" class="btn btn--secondary btn--sm" @click="openXmlPicker()">
@@ -429,6 +491,42 @@ async function onRematchWithYear(year: number): Promise<void> {
 .danmaku-sheet__years {
   display: flex;
   flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.danmaku-sheet__blocklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.danmaku-sheet__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  font: var(--text-caption);
+  color: var(--color-text-primary);
+}
+
+.danmaku-sheet__chip-tag {
+  font-style: normal;
+  color: var(--color-text-tertiary);
+}
+
+.danmaku-sheet__chip-remove {
+  padding: 0 2px;
+  border: none;
+  background: none;
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.danmaku-sheet__block-add {
+  display: flex;
+  align-items: center;
   gap: var(--space-2);
 }
 </style>

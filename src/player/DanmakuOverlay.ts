@@ -265,6 +265,31 @@ export class DanmakuOverlay {
     this.redraw();
   }
 
+  /**
+   * 屏蔽词收窄（X1/X2）：只摘掉 `keep` 不放行的条目与在屏轨道，其余照常滚。
+   * 整批 `load` 替换会让全屏弹幕瞬灭、已过期条目还回不来——屏蔽一条不该清空全场。
+   */
+  prune(keep: (comment: DanmakuComment) => boolean): void {
+    let droppedBefore = 0;
+    const next: DanmakuComment[] = [];
+    this.comments.forEach((comment, index) => {
+      if (keep(comment)) {
+        next.push(comment);
+        return;
+      }
+      // 游标 = 第一条未入场条目的下标；它之前被摘掉的条目会让余下整体前移，游标跟着退
+      if (index < this.cursor) droppedBefore += 1;
+    });
+    this.comments = next;
+    this.cursor -= droppedBefore;
+    this.tracks = this.tracks.filter((track) => {
+      if (keep(track.comment)) return true;
+      if (this.picked !== null && this.picked.track === track) this.picked = null;
+      return false;
+    });
+    this.redraw();
+  }
+
   /** 每帧由 timeupdate 驱动：seek（含前跳/换集）时清轨道重定位；小漂移斜率消化 */
   tick(currentTimeSec: number): void {
     const stamp = performance.now();
