@@ -23,6 +23,7 @@ import { cardOrderToItemOrder, foldCollectionItems, type CollectionCard } from '
 import { collectionService, type CollectionItemSnapshot, type CollectionSnapshot } from '@/services/collectionService';
 import { appEvents } from '@/services/events';
 import { mediaMergeService } from '@/services/mediaMerge';
+import { WATCH_LATER_COLLECTION_ID } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
 import type { AppErrorShape, CollectionItemInput, CollectionRecord, LoadState } from '@/types';
 
@@ -139,6 +140,9 @@ export const useCollectionStore = defineStore('collection', () => {
     cards.value = [];
     activeState.value = 'loading';
     activeError.value = null;
+    // 内置单的行是惰性建的（见 `collectionService.ensureWatchLater`），而「打开」这个动作本身
+    // 就说明用户认得它——老备份恢复回来缺那一行时在这里补上，别让页头说「片单不存在」。
+    if (id === WATCH_LATER_COLLECTION_ID) await collectionService.ensureWatchLater();
     if (items.value.length === 0) await readList();
     await readCards();
     subscribeOnce();
@@ -252,6 +256,21 @@ export const useCollectionStore = defineStore('collection', () => {
     return collectionService.collectionsHolding(title);
   }
 
+  /* ---------- 稍后再看（X3） ---------- */
+
+  /**
+   * 加入稍后再看。返回 `true` 表示「本来就在」——内置单的行按需现建，重复加入由条目主键兜住，
+   * 不会插第二行（口径同 `addItem` 的并线索）。
+   *
+   * 移出与「已在」判定不在这里另开一口：内置单就是一张普通单，页面走的是 `removeItem` / `holdingsOf`。
+   */
+  async function addToWatchLater(input: CollectionItemInput): Promise<boolean> {
+    await collectionService.ensureWatchLater();
+    const result = await collectionService.addItem(WATCH_LATER_COLLECTION_ID, input);
+    await awaitPostWriteRefresh();
+    return result.merged;
+  }
+
   /** 选择器要「点一下移出」：得知道那一行的主键，界面自己重算等于把键口径抄第二遍 */
   function holdingsOf(title: string): Promise<Array<{ collectionId: string; itemId: string }>> {
     return collectionService.holdingsOf(title);
@@ -302,6 +321,7 @@ export const useCollectionStore = defineStore('collection', () => {
     restoreItem,
     moveItemToCollection,
     moveCard,
+    addToWatchLater,
     collectionsHolding,
     holdingsOf,
     cardOfKey,

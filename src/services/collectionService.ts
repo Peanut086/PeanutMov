@@ -37,6 +37,8 @@ import {
   COLLECTION_ITEM_NOTE_MAX_LENGTH,
   COLLECTION_NAME_MAX_LENGTH,
   COLLECTION_NOTE_MAX_LENGTH,
+  WATCH_LATER_COLLECTION_ID,
+  WATCH_LATER_COLLECTION_NAME,
 } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
 import { stableId } from '@/shared/id';
@@ -149,6 +151,18 @@ function mergeTable(): Record<string, string> {
   return mediaMergeService.table.value;
 }
 
+/**
+ * 内置片单的本体是产品口径，不是用户攒出来的东西（X3）。
+ *
+ * 只管本体：条目照旧可增删（「移出」就是 X3 语义里的「看完了」）。界面本来就不该给这两个入口，
+ * 这道断言是兜住绕过界面的写法——备份恢复、脚本、后续改动都可能顺手删一行。
+ */
+function assertNotBuiltIn(row: CollectionRecord, action: string): void {
+  if (row.id === WATCH_LATER_COLLECTION_ID) {
+    throw new AppError('E_INVALID_INPUT', `内置片单「${WATCH_LATER_COLLECTION_NAME}」不能${action}`);
+  }
+}
+
 export const collectionService = {
   /* ---------- 片单本体 ---------- */
 
@@ -178,9 +192,34 @@ export const collectionService = {
     return record;
   },
 
+  /**
+   * 内置「稍后再看」建档（X3）：那一行不存在才写，存在就原样返回（幂等，不刷 `updatedAt`）。
+   *
+   * 惰性建档而不是开机建：`collectionStore` 拿「列表为空」当空态口径，开机塞一张空单等于让片单页
+   * 再也说不出「还没有片单」；没点过这个功能的用户，库里就不该多出他不懂的一行。
+   * 建它时不查 `COLLECTIONS_MAX`——那是给用户自己攒的单设的界，为一个内置入口把人挡在功能外面
+   * 是本末倒置，代价只是这一行。
+   */
+  async ensureWatchLater(): Promise<CollectionRecord> {
+    const existing = await collectionRepo.get(WATCH_LATER_COLLECTION_ID);
+    if (existing) return existing;
+    const now = Date.now();
+    const record: CollectionRecord = {
+      id: WATCH_LATER_COLLECTION_ID,
+      name: WATCH_LATER_COLLECTION_NAME,
+      note: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await collectionRepo.save(record);
+    appEvents.emit('collections:changed', { id: record.id });
+    return record;
+  },
+
   async rename(id: string, name: string): Promise<CollectionRecord> {
     const row = await collectionRepo.get(id);
     if (!row) throw new AppError('E_NOT_FOUND', '片单不存在，改不了名');
+    assertNotBuiltIn(row, '改名');
     const next: CollectionRecord = { ...row, name: assertText(name, '片单名', COLLECTION_NAME_MAX_LENGTH), updatedAt: Date.now() };
     await collectionRepo.save(next);
     appEvents.emit('collections:changed', { id });
@@ -200,6 +239,7 @@ export const collectionService = {
   async remove(id: string): Promise<CollectionSnapshot | null> {
     const row = await collectionRepo.get(id);
     if (!row) return null;
+    assertNotBuiltIn(row, '删除');
     const items = await collectionItemRepo.listByCollection(id);
     await withTx(['collections', 'collectionItems'], 'readwrite', async (tx) => {
       await collectionRepo.remove(id, tx);

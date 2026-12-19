@@ -30,7 +30,7 @@ import { useCollectionStore } from '@/stores/collectionStore';
 import { useToast } from '@/composables/useToast';
 import { formatRelativeTime } from '@/shared/time';
 import { toErrorShape } from '@/shared/errors';
-import { COLLECTIONS_MAX, COLLECTION_ITEMS_MAX, COLLECTION_NAME_MAX_LENGTH, COLLECTION_NOTE_MAX_LENGTH } from '@/shared/constants';
+import { COLLECTIONS_MAX, COLLECTION_ITEMS_MAX, COLLECTION_NAME_MAX_LENGTH, COLLECTION_NOTE_MAX_LENGTH, WATCH_LATER_COLLECTION_ID } from '@/shared/constants';
 
 type Order = 'updated' | 'name' | 'count';
 
@@ -61,12 +61,21 @@ const ORDER_LABEL: Record<Order, string> = { updated: '最近更新', name: '名
 
 const sorted = computed(() => {
   const list = [...collections.items];
-  if (order.value === 'name') return list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-  if (order.value === 'count') {
-    return list.sort((a, b) => (collections.itemCounts[b.id] ?? 0) - (collections.itemCounts[a.id] ?? 0));
-  }
-  return list.sort((a, b) => b.updatedAt - a.updatedAt);
+  if (order.value === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  else if (order.value === 'count') {
+    list.sort((a, b) => (collections.itemCounts[b.id] ?? 0) - (collections.itemCounts[a.id] ?? 0));
+  } else list.sort((a, b) => b.updatedAt - a.updatedAt);
+  // X3：内置「稍后再看」钉在第一格，三种排序都一样——它不是用户攒出来的单，而是这个功能的门面；
+  // 让它跟着 updatedAt 沉浮，等于用户每次改名别的单都要重新找一遍入口在哪。
+  const at = list.findIndex((row) => row.id === WATCH_LATER_COLLECTION_ID);
+  if (at <= 0) return list;
+  const [builtIn] = list.splice(at, 1);
+  list.unshift(builtIn!);
+  return list;
 });
+
+/** 内置单的本体不是用户数据：改名与删除这两个出口对它没有意义（服务层同口径硬拦） */
+const activeIsBuiltIn = computed(() => active.value?.id === WATCH_LATER_COLLECTION_ID);
 
 onMounted(async () => {
   await collections.load();
@@ -222,7 +231,10 @@ function goLibrary(): void {
               @click="openCollection(row)"
               @contextmenu.prevent="onLongPress(row)"
             >
-              <span class="collection-row__name">{{ row.name }}</span>
+              <span class="collection-row__name">
+                {{ row.name }}
+                <span v-if="row.id === WATCH_LATER_COLLECTION_ID" class="collection-row__builtin">内置</span>
+              </span>
               <span v-if="row.note" class="collection-row__note clamp-1">{{ row.note }}</span>
               <span class="collection-row__facts">
                 {{ collections.itemCounts[row.id] ?? 0 }} 个条目 · 更新于 {{ formatRelativeTime(row.updatedAt) || '未知时间' }}
@@ -252,11 +264,13 @@ function goLibrary(): void {
 
     <BottomSheet v-model="menuOpen" :title="active?.name ?? '片单操作'">
       <ul class="sheet-list">
-        <li><button class="sheet-list__item" type="button" @click="openCollection(active!)">打开</button></li>
-        <li v-if="active"><button class="sheet-list__item" type="button" @click="startEdit(active, 'name')">改名</button></li>
+        <li v-if="active"><button class="sheet-list__item" type="button" @click="openCollection(active!)">打开</button></li>
+        <li v-if="active && !activeIsBuiltIn">
+          <button class="sheet-list__item" type="button" @click="startEdit(active, 'name')">改名</button>
+        </li>
         <li v-if="active"><button class="sheet-list__item" type="button" @click="startEdit(active, 'note')">写备注</button></li>
         <li v-if="active"><button class="sheet-list__item" type="button" @click="duplicate">复制为新的单</button></li>
-        <li>
+        <li v-if="!activeIsBuiltIn">
           <button class="sheet-list__item sheet-list__item--danger" type="button" @click="removeCollection">
             删除这张单
           </button>
@@ -404,6 +418,17 @@ function goLibrary(): void {
 .collection-row__name {
   font: var(--font-weight-semibold) 15px / 1.3 var(--font-family-base);
   color: var(--color-text-primary);
+}
+
+/* 内置标记：只说明「这张单不是攒出来的」，颜色取次级文本，别跟片单名抢视线 */
+.collection-row__builtin {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  font: var(--font-weight-medium) 11px / 1.4 var(--font-family-base);
+  color: var(--color-text-tertiary);
+  vertical-align: 2px;
 }
 
 .collection-row__note {

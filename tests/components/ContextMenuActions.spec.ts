@@ -210,7 +210,7 @@ describe('WorkHistoryItem · 作品卡与展开层', () => {
 });
 
 describe('PosterCard · 海报卡', () => {
-  it('quickActions 开时四项映射到既有 quick-* emits', async () => {
+  it('quickActions 开时五项映射到既有 quick-* emits', async () => {
     const item = mediaItem();
     const wrapper = mount(PosterCard, {
       props: { item, quickActions: true },
@@ -218,15 +218,17 @@ describe('PosterCard · 海报卡', () => {
       global: { stubs: TELEPORT_STUB },
     });
     const ev = openAt(wrapper.get('button.poster-card').element);
-    expect(await itemLabels(wrapper)).toEqual(['查看详情', '收藏', '下载', '分享']);
+    expect(await itemLabels(wrapper)).toEqual(['查看详情', '收藏', '稍后再看', '下载', '分享']);
     // 原生菜单由 ContextMenuTrigger 自己压掉：卡片不能再无条件 preventDefault，
     // 否则 reka 的 handleContextMenu 见 defaultPrevented 会直接跳过开菜单。
     expect(ev.defaultPrevented).toBe(true);
     await pick(wrapper, 'button.poster-card', '收藏');
+    await pick(wrapper, 'button.poster-card', '稍后再看');
     await pick(wrapper, 'button.poster-card', '下载');
     await pick(wrapper, 'button.poster-card', '分享');
     await pick(wrapper, 'button.poster-card', '查看详情');
     expect(wrapper.emitted('quick-favorite')?.[0]).toEqual([item]);
+    expect(wrapper.emitted('quick-watch-later')?.[0]).toEqual([item]);
     expect(wrapper.emitted('quick-download')?.[0]).toEqual([item]);
     expect(wrapper.emitted('quick-share')?.[0]).toEqual([item]);
     expect(wrapper.emitted('select')?.[0]).toEqual([item]);

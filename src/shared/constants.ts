@@ -781,6 +781,19 @@ export const COLLECTION_NOTE_MAX_LENGTH = 200;
 /** 片单条目备注长度上限（决策 D2：备注是给用户自己看的短评，不需要长文） */
 export const COLLECTION_ITEM_NOTE_MAX_LENGTH = 200;
 
+/* ---------- 稍后再看（X3） ---------- */
+/**
+ * 内置「稍后再看」片单的固定 id（X3）。
+ *
+ * 用固定 id 而不是「建一张普通单让用户自己找」：条目主键是 `stableId('colitem', collectionId, 作品键)`，
+ * collectionId 一固定，「同一作品在稍后再看里只有一行」就是主键级的事实，不必在界面或读取侧再凑巧去重。
+ * 形状沿用普通片单主键的可读前缀（`stableId('col', …)` 出来的也是 `col:…~hash`），但不走 `stableId`
+ * 派生——派生要把 `createdAt` 一起喂进去，而内置单的第一次建档时刻是「用户第一次点加入」，不是常量。
+ */
+export const WATCH_LATER_COLLECTION_ID = 'col:watch-later';
+/** 内置片单名：落库那一行与界面文案同源，改这里是改产品口径而不是改样式 */
+export const WATCH_LATER_COLLECTION_NAME = '稍后再看';
+
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;
 export const SOURCE_NAME_MIN_LENGTH = 1;

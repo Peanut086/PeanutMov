@@ -36,6 +36,7 @@ import { useLibraryStore } from '@/stores/libraryStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useSourceStore } from '@/stores/sourceStore';
 import { useCacheStore } from '@/stores/cacheStore';
+import { useCollectionStore } from '@/stores/collectionStore';
 import { useUiStore } from '@/stores/uiStore';
 import { castService } from '@/services/castService';
 import { finalFilePathOf } from '@/services/downloadService';
@@ -92,6 +93,7 @@ const downloads = useDownloadStore();
 // P3-3：换线路重复下载校验闸门（与播放页同一个入口）
 const guards = useDownloadGuards();
 const cache = useCacheStore();
+const collections = useCollectionStore();
 const ui = useUiStore();
 const toast = useToast();
 const { isOffline } = useOnlineStatus();
@@ -1175,6 +1177,27 @@ const collectionTarget = computed<CollectionItemInput | null>(() => {
   };
 });
 
+/**
+ * 稍后再看（X3）：写进内置片单那一行，起播线索与「加入片单…」同口径（只留线族字段）。
+ * 重复点是幂等的——条目主键含作品键，第二次点只会并线索不会插第二行，所以这里要说实话，
+ * 不能照旧报「已加入」。
+ */
+const watchLaterPending = ref(false);
+async function addWatchLater(): Promise<void> {
+  const target = collectionTarget.value;
+  if (!target || watchLaterPending.value) return;
+  watchLaterPending.value = true;
+  moreOpen.value = false;
+  try {
+    const merged = await collections.addToWatchLater(target);
+    toast.success(merged ? '已经在稍后再看里了' : '已加入稍后再看');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    watchLaterPending.value = false;
+  }
+}
+
 async function toggleFavorite(): Promise<void> {
   const it = item.value;
   if (!it || favoritePending.value) return;
@@ -1801,6 +1824,7 @@ async function splitMergeClass(): Promise<void> {
         <li><button class="sheet-list__item" type="button" @click="moreOpen = false">在源中查看</button></li>
         <li><button class="sheet-list__item" type="button" @click="openMetaSheet">自定义名称与封面…</button></li>
         <li><button class="sheet-list__item" type="button" @click="moreOpen = false; collectionSheetOpen = true">加入片单…</button></li>
+        <li><button class="sheet-list__item" type="button" @click="addWatchLater">稍后再看</button></li>
         <li><button class="sheet-list__item" type="button" @click="openMergeSheet">与其它作品合并…</button></li>
         <li v-if="mergeFoldedInto">
           <button class="sheet-list__item" type="button" @click="splitMerge(rawItem?.title ?? '')">

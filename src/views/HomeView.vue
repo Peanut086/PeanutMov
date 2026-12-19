@@ -27,6 +27,7 @@ import BingeCelebration from '@/components/player/BingeCelebration.vue';
 import DoubanEntryCard from '@/components/home/DoubanEntryCard.vue';
 import HomeSectionHeader from '@/components/home/HomeSectionHeader.vue';
 import LocalLibraryReadinessCard from '@/components/home/LocalLibraryReadinessCard.vue';
+import { useCollectionStore } from '@/stores/collectionStore';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useHistoryStore } from '@/stores/historyStore';
@@ -59,6 +60,7 @@ const library = useLibraryStore();
 const sources = useSourceStore();
 const downloads = useDownloadStore();
 const favorites = useFavoriteStore();
+const collections = useCollectionStore();
 const toast = useToast();
 const { isOffline } = useOnlineStatus();
 const settings = useSettingsStore();
@@ -207,6 +209,31 @@ async function quickFavorite(item: MediaItem): Promise<void> {
       year: item.year,
     });
     toast.success(added ? '已收藏' : '已取消收藏');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  }
+}
+
+/** X3：卡片右键「稍后再看」——写内置片单，起播线索只留线族字段（口径同详情页） */
+async function quickWatchLater(item: MediaItem): Promise<void> {
+  try {
+    const merged = await collections.addToWatchLater({
+      title: item.title,
+      posterUrl: item.posterUrl,
+      type: item.type,
+      year: item.year,
+      nav: {
+        origin: 'web',
+        sourceId: item.sourceId,
+        mediaId: item.id,
+        episodeId: null,
+        lineId: null,
+        taskId: null,
+        fileId: null,
+      },
+      sourceIds: [item.sourceId],
+    });
+    toast.success(merged ? '已经在稍后再看里了' : '已加入稍后再看');
   } catch (e) {
     toast.error(toErrorShape(e).message);
   }
@@ -411,6 +438,7 @@ async function onPullRefresh(): Promise<void> {
                 quick-actions
                 @select="openDetail"
                 @quick-favorite="quickFavorite"
+                @quick-watch-later="quickWatchLater"
                 @quick-download="quickDownload"
                 @quick-share="quickShare"
               />

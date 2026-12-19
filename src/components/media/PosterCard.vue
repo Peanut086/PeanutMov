@@ -57,6 +57,7 @@ const emit = defineEmits<{
   (e: 'longpress', item: MediaItem): void;
   (e: 'peek', payload: PeekRequest): void;
   (e: 'quick-favorite', item: MediaItem): void;
+  (e: 'quick-watch-later', item: MediaItem): void;
   (e: 'quick-download', item: MediaItem): void;
   (e: 'quick-share', item: MediaItem): void;
 }>();
@@ -64,19 +65,23 @@ const emit = defineEmits<{
 const { haptic } = useHaptic();
 
 /*
- * B7 · 桌面 Web 右键菜单：只镜像扇形快捷盘（长按）已有的四个动作，走同一批 emits，
- * 因此消费者侧无需新增任何接线。`quickActions` 关掉时（如 PosterGrid 只转发 select/longpress/peek）
- * 本卡没有可复用的收藏/下载/分享落点，菜单一并关掉——触屏更是直接透传插槽，零开销。
+ * B7 · 桌面 Web 右键菜单：动作与扇形快捷盘共用一批 emits，因此消费者侧无需新增接线。
+ * 唯一的例外是 X3 的「稍后再看」——它只进菜单不进扇形盘：三格盘的角度（-150/-90/-30）是按
+ * 三个动作铺的，塞第四个要重排整把扇子，而触屏用户本来就有一样的入口，动效收益不抵改版式。
+ * `quickActions` 关掉时（如 PosterGrid 只转发 select/longpress/peek）本卡没有可复用的落点，
+ * 菜单一并关掉——触屏更是直接透传插槽，零开销。
  */
 const menuEnabled = computed(() => props.quickActions && canHover());
 const CARD_MENU: UiContextMenuItem[] = [
   { id: 'detail', label: '查看详情' },
   { id: 'favorite', label: '收藏' },
+  { id: 'watch-later', label: '稍后再看' },
   { id: 'download', label: '下载' },
   { id: 'share', label: '分享', separatorBefore: true },
 ];
 function onContextSelect(id: string): void {
   if (id === 'favorite') emit('quick-favorite', props.item);
+  else if (id === 'watch-later') emit('quick-watch-later', props.item);
   else if (id === 'download') emit('quick-download', props.item);
   else if (id === 'share') emit('quick-share', props.item);
   else emit('select', props.item);
