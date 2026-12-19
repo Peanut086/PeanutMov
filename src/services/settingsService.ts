@@ -23,6 +23,7 @@ import { workHistoryRepo } from '@/db/repositories/workHistoryRepo';
 import { KV_KEY_HI_WORK_HISTORY_REBUILT } from '@/db/kvKeys';
 import { withTx } from '@/db/index';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
+import { sanitizeShortcuts } from '@/player/keyboardActions';
 import { appEvents } from '@/services/events';
 import {
   COMPLIANCE_VERSION,
@@ -357,6 +358,10 @@ function sanitize(input: AppSettings): AppSettings {
   player.pinchResizeEnabled = player.pinchResizeEnabled !== false;
   // 只有显式 true 才算开启：旧设置库里没有这个字段
   player.backgroundPlayback = player.backgroundPlayback === true;
+  // X4：键位表只留「合法且与出厂不同」的格子；整表回到出厂就删键，别在库里留一份满表副本
+  const shortcuts = sanitizeShortcuts(player.shortcuts);
+  if (Object.keys(shortcuts).length === 0) delete player.shortcuts;
+  else player.shortcuts = shortcuts;
   pruneDropped(player.subtitle, DROPPED_KEYS.subtitle);
   pruneDropped(player, DROPPED_KEYS.player);
 

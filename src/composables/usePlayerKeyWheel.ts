@@ -3,7 +3,8 @@
  *
  * B3（第三批②）从 `PlayerView.vue` 整段搬出，行为与拆前逐行一致。这一段的形状是
  * 「纯函数解析 + 装配层执行」：按键 → 动作的对照表在 `player/keyboardActions`（可单测逐档
- * 覆盖），这里只做两件事——把监听挂对地方、把动作交给本页已有的控制入口。搬进 composable
+ * 覆盖），X4 之后这张表用户可改，本模块只负责把设置里那份递进去，自己不认任何具体键名；
+ * 这里只做两件事——把监听挂对地方、把动作交给本页已有的控制入口。搬进 composable
  * 是为了让**监听的生命周期只有一处**：
  * - `keydown` 挂在 `window`、`wheel` 挂在画面节点，两者必须配对加/撤，否则离开播放页后
  *   全局按键还会驱动已经销毁的播放器；
@@ -15,7 +16,7 @@
 import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue';
 
 import { BRIGHTNESS_MAX } from '@/player/brightness';
-import { WHEEL_VOLUME_STEP, resolveKeyAction } from '@/player/keyboardActions';
+import { WHEEL_VOLUME_STEP, resolveKeyAction, type ShortcutMap } from '@/player/keyboardActions';
 import { shouldIgnoreShortcut } from '@/player/shortcutGuard';
 import type { DrawerTab } from '@/player/types';
 import { usePlayerStore } from '@/stores/playerStore';
@@ -46,6 +47,11 @@ export interface PlayerKeyWheelDeps {
   toggleDanmaku: () => Promise<void>;
   /** PiP 中不吃滚轮：小窗里没有页面可滚，且音量该归系统 */
   pipActive: () => boolean;
+  /**
+   * X4 自定义键位（稀疏表，缺的格用出厂值）。可选是有意的：识别层拿到 `undefined`
+   * 就是出厂映射，本仓库里那些没接设置页的调用方与用例因此不必跟着补一个空参数。
+   */
+  shortcuts?: () => Partial<ShortcutMap> | undefined;
 }
 
 export interface PlayerKeyWheel {
@@ -73,6 +79,7 @@ export function usePlayerKeyWheel(deps: PlayerKeyWheelDeps): PlayerKeyWheel {
     const action = resolveKeyAction(ev, {
       seekStep: deps.seekStepSec(),
       locked: deps.screenLocked.value,
+      shortcuts: deps.shortcuts?.(),
     });
     if (!action) return;
     keyNav.value = true;

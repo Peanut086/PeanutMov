@@ -7,6 +7,8 @@
 import type { EpgProgramme } from '@/services/epgService';
 /** 字幕字符集枚举定义在解码层（同为 type-only），避免「有哪些编码」这件事在本仓有两份清单 */
 import type { SubtitleCharset, SubtitleDecodeEvidence } from '@/player/subtitleCodec';
+/** 键位槽位名单定义在识别层（同为 type-only），避免「有哪些可改的档」在本仓有两份清单 */
+import type { ShortcutMap } from '@/player/keyboardActions';
 
 export type Timestamp = number;
 
@@ -2509,6 +2511,12 @@ export interface PlayerSettings {
    * 仅原生引擎生效——WebView 的 video 在后台会被系统挂起，开了也播不动。
    */
   backgroundPlayback?: boolean;
+  /**
+   * X4 自定义快捷键：只存「与出厂值不同」的那几格，缺的格按 `DEFAULT_SHORTCUTS` 走。
+   * 存稀疏副本而不是整表，是为了让出厂键位以后还能改——抄一份满表等于把出厂值冻在抄写那一刻。
+   * 真值与清洗都在识别层（`sanitizeShortcuts`），界面上只有一处入口，且仅 Web/桌面渲染。
+   */
+  shortcuts?: Partial<ShortcutMap>;
 }
 
 export interface GestureSettings {

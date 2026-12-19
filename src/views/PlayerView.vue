@@ -3170,7 +3170,7 @@ watch(mediaId, async (next, prev) => {
   await resolveAndLoad();
 });
 
-/* ---------- 键盘与滚轮（B3 第三批② 拆到 composable：设计规范 ⑨ 14 档按键 + Shift + 数字键） ---------- */
+/* ---------- 键盘与滚轮（B3 第三批② 拆到 composable：设计规范 ⑨ 14 档按键 + Shift + 数字键，X4 起键位可改） ---------- */
 
 const pictureRef = ref<HTMLElement | null>(null);
 
@@ -3194,6 +3194,7 @@ const { keyNav } = usePlayerKeyWheel({
   toggleSubtitle,
   toggleDanmaku,
   pipActive: () => pipActive.value,
+  shortcuts: () => playerSettings.value.shortcuts,
 });
 
 // 原生引擎的「画面挖洞」class 由控制器的 nativeattempt 事件加上（见 usePlayerController），
@@ -4300,6 +4301,7 @@ watch(danmakuSidecarOpen, (open) => {
         :long-press-rate="longPressRate"
         :seek-max-sec="gestureSettings.seekMaxSec"
         :pinch-enabled="pinchResizeEnabled"
+        :shortcuts="playerSettings.shortcuts"
         @close="closeGestureHelp"
       />
       <!-- ⑦ 错误层（播放错误 + 页面级错误）：挂在壳层而不是画面矩形内，同帮助浮层的理由——

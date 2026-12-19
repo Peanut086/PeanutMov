@@ -9,6 +9,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { GestureSettings, PlayerSettings, PlaybackRate, ResizeMode, Sensitivity, SessionCacheCaps, ThemeMode } from '@/types';
+import type { ShortcutMap } from '@/player/keyboardActions';
+import { isWeb } from '@/shared/platform';
 import {
   APP_VERSION,
   DEFAULT_GESTURE_SETTINGS,
@@ -39,6 +41,7 @@ import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
 import SourceManageSection from '@/components/source/SourceManageSection.vue';
 import LocalRootSheet from '@/components/settings/LocalRootSheet.vue';
+import ShortcutSheet from '@/components/settings/ShortcutSheet.vue';
 import ErrorState from '@/components/common/ErrorState.vue';
 import { formatBytes } from '@/components/common/format';
 import { useDownloadStore } from '@/stores/downloadStore';
@@ -84,6 +87,8 @@ const displayModeOpen = ref(false);
 const seekStepOpen = ref(false);
 const seekDetentOpen = ref(false);
 const longPressRateOpen = ref(false);
+/** X4：快捷键编辑面板的开关（入口本身按平台收起，见 `showShortcutRow`） */
+const shortcutOpen = ref(false);
 const clearDataOpen = ref(false);
 /** IM-01：本地目录授权管理面板（首页就绪卡用的是同一个面板组件） */
 const localRootsOpen = ref(false);
@@ -197,6 +202,16 @@ watch(seekDetent, (v) => {
 });
 /** G-A09：双指捏合切画幅开关（默认开） */
 const pinchResizeEnabled = computed(() => playerSettings.value.pinchResizeEnabled !== false);
+/**
+ * X4：快捷键入口只给 Web/桌面。手机与平板没有物理键盘，摆一行进去等于给一扇按了没用的门；
+ * 判定与播放页同源（`shared/platform`），不在本页另立一套 UA 嗅探。
+ */
+const showShortcutRow = computed(() => isWeb());
+/** 稀疏表里只有「改过的格子」，条数即自定义项数，比逐格对照出厂值便宜 */
+const shortcutLabel = computed(() => {
+  const count = Object.keys(playerSettings.value.shortcuts ?? {}).length;
+  return count === 0 ? '出厂键位' : `已自定义 ${count} 项`;
+});
 const displayModeLabel = computed(() => {
   const mode = settings.settings?.player.resizeMode ?? 'contain';
   switch (mode) {
@@ -360,6 +375,14 @@ async function setSeekDetent(value: number): Promise<void> {
 async function setLongPressRate(value: number): Promise<void> {
   longPressRateOpen.value = false;
   await update({ player: { ...playerSettings.value, longPressRate: value } }, `长按倍速已设为 ${value}x`);
+}
+
+/**
+ * X4：键位面板每次提交都递整张表（含没动的格子），落库时由 `sanitizeShortcuts` 收成稀疏表——
+ * 恢复出厂时那张满表每格都等于默认，于是整键被删，库里回到「没有这一格」。
+ */
+async function setShortcuts(map: ShortcutMap): Promise<void> {
+  await update({ player: { ...playerSettings.value, shortcuts: map } }, '快捷键已更新');
 }
 
 async function setHapticEnabled(value: boolean): Promise<void> {
@@ -881,6 +904,14 @@ async function exportLogs(): Promise<void> {
           <SettingsRow label="手势说明" description="查看播放页手势操作指引" chevron @click="showGestureGuide" />
           <SettingsRow label="快进退秒数" :value="`${seekStepSecLabel}s`" chevron @click="seekStepOpen = true" />
           <SettingsRow
+            v-if="showShortcutRow"
+            label="播放页快捷键"
+            :value="shortcutLabel"
+            description="改播放页那 18 档按键落在哪颗键上（需物理键盘）"
+            chevron
+            @click="shortcutOpen = true"
+          />
+          <SettingsRow
             label="进度条磁吸"
             description="拖动时吸向片头/片尾边界，一格一齿给手感"
             :value="seekDetentLabel"
@@ -1203,6 +1234,14 @@ async function exportLogs(): Promise<void> {
         </li>
       </ul>
     </BottomSheet>
+
+    <!-- X4：播放页快捷键编辑（仅 Web/桌面，入口与面板一起收起） -->
+    <ShortcutSheet
+      v-if="showShortcutRow"
+      v-model="shortcutOpen"
+      :custom="playerSettings.shortcuts"
+      @save="setShortcuts"
+    />
 
     <!-- G-A03：进度条磁吸强度 -->
     <BottomSheet v-model="seekDetentOpen" title="进度条磁吸">

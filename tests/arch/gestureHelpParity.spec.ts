@@ -7,13 +7,14 @@
  * `player/GestureRecognizer.ts`，抄漏、抄旧、抄出一个压根不存在的意图都不会有人发现。
  * 这批把它们钉回同一位主人：
  *
- * 1. **键盘 14 档逐档有行**：`KeyAction` 的 kind 集合与卡上的 `<kbd>` 一一对应，
- *    新增一档没写说明即红；
+ * 1. **键盘档位逐档有行**：`KeyAction` 的 kind 集合与 `SHORTCUT_SLOTS` 都要被帮助卡的行表覆盖，
+ *    新增一档没写说明即红（X4 后卡上的键名由键位表生成，模板里不许再抄字面键帽）；
  * 2. **手势意图不含死档**：`GestureIntent` 里不许留着永不派发的类型（`tap` 已删），
  *    面向用户的每一档在卡上都有落点，纯内部收尾（`seek-cancel` / `long-press-end`）才允许没行；
  * 3. **卡上不写字面数字**：倍速档与拖动上限是设置项（宿主注入实时值），长按阈值、
  *    滚轮步长、J/L 跳距是常量——一律走绑定，引导层念的秒数与帮助卡同一位主人；
- * 4. **锁屏闸门不放宽**：`Escape` 永远先返回，锁屏分支里只认 `k`，多放行一个键即红；
+ * 4. **锁屏闸门不放宽**：`Escape` 永远先返回，锁屏分支里只认解锁那一档当前绑的键，
+ *    多放行一个键即红；
  * 5. **监听配对加/撤**：`keydown` 挂 window、`wheel` 挂画面节点，两边必须是同一组处理函数，
  *    且 `wheel` 仍是非被动监听（否则吃不掉页面滚动）；
  * 6. **`GESTURE_SEEK_MAX_SEC` 真的有人用**：那四处 `seekMaxSec: 90` 字面量收进
@@ -25,6 +26,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+
+import { SHORTCUT_SLOTS } from '@/player/keyboardActions';
 
 // happy-dom 下 import.meta.url 不是 file: 协议，取进程工作目录（vitest 以仓库根启动）。
 const ROOT = process.cwd();
@@ -76,39 +79,85 @@ function countOf(haystack: string, needle: string): number {
   }
 }
 
-/** 键盘档位 → 卡上那行的 `<kbd>` 字面（一位主人写数值，这里只核对「有没有行」） */
-const KEY_ROWS: Record<string, string> = {
-  play: '空格',
-  seek: '← →',
-  volume: '↓ ↑',
-  brightness: 'Shift + ↓ ↑',
-  mute: 'M',
-  frame: ', .',
-  percent: '0 – 9',
-  fullscreen: 'F',
-  subtitle: 'S',
-  danmaku: 'D',
-  drawer: 'E',
-  lock: 'K',
-  help: '? Esc',
-  escape: '? Esc',
-};
+/**
+ * 从帮助卡的 `KEYBOARD_ROWS` 表里取某一字段的字符串集合（`kinds` / `slots`）。
+ * 只认这张表：卡上的字已经由表生成，扫模板等于扫不到东西就当通过。
+ */
+function rowFields(field: 'kinds' | 'slots'): string[] {
+  const table = /const KEYBOARD_ROWS[\s\S]*?\n\];/.exec(overlay);
+  if (!table) return [];
+  return [
+    ...table[0].matchAll(new RegExp(`${field}: \\[([^\\]]*)\\]`, 'g')),
+  ].flatMap((row) => [...row[1].matchAll(/"([^"]+)"/g)].map((name) => name[1]));
+}
 
-describe('键盘 14 档与帮助卡逐档对上', () => {
-  it('`KeyAction` 的档位集合就是那张对照表的键集合', () => {
+describe('键盘档位与帮助卡的行表对上（X4：卡念键位表，不念抄来的键名）', () => {
+  it('`KeyAction` 的档位集合 = 行表 `kinds` 的并集，新增一档没写行即红', () => {
     const kinds = unionMembers(keys, 'KeyAction', 'kind');
+    const rowKinds = rowFields('kinds');
     expect(kinds).not.toEqual([]);
-    expect([...kinds].sort()).toEqual(Object.keys(KEY_ROWS).sort());
+    expect(rowKinds).not.toEqual([]);
+    expect([...new Set(rowKinds)].sort()).toEqual([...kinds].sort());
   });
 
-  it('每一档在卡上都有一行，J/L 与方向键两条 seek 入口都在', () => {
-    for (const [kind, kbd] of Object.entries(KEY_ROWS)) {
-      expect(overlay, kind).toContain(kbd);
+  it('每个可改槽位在卡上都有落点，`SHORTCUT_SLOTS` 加一档没写行即红', () => {
+    const rowSlots = rowFields('slots');
+    expect(rowSlots).not.toEqual([]);
+    expect([...new Set(rowSlots)].sort()).toEqual([...SHORTCUT_SLOTS].sort());
+    // 正控制：槽位 ≠ 动作（`seek` 一档由四格承担），两张集合不许互相顶替
+    expect(rowSlots.length).toBeGreaterThan(new Set(rowFields('kinds')).size);
+  });
+
+  it('键位一律由表生成：模板里没有一个写死的键帽', () => {
+    expect(overlay).toContain('<kbd>{{ row.keys }}</kbd>');
+    expect(overlay).toContain('resolveShortcuts(props.shortcuts)');
+    expect(overlay).toContain('shortcuts?: Partial<ShortcutMap> | null');
+    // 正控制：`<kbd>` 只剩 v-for 那一处，旧 14 处字面键帽已清干净
+    expect(countOf(overlay, '<kbd>')).toBe(1);
+    for (const stale of ['空格</kbd>', '← →', 'Shift + ↓ ↑', 'J / L', '? Esc']) {
+      expect(overlay).not.toContain(stale);
     }
-    expect(overlay).toContain('J / L');
-    // 正控制：键盘组的行数是 14 行，滚轮那行已经搬去手势组
-    expect(countOf(overlay, '<kbd>')).toBe(14);
-    expect(countOf(overlay, '<div class="pl-help__group">')).toBe(2);
+  });
+
+  it('只有不入表的两族允许写字面：`0–9` 与 `Esc`', () => {
+    expect(overlay).toContain('fixed: "0 – 9"');
+    expect(overlay).toContain('fixed: "Esc"');
+    expect(countOf(overlay, 'fixed:')).toBe(2);
+    // 正控制：这两族确实不在可改表里，设置页也就没有它们的入口
+    expect(SHORTCUT_SLOTS).not.toContain('percent');
+    expect(SHORTCUT_SLOTS).not.toContain('escape');
+  });
+
+  it('宿主把同一张表递给派发与说明卡（一处真值，两个读者）', () => {
+    expect(wheel).toContain('shortcuts: deps.shortcuts?.()');
+    expect(view).toContain('shortcuts: () => playerSettings.value.shortcuts');
+    expect(view).toMatch(/<GestureHelpOverlay[\s\S]*?:shortcuts="playerSettings\.shortcuts"/);
+  });
+});
+
+describe('键位编辑面板与键位表对上（X4）', () => {
+  const sheet = stripComments(read('src', 'components', 'settings', 'ShortcutSheet.vue'));
+  const settingsView = stripComments(read('src', 'views', 'SettingsView.vue'));
+
+  it('每个槽位都念得出名字，且面板只从识别层取表', () => {
+    for (const slot of SHORTCUT_SLOTS) expect(sheet, slot).toContain(`${slot}:`);
+    expect(sheet).toContain('resolveShortcuts(props.custom)');
+    expect(sheet).toContain('shortcutGlyph(map[slot])');
+    // 正控制：出厂表是「恢复」的目标，面板不自己另写一份默认键位
+    expect(sheet).toContain('emit(\'save\', { ...DEFAULT_SHORTCUTS })');
+    expect(sheet).not.toContain('arrowleft:');
+  });
+
+  it('保留键、非法键与一键两义都在提交处拦住，不做静默让位', () => {
+    expect(sheet).toContain('RESERVED_SHORTCUT_KEYS.includes(token)');
+    expect(sheet).toContain('!isBindableToken(token)');
+    expect(sheet).toContain('findShortcutConflict(map.value, slot, token)');
+  });
+
+  it('入口可达：设置页渲染这一行、按平台闸门、并接上面板', () => {
+    expect(settingsView).toContain('v-if="showShortcutRow"');
+    expect(settingsView).toContain('const showShortcutRow = computed(() => isWeb());');
+    expect(settingsView).toMatch(/<ShortcutSheet[\s\S]*?:custom="playerSettings\.shortcuts"[\s\S]*?@save="setShortcuts"/);
   });
 });
 
@@ -168,7 +217,7 @@ describe('卡上的数字一律取主人，不写字面量', () => {
     expect(overlay).toContain('最长 {{ seekMaxSec }}s');
     expect(overlay).toContain('{{ WHEEL_VOLUME_STEP }}');
     expect(overlay).toContain('{{ helpHoldSec }} 秒');
-    expect(overlay).toContain('{{ LONG_SEEK_SEC }}');
+    expect(overlay).toContain('${LONG_SEEK_SEC}');
     expect(overlay).toContain('GESTURE_HELP_LONG_PRESS_MS / 1000');
     // 正控制：旧的四枚字面量不许回流
     for (const stale of ['2x 临时倍速', '最长 90s', '按 3 秒', '（10s）']) {
@@ -198,22 +247,25 @@ describe('卡上的数字一律取主人，不写字面量', () => {
   });
 });
 
-describe('锁屏闸门原样：Escape 先返回，锁屏只认 K（红线 3）', () => {
-  it('闸门顺序与唯一放行键逐字保留', () => {
+describe('锁屏闸门原样：Escape 先返回，锁屏只认解锁那一档（红线 3）', () => {
+  it('闸门顺序不变，锁屏分支只放行 `map.lock`，且键名不再写死', () => {
     const escapeLine = 'if (ev.key === "Escape") return { kind: "escape" };';
     const lockedStart = keys.indexOf('if (opts.locked) {');
     expect(escapeLine.length).toBeGreaterThan(0);
     expect(keys.indexOf(escapeLine)).toBeLessThan(lockedStart);
     const lockedBranch = keys.slice(
       lockedStart,
-      keys.indexOf('if (ev.shiftKey', lockedStart),
+      keys.indexOf('const bindings = shortcutBindings(map);', lockedStart),
     );
-    expect(lockedBranch).toContain(
-      'return ev.key.toLowerCase() === "k" ? { kind: "lock" } : null;',
-    );
+    expect(lockedBranch.length).toBeGreaterThan(0);
+    // 放行的是「那一档当前绑的键」，不是字面 `k`：改了键位还能解锁，且只有这一颗能解锁
+    expect(lockedBranch).toContain('parseShortcutToken(map.lock)');
+    expect(lockedBranch).not.toContain('"k"');
     // 放宽一寸即红：分支里只许出现一次放行，且不带 || 之类的顺路开口
     expect(countOf(lockedBranch, '{ kind: "lock" }')).toBe(1);
     expect(lockedBranch).not.toContain('||');
+    // 正控制：`map` 是用户表与出厂表合出来的那张，分支之前就已经算好
+    expect(keys.indexOf('const map = resolveShortcuts(opts.shortcuts);')).toBeLessThan(lockedStart);
   });
 
   it('滚轮同样受锁屏闸门（说明卡念的与代码做的是同一件事）', () => {
