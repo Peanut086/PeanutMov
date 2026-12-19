@@ -75,6 +75,8 @@ import {
 import { getExoPlayerStatus, type ExoPlayerStatus } from '@/native/exoPlayerPlugin';
 import { SubtitleManager } from '@/player/SubtitleManager';
 import type { SubtitleCharset, SubtitleDecodeEvidence } from '@/player/subtitleCodec';
+import type { ParsedCue } from '@/player/SrtConverter';
+import { abBreaksFinishLine, type AbRange } from '@/player/abLoop';
 import { GestureRecognizer, type GestureIntent } from '@/player/GestureRecognizer';
 import { ProgressReporter, type ProgressSampleMeta, type ProgressSnapshot } from '@/player/ProgressReporter';
 import { FullscreenController } from '@/player/FullscreenController';
@@ -323,6 +325,8 @@ export class PlayerController {
    */
   private seekSettleTarget: number | null = null;
   private seekSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A-B 复读区间（X9）：null = 未启用。区间合法性由 `abLoop` 判过才允许写进来 */
+  private loopRange: AbRange | null = null;
   private rawTsSeekUnreliable = false;
   private reportedDurationSec = 0;
   private playbackCapabilities: PlaybackCapabilities = {
@@ -495,6 +499,9 @@ export class PlayerController {
     }
     this.progress.resetForLoad();
     this.progress.bind(opts.progressIdentity ?? null);
+    // X9：复读区间属于「这一集」。切集走的是同一个控制器（路由参数变更，页面不重建），
+    // 不清等于拿旧集的两个点在新集里来回定位——第一秒就被拽走，越界那轮还写成完播。
+    if (this.options && this.options.episodeId !== opts.episodeId) this.loopRange = null;
     // 切集/切线路：取消上一轮尚未触发的网络重试，避免旧重试把新加载顶掉（REV-06）
     this.clearRetryTimer();
     // 上一集的预载对新集已过期（CHG-21）：放开去重，让本轮重新为下一集取一次址
@@ -1359,7 +1366,9 @@ export class PlayerController {
   private handleTimeUpdate(currentTime: number, duration: number, buffered: number): void {
     this.reportedDurationSec = Number.isFinite(duration) && duration > 0 ? duration : 0;
     this.syncPlaybackCapabilities();
-    this.progress.update(currentTime, duration);
+    // X9：到 B 回 A。先于进度落库执行，循环那一帧记的是回到 A，不是越过 B
+    const loopedTo = this.checkAbLoop(currentTime, duration);
+    this.progress.update(loopedTo ?? currentTime, duration);
     // P1-a：引擎回报已经跑到目标附近 = 定位真的落了地
     if (this.seekSettleTarget !== null
       && Math.abs(currentTime - this.seekSettleTarget) <= SEEK_SETTLE_TOLERANCE_SEC) {
@@ -1881,6 +1890,59 @@ export class PlayerController {
     this.seek(current + deltaSec);
   }
 
+  /* ================= A-B 复读（X9） ================= */
+
+  getAbLoop(): AbRange | null {
+    return this.loopRange ? { ...this.loopRange } : null;
+  }
+
+  /**
+   * 设定 / 清除复读区间。合法性（跨度、完播上界）在 `abLoop` 里判，这里只判「能不能落地」：
+   * 定位不可靠的文件循环不了，与其每帧静默失败，不如当场说一次。
+   */
+  setAbLoop(range: AbRange | null): boolean {
+    if (range === null) {
+      this.loopRange = null;
+      return true;
+    }
+    if (!this.getPlaybackCapabilities().seekReliable) {
+      this.emit('notice', { message: '当前文件定位不可靠，无法循环复读' });
+      return false;
+    }
+    this.loopRange = { ...range };
+    // 起点不一定就是此刻的位置，先跳过去，否则用户看到的"没反应"其实是还没进区间
+    const current = this.engine?.getCurrentTime() ?? 0;
+    if (current < range.startSec || current >= range.endSec) this.seek(range.startSec);
+    return true;
+  }
+
+  /**
+   * 到 B 回 A。返回这一帧该拿哪个时刻去记进度：循环触发时给 A 而不是越界值，
+   * 免得把「复读回到起点」写成「看到了 B」。
+   *
+   * 放在 `progress.update` 之前，且有一次定位在飞时不重复起跳——原生引擎 1s 才回报一次，
+   * 不挡这一层就会在同一个 B 点上叠好几个 seek。
+   */
+  private checkAbLoop(currentTime: number, duration: number): number | null {
+    const range = this.loopRange;
+    if (!range) return null;
+    // 定位可靠性会在中途翻面（裸 TS seek 失败后降级）：翻了就收摊，否则 seek 每帧被拒、每帧报一次
+    if (!this.playbackCapabilities.seekReliable) {
+      this.loopRange = null;
+      return null;
+    }
+    if (abBreaksFinishLine(range, duration)) {
+      // 换线路/换版本把时长改了才会走到这儿：区间压到完播线上，再循环等于替用户记「看完」
+      this.loopRange = null;
+      this.emit('notice', { message: '复读区间越过完播线，已停止循环' });
+      return null;
+    }
+    if (this.seekSettleTarget !== null) return null;
+    if (currentTime < range.endSec) return null;
+    this.seek(range.startSec);
+    return range.startSec;
+  }
+
   setRate(rate: PlaybackRate): void {
     this.rate = rate;
     this.engine?.setRate(rate);
@@ -1976,6 +2038,14 @@ export class PlayerController {
   /** 当前轨道列表（含已解析那条的编码结论与样式丢失标记），原生字幕菜单也读这一份 */
   getSubtitleTracks(): SubtitleTrack[] {
     return this.subtitles.getTracks();
+  }
+
+  /**
+   * 当前激活轨的台词（X6 搜索的数据源）。没有文本可读的轨——原生内嵌轨、还没解析完的轨、
+   * 以及「关闭」——都是空数组，调用方按空数组给出原因，不另设标志位。
+   */
+  getSubtitleCues(): ParsedCue[] {
+    return this.subtitles.getCues();
   }
 
   /** 重试加载失败的字幕轨（AC-46）：成功后标记消失并激活 */
@@ -2401,6 +2471,7 @@ export class PlayerController {
    */
   async destroy(): Promise<void> {
     this.destroyed = true;
+    this.loopRange = null;
     this.engineAttempt += 1;
     this.engineLoadingAttempt = null;
     if (this.destroyPromise) return this.destroyPromise;

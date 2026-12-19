@@ -1,11 +1,11 @@
 /**
  * 播放抽屉行项的同源守卫
  *
- * P-G 定了「更多 / 音画」两页的行集合（14 + 6）；分组卡片改版只重排读法：
+ * P-G 定了「更多 / 音画」两页的行集合（16 + 6）；分组卡片改版只重排读法：
  * 按语义分成三组卡片、删掉写给开发者看的说明、能力闸门退成「不可用时才出现的短原因」。
  * 这类「只动皮」的批次最怕顺手改判据，所以把对账钉在源码形态上：
  *
- * 1. **行计数**：更多 14 行、音画 6 行，分布在三组卡片里；
+ * 1. **行计数**：更多 16 行、音画 6 行，分布在三组卡片里；
  * 2. **条件表达式一个字不动**：既有 `v-if` 与 `:disabled` 逐字保留，
  *    `ToggleSwitch` 的原生引擎闸门（`:disabled="!engineIsNative"`）仍是两颗；
  * 3. **入口钩子保留**：`open-more-sheet` / `open-audio-tracks` / `open-subtitle-tracks`；
@@ -62,6 +62,8 @@ const MORE_ROWS = [
   '文件自检',
   '播放诊断包',
   '片头 / 片尾标记',
+  'A-B 复读',
+  '台词搜索',
   '睡眠定时',
   '后台播放',
   '纯音频',
@@ -74,12 +76,12 @@ const MORE_ROWS = [
 const AV_ROWS = ['画质', '画面比例', '字幕', '音轨', '弹幕设置', '弹幕样式'];
 
 describe('行计数与分组卡片（只动读法，行集合不动）', () => {
-  it('更多 14 行、音画 6 行，各分三组卡片', () => {
+  it('更多 16 行、音画 6 行，各分三组卡片', () => {
     const more = pane('more');
     const av = pane('av');
     expect(more).not.toBe('');
     expect(av).not.toBe('');
-    expect(countOf(more, 'sheet-list__label')).toBe(14);
+    expect(countOf(more, 'sheet-list__label')).toBe(16);
     expect(countOf(av, 'sheet-list__label')).toBe(6);
     expect(countOf(more, 'class="sheet-group"')).toBe(3);
     expect(countOf(av, 'class="sheet-group"')).toBe(3);
@@ -91,13 +93,13 @@ describe('行计数与分组卡片（只动读法，行集合不动）', () => {
     for (const title of ['画面', '字幕与音轨', '弹幕']) {
       expect(av).toContain(`>${title}</h3>`);
     }
-    // 说明句已瘦身：更多只剩 7 条短注（含自检结论），音画页不再有说明句
-    expect(countOf(more, 'sheet-list__note')).toBe(7);
+    // 说明句已瘦身：更多剩 9 条短注（含自检结论与复读/台词各一条），音画页不再有说明句
+    expect(countOf(more, 'sheet-list__note')).toBe(9);
     expect(countOf(av, 'sheet-list__note')).toBe(0);
     expect(countOf(more, 'sheet-list__desc')).toBe(0);
   });
 
-  it('行名逐字对账：14 + 6 个名字都在，且没有第十五种说法', () => {
+  it('行名逐字对账：16 + 6 个名字都在，且没有第十七种说法', () => {
     const more = pane('more');
     const av = pane('av');
     for (const name of MORE_ROWS) expect(more).toContain(name);
@@ -126,7 +128,7 @@ describe('显隐与禁用条件一个字不动（红线 1）', () => {
     expect(pane('av')).toContain('v-if="engineIsNative"');
     expect(pane('av')).toContain('v-if="danmakuSettings.enabled"');
     expect(pane('ep')).toContain('v-if="epTotal > 1"');
-    expect(countOf(pane('more'), 'v-if=')).toBe(4);
+    expect(countOf(pane('more'), 'v-if=')).toBe(6);
     expect(countOf(pane('av'), 'v-if=')).toBe(2);
   });
 

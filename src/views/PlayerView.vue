@@ -56,6 +56,8 @@ import AudioTrackMenu from "@/components/player/AudioTrackMenu.vue";
 import QualitySheet from "@/components/player/QualitySheet.vue";
 import DisplayModeSheet from "@/components/player/DisplayModeSheet.vue";
 import SkipMarkSheet from "@/components/player/SkipMarkSheet.vue";
+import AbLoopSheet from "@/components/player/AbLoopSheet.vue";
+import LineSearchSheet from "@/components/player/LineSearchSheet.vue";
 import PostcardSheet from "@/components/player/PostcardSheet.vue";
 import ShareCodeSheet from "@/components/player/ShareCodeSheet.vue";
 import SleepTimerSheet from "@/components/player/SleepTimerSheet.vue";
@@ -81,6 +83,7 @@ import { rankLines } from "@/services/lineRanking";
 import { locatorTraceFields, playTraceService } from "@/services/playTraceService";
 import { playUrlLifetimeService } from "@/services/playUrlLifetimeService";
 import { skipMarkService, type SkipMarkTarget } from "@/services/skipMarkService";
+import { exportLineCard, type LineCardContent } from "@/services/lineCardService";
 import { useBackButton } from "@/composables/useBackButton";
 import { useDebounce } from "@/composables/useDebounce";
 import {
@@ -93,6 +96,7 @@ import { usePlayerController } from "@/composables/usePlayerController";
 import { playEpisodeLeader } from "@/composables/useEpisodeLeader";
 import { usePinchResize } from "@/composables/usePinchResize";
 import { useSkipIntro } from "@/composables/useSkipIntro";
+import { useAbLoop } from "@/composables/useAbLoop";
 import { useDanmakuPanel } from "@/composables/useDanmakuPanel";
 import { usePlayerChrome } from "@/composables/usePlayerChrome";
 import { usePlayerTracks } from "@/composables/usePlayerTracks";
@@ -1187,6 +1191,65 @@ function onAutoSkipChange(value: boolean): void {
   settings.updateNonBlocking({
     player: { ...playerSettings.value, autoSkipIntro: value },
   });
+}
+
+/* ---------- 台词搜索与 A-B 复读（X6 / X9） ---------- */
+
+const lineSearchOpen = ref(false);
+const abLoopOpen = ref(false);
+
+/**
+ * 当前轨的台词。刻意先摸一遍 `player.subtitles`：cue 是异步解析出来的，解析完成会重发一次
+ * 字幕状态——不挂这个依赖，面板可能一直拿着空的旧读数，用户看到的就是「明明有字幕却搜不到」。
+ */
+const subtitleCues = computed(() => {
+  const active = player.subtitles.find((t) => t.id === player.activeSubtitleId);
+  if (!active) return [];
+  return controller.value?.getSubtitleCues() ?? [];
+});
+/** 无字幕 / 内嵌轨没有文本 → 入口整颗不出现（不是禁用）：禁用只会让人以为是 bug */
+const canSearchLines = computed(() => subtitleCues.value.length > 0);
+const activeSubtitleLabel = computed(() => {
+  const active = player.subtitles.find((t) => t.id === player.activeSubtitleId);
+  return active?.label ?? null;
+});
+
+const abLoop = useAbLoop({
+  currentTime: computed(() => player.currentTime),
+  duration: computed(() => player.duration),
+  seekReliable: computed(() => player.seekReliable),
+  controller: () => controller.value,
+  notify: (text) => toast.info(text, 2400),
+});
+// 嵌套 ref 在模板里不会自动解包，摊平成顶层绑定（同 skipMarks 的处理）
+const abA = abLoop.a;
+const abB = abLoop.b;
+const abRange = abLoop.range;
+const abActive = abLoop.active;
+const abReady = abLoop.ready;
+const abHint = abLoop.hint;
+const abSpan = abLoop.spanText;
+
+/** 点命中项：跳过去，面板留着——逐条回看是常态，跳一次就关等于让人重开重搜 */
+function onLineJump(sec: number): void {
+  void seek(sec);
+}
+
+function onLineSetPoint(kind: "a" | "b", sec: number): void {
+  if (kind === "a") abLoop.markA(sec);
+  else abLoop.markB(sec);
+  toast.info(`${kind.toUpperCase()} 点 = ${formatPlayerClock(sec)}`, 1600);
+}
+
+const lineCardBusy = ref(false);
+
+async function onLineExport(content: LineCardContent): Promise<void> {
+  if (lineCardBusy.value) return;
+  lineCardBusy.value = true;
+  const result = await exportLineCard(content);
+  if (result.ok) toast.success(result.message, 2200);
+  else toast.error(result.message, 2600);
+  lineCardBusy.value = false;
 }
 
 /** 线路切换进行中（防连点造成两次并发加载，REV-05） */
@@ -3124,6 +3187,9 @@ watch(episodeIdParam, async (next, prev) => {
     return;
   // OPT-26（P2-⑫）：停滞恢复额度按集发放，换集重新开始
   stallRecoverRounds.value = 0;
+  // X9：复读区间按集作废。控制器那边也会撤，这里清的是面板上的两个点，
+  // 否则下一集会顶着上一集的 A/B 显示「正在循环」。
+  abLoop.clear();
   if (localWorkIdentity.value) {
     if (next) await loadLocatorPlay(localWorkIdentity.value.workId, next, null);
     return;
@@ -3164,6 +3230,8 @@ watch(mediaId, async (next, prev) => {
   // P0-2：换片属于新的用户意图——在飞的换源搜索作废，预算由随后的
   // `beginLoadAttempt` 判定为不同目标而自然取代上一轮
   cancelAlternateSourceSearch();
+  // X9：换片同样作废复读——两部的时长与台词都不相干，留着点会把新片按旧位置来回拽
+  abLoop.clear();
   // 外部导航改路由（如用户从相关列表点另一部片）：重新加载详情与播放
   await library.loadDetail(next);
   if (!pageAlive) return;
@@ -4086,6 +4154,41 @@ watch(danmakuSidecarOpen, (open) => {
                   <IconChevron :size="16" class="sheet-list__chev" />
                 </button>
               </li>
+              <!-- X9：复读是无限次 seek，完播线那道闸门在 abLoop 里判，行上只念当前区间 -->
+              <li>
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="abLoopOpen = true"
+                >
+                  <span class="sheet-list__label">
+                    A-B 复读
+                    <small class="sheet-list__note">
+                      {{ abActive ? "正在循环这一段" : "定两点，中间这段反复播" }}
+                    </small>
+                  </span>
+                  <span v-if="abRange" class="sheet-list__value">
+                    {{ formatPlayerClock(abRange.startSec) }} –
+                    {{ formatPlayerClock(abRange.endSec) }}
+                  </span>
+                </button>
+              </li>
+              <!-- X6：只有文本到得了页面这边的字幕轨才搜得到（原生内嵌轨没有 cue），
+                   搜不到就别给入口——禁用态只会让人以为是 bug -->
+              <li v-if="canSearchLines">
+                <button
+                  class="sheet-list__item"
+                  type="button"
+                  @click="lineSearchOpen = true"
+                >
+                  <span class="sheet-list__label">
+                    台词搜索
+                    <small class="sheet-list__note">
+                      按字幕原文找那一秒
+                    </small>
+                  </span>
+                </button>
+              </li>
               <!-- FIX-PLAY-C3 / P2-2：自检只对本机文件产物有意义（blob 兜底没有文件可扫）；工具按容器分：TS 查包对齐，MP4 查轨道/时长/定位 -->
               <li v-if="canScanLocalFile">
                 <button
@@ -4447,6 +4550,35 @@ watch(danmakuSidecarOpen, (open) => {
       @apply-season="onSkipApplySeason"
       @lock="onSkipLock"
       @update:auto-skip="onAutoSkipChange"
+    />
+    <AbLoopSheet
+      v-model="abLoopOpen"
+      :a="abA"
+      :b="abB"
+      :active="abActive"
+      :ready="abReady"
+      :hint="abHint"
+      :span-text="abSpan"
+      :current-time="player.currentTime"
+      :duration="player.duration"
+      @mark-a="abLoop.markA()"
+      @mark-b="abLoop.markB()"
+      @clear="abLoop.clear()"
+      @toggle="abLoop.toggle()"
+      @jump="onLineJump"
+    />
+    <LineSearchSheet
+      v-model="lineSearchOpen"
+      :cues="subtitleCues"
+      :track-label="activeSubtitleLabel"
+      :title="titleText"
+      :meta="postcardMeta"
+      :episode-label="postcardEpisodeLabel"
+      :duration="player.duration"
+      :current-time="player.currentTime"
+      @jump="onLineJump"
+      @set-point="onLineSetPoint"
+      @export="onLineExport"
     />
     <PostcardSheet
       v-model="postcardOpen"
