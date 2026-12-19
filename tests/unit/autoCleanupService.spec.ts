@@ -14,12 +14,12 @@ import {
   inputOfTask,
   isEpisodeDue,
   listCleanedEntries,
-  mergeFinishedLedger,
   restoreCleaned,
   runAutoCleanup,
 } from '@/services/autoCleanupService';
 import { AppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
+import { mergeFinishedLedger } from '@/shared/watchLedger';
 import type { CleanupUndoEntry, DownloadTask, HistoryRecord } from '@/types';
 
 import { resetAll } from './helpers';

@@ -5,11 +5,11 @@
  * `HistoryRecord` 每剧只有一条（主键 `sourceId:mediaId`），`progress` / `finished` 说的都是
  * **最后看的那一集**——看第 8 集会盖掉第 7 集的进度，所以逐集完成度在旧数据里推不出来。
  * 这里按 §B6 风险行的「按集判定不按剧」补一个记账点：`historyService.saveProgress` 判完播时
- * 把「集号 → 时刻」写进 `finishedEpisodes`（见该字段注释），本服务只消费它。
- * 代价是**只认得到本版本起记的账**：`historyService.saveProgress` 判完播时把「集号 → 时刻」
- * 写进 `finishedEpisodes`（见该字段注释），本服务消费它，并对没有该字段的旧行做一条兜底
- * （`finished` + `episodeNumber` 视为看完，时刻取 `updatedAt`）。兜底后不回溯的残留面收窄为
- * 「旧记录最后看的那一集之外、更早看完结的集」——那种信息在整剧一条记录里已被盖掉，推不出来。
+ * 把「集号 → 时刻」写进 `finishedEpisodes`（见该字段注释），本服务只消费它，并对没有该字段的旧行
+ * 做一条兜底（`finished` + `episodeNumber` 视为看完，时刻取 `updatedAt`）。兜底后不回溯的残留面
+ * 收窄为「旧记录最后看的那一集之外、更早看完结的集」——那种信息在整剧一条记录里已被盖掉，
+ * 推不出来。代价是**只认得到本版本起记的账**。并表算法在 X5 时搬进了 `shared/watchLedger.ts`
+ * （观影报告与成就徽章读同一份台账），本服务不再自己算一遍。
  *
  * 三个刻意的设计：
  * 1. **只删产物，不删进度**：走 `downloadService.remove(id, {deleteFile:true})`，它删文件与任务
@@ -32,6 +32,7 @@ import { HISTORY_MAX } from '@/shared/constants';
 import { recordedBytesOf } from '@/shared/downloadIntegrity';
 import { AppError, toAppError } from '@/shared/errors';
 import { logger } from '@/shared/logger';
+import { mergeFinishedLedger } from '@/shared/watchLedger';
 import { isLocalArtifactUrl } from '@/player/sourceGuard';
 import type { CleanupUndoEntry, CreateDownloadInput, DownloadTask } from '@/types';
 
@@ -65,53 +66,6 @@ export interface AutoCleanupReport {
 /** 该集是否已到期（纯函数，便于把边界口径钉在用例里） */
 export function isEpisodeDue(finishedAt: number, nowMs: number, days: number): boolean {
   return nowMs - finishedAt >= days * DAY_MS;
-}
-
-/**
- * 把所有历史行的逐集台账并成 `mediaId → 集号 → 完播时刻`。
- *
- * 并表而不是只认一条：下载记录只带 `mediaId`，而同一部剧可能在不同源各有一条历史
- * （`id = sourceId:mediaId`），任一源看完过就该认看完过。同一集取**最晚**的时刻，
- * 与 `historyService` 里「重看刷新倒计时」的口径一致。
- *
- * **老记录兜底**：`finishedEpisodes` 是 B6 才加的字段，本版本之前看完的集没有账。这类行按
- * `finished` 认「记录当前停着的那一集」看完过，时刻取 `updatedAt`。依据是 `saveProgress` 里
- * `finished` 每次写入都重算，且判完播时 `finished` / `episodeNumber` / `updatedAt` / 台账出自
- * 同一个 `now`（`historyService.ts:126-156`）——所以 `finished` 为真时 `episodeNumber` 那集确实
- * 看完过，而 `updatedAt` 只会等于或晚于完播时刻，兜底因此只把倒计时**推后**、不会提早删。
- * 覆盖面有上限：一条旧记录只补得出最后那一集。台账里已有该集时以台账为准，不被 `updatedAt` 覆盖。
- */
-export function mergeFinishedLedger(
-  rows: Array<{
-    mediaId: string;
-    episodeNumber?: number | null;
-    finished?: boolean;
-    updatedAt?: number;
-    finishedEpisodes?: Record<number, number>;
-  }>,
-): Map<string, Map<number, number>> {
-  const ledger = new Map<string, Map<number, number>>();
-  const remember = (mediaId: string, number: number, at: number): void => {
-    const bucket = ledger.get(mediaId) ?? new Map<number, number>();
-    const previous = bucket.get(number);
-    if (previous === undefined || at > previous) bucket.set(number, at);
-    ledger.set(mediaId, bucket);
-  };
-
-  for (const row of rows) {
-    for (const [key, at] of Object.entries(row.finishedEpisodes ?? {})) {
-      const number = Number(key);
-      if (!Number.isFinite(number) || !Number.isFinite(at)) continue;
-      remember(row.mediaId, number, at);
-    }
-
-    const number = row.episodeNumber;
-    if (!row.finished || number === null || number === undefined || !Number.isFinite(number)) continue;
-    if (ledger.get(row.mediaId)?.has(number)) continue;
-    const at = row.updatedAt;
-    if (typeof at === 'number' && Number.isFinite(at)) remember(row.mediaId, number, at);
-  }
-  return ledger;
 }
 
 /** 任务 → 重建入参。缺 http(s) 直链的（老数据 / 本地桥坏行）返回 null，即不可撤销。 */

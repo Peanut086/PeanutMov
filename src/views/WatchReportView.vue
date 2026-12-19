@@ -8,6 +8,10 @@
  *
  * 视觉：放映室报告单——放映灯琥珀为主色，图表取幕布红/银幕青等 7 个可分辨色相，
  * 「其它/未分类」恒为中性灰；每一项都带直接标签与数值，不靠颜色单独承载信息。
+ *
+ * X5 之后这页还是成就的判定现场：里程碑的三个读数（完播集数 / 估算时长 / 连续天数）都由
+ * 报告算好，`achievementStore` 据此补徽章，导出走 `achievementCardService`。放在这里而不是
+ * 每次进度落盘时扫一遍，是因为这些数字本来就只在报告页存在，写进度时还得重算一遍台账。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -44,11 +48,28 @@ import { IMG_W_COMPACT, IMG_W_INLINE } from '@/shared/imageSize';
 
 import { useHistoryStore } from '@/stores/historyStore';
 import { useSourceStore } from '@/stores/sourceStore';
+import { useAchievementStore, type MilestoneBadge } from '@/stores/achievementStore';
 import { libraryService } from '@/services/libraryService';
+import {
+  MILESTONES,
+  MILESTONE_UNIT,
+  evaluateMilestones,
+  formatMilestoneTarget,
+  formatMilestoneValue,
+  type MilestoneDef,
+} from '@/shared/milestones';
+import { countFinishedEpisodes, mergeFinishedLedger } from '@/shared/watchLedger';
+import { PostcardError } from '@/services/postcardService';
+import {
+  renderAchievementCard,
+  shareAchievementCard,
+  type AchievementCardContent,
+} from '@/services/achievementCardService';
 
 const router = useRouter();
 const history = useHistoryStore();
 const sources = useSourceStore();
+const achievements = useAchievementStore();
 const toast = useToast();
 
 const building = ref(true);
@@ -206,7 +227,11 @@ async function load(): Promise<void> {
   try {
     await Promise.all([history.load(), sources.load()]);
     if (history.error) loadError.value = history.error;
-    else await loadMeta();
+    else {
+      await loadMeta();
+      // 里程碑在报告页判定：数字都在这里算好，比在每次进度落盘时扫一遍便宜得多
+      await syncAchievements();
+    }
   } catch (e) {
     loadError.value = toErrorShape(e, 'E_DB');
   } finally {
@@ -218,7 +243,13 @@ async function load(): Promise<void> {
 
 onMounted(load);
 // 播放页回来 / 其它页写入历史后，store 会刷新 items，这里只补缺失的那几条元数据
-watch(() => history.items.length, () => void loadMeta());
+watch(
+  () => history.items.length,
+  () => {
+    void loadMeta();
+    void syncAchievements();
+  },
+);
 
 /* ---------- 进场：数字滚动 + 分段 reveal ---------- */
 let countRaf = 0;
@@ -288,6 +319,106 @@ onBeforeUnmount(() => {
   revealObserver?.disconnect();
   revealObserver = null;
 });
+
+/* ---------- X5 观影里程碑 ---------- */
+
+/**
+ * 三个读数全部复用报告已经算好的量：集数来自逐集完播台账（与 B6 同一份），时长来自
+ * `estimatedSeconds`（估算），连续天数来自报告的 `bestStreakDays`。这里不再另起一套统计，
+ * 否则「报告说 9 小时、成就说差 0.2 小时」这种自相矛盾迟早会出现。
+ */
+const finishedEpisodes = computed(() => countFinishedEpisodes(mergeFinishedLedger(history.items)));
+const milestoneStats = computed(() => ({
+  episodes: finishedEpisodes.value,
+  hours: report.value.estimatedSeconds / 3600,
+  days: report.value.bestStreakDays,
+}));
+
+interface MilestoneRow {
+  def: MilestoneDef;
+  /** 已达成时是库里那枚徽章（值与时刻都冻结在达成那天） */
+  badge: MilestoneBadge | null;
+  /** 此刻读数：未达成时画进度用 */
+  value: number;
+  ratio: number;
+  reached: boolean;
+}
+
+/**
+ * 达成状态以徽章为准，不用此刻读数。
+ *
+ * 删掉观看记录不该把人已经拿到的成就退回去——那种情况下徽章上印的是达成那天的值，
+ * 进度条按满格画，读数行念「达成于 127 集」，与「还差多少」是两套话。
+ */
+const milestoneRows = computed<MilestoneRow[]>(() => {
+  const byId = new Map(achievements.milestoneBadges.map((b) => [b.milestoneId, b]));
+  return evaluateMilestones(milestoneStats.value).map((item) => {
+    const badge = byId.get(item.def.id) ?? null;
+    return {
+      def: item.def,
+      badge,
+      value: badge ? badge.value : item.value,
+      ratio: badge ? 1 : item.ratio,
+      reached: badge !== null || item.reached,
+    };
+  });
+});
+
+const earnedCount = computed(() => achievements.milestoneBadges.length);
+/** 这一轮刚拿到的那几枚：只有它们带高亮，别的一律按常态画 */
+const justEarned = ref(new Set<string>());
+const exportingId = ref<string | null>(null);
+
+function milestoneValueText(row: MilestoneRow): string {
+  return formatMilestoneValue(row.def.metric, row.value);
+}
+
+function milestoneRowHint(row: MilestoneRow): string {
+  if (row.reached) return `达成于 ${milestoneValueText(row)} ${MILESTONE_UNIT[row.def.metric]}`;
+  const left = Math.max(0, row.def.target - row.value);
+  return `还差 ${formatMilestoneValue(row.def.metric, left)} ${MILESTONE_UNIT[row.def.metric]}`;
+}
+
+function cardContentOf(row: MilestoneRow): AchievementCardContent {
+  return {
+    label: row.def.label,
+    caption: row.def.caption,
+    valueText: milestoneValueText(row),
+    unitText: MILESTONE_UNIT[row.def.metric],
+    targetText: formatMilestoneTarget(row.def),
+    ratio: row.ratio,
+    reached: row.reached,
+    earnedAt: row.badge?.earnedAt ?? null,
+    metric: row.def.metric,
+    earnedCount: earnedCount.value,
+    totalCount: MILESTONES.length,
+  };
+}
+
+async function syncAchievements(): Promise<void> {
+  const fresh = await achievements.syncMilestones(milestoneStats.value);
+  if (fresh.length === 0) return;
+  justEarned.value = new Set(fresh.map((b) => b.milestoneId));
+  toast.success(
+    fresh.length === 1 ? `达成成就「${fresh[0]!.label}」` : `新达成 ${fresh.length} 枚观影成就`,
+  );
+}
+
+async function exportBadge(row: MilestoneRow): Promise<void> {
+  if (!row.badge || exportingId.value) return;
+  exportingId.value = row.badge.milestoneId;
+  try {
+    const blob = await renderAchievementCard(cardContentOf(row));
+    const result = await shareAchievementCard(blob, row.badge.label);
+    if (!result.ok) toast.error(`分享没走通：${result.message ?? result.reason}`);
+  } catch (e) {
+    toast.error(
+      e instanceof PostcardError ? `没能画出成就卡：${e.message}` : '这台机器没能画出成就卡',
+    );
+  } finally {
+    exportingId.value = null;
+  }
+}
 
 /* ---------- 交互 ---------- */
 function pickMonth(key: string): void {
@@ -537,6 +668,55 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
           </div>
 
           <p class="rhythm__caption">{{ monthCaption }}</p>
+        </section>
+
+        <!-- 观影成就（X5） -->
+        <section class="panel" data-reveal>
+          <header class="panel__head">
+            <h2 class="panel__title">观影成就</h2>
+            <span class="panel__hint">{{ earnedCount }} / {{ MILESTONES.length }} 枚</span>
+          </header>
+
+          <ul class="medals">
+            <li
+              v-for="row in milestoneRows"
+              :key="row.def.id"
+              class="medal"
+              :class="{ 'medal--done': row.reached, 'medal--new': justEarned.has(row.def.id) }"
+              :style="{ '--p': row.ratio }"
+            >
+              <span class="medal__head">
+                <span class="medal__label">{{ row.def.label }}</span>
+                <span v-if="justEarned.has(row.def.id)" class="medal__new">新达成</span>
+              </span>
+              <span class="medal__track" aria-hidden="true"><i class="medal__fill" /></span>
+              <span class="medal__meta">
+                <span class="medal__readout truncate-1">
+                  {{ row.reached ? '达成于' : '当前' }} {{ milestoneValueText(row) }}
+                  {{ MILESTONE_UNIT[row.def.metric] }}
+                </span>
+                <span class="medal__target">{{ formatMilestoneTarget(row.def) }}</span>
+              </span>
+              <span class="medal__foot">
+                <span class="medal__hint">{{ milestoneRowHint(row) }}</span>
+                <button
+                  v-if="row.badge"
+                  class="medal__export"
+                  type="button"
+                  :disabled="exportingId !== null"
+                  :aria-label="`导出「${row.def.label}」成就卡`"
+                  @click="exportBadge(row)"
+                >
+                  {{ exportingId === row.def.id ? '正在画卡…' : '导出成就卡' }}
+                </button>
+              </span>
+            </li>
+          </ul>
+
+          <p class="panel__note">
+            集数只认逐集完播台账（本版本起记录，早期记录只补得出最后那一集），时长为按历史进度估算；
+            徽章在达成那一刻就定档，之后删记录也不会退回。
+          </p>
         </section>
 
         <!-- 差一点就看完 -->
@@ -1242,6 +1422,131 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
   font: var(--text-caption);
   font-size: 11px;
   color: var(--color-text-tertiary);
+}
+
+/* ---------- 观影成就（X5） ---------- */
+.medals {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.medal {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background-color: var(--color-bg-elevated);
+}
+
+.medal--done {
+  border-color: var(--color-brand-soft);
+  background-color: var(--color-brand-soft);
+}
+
+.medal--new {
+  border-color: var(--color-brand-text);
+}
+
+.medal__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.medal__label {
+  font: var(--font-weight-semibold) 14px / 1.3 var(--font-family-base);
+  color: var(--color-text-primary);
+}
+
+.medal__new {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-brand-text);
+  color: var(--color-brand-ink);
+  font: var(--font-weight-semibold) 10.5px / 1.5 var(--font-family-base);
+}
+
+.medal__track {
+  display: block;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-overlay-subtle);
+  overflow: hidden;
+}
+
+.medal__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--color-brand-text);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--rp-grow) var(--ease-decelerate);
+}
+
+/* 未达成的格子里印章是空的，进度条就是它唯一的视觉交代，颜色要弱一档 */
+.medal:not(.medal--done) .medal__fill {
+  background-color: var(--color-text-tertiary);
+}
+
+[data-reveal='in'] .medal__fill {
+  transform: scaleX(var(--p));
+}
+
+.medal__meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.medal__readout {
+  font: var(--font-weight-medium) 12.5px / 1.4 var(--font-family-base);
+  color: var(--color-text-primary);
+}
+
+.medal__target {
+  flex: 0 0 auto;
+  font: var(--font-weight-medium) 11.5px / 1.4 var(--font-family-number);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}
+
+.medal__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 2px;
+}
+
+.medal__hint {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.medal__export {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background-color: transparent;
+  font: var(--font-weight-medium) 11.5px / 1.4 var(--font-family-base);
+  color: var(--color-brand-text);
+  transition: var(--transition-color);
+}
+
+.medal__export:disabled {
+  color: var(--color-text-tertiary);
+}
+
+.medal__export:not(:disabled):active {
+  background-color: var(--color-bg-pressed);
 }
 
 /* ---------- 差一点就看完 ---------- */
