@@ -24,8 +24,8 @@ const ROOT = process.cwd();
 const SLACK = 400;
 
 const CEILINGS: Record<string, number> = {
-  // B1 第四批把「本地产物完整性」整块搬进 `useLocalMediaIntegrity`：3,310 → 3,181
-  'src/views/PlayerView.vue': 3_181,
+  // B1 第四批搬「本地产物完整性」，第五批搬「起播分级进度」：3,310 → 3,181 → 3,008
+  'src/views/PlayerView.vue': 3_008,
   'src/views/DetailView.vue': 1_523,
   'src/views/LibraryView.vue': 1_316,
   'src/views/DownloadsView.vue': 1_084,
