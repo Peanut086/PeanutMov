@@ -785,8 +785,15 @@ export function useDanmakuPanel(deps: DanmakuPanelDeps): DanmakuPanel {
   const danmakuLikeCount = danmakuPick.likeCount;
 
   async function copyDanmakuText(text: string): Promise<void> {
+    // 非安全上下文里 `navigator.clipboard` 是 undefined：`?.` 会把表达式短路成 undefined
+    // 而不抛错，于是报「已复制弹幕」却什么都没写。缺剪贴板要和写入被拒一样退到可见文案。
+    const clipboard = navigator.clipboard;
+    if (!clipboard) {
+      toast.info(text);
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(text);
+      await clipboard.writeText(text);
       toast.success('已复制弹幕');
     } catch {
       toast.info(text);

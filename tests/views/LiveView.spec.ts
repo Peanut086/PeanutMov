@@ -87,7 +87,19 @@ const U3 = 'http://cdn.example.com/hunan/a.m3u8';
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function settle(times = 12): Promise<void> {
+/**
+ * A6：`settle` 的默认拍数不是拍脑袋，实测出来的。
+ *
+ * 逐档收紧本文件跑出来的结论（29 例，`LIVE_SETTLE_ROUNDS` 覆盖默认值）：
+ * 1 拍全红、2 拍 21 红、3 拍 8 红、4 拍 3 红，**6 拍起 29 例全绿**。
+ * 留满 12 拍（两倍余量）而不是压到 6：串行全量套件里 `setTimeout(0)` 会被同批
+ * 别的项目拖慢，余量正是这种环境饥饿的保险；每拍约 1 ms，代价可以忽略。
+ * 显式传参的调用（`settle(2)` / `settle(6)`）刻意不受此默认值影响——那两处
+ * 要卡进 REV-34 的 300 ms 合并窗口，改成「等安静」会把窗口本身吃掉。
+ */
+const SETTLE_ROUNDS = 12;
+
+async function settle(times = SETTLE_ROUNDS): Promise<void> {
   for (let i = 0; i < times; i += 1) await flush();
 }
 

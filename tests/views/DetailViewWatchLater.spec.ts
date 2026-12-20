@@ -10,7 +10,7 @@
  */
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent } from 'vue';
 
 import type { Episode, MediaDetail, MediaItem, PlayLine } from '@/types';
@@ -165,5 +165,62 @@ describe('DetailView · 稍后再看入口（X3）', () => {
 
     expect(await collectionService.itemCount(WATCH_LATER_COLLECTION_ID)).toBe(1);
     expect(toast.success).toHaveBeenNthCalledWith(2, '已经在稍后再看里了');
+  });
+});
+
+/**
+ * A6：`navigator.clipboard?.writeText` 的 `?.` 在非安全上下文里把整条表达式短路成 undefined，
+ * 不抛错也就进不了 `catch`——页面于是弹「已复制标题」，用户粘贴出来却是空的。
+ * 三例分开钉「有剪贴板 / 写入被拒 / 根本没有剪贴板」，防止后来者把守卫当成冗余删掉。
+ */
+describe('DetailView · 复制标题不把没复制说成已复制（A6）', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  /** 打开「更多操作」点其中一项——提示是成功还是失败由用例自己断言，不像 pickFromMore 那样预设 */
+  async function tapFromMore(wrapper: VueWrapper, label: string): Promise<void> {
+    await wrapper.get('button[aria-label="更多操作"]').trigger('click');
+    await flushPromises();
+    const item = wrapper.findAll('.sheet-list__item').find((node) => node.text().trim() === label);
+    if (!item) throw new Error(`更多操作里没有「${label}」`);
+    await item.trigger('click');
+    await flushPromises();
+  }
+
+  it('剪贴板可用：写入标题并报成功', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const wrapper = await mountDetail();
+
+    await tapFromMore(wrapper, '复制标题');
+
+    expect(writeText).toHaveBeenCalledWith('士兵突击');
+    expect(toast.success).toHaveBeenCalledWith('已复制标题');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('非安全上下文没有剪贴板：说复制失败，而不是谎报已复制', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const wrapper = await mountDetail();
+
+    await tapFromMore(wrapper, '复制标题');
+
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('复制失败，请长按标题手动复制');
+  });
+
+  it('写入被拒：同样说复制失败', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockRejectedValue(new Error('NotAllowedError')) },
+      configurable: true,
+    });
+    const wrapper = await mountDetail();
+
+    await tapFromMore(wrapper, '复制标题');
+    await flushPromises();
+
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('复制失败，请长按标题手动复制');
   });
 });

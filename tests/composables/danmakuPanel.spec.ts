@@ -883,3 +883,54 @@ describe('useDanmakuPanel · 弹幕密度带与画面同源（X7）', () => {
     expect(panel.densityBandData.value).toBeNull();
   });
 });
+
+/**
+ * A6：`navigator.clipboard?.writeText` 的 `?.` 在非安全上下文里会把整条表达式短路成
+ * undefined 而不是抛错——于是 `catch` 不触发，面板照旧弹「已复制弹幕」，用户粘贴出来是空的。
+ * 三例把「有剪贴板 / 写入被拒 / 根本没有剪贴板」分开钉住，防止后来者把守卫当成冗余删掉。
+ */
+describe('useDanmakuPanel · 复制弹幕不把没复制说成已复制（A6）', () => {
+  const TEXT = '这条弹幕要能被复制';
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('剪贴板可用：写入原文并报成功', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { panel } = setup(async () => hit(1));
+    await settled();
+
+    await panel.copyDanmakuText(TEXT);
+
+    expect(writeText).toHaveBeenCalledWith(TEXT);
+    expect(stub.toastSuccess).toHaveBeenCalledWith('已复制弹幕');
+    expect(stub.toastInfo).not.toHaveBeenCalledWith(TEXT);
+  });
+
+  it('写入被拒：退成把原文念出来的可见文案，不报成功', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockRejectedValue(new Error('NotAllowedError')) },
+      configurable: true,
+    });
+    const { panel } = setup(async () => hit(1));
+    await settled();
+
+    await panel.copyDanmakuText(TEXT);
+
+    expect(stub.toastSuccess).not.toHaveBeenCalled();
+    expect(stub.toastInfo).toHaveBeenCalledWith(TEXT);
+  });
+
+  it('非安全上下文没有剪贴板：同样退成可见文案，而不是短路成 undefined 后谎报成功', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const { panel } = setup(async () => hit(1));
+    await settled();
+
+    await panel.copyDanmakuText(TEXT);
+
+    expect(stub.toastSuccess).not.toHaveBeenCalled();
+    expect(stub.toastInfo).toHaveBeenCalledWith(TEXT);
+  });
+});

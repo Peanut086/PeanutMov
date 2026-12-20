@@ -1337,8 +1337,15 @@ async function copyTitle(): Promise<void> {
   const it = item.value;
   if (!it) return;
   moreOpen.value = false;
+  // 非安全上下文里 `navigator.clipboard` 是 undefined：`?.` 会把表达式短路成 undefined
+  // 而不抛错，于是报「已复制标题」却什么都没写。缺剪贴板要和写入被拒说同一句话。
+  const clipboard = navigator.clipboard;
+  if (!clipboard) {
+    toast.error('复制失败，请长按标题手动复制');
+    return;
+  }
   try {
-    await navigator.clipboard?.writeText(it.title);
+    await clipboard.writeText(it.title);
     toast.success('已复制标题');
   } catch {
     toast.error('复制失败，请长按标题手动复制');
