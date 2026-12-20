@@ -26,13 +26,22 @@ jobs:
   frontend:
     name: Typecheck · Test · Build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A7：30 分钟对串行全量太紧。vitest.config.ts 固化 fileParallelism: false 后，本机全量
+    # 一轮约 23 分钟（1400 s 量级），再加 npm ci + 格式化 + vue-tsc + vite build，
+    # 30 分钟只剩几分钟余量——一次机器抖动就是超时红，看起来像回归。抬到 45。
+    timeout-minutes: 45
     steps:
+      # A8：Actions 从 v4 提到当前主版本（checkout v7 / setup-node v7 / setup-java v6 /
+      # upload-artifact v7），release.yml 同步。逐条核过发布说明：这几跳的破坏性变更只有
+      # Node 24 运行时（托管 runner 早已满足最低 2.327.1）、checkout v7 拦截用
+      # `pull_request_target`/`workflow_run` 检出 fork PR（本流程用 `pull_request`，不受影响）、
+      # setup-node v5 起的自动缓存要 `package.json` 有 `packageManager` 字段才生效
+      # （本仓没有该字段，且这里显式写了 `cache: npm`）。
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -77,18 +86,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # 原生工程依赖 node_modules 里的 capacitor 子工程（capacitor.settings.gradle 指向
       # ../node_modules/@capacitor/*/android），所以这个 job 也要 npm ci，不能只装 JDK。
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -105,18 +114,30 @@ jobs:
 
       # cap sync 会生成 android/capacitor-cordova-android-plugins（被 .gitignore 排除），
       # 而 app/build.gradle 有 `implementation project(':capacitor-cordova-android-plugins')`——
-      # 缺这一步 Gradle 直接配不起来。cap sync 又要求 webDir 存在，所以先做一次 vite build：
-      # 这里只要目录可用，不需要类型产物，用 build:only。
-      - name: Build web assets
-        run: npm run build:only
+      # 缺这一步 Gradle 直接配不起来。
+      #
+      # A7：这里不再跑第二次 vite build。cap sync 对 webDir 的全部要求是「目录存在且有
+      # index.html」（@capacitor/cli/dist/common.js:33-40 的 checkWebDir），产物内容对这个
+      # job 没有意义：原生 JVM 单测既不读 assets/public（grep 过 android/app/src/test 无
+      # assets/webDir 引用），也不关心 chunk 体积；真实产物由 frontend job 构建并过
+      # bundle-budget 闸门。本机实测存根 dist 跑 `npx cap sync android` 退出 0，
+      # cordova.js / cordova_plugins.js 由 cap 自己生成，tracked 文件零变更。
+      - name: Stub web assets for cap sync
+        run: |
+          mkdir -p dist
+          printf '<!doctype html><title>cap sync stub</title>' > dist/index.html
 
       - name: Sync Android project
         run: npx cap sync android
 
       # 与 release.yml 同一套 Gradle 口径（--no-daemon、仓库自带 wrapper）。缓存 ~/.gradle 是
       # 为了让 AGP / androidx / media3 这些依赖不必每次重下；首跑无缓存时这一步约 4~6 分钟。
+      #
+      # A8：刻意停在 v5。gradle/actions@v6 把缓存实现抽进闭源的 `gradle-actions-caching`
+      # 组件，升级即接受 Gradle Terms of Use，同时移除了 configuration-cache 支持——
+      # 这是授权决定不是版本号决定，等点头再动。v5 相对 v4 只有 Node 24 运行时（托管 runner 满足）。
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Unit test
         working-directory: android
@@ -140,7 +161,7 @@ jobs:
       # 失败时这份报告是唯一的现场（Gradle 控制台只给类名不给断言详情），所以 always()。
       - name: Upload test report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-unit-test-report
           path: |
