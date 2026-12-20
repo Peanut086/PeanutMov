@@ -98,6 +98,7 @@ import { usePinchResize } from "@/composables/usePinchResize";
 import { useSkipIntro } from "@/composables/useSkipIntro";
 import { useAbLoop } from "@/composables/useAbLoop";
 import { useDanmakuPanel } from "@/composables/useDanmakuPanel";
+import { useLocalMediaIntegrity } from "@/composables/useLocalMediaIntegrity";
 import { usePlayerChrome } from "@/composables/usePlayerChrome";
 import { usePlayerTracks } from "@/composables/usePlayerTracks";
 import { usePlayerKeyWheel } from "@/composables/usePlayerKeyWheel";
@@ -156,13 +157,7 @@ import {
   hasPendingFailoverNavigation,
 } from "@/player/failoverSession";
 import { localProxyUrl } from "@/native/localProxy";
-import {
-  describeMediaVerify,
-  describeTsScan,
-  isMediaToolAvailable,
-  scanTsFile,
-  verifyRemuxedMedia,
-} from "@/native/mediaToolPlugin";
+import { isMediaToolAvailable } from "@/native/mediaToolPlugin";
 import {
   notePlayback,
   peekBlackbox,
@@ -1254,22 +1249,24 @@ async function onLineExport(content: LineCardContent): Promise<void> {
 }
 
 /** 线路切换进行中（防连点造成两次并发加载，REV-05） */
-/**
- * 「本地文件不可用」任务（AC-78 / REV-23）。
- *
- * `resolvePlay` 优先本地播放；若该集已有 `completed` 任务但解析结果仍是网络源，
- * 说明本地文件/Blob 已丢失（服务层同时发出 `local:missing` 事件弹全局 Toast）。
- * 这里记下 taskId，在页面上常驻一条提示条并给出「重新下载」按钮。
- */
-const localMissingTaskId = ref<string | null>(null);
-/**
- * P0-2：离线文件时间轴异常（`E_LOCAL_STALL`）的任务。
- *
- * 文件在、能打开、能出首帧，但位置永远不动——这类产物重试/换线都救不回来，
- * 页面上唯一有意义的出口是重新下载（重下会走新的转封装 + 自检链路）。
- */
-const localStallTaskId = ref<string | null>(null);
-const redownloading = ref(false);
+/* ---------- B1 第四批：本地产物完整性（缺失指认 / 停滞重下 / 文件自检）拆到 composable ---------- */
+const {
+  localMissingTaskId,
+  localStallTaskId,
+  redownloading,
+  localScan,
+  canScanLocalFile,
+  localScanIsTs,
+  detectLocalMissing,
+  armLocalStallRedownload,
+  onRedownload,
+  runLocalFileScan,
+} = useLocalMediaIntegrity({
+  mediaId: () => mediaId.value,
+  item: () => item.value,
+  episode: () => currentEpisode.value,
+  playback: () => currentPlayback.value,
+});
 
 /** 投屏能力探测（AC-84）：`isSupported()===false` 时按钮渲染为禁用态 */
 async function detectCastSupport(): Promise<void> {
@@ -1277,128 +1274,6 @@ async function detectCastSupport(): Promise<void> {
     castSupported.value = await castService.isSupported();
   } catch {
     castSupported.value = false;
-  }
-}
-
-async function detectLocalMissing(): Promise<void> {
-  const it = item.value;
-  const ep = currentEpisode.value;
-  const playback = currentPlayback.value;
-  if (!it || !ep || !playback || playback.isLocal) {
-    localMissingTaskId.value = null;
-    return;
-  }
-  // 判定直接复用服务层的 localMissingForMedia：它与 resolvePlay 用同一个匹配口径
-  // （selectCompletedTask），页面里再抄一份"唯一完成任务兜底"会把别的集误指认为本集。
-  const missing = await downloadService.localMissingForMedia(it.id, {
-    episodeId: ep.id,
-    episodeNumber: ep.number,
-  });
-  if (currentPlayback.value !== playback) return; // 期间已切集/切线，结果作废
-  localMissingTaskId.value = missing?.id ?? null;
-}
-
-/**
- * P0-2：把停滞的本地产物指回它自己的下载任务（与 `tryPlayLocalFirst` 同一匹配口径）。
- *
- * 只认"已完成"任务：暂停中/失败的任务不该出现在"重新下载"入口里。
- */
-function armLocalStallRedownload(): void {
-  const ep = currentEpisode.value;
-  if (!ep) {
-    localStallTaskId.value = null;
-    return;
-  }
-  const record = history.items.find(
-    (r) => r.mediaId === mediaId.value && r.episodeId === ep.id,
-  );
-  const completed = downloads.tasks.filter(
-    (t) => t.mediaId === mediaId.value && t.status === "completed",
-  );
-  const task = selectCompletedTask(completed, {
-    episodeId: ep.id,
-    episodeNumber: record?.episodeNumber ?? ep.number,
-  });
-  localStallTaskId.value = task?.id ?? null;
-}
-
-/**
- * 重新下载（AC-78②）。
- *
- * 不直接 import `@/services/downloadService`（不在 UI 白名单），
- * 走白名单内的 `downloadStore.retry()`——已完成任务在 Service 内部即转入
- * `redownload()`（复用原记录：清空 blobKey/filePath、进度归零、重新入队）。
- */
-async function onRedownload(): Promise<void> {
-  const id = localStallTaskId.value ?? localMissingTaskId.value;
-  if (!id || redownloading.value) return;
-  redownloading.value = true;
-  try {
-    await downloads.retry(id);
-    // 任务已回到 queued（blobKey=null），提示条随状态变化消失
-    localMissingTaskId.value = null;
-    localStallTaskId.value = null;
-    toast.success("已重新加入下载队列", 3000);
-  } catch (e) {
-    toast.error(toErrorShape(e).message);
-  } finally {
-    redownloading.value = false;
-  }
-}
-
-/**
- * FIX-PLAY-C3：本地播放「文件自检」——按容器分工具诊断本机产物。
- *
- * 入口放在播放页「更多」菜单而不是下载列表：已完成任务点卡片是直接起播，
- * 详情弹层根本到不了；而怀疑文件坏掉的人本来就站在播放页里。
- *
- * P2-2：转封装交付的 `.mp4` 也进来——它要的正是轨道/时长/定位这三项，
- * 拿包级 TS 扫描去查它只会得到一句错的结论。
- */
-const localScan = ref<{ running: boolean; text: string; path: string } | null>(
-  null,
-);
-const canScanLocalFile = computed(() => {
-  const pb = currentPlayback.value;
-  return Boolean(
-    pb?.isLocal &&
-    /\.(ts|mp4)$/i.test(pb.localPath ?? "") &&
-    isMediaToolAvailable(),
-  );
-});
-/** 容器决定用哪把尺子：`.ts` 这个后缀在 fMP4 线路上不代表里面是 TS */
-const localScanIsTs = computed(() => currentPlayback.value?.format === "ts");
-
-async function runLocalFileScan(): Promise<void> {
-  const playback = currentPlayback.value;
-  const path = playback?.localPath;
-  if (!path || localScan.value?.running) return;
-  localScan.value = { running: true, text: "", path };
-  try {
-    /*
-     * P0-4：自检工具跟着判定出来的容器走。`.ts` 这个名字在传输期与容器无关
-     * （fMP4 线路的合并产物也叫 `.ts`），拿包级 TS 扫描去查一份 fMP4 只会得到
-     * 「这个文件不是标准 TS 分片数据」这句错的结论。
-     */
-    if (!localScanIsTs.value) {
-      const verdict = await verifyRemuxedMedia(path);
-      localScan.value = {
-        running: false,
-        text: verdict ? describeMediaVerify(verdict) : "当前版本不支持文件自检",
-        path,
-      };
-      return;
-    }
-    const result = await scanTsFile(path);
-    localScan.value = {
-      running: false,
-      text: result ? describeTsScan(result) : "当前版本不支持文件自检",
-      path,
-    };
-  } catch (e) {
-    // 读文件/路径类失败是真实故障，不能伪装成结论
-    localScan.value = null;
-    toast.error(toErrorShape(e).message || "文件自检失败");
   }
 }
 
@@ -1414,10 +1289,6 @@ const {
   nativePreferred: () => nativeEngineEnabled.value || forceNativeEngine.value,
   danmakuReading: () => danmakuChipReading.value,
   controllerOf: () => playerCtl.controller.value,
-});
-
-watch(currentPlayback, () => {
-  localScan.value = null;
 });
 
 /* ---------- 加载播放源 ---------- */

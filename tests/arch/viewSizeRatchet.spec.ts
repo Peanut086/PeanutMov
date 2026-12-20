@@ -1,8 +1,8 @@
 /**
  * B1：视图体量守卫（棘轮）
  *
- * PlayerView 在 B3 三批拆分后收到过 script 块 2,643 行，之后 X 系列与播放链路加固又把它
- * 顶回 3,311 行——拆分的收益在无人察觉地漏掉。这里不追求「立刻变小」，只要求：
+ * PlayerView 在 B3 三批拆分后收到过 script 块 2,643 行，之后 X 系列与播放链路加固又把它顶回
+ * 3,310 行——拆分的收益在无人察觉地漏掉。这里不追求「立刻变小」，只要求：
  *
  * 1. **不许超过记录值**：想变胖必须显式改这个数，改数的那笔就是评审点。
  * 2. **记录值不许比实况松超过 SLACK 行**：不然棘轮会烂掉——瘦了 500 行却没人把上限
@@ -24,10 +24,11 @@ const ROOT = process.cwd();
 const SLACK = 400;
 
 const CEILINGS: Record<string, number> = {
-  'src/views/PlayerView.vue': 3_311,
-  'src/views/DetailView.vue': 1_524,
-  'src/views/LibraryView.vue': 1_317,
-  'src/views/DownloadsView.vue': 1_085,
+  // B1 第四批把「本地产物完整性」整块搬进 `useLocalMediaIntegrity`：3,310 → 3,181
+  'src/views/PlayerView.vue': 3_181,
+  'src/views/DetailView.vue': 1_523,
+  'src/views/LibraryView.vue': 1_316,
+  'src/views/DownloadsView.vue': 1_084,
 };
 
 /** script 块本体行数（不含 `<script>` 与 `</script>` 两行标记） */
@@ -37,7 +38,8 @@ function scriptLinesOf(source: string): number {
   if (start < 0 || end < 0 || end < start) {
     throw new Error('抓不到 script 块：解析口径失效，不能拿 0 行蒙成通过');
   }
-  return source.slice(start, end).split('\n').length - 1;
+  // 切片覆盖「`<script>` 行 → `</script>` 前一行」，行数要再减掉 `<script>` 这一行标记
+  return source.slice(start, end).split('\n').length - 2;
 }
 
 function measure(relPath: string): number {
@@ -65,6 +67,12 @@ describe('视图 script 块体量棘轮（B1）', () => {
   it('正控制：没有 script 块的源码会抛错，不会静默算成 0 行通过', () => {
     expect(() => scriptLinesOf('<template><div /></template>')).toThrow();
     expect(() => scriptLinesOf('</script>\n<script setup lang="ts">')).toThrow();
+  });
+
+  it('正控制：两处标记行不进账，读数只数 script 本体', () => {
+    expect(
+      scriptLinesOf('<script setup lang="ts">\nconst a = 1;\nconst b = 2;\n</script>'),
+    ).toBe(2);
   });
 
   it('正控制：读数是真的在数行，不是恒等于上限', () => {
