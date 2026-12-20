@@ -28,7 +28,8 @@ const CEILINGS: Record<string, number> = {
   'src/views/PlayerView.vue': 3_008,
   'src/views/DetailView.vue': 1_523,
   'src/views/LibraryView.vue': 1_316,
-  'src/views/DownloadsView.vue': 1_084,
+  // B2 把下载页的展开意图 + 封顶渲染搬进 `useDownloadReveal`：1,084 → 1,011
+  'src/views/DownloadsView.vue': 1_011,
 };
 
 /** script 块本体行数（不含 `<script>` 与 `</script>` 两行标记） */

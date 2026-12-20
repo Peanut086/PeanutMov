@@ -1193,6 +1193,65 @@ describe('DownloadsView 操作面板把账写在面上（D-E）', () => {
   });
 });
 
+describe('DownloadsView 已完成封顶渲染（B2）', () => {
+  beforeEach(() => {
+    h.tasks = [];
+    h.query = {};
+    h.observeFresh = [];
+  });
+
+  function bigShow(count: number): DownloadTask[] {
+    return Array.from({ length: count }, (_, i) => task({
+      id: `e${i + 1}`,
+      episodeNumber: i + 1,
+      mediaId: 'demo:big',
+      title: '长剧',
+    }));
+  }
+
+  it('展开后只挂一档，「再显示」按档放行，账随放行收缩', async () => {
+    h.tasks = bigShow(150);
+    h.query = { filter: 'completed' };
+    const wrapper = mountView();
+    await flushPromises();
+
+    expect(renderedTaskIds(wrapper)).toHaveLength(60);
+    const more = wrapper.findAll('.completed-more');
+    expect(more).toHaveLength(1);
+    expect(more[0].text()).toContain('再显示 60 集');
+    await more[0].trigger('click');
+    await flushPromises();
+    expect(renderedTaskIds(wrapper)).toHaveLength(120);
+    expect(wrapper.text()).toContain('再显示 30 集');
+    await wrapper.findAll('.completed-more')[0].trigger('click');
+    await flushPromises();
+    expect(renderedTaskIds(wrapper)).toHaveLength(150);
+    expect(wrapper.findAll('.completed-more')).toHaveLength(0);
+  });
+
+  it('正控制：不足一档时不出现「再显示」，收起态仍是两集预览', async () => {
+    h.tasks = bigShow(40);
+    const wrapper = mountView();
+    await flushPromises();
+
+    expect(renderedTaskIds(wrapper)).toEqual(['e39', 'e40']);
+    expect(wrapper.findAll('.completed-more')).toHaveLength(1);
+    expect(wrapper.text()).toContain('展开其余 38 集');
+  });
+
+  it('深链到窗口外的集：先把它放进窗口再定位', async () => {
+    h.tasks = bigShow(200);
+    h.query = { filter: 'completed', taskId: 'e150' };
+    const wrapper = mountView({ attachTo: document.body });
+    await flushPromises();
+
+    expect(renderedTaskIds(wrapper)).toHaveLength(180);
+    expect(wrapper.get('[data-task-row="e150"]').attributes('data-located')).toBe('true');
+    wrapper.unmount();
+  });
+});
+
+
 /**
  * D-F｜从别处跳进来时的落点。
  *

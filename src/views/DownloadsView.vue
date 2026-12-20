@@ -34,7 +34,6 @@ import { useUiStore } from '@/stores/uiStore';
 import { toErrorShape } from '@/shared/errors';
 import {
   buildDownloadRecordGroups,
-  compareCompletedTasks,
   countDownloadRecords,
   downloadBatchLabel,
   downloadRecordGroupKey,
@@ -53,6 +52,7 @@ import { isRepairableTsTask } from '@/services/localTsRepair';
 import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
 import { downloadStatusLabel } from '@/shared/downloadLabels';
 import { useDebounce } from '@/composables/useDebounce';
+import { COMPLETED_RENDER_CHUNK, useDownloadReveal } from '@/composables/useDownloadReveal';
 import { prefersReducedMotion } from '@/composables/useSpring';
 
 const router = useRouter();
@@ -67,16 +67,10 @@ const filter = ref<DownloadRecordFilter>('all');
 const searchQuery = ref('');
 const sortMode = ref<'recent' | 'title'>('recent');
 /**
- * R6｜折叠意图归一（原来四个 Set 顶同一件事）：一份意图一个来源。
- * 键是组键，值是用户显式选定的展开态；没进映射 = 用户没表过态，才走各档默认。
+ * R6｜折叠意图与搜索期压低，加上 B2 的展开态封顶渲染，整套状态搬到 `useDownloadReveal`。
+ * 搬的直接原因是这一屏的 script 块正好顶在体量棘轮上（1,084 行），B2 要加的「再显示 N 集」
+ * 只能进 composable；口径与原来一致，见该文件的注释。
  */
-const groupReveal = ref<Map<string, boolean>>(new Map());
-const completedReveal = ref<Map<string, boolean>>(new Map());
-/**
- * 搜索期的临时压低，键带簇前缀避免两组同键互串。它只影响渲染，不改写上面两份意图，
- * 且搜索词一变就重置——所以每次搜索都从「自动展开」起步，退出搜索回到用户原来放的位置。
- */
-const searchSuppressed = ref<Set<string>>(new Set());
 const menuOpen = ref(false);
 const detailTask = ref<DownloadTask | null>(null);
 const detailOpen = ref(false);
@@ -189,6 +183,14 @@ watch(
 );
 
 const hasQuery = computed(() => searchQuery.value.trim().length > 0);
+const reveal = useDownloadReveal({ hasQuery: () => hasQuery.value, filter, searchQuery });
+const {
+  isMediaExpanded, setMediaExpanded, toggleMedia,
+  isCompletedExpanded, setCompletedExpanded, toggleCompleted,
+  completedVisible, completedRemaining, completedHidden, revealMoreCompleted, revealTask,
+  clearSearchSuppress,
+} = reveal;
+
 const mediaGroups = computed(() => buildDownloadRecordGroups(downloads.tasks, {
   filter: filter.value,
   query: searchQuery.value,
@@ -220,84 +222,14 @@ watch(hasSuspect, (on) => {
   if (!on && filter.value === 'suspect') filter.value = 'all';
 });
 
-/** 搜索期是否临时压住了某一簇的某一组 */
-function isSearchSuppressed(cluster: 'grp' | 'cmp', key: string): boolean {
-  return searchSuppressed.value.has(`${cluster}:${key}`);
-}
-
-function toggleSearchSuppress(cluster: 'grp' | 'cmp', key: string): void {
-  const mapKey = `${cluster}:${key}`;
-  if (searchSuppressed.value.has(mapKey)) searchSuppressed.value.delete(mapKey);
-  else searchSuppressed.value.add(mapKey);
-}
-
-function isMediaExpanded(group: DownloadRecordGroup): boolean {
-  // 搜索期只看临时压低，用户的组意图原样留着（R6：压低 ≠ 改写）
-  if (hasQuery.value) return !isSearchSuppressed('grp', group.key);
-  const explicit = groupReveal.value.get(group.key);
-  if (explicit !== undefined) return explicit;
-  return filter.value !== 'all' || group.activeCount > 0 || group.attentionCount > 0;
-}
-
-function setMediaExpanded(group: DownloadRecordGroup, expanded: boolean): void {
-  groupReveal.value.set(group.key, expanded);
-}
-
-function toggleMedia(group: DownloadRecordGroup): void {
-  if (hasQuery.value) {
-    toggleSearchSuppress('grp', group.key);
-    return;
-  }
-  setMediaExpanded(group, !isMediaExpanded(group));
-}
-
-function isCompletedExpanded(group: DownloadRecordGroup): boolean {
-  if (hasQuery.value) return !isSearchSuppressed('cmp', group.key);
-  const explicit = completedReveal.value.get(group.key);
-  if (explicit !== undefined) return explicit;
-  // 默认只在「已完成」页签整段铺开：全部页签默认只露两集，避免长列表顶掉进行中
-  return filter.value === 'completed';
-}
-
-function setCompletedExpanded(group: DownloadRecordGroup, expanded: boolean): void {
-  completedReveal.value.set(group.key, expanded);
-}
-
-function toggleCompleted(group: DownloadRecordGroup): void {
-  if (hasQuery.value) {
-    toggleSearchSuppress('cmp', group.key);
-    return;
-  }
-  setCompletedExpanded(group, !isCompletedExpanded(group));
-}
-
-/**
- * 折叠时预览哪两集：设计稿要的是「最近完成的两集」，不是集号最大的两集（`slice(-2)`）。
- * 选出来仍按集号升序渲染，收起态与展开态的先后顺序不分成两套。
- */
-function completedPreview(group: DownloadRecordGroup): DownloadTask[] {
-  if (isCompletedExpanded(group)) return group.completedTasks;
-  const recency = (task: DownloadTask): number => task.completedAt ?? task.updatedAt ?? task.createdAt;
-  const latest = [...group.completedTasks].sort((a, b) => {
-    const span = recency(b) - recency(a);
-    // 同一时刻完成（老记录没有 completedAt）退回集号大者优先，保持可重现
-    return span !== 0 ? span : (b.episodeNumber ?? 0) - (a.episodeNumber ?? 0);
-  }).slice(0, 2);
-  return latest.sort(compareCompletedTasks);
-}
-
-function completedRemaining(group: DownloadRecordGroup): number {
-  return isCompletedExpanded(group) ? 0 : Math.max(0, group.completedTasks.length - 2);
-}
-
 /**
  * D-F｜把一个任务滚到眼前（`?taskId=` 与完成提示的「查看」共用一条路）
  *
  * 行锚点是 `DownloadItem` 自己挂的 `data-task-row`，但这里的 id 来自路由参数、外部可控——
  * 所以不拿它拼 CSS 选择器，改成遍历已渲染的行比对属性。
  *
- * 两道折叠都得先解：组收起时那一行在 `v-show` 的容器里（滚不动），已完成整段收起时只渲染
- * 最近两集（那一行压根不在 DOM 里）。
+ * 三道门槛都得先过：组收起时那一行在 `v-show` 的容器里（滚不动），已完成整段收起时只渲染
+ * 最近两集（那一行压根不在 DOM 里），展开态还封顶只挂前 60 集——任一没放行都是「查看」点了没反应。
  */
 const LOCATE_FLASH_MS = 1600;
 const locatedId = ref<string | null>(null);
@@ -318,10 +250,13 @@ async function locateTask(taskId: string): Promise<void> {
   const key = downloadRecordGroupKey(task);
   const group = mediaGroups.value.find((item) => item.key === key);
   if (!group) return;
-  searchSuppressed.value.delete(`grp:${key}`);
-  searchSuppressed.value.delete(`cmp:${key}`);
+  clearSearchSuppress(key);
   setMediaExpanded(group, true);
-  if (task.status === 'completed') setCompletedExpanded(group, true);
+  if (task.status === 'completed') {
+    setCompletedExpanded(group, true);
+    // 展开态有封顶：目标那一集可能还在窗口外，先放行再滚，否则深链指着一行不存在的记录
+    revealTask(group, taskId);
+  }
   await nextTick();
   const row = findTaskRow(taskId);
   if (!row) return;
@@ -385,15 +320,6 @@ function toggleAllCompleted(): void {
 function clearSearch(): void {
   searchQuery.value = '';
 }
-
-/**
- * 搜索期的临时压低是一次性的：查询词一变（含清空）就重来，每组回到「自动展开」。
- * 挂在这里而不是 clearSearch 里，是因为返回键、清空按钮、失焦都可能改词——漏一条
- * 就会让上一轮搜索手动折叠的组，在新搜索里仍然是折叠的，读起来像搜索没生效。
- */
-watch(searchQuery, () => {
-  searchSuppressed.value.clear();
-});
 
 function resetResults(): void {
   if (hasQuery.value) clearSearch();
@@ -1422,7 +1348,7 @@ function goDownloadSettings(): void {
                 <div :id="`completed-${group.key}`">
                   <TransitionGroup tag="div" name="dl-flip" class="task-list">
                     <DownloadItem
-                      v-for="task in completedPreview(group)"
+                      v-for="task in completedVisible(group)"
                       :key="task.id"
                       :task="task"
                       :batch-label="downloadBatchLabel(task)"
@@ -1447,6 +1373,14 @@ function goDownloadSettings(): void {
                     @click="toggleCompleted(group)"
                   >
                     展开其余 {{ completedRemaining(group) }} {{ unitOf(group) }}
+                  </button>
+                  <button
+                    v-if="completedHidden(group) > 0"
+                    class="completed-more"
+                    type="button"
+                    @click="revealMoreCompleted(group)"
+                  >
+                    再显示 {{ Math.min(completedHidden(group), COMPLETED_RENDER_CHUNK) }} {{ unitOf(group) }}
                   </button>
                 </div>
               </section>

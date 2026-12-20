@@ -22,7 +22,7 @@ import ErrorState from '@/components/common/ErrorState.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import StateView from '@/components/common/StateView.vue';
 import BottomSheet from '@/components/common/BottomSheet.vue';
-import WorkHistoryItem from '@/components/media/WorkHistoryItem.vue';
+import HistoryGroupList from '@/components/media/HistoryGroupList.vue';
 import { useHistoryStore } from '@/stores/historyStore';
 import { historyService } from '@/services/historyService';
 import { workHistoryService } from '@/services/workHistoryService';
@@ -354,23 +354,18 @@ async function retry(): Promise<void> {
 
         <section v-for="group in groups" :key="group.label" class="history-group">
           <h2 class="history-group__title">{{ group.label }}</h2>
-          <ul>
-            <li v-for="card in group.items" :key="card.id">
-              <WorkHistoryItem
-                :record="card"
-                :expanded="card.id in expanded"
-                :sources="expanded[card.id] ?? null"
-                :removed-source-ids="removedSourceIds"
-                @select="playWork"
-                @toggle="toggleWork"
-                @menu="openWorkMenu"
-                @play-source="playRecord"
-                @menu-source="openRecordMenu"
-                @context="onWorkContext"
-                @context-source="onRecordContext"
-              />
-            </li>
-          </ul>
+          <HistoryGroupList
+            :items="group.items"
+            :expanded="expanded"
+            :removed-source-ids="removedSourceIds"
+            @select="playWork"
+            @toggle="toggleWork"
+            @menu="openWorkMenu"
+            @play-source="playRecord"
+            @menu-source="openRecordMenu"
+            @context="onWorkContext"
+            @context-source="onRecordContext"
+          />
         </section>
       </StateView>
     </div>

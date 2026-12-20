@@ -20,10 +20,16 @@
  *
  * 缺字段就说缺：`mediaKind` / `year` / `episodeCount` / `versionCount` 为 `null` 时
  * 不猜默认值——`0` 或 `'其它'` 会把「没接入」渲染成「这片子没有集数/不是任何类型」。
+ *
+ * B2：这一列按窗口渲染。行数由游标续页累积（每页 30，扫描上限 2 万行），翻到几十页就是
+ * 上千行 DOM；行高又不等（徽标会折行），所以走测量式虚拟滚动 `useMeasuredRows`。
+ * 决策 Y5 要的两件事都在这里落地：量级边界由 `rows.length` 与滚动条真实反映，行高不定由
+ * 逐行测量兜住——不再依赖「行高可公式推导」。
  */
 import { computed } from 'vue';
 import PosterImage from '@/components/common/PosterImage.vue';
 import { MEDIA_TYPE_LABELS } from '@/components/common/format';
+import { useMeasuredRows } from '@/components/media/useMeasuredRows';
 import { useLocalPosterUrls } from '@/composables/useLocalPosters';
 import { formatRelativeTime } from '@/shared/time';
 import type { LocalParseReviewTarget, LocalPosterTarget, LocalWorkListItem } from '@/types/libraryQuery';
@@ -49,8 +55,14 @@ const POSTER_MARK = '—';
 
 const localPosters = useLocalPosterUrls(computed(() => props.items));
 
+/** 估高 = 封面位 108（72 宽、2:3）+ 上下内边距 24；行间距是 `.work-list` 的 8px gap */
+const { listRef, rows: windowedItems, padTop, padBottom } = useMeasuredRows(
+  computed(() => props.items),
+  { keyOf: (item) => item.workId, estimate: 132, gap: 8 },
+);
+
 const rows = computed(() =>
-  props.items.map((item) => ({
+  windowedItems.value.map((item) => ({
     item,
     rootName: props.rootNames?.[item.rootIds[0] ?? ''] ?? null,
     kindLabel: item.mediaKind ? MEDIA_TYPE_LABELS[item.mediaKind] : null,
@@ -64,14 +76,21 @@ const rows = computed(() =>
 // `posterUrl` 刻意不在上面这个 computed 里取：地址是逐张异步结算的，塞进 `rows` 就等于
 // 「每结算一张图 → 整表重算一遍」，行数越多越亏。模板逐行读 `posterUrlOf` 后，一次结算
 // 只让渲染这条的 effect 重跑（`rows` 不动），与 LocalPosterSheet 的读法保持一致。
+// 同理，`rows` 现在只覆盖窗口内的行：整表映射这件事在窗口之后才发生。
 </script>
 
 <template>
-  <ul class="work-list" aria-label="本地作品列表">
+  <ul
+    ref="listRef"
+    class="work-list"
+    aria-label="本地作品列表"
+    :style="{ paddingTop: padTop + 'px', paddingBottom: padBottom + 'px' }"
+  >
     <li
       v-for="{ item, rootName, kindLabel, scanLabel, confirmed, posterManual } in rows"
       :key="item.workId"
       class="work-row"
+      :data-vrow="item.workId"
     >
       <!-- 地址是会话级的 `blob:`，取不到就是 null；容器 aria-hidden 着，所以不重复念一遍片名 -->
       <div class="work-row__poster" aria-hidden="true">
