@@ -7,8 +7,6 @@
  * 分片地址自带校验位：`md5(`${tvid}_60_${页号}${SALT}`)` 取末 8 位，目录位取 tvid 末 4/末 2 位；
  * 解压后按首字节分流——`<` 是旧版 XML，否则是 protobuf（两者时间字段都是相对视频起点的秒）。
  */
-import { decompress } from 'brotli';
-
 import { md5 } from './md5';
 import { requestBytes, requestWithHeaders } from './nativeHttp';
 import { episodeNumberOf, fetchInBatches, parseDurationSec } from './segments';
@@ -309,6 +307,27 @@ function parseProtoPayload(bytes: Uint8Array): DanmakuComment[] {
   return out;
 }
 
+/**
+ * brotli 解压只服务本源的分片（打进产物约 90 KB），静态 import 会把它按进入口 chunk，
+ * 所以首次真拿到分片字节时才动态引入；缓存模块 promise 是为了 `fetchInBatches` 并行取多页
+ * 时只付一次解析，不必每页重新走一遍 import()。
+ *
+ * 必须走 `brotli/decompress.js` 这个子路径：`import('brotli')` 是整模块命名空间，摇不动
+ * 同包里的编码器，实测多出一个 1.3 MB 的分块。
+ */
+let brotliDecompress: Promise<typeof import('brotli/decompress.js')['decompress']> | null = null;
+
+function loadBrotliDecompress(): Promise<typeof import('brotli/decompress.js')['decompress']> {
+  brotliDecompress ??= import('brotli/decompress.js')
+    .then((module) => module.decompress)
+    .catch((error) => {
+      // 弱网下分块本身可能拉不下来；留着一个 reject 过的 promise 会让本源在本次会话里永久哑掉
+      brotliDecompress = null;
+      throw error;
+    });
+  return brotliDecompress;
+}
+
 export const iqiyiProvider: DanmakuProvider = {
   id: 'iqiyi',
   available: () => true,
@@ -335,7 +354,7 @@ export const iqiyiProvider: DanmakuProvider = {
       });
       if (compressed.length === 0) return [];
       // 分片是静态 Brotli 文件，服务端不带 Content-Encoding，必须自行解压
-      const payload = decompress(compressed);
+      const payload = (await loadBrotliDecompress())(compressed);
       if (payload.length === 0) return [];
       return payload[0] === 0x3c ? parseXmlPayload(new TextDecoder().decode(payload)) : parseProtoPayload(payload);
     });
