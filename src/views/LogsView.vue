@@ -36,6 +36,7 @@ import EmptyState from '@/components/common/EmptyState.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
+import { formatBytesExact } from '@/components/common/format';
 import CrashPane from '@/components/log/CrashPane.vue';
 import { useVirtualRows } from '@/components/media/useVirtualRows';
 
@@ -506,12 +507,6 @@ function copyAll(): void {
   );
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-}
-
 function levelClass(level: LogLevel): string {
   switch (level) {
     case 'E':
@@ -590,7 +585,7 @@ function formatTime(ts: number): string {
           <div class="logs-status__row">
             <span class="logs-status__label">文件</span>
             <span class="logs-status__value">
-              {{ files.length }} 个 · {{ formatBytes(status.totalBytes) }}
+              {{ files.length }} 个 · {{ formatBytesExact(status.totalBytes) }}
             </span>
             <button class="logs-status__btn" @click="dateSheetOpen = true">选择</button>
           </div>
@@ -746,7 +741,7 @@ function formatTime(ts: number): string {
           @click="selectFile(file.name)"
         >
           <span>{{ file.name }}</span>
-          <span class="date-list__size">{{ formatBytes(file.size) }}</span>
+          <span class="date-list__size">{{ formatBytesExact(file.size) }}</span>
         </button>
       </div>
     </BottomSheet>

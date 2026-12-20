@@ -24,7 +24,6 @@ import {
   FAILURE_REPORT_VERSION,
   failureReportBlob,
   failureReportFileName,
-  formatBytes,
   formatDuration,
   IMPORT_DIAGNOSTIC_STAGES,
   isStageReached,
@@ -461,14 +460,6 @@ describe('jar 下载耗时估算', () => {
 });
 
 describe('格式化', () => {
-  it('字节数：B / KB / MB，非法值显示 0 B', () => {
-    expect(formatBytes(0)).toBe('0 B');
-    expect(formatBytes(512)).toBe('512 B');
-    expect(formatBytes(1536)).toBe('1.5 KB');
-    expect(formatBytes(3 * 1024 * 1024)).toBe('3.0 MB');
-    expect(formatBytes(Number.NaN)).toBe('0 B');
-  });
-
   it('时长：不到 1 秒 / 秒 / 分秒', () => {
     expect(formatDuration(0)).toBe('不到 1 秒');
     expect(formatDuration(0.4)).toBe('不到 1 秒');

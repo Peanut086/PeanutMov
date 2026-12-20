@@ -30,7 +30,6 @@ import ImportSummary from '@/components/import/ImportSummary.vue';
 import {
   downloadFailureReport,
   FAILURE_CATEGORY_META,
-  formatBytes,
   formatDuration,
   IMPORT_DIAGNOSTIC_STAGES,
   jarUrlOfEntry,
@@ -41,6 +40,7 @@ import {
   type ImportFailureItem,
   type JarProbeSummary,
 } from '@/services/ImportDiagnosticService';
+import { formatBytesExact } from '@/components/common/format';
 import {
   importService,
   type ImportDiagnosticPrefetch,
@@ -127,7 +127,7 @@ const estimateText = computed(() => {
   if (estimate === null) return '没有可达的 jar，导入后无需额外下载';
   const parts = [
     `${estimate.jarCount} 个 jar`,
-    formatBytes(estimate.bytes),
+    formatBytesExact(estimate.bytes),
     `约 ${formatDuration(estimate.seconds)}`,
   ];
   if (estimate.assumedCount > 0) parts.push(`${estimate.assumedCount} 个按默认体积估算`);

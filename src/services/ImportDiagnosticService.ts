@@ -509,14 +509,6 @@ export function estimateJarDownload(probes: readonly JarProbeSummary[]): JarTime
   };
 }
 
-/** 字节数 → 人类可读（1 位小数，KB 起） */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 /** 秒数 → 「不到 1 秒 / n 秒 / m 分 s 秒」 */
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '不到 1 秒';

@@ -40,6 +40,7 @@ import AppHeader from '@/components/layout/AppHeader.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
+import { formatBytesExact } from '@/components/common/format';
 import BackupScheduleSettings from '@/components/backup/BackupScheduleSettings.vue';
 import BackupEncryptionSettings from '@/components/backup/BackupEncryptionSettings.vue';
 import { normalizeBackupFile, verifyBackupDigest } from '@/services/backupParse';
@@ -270,7 +271,7 @@ async function exportBackup(): Promise<void> {
       if (blob.size === 0) throw new AppError('E_INVALID_STATE', '备份内容为空，未生成文件');
       const ok = triggerDownload(blob, fileName);
       lastExportName.value = ok ? fileName : lastExportName.value;
-      if (ok) toast.success(`已导出 ${fileName}（${formatBytes(blob.size)}）`);
+      if (ok) toast.success(`已导出 ${fileName}（${formatBytesExact(blob.size)}）`);
       else toast.error('浏览器阻止了文件下载，请允许本站下载后重试');
     }
   } catch (e) {
@@ -279,12 +280,6 @@ async function exportBackup(): Promise<void> {
   } finally {
     exporting.value = false;
   }
-}
-
-function formatBytes(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**
@@ -626,12 +621,6 @@ async function deleteWebDAVFile(file: WebDAVFileEntry): Promise<void> {
   } catch (e) {
     toast.error(`删除失败：${toErrorShape(e).message}`);
   }
-}
-
-function formatWebDAVFileSize(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatWebDAVFileDate(timestamp: number): string {
@@ -1208,7 +1197,7 @@ onUnmounted(() => {
                 导入前快照{{ row.slot === 0 ? '' : '（更早一份）' }} · {{ row.reason }}
               </span>
               <span class="backup-snapshot__hint">
-                {{ formatBackupTime(row.createdAt) }} · {{ formatBytes(row.size) }}
+                {{ formatBackupTime(row.createdAt) }} · {{ formatBytesExact(row.size) }}
                 {{ row.encrypted ? ' · 已随备份加密' : ' · 不含凭据' }} · 7 天后自动清理
               </span>
             </div>
@@ -1355,7 +1344,7 @@ onUnmounted(() => {
                 </span>
               </div>
               <span class="backup-version__meta">
-                {{ formatBackupTime(record.timestamp) }} · {{ formatBytes(record.size) }} ·
+                {{ formatBackupTime(record.timestamp) }} · {{ formatBytesExact(record.size) }} ·
                 {{ record.source === 'scheduled' ? '定时' : '手动' }} ·
                 {{ record.location === 'webdav' ? '云端' : '本机' }}
               </span>
@@ -1544,7 +1533,7 @@ onUnmounted(() => {
               <div class="backup-webdav__file-info">
                 <span class="backup-webdav__file-name">{{ file.name }}</span>
                 <span class="backup-webdav__file-meta">
-                  {{ formatWebDAVFileSize(file.size) }} · {{ formatWebDAVFileDate(file.lastModified) }}
+                  {{ formatBytesExact(file.size) }} · {{ formatWebDAVFileDate(file.lastModified) }}
                 </span>
               </div>
               <div class="backup-webdav__file-actions">

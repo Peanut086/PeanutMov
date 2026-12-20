@@ -58,6 +58,23 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+/**
+ * 产物体积文案：从字节起跳（`512 B` / `1.5 KB` / `3.0 MB` / `1.2 GB`），非法值 `0 B`。
+ *
+ * 刻意与上面的 `formatBytes` 分口径：媒体/下载体积按设计规范 §11 用 MB/GB 一把尺，而备份文件、
+ * 日志文件、导入诊断是「小到你想知道到底几字节」的产物——`formatBytes` 会把 512 B 说成 1 KB。
+ * 收敛前这四条各自在页面里抄了一份梯子（备份页还抄了两遍），行为只差在非法值和大数。
+ */
+export function formatBytesExact(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(1)} GB`;
+}
+
 /** 速度文案：`12.3 MB/s` */
 export function formatSpeed(bps: number | null | undefined): string {
   if (typeof bps !== 'number' || !Number.isFinite(bps) || bps <= 0) return '0 B/s';

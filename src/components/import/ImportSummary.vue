@@ -15,7 +15,8 @@
  */
 import { computed } from 'vue';
 
-import { formatBytes, formatDuration } from '@/services/ImportDiagnosticService';
+import { formatDuration } from '@/services/ImportDiagnosticService';
+import { formatBytesExact } from '@/components/common/format';
 import type { ImportDiagnosticResult } from '@/services/importService';
 
 const props = withDefaults(
@@ -71,7 +72,7 @@ const estimateText = computed(() => {
   if (!estimate) return '本次没有可下载的 jar（无需估算导入耗时）';
   const parts = [
     `预计下载 ${estimate.jarCount} 个 jar`,
-    formatBytes(estimate.bytes),
+    formatBytesExact(estimate.bytes),
     `约 ${formatDuration(estimate.seconds)}`,
   ];
   if (estimate.assumedCount > 0) parts.push(`其中 ${estimate.assumedCount} 个按默认体积估算`);
