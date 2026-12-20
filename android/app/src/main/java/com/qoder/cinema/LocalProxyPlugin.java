@@ -9,7 +9,10 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -324,7 +327,7 @@ public class LocalProxyPlugin extends Plugin {
     }
 
     /** P2-6：解析出来的请求（只留转发要用的字段，其余头部本就打算丢弃） */
-    private static final class HttpReq {
+    static final class HttpReq {
         String path = "";
         String range = null;
         /** 请求路径首段，仅作日志归类（proxy / hls-m3u8 / …），不含查询串 */
@@ -345,15 +348,20 @@ public class LocalProxyPlugin extends Plugin {
      *   <li>行数与行长都有上限，坏请求行回 400 而不是让 {@code split(" ")[1]} 抛
      *       ArrayIndexOutOfBounds。</li>
      * </ol>
+     *
+     * <p>2026-12-20 真机夸克起播暴露了块读 {@code readLine} 的预读缺陷：请求行与后续请求头
+     * 落在同一次 socket 读取时，首个换行后的字节会被丢掉，代理只能等到头阶段超时。这里改用
+     * {@link BufferedReader} 保留预读，同时按字符读取以继续维持单行上限。
      */
     private HttpReq readRequest(Socket c) throws Exception {
         c.setSoTimeout(HEADER_READ_TIMEOUT_MS);
         try {
-            java.io.BufferedInputStream in = new java.io.BufferedInputStream(c.getInputStream(), 8 * 1024);
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(c.getInputStream(), StandardCharsets.ISO_8859_1), 8 * 1024);
             String requestLine;
             try {
-                requestLine = readLine(in, MAX_HTTP_LINE_BYTES);
-            } catch (java.io.IOException e) {
+                requestLine = readBoundedLine(reader, MAX_HTTP_LINE_BYTES);
+            } catch (IOException e) {
                 // 真机 12-07 那 2 次「in 30014ms + SocketTimeoutException: Read timed out」卡的就是这里：
                 // 客户端连上就没了下文（预连接、页面切走的半途请求、半开连接）。旧代码用整轮转发的
                 // 30 秒等首行，白占一个 proxy-io 线程（池只有 4~8 个），还留下看不出是谁的 target=unknown
@@ -370,37 +378,48 @@ public class LocalProxyPlugin extends Plugin {
                 writeSimple(c, 400, "Bad Request");
                 return null;
             }
-            HttpReq req = new HttpReq();
-            req.path = head[1];
-            req.kind = requestKind(req.path);
-            for (int i = 1; i < MAX_HEADER_LINES; i++) {
-                String line;
-                try {
-                    line = readLine(in, MAX_HTTP_LINE_BYTES);
-                } catch (java.io.IOException e) {
-                    com.qoder.cinema.AppLog.w(TAG, "proxy request headers unreadable req=" + req.kind
-                            + " (" + e.getClass().getSimpleName() + "): " + brief(e.getMessage(), 60));
-                    return null;
-                }
-                if (line == null || line.isEmpty()) return req;
-                int colon = line.indexOf(':');
-                if (colon <= 0) continue;
-                String name = line.substring(0, colon).trim().toLowerCase();
-                if (name.equals("range")) {
-                    req.range = line.substring(colon + 1).trim();
-                }
-                // 其余头部一律不接受：转发用的头只来自登记过的 target，
-                // 本机回环地址上的 Host/Cookie 没有归因价值，也不该被带到上游
+            String path = head[1];
+            String requestKind = requestKind(path);
+            HttpReq req;
+            try {
+                req = parseHeaders(reader, path, MAX_HEADER_LINES);
+            } catch (IOException e) {
+                com.qoder.cinema.AppLog.w(TAG, "proxy request headers unreadable req=" + requestKind
+                        + " (" + e.getClass().getSimpleName() + "): " + brief(e.getMessage(), 60));
+                return null;
             }
-            com.qoder.cinema.AppLog.w(TAG, "proxy request headers exceed " + MAX_HEADER_LINES
-                    + " lines req=" + req.kind + ", rejecting");
-            writeSimple(c, 431, "Request Header Fields Too Large");
-            return null;
+            if (req == null) {
+                com.qoder.cinema.AppLog.w(TAG, "proxy request headers exceed " + MAX_HEADER_LINES
+                        + " lines req=" + requestKind + ", rejecting");
+                writeSimple(c, 431, "Request Header Fields Too Large");
+            }
+            return req;
         } finally {
             // 头阶段用完短超时，出去时还原成回源用的那一档：客户端能让我们等多久与上游能让我们
             // 等多久是两笔预算，过去共用 30 秒才让一条不干的连接耗满一个 proxy-io 线程
             c.setSoTimeout(READ_TIMEOUT_MS);
         }
+    }
+
+    /** 读取请求头直到空行；超过 {@code maxHeaderLines} 时返回 null，由调用方回 431 */
+    static HttpReq parseHeaders(BufferedReader reader, String path, int maxHeaderLines)
+            throws IOException {
+        HttpReq req = new HttpReq();
+        req.path = path;
+        req.kind = requestKind(path);
+        for (int i = 1; i < maxHeaderLines; i++) {
+            String line = readBoundedLine(reader, MAX_HTTP_LINE_BYTES);
+            if (line == null || line.isEmpty()) return req;
+            int colon = line.indexOf(':');
+            if (colon <= 0) continue;
+            String name = line.substring(0, colon).trim().toLowerCase();
+            if (name.equals("range")) {
+                req.range = line.substring(colon + 1).trim();
+            }
+            // 其余头部一律不接受：转发用的头只来自登记过的 target，
+            // 本机回环地址上的 Host/Cookie 没有归因价值，也不该被带到上游
+        }
+        return null;
     }
 
     /** 请求路径首段（{@code /p/xxx}、{@code /hls-m3u8?...} → p / hls-m3u8），只用于日志归类 */
@@ -789,35 +808,32 @@ public class LocalProxyPlugin extends Plugin {
     }
 
     /**
-     * 读一行（LF 或 CRLF 结尾，CR 本身丢弃）。P2-6：改为块读并带上限。
+     * 从已缓冲的读取器读一行（LF 或 CRLF 结尾，CR 本身丢弃）。
      *
-     * <p>旧实现逐字节 {@code in.read()}：一行请求头就是几百次 JNI 调用；更要紧的是它没有上限，
-     * 客户端可以一直发不结束的「一行」把我们这侧的 StringBuilder 撑大。超限时抛 IOException
-     * 由调用方断连——畸形输入不该换来一个更大的缓冲区。
+     * <p>{@link BufferedReader} 负责保留 socket 预读；这里逐字符消费其缓冲区，避免旧实现的
+     * 块读 {@code readLine} 在首个换行后丢掉同一批请求头。单行仍受 {@code maxBytes} 限制，
+     * 超限或 EOF 停在半行时抛 IOException，由调用方断连。
      *
      * @param maxBytes 单行字节上限，超限即抛
      * @return 行内容；对端在收到任何字节之前就断开时返回 null
      */
-    private static String readLine(InputStream in, int maxBytes) throws java.io.IOException {
+    static String readBoundedLine(BufferedReader reader, int maxBytes) throws IOException {
         StringBuilder sb = new StringBuilder(64);
-        byte[] buf = new byte[1024];
+        boolean sawByte = false;
         for (;;) {
-            int n = in.read(buf);
-            if (n == -1) break;
-            for (int i = 0; i < n; i++) {
-                byte b = buf[i];
-                if (b == '\n') return sb.toString();
-                if (b == '\r') continue;
-                if (sb.length() >= maxBytes) {
-                    throw new java.io.IOException("http line exceeds " + maxBytes + " bytes");
-                }
-                // 请求头按 ISO-8859-1 取字符（HTTP/1.1 对未声明编码的头部字节的既定口径），
-                // 与逐字节强转的旧实现一致，高字节不会变成 U+FFFD 而改变后续解析
-                sb.append((char) (b & 0xFF));
+            int ch = reader.read();
+            if (ch == -1) {
+                if (!sawByte) return null;
+                throw new IOException("client closed mid-line after " + sb.length() + " bytes");
             }
+            sawByte = true;
+            if (ch == '\n') return sb.toString();
+            if (ch == '\r') continue;
+            if (sb.length() >= maxBytes) {
+                throw new IOException("http line exceeds " + maxBytes + " bytes");
+            }
+            sb.append((char) ch);
         }
-        if (sb.length() == 0) return null;
-        throw new java.io.IOException("client closed mid-line after " + sb.length() + " bytes");
     }
 
     private static Map<String, String> toStringMap(JSObject obj) {
