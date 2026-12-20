@@ -6,6 +6,7 @@
  *
  * A7②：入参从「行数」改成「行数组」，命中数与渲染切片必然同一个 computed 源；
  * 容器挂在 `v-if` 下时随元素出现重挂监听并重测视口高，见 attach()。
+ * A3：真实滚动合并到每帧一次，见 onScroll()。
  */
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 
@@ -42,8 +43,31 @@ export function useVirtualRows<T>(items: Ref<T[]>, rowHeight = 22, overscan = 10
   const padTop = computed(() => win.value.start * rowHeight);
   const padBottom = computed(() => (count.value - win.value.end) * rowHeight);
 
-  function onScroll(): void {
+  function syncScrollTop(): void {
     if (containerRef.value) scrollTop.value = containerRef.value.scrollTop;
+  }
+
+  /**
+   * 滚动事件合并到每帧一次，与 `useVirtualGrid` 同一口径。
+   *
+   * 滑动时一帧能来十几个 scroll 事件，逐个执行就是反复读 `scrollTop` 逼一次样式回算，并把
+   * `win` / `rows` / 两个 pad 各作废十几遍。
+   *
+   * 只合并**真实**滚动：恢复滚动位置那类手工 `new Event('scroll')` 必须当帧算完，否则派发方
+   * 下一句读到的窗口还是旧的（`isTrusted` 是唯一能区分两者的判据）。
+   */
+  let scrollFrame = 0;
+
+  function onScroll(event: Event): void {
+    if (!event.isTrusted) {
+      syncScrollTop();
+      return;
+    }
+    if (scrollFrame !== 0) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      syncScrollTop();
+    });
   }
 
   function measure(): void {
@@ -60,6 +84,11 @@ export function useVirtualRows<T>(items: Ref<T[]>, rowHeight = 22, overscan = 10
    * 渲染不出行。flush: 'post' 保证测到的是已插入文档、已完成布局的元素。
    */
   function attach(el: HTMLElement | null, prev: HTMLElement | null): void {
+    // 容器已经不在了就别再补一次同步：新元素的滚动位置 attach 下面几行刚按 DOM 现状读过
+    if (scrollFrame !== 0) {
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
+    }
     prev?.removeEventListener('scroll', onScroll);
     ro?.disconnect();
     ro = null;
