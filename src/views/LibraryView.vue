@@ -556,6 +556,8 @@ const showLocalEmpty = computed(
 const localEmptyReason = computed<'filtered' | 'no-works'>(() => {
   const q = library.localQuery;
   const filtered =
+    // 关键词也算「条件」：只打关键词没命中时，该说「查过了没有」，而不是「这些目录里没有片子」
+    q.keyword !== null ||
     q.rootId !== null ||
     q.hasSubtitle !== null ||
     q.availability !== null ||
@@ -568,6 +570,20 @@ const localEmptyReason = computed<'filtered' | 'no-works'>(() => {
     q.yearRange.from !== null ||
     q.yearRange.to !== null;
   return filtered ? 'filtered' : 'no-works';
+});
+
+/**
+ * 「查过了但没命中」那一屏的说法；带关键词时多教一句拼音首字母（X10）。
+ *
+ * 只在空结果时说，不做常驻提示：输入框占位文案在窄屏会被截断，而空屏正是用户
+ * 想知道「那我还能怎么打」的那一刻。
+ */
+const localFilteredEmptyDescription = computed(() => {
+  const base =
+    '索引里有内容，但当前条件（关键词 / 目录 / 字幕 / 可用性 / 类型 / 年代）一条都没命中。放宽条件或清除筛选试试；选了类型或年代时，文件名认不出的作品本来就不在结果里。';
+  return localQuery.value.keyword === null
+    ? base
+    : `${base}关键词也可以只打片名的拼音首字母，比如 sbtj 能找到《士兵突击》。`;
 });
 
 async function loadLocalRoots(): Promise<void> {
@@ -1513,7 +1529,7 @@ function openSettings(): void {
               v-if="localEmptyReason === 'filtered'"
               variant="search"
               title="没有符合条件的本地作品"
-              description="索引里有内容，但当前条件（目录 / 字幕 / 可用性 / 类型 / 年代）一条都没命中。放宽条件或清除筛选试试；选了类型或年代时，文件名认不出的作品本来就不在结果里。"
+              :description="localFilteredEmptyDescription"
               action-text="清除筛选"
               @action="resetFilters"
             />

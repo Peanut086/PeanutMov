@@ -9,6 +9,7 @@ import { appEvents } from '@/services/events';
 import { localSearchIndexService } from '@/services/localSearchIndexService';
 import { setSearchIndexWorkerFactory } from '@/services/localSearchWorkerClient';
 import { tokenizeWork, type TokenizeWorkInput } from '@/services/localSearchTokenizer';
+import { LOCAL_SEARCH_INDEX_VER } from '@/shared/constants';
 import type { LocalRootRecord, LocalWorkRecord } from '@/types';
 import { resetAll } from '../unit/helpers';
 
@@ -96,7 +97,7 @@ describe('SE-01 批次 C：本地搜索索引调度', () => {
     localSearchIndexService.start();
     await untilReady();
 
-    expect(await kvRepo.get<number>(KV_KEY_LOCAL_SEARCH_INDEX_VERSION)).toBe(1);
+    expect(await kvRepo.get<number>(KV_KEY_LOCAL_SEARCH_INDEX_VERSION)).toBe(LOCAL_SEARCH_INDEX_VER);
     const hit = await localSearchIndexRepo.queryTokens(['过期']);
     expect(hit.scores.size).toBe(0);
     expect((await localSearchIndexRepo.queryTokens(['士兵突击'])).scores.has('w1')).toBe(true);

@@ -624,8 +624,15 @@ export const LOCAL_NFO_PARSE_VER = 1;
 export const LOCAL_METADATA_SCAN_CAP = 20_000;
 
 /* ---------- 本地搜索索引（SE-01） ---------- */
-/** 分词口径版本。改了分词规则就 +1，旧索引整库重建，不做迁移 */
-export const LOCAL_SEARCH_INDEX_VER = 1;
+/**
+ * 分词口径版本。改了分词规则就 +1，旧索引整库重建，不做迁移。
+ *
+ * 2（X10）：中文片名多落一条**拼音首字母** token（`士兵突击` → `sbtj`）。这格必须升而不是
+ * 兼容读：倒排行是写进去的产物，存量库里没有这批行，光改查询侧等于让老用户搜首字母恒空，
+ * 而「查不到」在界面上与「片库里没有」长得一模一样。重建走 `localSearchIndexService` 已有的
+ * 版本闸门（戳不匹配即整库重建），代价是升级后头一轮重新分词，不占 DB 版位。
+ */
+export const LOCAL_SEARCH_INDEX_VER = 2;
 /** 一部作品最多留下多少 token（按权重降序取），防止长目录名把索引撑爆 */
 export const LOCAL_SEARCH_TOKENS_PER_WORK = 64;
 /** 建索引时每个作品最多看几个文件名（文件名是低权字段，多了只会稀释片名） */

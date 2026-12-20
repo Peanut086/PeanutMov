@@ -7,7 +7,11 @@
  *
  * 归一复用 `normalizeTitleForMatch`：搜索页的相关度档位已经用它抹平全角/标点/大小写，
  * 本地索引再写一套就会让同一片名在两个界面被当成两个词。
+ *
+ * X10 在这上面只加了一件事：索引侧为片名的中文连续段多写一条拼音首字母串（`士兵突击` →
+ * `sbtj`，权重减半）。查询侧一行没改——ASCII 串本来就走连续段 token，倒排本来就是前缀命中。
  */
+import { pinyinInitialOf } from '@/data/pinyinInitials';
 import { normalizeTitleForMatch } from '@/sources/douban/playMatch';
 import {
   LOCAL_SEARCH_FILE_NAMES_PER_WORK,
@@ -50,32 +54,74 @@ function betterKind(prev: QueryTokenKind | undefined, next: QueryTokenKind): Que
   return QUERY_KIND_PRIORITY[next] < QUERY_KIND_PRIORITY[prev] ? next : prev;
 }
 
+interface CollectOptions {
+  kinds?: Map<string, QueryTokenKind>;
+  /**
+   * 是否为中文连续段追加一条**拼音首字母** token（X10）。
+   *
+   * 只有索引侧与回退打分开：查询侧也开的话，「士兵突击」这类中文词会顺带产出一条 `sbtj`，
+   * 于是中文查询能打中一堆首字母串——那是把召回换成了噪声，用户打中文时并不需要它。
+   */
+  initials?: boolean;
+  /**
+   * 这一条 token 按「辅助召回」计权（取字段档的一半）。
+   *
+   * 刻意与上面的 `initials` 分开：`initials` 是「这一整段要不要顺手产首字母」的开关，会随
+   * `opts` 传给同段的整串与双字片段；降权只属于首字母那一条，合并成一个标志就会把
+   * 《士兵突击》的片名本身从 4 分压成 2 分，字面命中反被首字母盖过。
+   */
+  demoted?: boolean;
+}
+
 function addToken(
   bucket: Map<string, Collected>,
   token: string,
   field: LocalSearchField,
   kind: QueryTokenKind,
-  kinds?: Map<string, QueryTokenKind>,
+  opts: CollectOptions = {},
 ): void {
   if (token.length === 0) return;
   const base = LOCAL_SEARCH_FIELD_WEIGHT[field];
-  const weight = SEASON_MARKER.test(token) ? Math.max(1, Math.floor(base / 4)) : base;
+  let weight = SEASON_MARKER.test(token) ? Math.max(1, Math.floor(base / 4)) : base;
+  // 打「sbtj」的人要的是找到，但结果里真含 `sbtj` 字面的片名（英文名、番号）仍该排在
+  // 只靠首字母对上的那部前面，所以首字母那条只给一半权重。
+  if (opts.demoted) weight = Math.max(1, Math.floor(weight / 2));
   const prev = bucket.get(token);
   if (!prev || prev.weight < weight) bucket.set(token, { token, weight, field });
   // 同一个 token 可能以多种身份出现（「士兵突击」既是整串也是某段的 run）：取最像片名那个
-  if (kinds) kinds.set(token, betterKind(kinds.get(token), kind));
+  if (opts.kinds) opts.kinds.set(token, betterKind(opts.kinds.get(token), kind));
 }
 
-/** 一段归一文本 → 整串 + 中文双字片段 + 连续的英文/数字串 */
+/**
+ * 一段中文连续段 → 拼音首字母串（`士兵突击` → `sbtj`）。
+ *
+ * 遇表外字（GB2312 一级之外）整段放弃，而不是截断到能映上的那一截：截出来的 `sj` 会比原意
+ * 宽得多（任何前两字读 s…j… 的片名都被召回），宁可这次没有首字母。
+ */
+function initialsOfRun(run: string): string | null {
+  let out = '';
+  for (const ch of run) {
+    const initial = pinyinInitialOf(ch);
+    if (!initial) return null;
+    out += initial;
+  }
+  return out;
+}
+
+/** 首字母只给片名两格：目录路径与文件名的首字母串几乎不可能被用户打出来，只会占索引容量 */
+const INITIALS_FIELDS: readonly LocalSearchField[] = ['title', 'parsedTitle'];
+
+/** 一段归一文本 → 整串 + 中文双字片段 + 连续的英文/数字串（索引侧另加中文段的拼音首字母串） */
 function collectText(
   bucket: Map<string, Collected>,
   text: string,
   field: LocalSearchField,
-  kinds?: Map<string, QueryTokenKind>,
+  opts: CollectOptions = {},
 ): void {
   const normalized = normalizeTitleForMatch(text);
   if (normalized.length === 0) return;
-  addToken(bucket, normalized, field, 'whole', kinds);
+  addToken(bucket, normalized, field, 'whole', opts);
+  const wantInitials = opts.initials === true && INITIALS_FIELDS.includes(field);
 
   let i = 0;
   while (i < normalized.length) {
@@ -84,10 +130,14 @@ function collectText(
       while (end < normalized.length && CJK.test(normalized[end]!)) end += 1;
       const run = normalized.slice(i, end);
       if (run.length >= 2) {
-        addToken(bucket, run, field, 'run', kinds);
-        for (let at = 0; at + 2 <= run.length; at += 1) addToken(bucket, run.slice(at, at + 2), field, 'bigram', kinds);
+        addToken(bucket, run, field, 'run', opts);
+        for (let at = 0; at + 2 <= run.length; at += 1) addToken(bucket, run.slice(at, at + 2), field, 'bigram', opts);
+        if (wantInitials) {
+          const initials = initialsOfRun(run);
+          if (initials) addToken(bucket, initials, field, 'run', { ...opts, demoted: true });
+        }
       } else {
-        addToken(bucket, run, field, 'run', kinds);
+        addToken(bucket, run, field, 'run', opts);
       }
       i = end;
       continue;
@@ -95,7 +145,7 @@ function collectText(
     if (ALNUM.test(normalized[i]!)) {
       let end = i + 1;
       while (end < normalized.length && ALNUM.test(normalized[end]!)) end += 1;
-      addToken(bucket, normalized.slice(i, end), field, 'run', kinds);
+      addToken(bucket, normalized.slice(i, end), field, 'run', opts);
       i = end;
       continue;
     }
@@ -127,8 +177,9 @@ export interface TokenizeWorkResult {
 /** 一个作品的文本 → 去重后的倒排行；同 token 多字段时取最高权重 */
 export function tokenizeWork(input: TokenizeWorkInput): TokenizeWorkResult {
   const bucket = new Map<string, Collected>();
-  collectText(bucket, input.title, 'title');
-  if (input.parsedTitle) collectText(bucket, input.parsedTitle, 'parsedTitle');
+  // 只有片名两格开拼音首字母；dirPath 与 fileName 仍按原样喂，首字母不进它们的行
+  collectText(bucket, input.title, 'title', { initials: true });
+  if (input.parsedTitle) collectText(bucket, input.parsedTitle, 'parsedTitle', { initials: true });
   // dirPath 自己带 `/` 分隔符，逐段喂而不是整串喂：跨段的双字片段（如「影士」）没有检索意义
   for (const segment of input.dirPath.split('/')) collectText(bucket, segment, 'dir');
   for (const name of input.fileNames.slice(0, LOCAL_SEARCH_FILE_NAMES_PER_WORK)) {
@@ -179,7 +230,7 @@ export interface RankedQueryToken {
 export function tokenizeQueryRanked(keyword: string): RankedQueryToken[] {
   const bucket = new Map<string, Collected>();
   const kinds = new Map<string, QueryTokenKind>();
-  collectText(bucket, keyword, 'title', kinds);
+  collectText(bucket, keyword, 'title', { kinds });
   return [...bucket.values()]
     .map((item) => ({ ...item, kind: kinds.get(item.token) ?? ('bigram' as const) }))
     .sort((a, b) => {
@@ -271,8 +322,8 @@ export function scoreWorkAgainstQueryTokens(
 ): number {
   if (queryTokens.length === 0) return 0;
   const bucket = new Map<string, Collected>();
-  collectText(bucket, input.title, 'title');
-  if (input.parsedTitle) collectText(bucket, input.parsedTitle, 'parsedTitle');
+  collectText(bucket, input.title, 'title', { initials: true });
+  if (input.parsedTitle) collectText(bucket, input.parsedTitle, 'parsedTitle', { initials: true });
   // 与 tokenizeWork 同口径：dirPath 逐段喂，跨段的双字片段没有检索意义
   for (const segment of input.dirPath.split('/')) collectText(bucket, segment, 'dir');
   const tokens = sortedTokens(bucket).slice(0, LOCAL_SEARCH_TOKENS_PER_WORK);

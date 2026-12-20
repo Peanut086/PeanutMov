@@ -1668,3 +1668,33 @@ describe('LibraryView SE-02 批次 E：命名视图行', () => {
     expect(toastMocks.error).not.toHaveBeenCalled();
   });
 });
+
+describe('LibraryView X10 拼音首字母的可发现性', () => {
+  const miss = () => ({ items: [], nextCursor: null, hasMore: false, scanTruncated: false, metadataPartial: false });
+
+  it('只打关键词没命中也算「有条件」，并补一句首字母怎么打', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue(miss());
+    goLibrary({ mode: 'local', q: 'sbtj' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    expect(emptyStateTitle(wrapper)).toBe('没有符合条件的本地作品');
+    const desc = wrapper.find('.empty-state__desc').text();
+    expect(desc).toContain('关键词');
+    expect(desc).toContain('sbtj');
+  });
+
+  it('没打关键词时不说这句：那一屏的空和首字母无关', async () => {
+    h.statuses.value = { 'lr:a': makeStatus('lr:a', 'ready') };
+    queryMock.mockResolvedValue(miss());
+    goLibrary({ mode: 'local', subtitle: '1' });
+    const wrapper = await mountView();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalled());
+    await settle();
+
+    expect(useLibraryStore().localQuery.keyword).toBeNull();
+    expect(wrapper.find('.empty-state__desc').text()).not.toContain('首字母');
+  });
+});
