@@ -411,6 +411,8 @@ export class PlayerController {
   private readonly progress: ProgressReporter;
   /** 缓存最近一次字幕文本，跳过同一 cue 内的重复 emit */
   private lastSubtitleText = '';
+  /** 双语副轨同一条闸门（X11）：两条轨各自判变化，否则副轨更新会被主轨没变的文本吞掉 */
+  private lastSecondarySubtitleText = '';
   readonly fullscreen: FullscreenController;
   readonly orientation: OrientationController;
   private recognizer: GestureRecognizer | null = null;
@@ -528,6 +530,7 @@ export class PlayerController {
     this.options = opts;
     this.networkRetries = 0;
     this.lastSubtitleText = '';
+    this.lastSecondarySubtitleText = '';
     // EXT-07：切集清空内嵌轨道，避免上一集的字幕/音轨留在菜单里
     this.setEmbeddedTracks(emptyEmbeddedTracks());
     this.subtitles.setTracks(opts.playback.subtitles);
@@ -1378,11 +1381,17 @@ export class PlayerController {
     // 黑屏检测：起播后 5s 仍一帧未出 → 上报一次（每次加载最多一次）
     if (currentTime > 0) this.scheduleNoVideoCheck();
     // 字幕：只在当前 cue 可能变化时才查找（跳过同一时间区间内的重复 timeupdate）
-    if (this.subtitles.getActiveId()) {
-      const text = this.subtitles.textAt(currentTime);
-      if (text !== this.lastSubtitleText) {
+    // 双语（X11）：两条轨各自判变化、任一变了就整份重发，否则副轨换句 while 主轨没动会被静默吞掉。
+    // 副轨依附主轨（`getSecondaryId` 已保证），所以主轨关闭时这一整段不参与，收口交给切轨那次回报。
+    const subtitleId = this.subtitles.getActiveId();
+    if (subtitleId) {
+      const secondaryId = this.subtitles.getSecondaryId();
+      const text = this.subtitles.textAt(currentTime, subtitleId);
+      const secondaryText = this.subtitles.textAt(currentTime, secondaryId);
+      if (text !== this.lastSubtitleText || secondaryText !== this.lastSecondarySubtitleText) {
         this.lastSubtitleText = text;
-        this.emitSubtitleState(text);
+        this.lastSecondarySubtitleText = secondaryText;
+        this.emitSubtitleState(text, secondaryText);
       }
     }
     // v1.7/CHG-21：临近片尾（剩 90s）预载下一集，连播切换零等待
@@ -1983,14 +1992,21 @@ export class PlayerController {
    *
    * `ass` 带的是**整份文档**而不是当前时刻的 cue 快照（决策 Y4）：ASS 的淡入、`\move`、
    * 卡拉 OK 要按帧求值，而本事件只在文本变化时发——推快照等于让动画停在文字不变的那一段。
+   *
+   * 两个文本参数是「调用方已经算好」的快道（timeupdate 与切集时用的是同一个 currentTime）；
+   * 不传则按引擎当前时刻重算。副轨永远走重算，除非同一次调用显式给出。
    */
-  private emitSubtitleState(text = this.subtitles.textAt(this.engine?.getCurrentTime() ?? 0)): void {
+  private emitSubtitleState(text?: string, secondaryText?: string): void {
+    const now = this.engine?.getCurrentTime() ?? 0;
+    const secondaryId = this.subtitles.getSecondaryId();
     this.emit('subtitlechange', {
       activeId: this.subtitles.getActiveId(),
       tracks: this.subtitles.getTracks(),
-      text,
+      text: text ?? this.subtitles.textAt(now),
       failedIds: this.subtitles.getFailedIds(),
       ass: this.subtitles.getActiveAssDoc(),
+      secondaryId,
+      secondaryText: secondaryText ?? this.subtitles.textAt(now, secondaryId),
     });
   }
 
@@ -2000,6 +2016,18 @@ export class PlayerController {
     } finally {
       // 失败也要同步：`failedIds` 变化需让面板立刻显示「不可用」（AC-46），
       // 错误继续向上抛给 View 弹 Toast，播放不中断。
+      this.emitSubtitleState();
+    }
+  }
+
+  /**
+   * 双语副轨（X11）：与 `setSubtitle` 同一套「失败也同步状态」的收口。
+   * 副轨不参与编码修正入口，所以这里只有激活与失效。
+   */
+  async setSecondarySubtitle(id: string | null): Promise<void> {
+    try {
+      await this.subtitles.setSecondary(id);
+    } finally {
       this.emitSubtitleState();
     }
   }

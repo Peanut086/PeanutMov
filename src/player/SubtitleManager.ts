@@ -81,6 +81,11 @@ export class SubtitleManager {
   private loaded = new Map<string, LoadedTrack>();
   private tracks: SubtitleTrack[] = [];
   private activeId: string | null = null;
+  /**
+   * 双语副轨（X11）：与主轨共用同一套懒加载、编码修正与独立偏移（都按 id 存），只是**不参与
+   * 面板的「当前字幕修正」**，也永不与主轨同一条——同一份字幕画两遍不是双语。
+   */
+  private secondaryId: string | null = null;
   private offsetSec = 0;
   private lastText = '';
   /** 加载失败的轨道 id（AC-46）：面板据此标记「不可用」 */
@@ -120,10 +125,14 @@ export class SubtitleManager {
         this.activeId = null;
         this.lastText = '';
       }
+      if (this.secondaryId === id) this.secondaryId = null;
     }
     if (this.activeId && !this.tracks.some((t) => t.id === this.activeId)) {
       this.activeId = null;
       this.lastText = '';
+    }
+    if (this.secondaryId && !this.tracks.some((t) => t.id === this.secondaryId)) {
+      this.secondaryId = null;
     }
   }
 
@@ -221,6 +230,17 @@ export class SubtitleManager {
     return this.activeId;
   }
 
+  /**
+   * 生效的副轨 id。副轨**依附主轨**（X11）：主轨是「关闭」时这里恒为 `null`。
+   *
+   * 收在一个读口而不是每条写口去补联动，是因为能让主轨消失的路径不止一条（`setTracks`
+   * 的失效判定、编码修正重解失败的回滚、面板上的「关闭字幕」）。散落判断迟早漏一条，
+   * 漏出来的就是「主轨关了、画面顶上还飘着一行字，而面板已经没有入口能关它」。
+   */
+  getSecondaryId(): string | null {
+    return this.activeId ? this.secondaryId : null;
+  }
+
   setOffset(offsetSec: number): void {
     this.offsetSec = Number.isFinite(offsetSec) ? offsetSec : 0;
     this.lastText = '';
@@ -259,20 +279,44 @@ export class SubtitleManager {
     }
     const track = this.tracks.find((t) => t.id === id);
     if (!track) throw new AppError('E_NOT_FOUND', '字幕轨道不存在');
-    if (!this.loaded.has(id)) {
-      let loaded: LoadedTrack;
-      try {
-        loaded = await this.loadTrack(track);
-      } catch (e) {
-        // 记录失败轨道供面板标记「不可用」，再把错误交给上层 Toast（播放不中断）
-        this.failed.add(id);
-        throw e;
-      }
-      this.failed.delete(id);
-      this.loaded.set(id, loaded);
-    }
+    await this.ensureLoaded(track);
     this.activeId = id;
+    // 主轨换成原来那条副轨：同一份字幕不该同时占画面上下两个条带
+    if (this.secondaryId === id) this.secondaryId = null;
     this.lastText = '';
+  }
+
+  /**
+   * 双语副轨（X11）：`null` = 关闭。与主轨同一套懒加载，所以第二次选中同一条不再重新拉取。
+   *
+   * 三种情况都按「关闭副轨」处理而不报错：没主轨（副轨依附主轨）、选的就是主轨那条
+   * （同一份字幕画两遍不是双语）、`null`。面板本来就不会给出这两种入口，这里只是不让
+   * 状态机收到越界的选择。
+   */
+  async setSecondary(id: string | null): Promise<void> {
+    if (id === null || id === this.activeId || !this.activeId) {
+      this.secondaryId = null;
+      return;
+    }
+    const track = this.tracks.find((t) => t.id === id);
+    if (!track) throw new AppError('E_NOT_FOUND', '字幕轨道不存在');
+    await this.ensureLoaded(track);
+    this.secondaryId = id;
+  }
+
+  /** 首次使用某条轨时才拉取并解析；失败记入 `failed` 供面板标记「不可用」（AC-46） */
+  private async ensureLoaded(track: SubtitleTrack): Promise<void> {
+    if (this.loaded.has(track.id)) return;
+    let loaded: LoadedTrack;
+    try {
+      loaded = await this.loadTrack(track);
+    } catch (e) {
+      // 记录失败轨道供面板标记「不可用」，再把错误交给上层 Toast（播放不中断）
+      this.failed.add(track.id);
+      throw e;
+    }
+    this.failed.delete(track.id);
+    this.loaded.set(track.id, loaded);
   }
 
   /**
@@ -338,12 +382,16 @@ export class SubtitleManager {
     return this.getTracks().find((t) => t.id === id) ?? track;
   }
 
-  /** 返回当前时刻应显示的字幕文本（无则空串） */
-  textAt(currentTimeSec: number): string {
-    if (!this.activeId) return '';
-    const entry = this.loaded.get(this.activeId);
+  /**
+   * 返回当前时刻应显示的字幕文本（无则空串）。
+   * `id` 缺省主轨；双语副轨显式传自己的 id（X11）——偏移仍按各自那条生效，
+   * 所以记忆里存过独立档的副轨不会因为不是主轨就丢掉修正。
+   */
+  textAt(currentTimeSec: number, id: string | null = this.activeId): string {
+    if (!id) return '';
+    const entry = this.loaded.get(id);
     if (!entry || entry.cues.length === 0) return '';
-    const t = currentTimeSec + this.effectiveOffset(this.activeId);
+    const t = currentTimeSec + this.effectiveOffset(id);
     const idx = findCueIndex(entry.cues, t);
     const text = idx >= 0 ? (entry.cues[idx]?.text ?? '') : '';
     if (text !== this.lastText) this.lastText = text;
@@ -369,6 +417,7 @@ export class SubtitleManager {
     this.loaded.clear();
     this.tracks = [];
     this.activeId = null;
+    this.secondaryId = null;
     this.lastText = '';
     this.offsetSec = 0;
     this.failed.clear();

@@ -44,6 +44,13 @@
   white-space: pre-line;
 }
 
+/* 双语副轨（X11）：同一条 `.subtitle-overlay`，只把锚边从画面底缘换到顶缘。
+   `bottom: auto` 是必须的——基类与 `.pl-picture` 那组都写了 `bottom`，不放开就仍是底部对齐。 */
+.subtitle-overlay--top {
+  bottom: auto;
+  top: calc(var(--space-9) + var(--safe-top));
+}
+
 .subtitle-overlay--small {
   font-size: var(--font-size-14);
 }
@@ -97,6 +104,12 @@
   bottom: calc(var(--space-8) + var(--safe-bottom));
   left: max(12%, var(--safe-left));
   right: max(12%, var(--safe-right));
+}
+
+/* 横屏沉浸下的副轨跟着收同一档左右留白，只换锚边 */
+.player-root--landscape .subtitle-overlay--top {
+  bottom: auto;
+  top: calc(var(--space-8) + var(--safe-top));
 }
 
 /* 原生引擎（ExoPlayer）surface 位于 WebView 之下：html/body/.app-root 任一

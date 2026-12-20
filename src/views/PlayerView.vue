@@ -884,6 +884,7 @@ const {
   switchQuality,
   setResizeMode,
   selectSubtitle,
+  selectSecondarySubtitle,
   retrySubtitle,
   addLocalSubtitle,
   setSubtitleOffset,
@@ -3340,6 +3341,7 @@ watch(danmakuSidecarOpen, (open) => {
         <div ref="pictureRef" class="pl-picture">
           <PlayerSurface
             :subtitle-text="player.subtitleText"
+            :subtitle-text-secondary="player.subtitleTextSecondary"
             :subtitle="localSubtitles"
             :ass-doc="player.subtitleAss"
             :subtitle-offset-sec="subtitleActiveOffsetSec"
@@ -4606,10 +4608,12 @@ watch(danmakuSidecarOpen, (open) => {
       v-model="subtitleOpen"
       :tracks="player.subtitles"
       :active-id="player.activeSubtitleId"
+      :secondary-id="player.activeSubtitleSecondaryId"
       :failed-ids="player.failedSubtitleIds"
       :ass-doc="player.subtitleAss"
       :settings="localSubtitles"
       @select="selectSubtitle"
+      @select-secondary="selectSecondarySubtitle"
       @retry="retrySubtitle"
       @local-file="addLocalSubtitle"
       @charset="setSubtitleCharset"

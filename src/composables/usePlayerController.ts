@@ -317,13 +317,15 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       setControlsVisible(true);
     });
 
-    c.on('subtitlechange', ({ activeId, tracks, text, failedIds, ass }) => {
+    c.on('subtitlechange', ({ activeId, tracks, text, failedIds, ass, secondaryId, secondaryText }) => {
       player.patch({
         activeSubtitleId: activeId,
         subtitles: tracks,
         subtitleText: text,
         failedSubtitleIds: failedIds,
         subtitleAss: ass,
+        activeSubtitleSecondaryId: secondaryId,
+        subtitleTextSecondary: secondaryText,
       });
     });
 
@@ -525,6 +527,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
       seekable: false,
       seekReliable: true,
       subtitleText: '',
+      subtitleTextSecondary: '',
     });
     if (opts.startPositionSec > 0) {
       ui.toast(`已从 ${formatToastPosition(opts.startPositionSec)} 继续播放`, 'info');
@@ -685,10 +688,30 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
   }
 
   /**
+   * 双语副轨（X11）：与主轨共用同一份失败提示口径，但不写 `preferredLang`——
+   * 「第二条语言」是这次看片临时配的对，不是一个能全局生效的偏好。
+   *
+   * 记忆里的修正要在**激活之前**下发，与主轨那次调用顺序相反：`SubtitleManager.setCharset`
+   * 只对已激活的那条触发重解，主轨要「先激活再下发」才看得见效果；而副轨此刻还没进任何槽，
+   * 下发只是把档位记在 id 上，随后 `setSecondary` 的懒加载才认这份手选档。
+   */
+  async function selectSecondarySubtitle(id: string | null): Promise<void> {
+    const c = controller.value;
+    if (!c) return;
+    if (id) applyPersistedSubtitlePrefs(id);
+    try {
+      await c.setSecondarySubtitle(id);
+    } catch (e) {
+      ui.toast(toErrorShape(e).message, 'error');
+    }
+  }
+
+  /**
    * 把记忆里这条字幕的修正（编码档位 + 独立偏移）真正下发到播放器（MD-04 批次 D）。
    *
-   * 必须在 `setSubtitle` **之后**调用：编码档只有落在「当前激活的那条」上才会触发重解重载
-   * （见 `SubtitleManager.setCharset`），先下发再激活等于拿旧的 cues 顶上画面。
+   * 主轨必须在 `setSubtitle` **之后**调用：编码档只有落在「当前激活的那条」上才会触发重解重载
+   * （见 `SubtitleManager.setCharset`），先下发再激活等于拿旧的 cues 顶上画面。副轨相反，
+   * 要在激活前下发（见 `selectSecondarySubtitle`）。
    * 面板滑杆读的是轨道投影上的生效偏移（独立档优先、回落全局），所以这里下发完，界面自己会跟上。
    *
    * 记忆里已有同一档位时跳过：换档等于重解重载，同一份修正下发两遍没有意义。
@@ -1118,6 +1141,7 @@ export function usePlayerController(options: UsePlayerControllerOptions) {
     switchQuality,
     setResizeMode,
     selectSubtitle,
+    selectSecondarySubtitle,
     retrySubtitle,
     addLocalSubtitle,
     setSubtitleOffset,

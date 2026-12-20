@@ -56,6 +56,9 @@ export const usePlayerStore = defineStore('player', () => {
    * 而渲染层每帧只读不换引用。
    */
   const subtitleAss = shallowRef<AssDocument | null>(null);
+  /** 双语副轨（X11）：id 与当前文本；渲染固定在画面顶部的纯文本条带 */
+  const activeSubtitleSecondaryId = ref<string | null>(null);
+  const subtitleTextSecondary = ref<string>('');
 
   const quality = ref('auto');
   const qualities = ref<string[]>([]);
@@ -96,6 +99,8 @@ export const usePlayerStore = defineStore('player', () => {
     subtitleText.value = '';
     failedSubtitleIds.value = [];
     subtitleAss.value = null;
+    activeSubtitleSecondaryId.value = null;
+    subtitleTextSecondary.value = '';
     quality.value = 'auto';
     qualities.value = [];
     error.value = null;
@@ -128,6 +133,8 @@ export const usePlayerStore = defineStore('player', () => {
     subtitleText: string;
     failedSubtitleIds: string[];
     subtitleAss: AssDocument | null;
+    activeSubtitleSecondaryId: string | null;
+    subtitleTextSecondary: string;
     quality: string;
     qualities: string[];
     error: AppErrorShape | null;
@@ -157,6 +164,9 @@ export const usePlayerStore = defineStore('player', () => {
     if (p.subtitleText !== undefined) subtitleText.value = p.subtitleText;
     if (p.failedSubtitleIds !== undefined) failedSubtitleIds.value = p.failedSubtitleIds;
     if (p.subtitleAss !== undefined) subtitleAss.value = p.subtitleAss;
+    if (p.activeSubtitleSecondaryId !== undefined)
+      activeSubtitleSecondaryId.value = p.activeSubtitleSecondaryId;
+    if (p.subtitleTextSecondary !== undefined) subtitleTextSecondary.value = p.subtitleTextSecondary;
     if (p.quality !== undefined) quality.value = p.quality;
     if (p.qualities !== undefined) qualities.value = p.qualities;
     if (p.error !== undefined) error.value = p.error;
@@ -188,6 +198,8 @@ export const usePlayerStore = defineStore('player', () => {
     subtitleText,
     failedSubtitleIds,
     subtitleAss,
+    activeSubtitleSecondaryId,
+    subtitleTextSecondary,
     quality,
     qualities,
     error,

@@ -311,6 +311,25 @@
   bottom: calc(var(--s6) + var(--sub-offset));
 }
 
+/* 双语副轨（X11 / 决策 D2）：让位对象从底部控制条换成顶部 chrome，同一份 --chrome-top-h
+   容器分档。刻意不去量「主轨占了多高」再抬升——那个量在字体加载前不可信（spike E4），
+   而顶部条带只依赖 chrome 高度这一个已知数，横竖屏与四档容器查询都自动跟上。 */
+.pl-picture .subtitle-overlay--top {
+  bottom: auto;
+  top: calc(var(--chrome-top-h) + var(--sub-offset));
+  /* 基类那条只过渡 bottom，换锚边后跟着 top 走才和主轨升起/收起同一手感 */
+  transition: top var(--d-slow) var(--ease);
+}
+
+/* chrome 收起后顶部只剩安全区与一点留白；安全区这条与底部档不同，必须留——
+   顶部没有微进度条那样的占位元素，贴到物理上沿就会被刘海切掉半行字。
+   `bottom: auto` 要重写一遍：上面那条 `[data-chrome="hidden"] .subtitle-overlay` 权重更高，
+   不放开的话副轨会同时被 top 与 bottom 拉住，撑成一条贯穿画面的黑底。 */
+.pl-shell[data-chrome="hidden"] .pl-picture .subtitle-overlay--top {
+  bottom: auto;
+  top: calc(var(--safe-top) + var(--s6) + var(--sub-offset));
+}
+
 /* 微进度：控制条隐藏时，只在画面底缘留一条，播放进度不丢 */
 .pl-mini {
   position: absolute;

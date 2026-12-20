@@ -6,6 +6,7 @@
  * - 加载失败的轨道标「不可用」（disabled 文字色 + 14px，点击给出说明）（AC-46）
  * - 本地字幕文件选择（Android 走系统选择器）：`.srt/.ass/.ssa/.vtt`，`.sub` 位图字幕明说不支持
  * - **当前字幕修正**：编码手选（答得出「自动判定 / 你指定的 / 未能确认」）+ 该轨独立偏移
+ * - **双语副轨**（X11）：从已挂载的轨里再选一条钉在画面顶部，候选排除主轨本身；这条不提供修正入口
  * - 字幕样式：字号（小/中/大）、颜色（白/黄）、背景（半透明黑/无）
  * - 全局时间偏移 −5s ~ +5s（步进 0.5s），单条 −60s ~ +60s（外挂字幕常见整片差几十秒）
  */
@@ -30,6 +31,8 @@ const props = withDefaults(
     modelValue: boolean;
     tracks: SubtitleTrack[];
     activeId: string | null;
+    /** 双语副轨（X11）：`null` = 未启用；副轨只能是与主轨不同的一条 */
+    secondaryId?: string | null;
     settings: SubtitleSettings;
     /** 加载失败的轨道 id（AC-46，由 SubtitleManager.failedTrackIds 经 Store 传入） */
     failedIds?: string[];
@@ -39,12 +42,14 @@ const props = withDefaults(
      */
     assDoc?: AssDocument | null;
   }>(),
-  { failedIds: () => [], assDoc: null },
+  { failedIds: () => [], assDoc: null, secondaryId: null },
 );
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void;
   (e: 'select', id: string | null): void;
+  /** 双语副轨（X11）：`null` = 关闭副轨 */
+  (e: 'select-secondary', id: string | null): void;
   (e: 'retry', id: string): void;
   (e: 'local-file', file: File, charset: SubtitleCharset | null): void;
   (e: 'update-settings', patch: Partial<SubtitleSettings>): void;
@@ -63,6 +68,15 @@ const pendingCharset = ref<SubtitleCharset | null>(null);
 const hasTracks = computed(() => props.tracks.length > 0);
 const activeTrack = computed(
   () => props.tracks.find((t) => t.id === props.activeId) ?? null,
+);
+/**
+ * 副轨候选（X11）：同一条不该占两个条带，所以把主轨自己剔掉——这一格就是「另一条」，
+ * 不是「第二条可选任意轨」。选主轨那条的正确操作是把它设为主轨，上面的清单已经给了。
+ */
+const secondaryOptions = computed(() => props.tracks.filter((t) => t.id !== props.activeId));
+/** 只在「有主轨且确实还有别的轨可配」时出现；副轨已启用时即使候选空了也要留着能关掉 */
+const showSecondary = computed(
+  () => props.activeId !== null && (secondaryOptions.value.length > 0 || props.secondaryId !== null),
 );
 const charsetOptions = computed(() =>
   availableCharsets().map((charset) => ({ charset, label: SUBTITLE_CHARSET_LABELS[charset] })),
@@ -316,6 +330,36 @@ function setBackground(background: SubtitleSettings['background']): void {
         }}
       </p>
       <p class="subtitle-block__empty">`.sub` 是位图字幕（VobSub），需要配套的 `.idx`，本播放器不能挂载。</p>
+    </div>
+
+    <div v-if="showSecondary" class="subtitle-block">
+      <h3 class="subtitle-block__title">双语副轨</h3>
+      <div class="subtitle-chips">
+        <button
+          class="subtitle-chip"
+          :class="{ 'subtitle-chip--active': secondaryId === null }"
+          type="button"
+          data-test="secondary-none"
+          @click="emit('select-secondary', null)"
+        >
+          关闭
+        </button>
+        <button
+          v-for="track in secondaryOptions"
+          :key="track.id"
+          class="subtitle-chip"
+          :class="{ 'subtitle-chip--active': secondaryId === track.id }"
+          type="button"
+          :data-test="`secondary-${track.id}`"
+          @click="emit('select-secondary', track.id)"
+        >
+          {{ track.label }}
+        </button>
+      </div>
+      <p class="subtitle-block__empty">
+        副轨显示在画面顶部，与底部的主轨各占一条；按自动识别的编码以纯文本呈现，ASS
+        自带的样式与定位不还原。要给这条改编码或偏移，先把它切为主轨。
+      </p>
     </div>
 
     <div v-if="activeTrack" class="subtitle-block">

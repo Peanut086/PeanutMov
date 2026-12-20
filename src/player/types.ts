@@ -40,6 +40,13 @@ export type PlayerEventMap = {
      * 文本变化时发——推快照会让动画停在文字不变的那一段。
      */
     ass: AssDocument | null;
+    /**
+     * 双语副轨的轨 id（X11）：主轨为「关闭」时恒为 `null`，与 `SubtitleManager.getSecondaryId`
+     * 同一个口径——渲染层与面板都只认事件里这一份，不再各自判「有没有主轨」。
+     */
+    secondaryId: string | null;
+    /** 副轨当前时刻的文本；副轨按纯文本通道渲染（spike E3 的岔路），因此没有对应的 ASS 文档字段 */
+    secondaryText: string;
   };
   qualitychange: { quality: string; levels: string[] };
   /** 一次加载成功完成（含切集/自动连播），携带当前集 id 供 UI 同步上下集按钮态 */

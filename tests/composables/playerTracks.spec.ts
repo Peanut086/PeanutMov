@@ -33,6 +33,7 @@ import {
   type EmbeddedTrackState,
   type PlayerController,
 } from '@/player/PlayerController';
+import type { SubtitleTrack } from '@/types';
 import { usePlayerStore } from '@/stores/playerStore';
 
 const AUDIO_KEY = 'peanutmov.player.audio-language';
@@ -580,6 +581,47 @@ describe('usePlayerTracks · 生效态与 S 键', () => {
     ];
     player.activeSubtitleId = 'sub-1';
     expect(h.tracks.subtitleTrackText.value).toBe('简体中文');
+  });
+
+  /** X11 双语：副轨与主轨都读外挂那一份（内嵌轨不参与双语，决策 D1） */
+  function externalSubs(): SubtitleTrack[] {
+    return [
+      { id: 'sub-1', label: '简体中文', lang: 'zh', url: 'file:///zh.vtt', format: 'vtt', source: 'remote' },
+      { id: 'sub-2', label: 'English', lang: 'en', url: 'file:///en.vtt', format: 'vtt', source: 'remote' },
+    ];
+  }
+
+  it('subtitleTrackText · 双语：副轨名跟在主轨之后，单轨读数逐字不变（X11 / 决策 D4）', () => {
+    const h = setup();
+    const player = usePlayerStore();
+    h.engineIsNative.value = false;
+    player.subtitles = externalSubs();
+    player.activeSubtitleId = 'sub-1';
+
+    // 没配副轨时与拆前逐字一致：这一格是顶栏 chip 与竖屏 pill 共用的读数
+    expect(h.tracks.subtitleTrackText.value).toBe('简体中文');
+    player.activeSubtitleSecondaryId = 'sub-2';
+    expect(h.tracks.subtitleTrackText.value).toBe('简体中文 · English');
+
+    // 副轨那条被切集摘掉了：读数回单轨，不留一个孤零零的「 · 」
+    player.activeSubtitleSecondaryId = 'gone';
+    expect(h.tracks.subtitleTrackText.value).toBe('简体中文');
+  });
+
+  it('subtitleTrackText · 原生 + 双语：内嵌轨没选中时让位给外挂主轨，不写「关 · English」', () => {
+    const h = setup();
+    const player = usePlayerStore();
+    h.tracks.bindEmbeddedTracks();
+    player.subtitles = externalSubs();
+    player.activeSubtitleId = 'sub-1';
+    player.activeSubtitleSecondaryId = 'sub-2';
+
+    h.emit({ ...loadedText(), activeTextId: 1 });
+    expect(h.tracks.subtitleTrackText.value).toBe('中文 · English');
+
+    // 双语的第二条必然是 JS 轨，所以内嵌轨关掉时画面顶部仍有字，读数得跟着说清是哪条
+    h.emit(loadedText());
+    expect(h.tracks.subtitleTrackText.value).toBe('简体中文 · English');
   });
 
   it('audioTrackText：播放器自选（未回报选中 id）时按「默认」口径，抽屉行与竖屏 pill 同源', () => {

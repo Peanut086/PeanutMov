@@ -26,6 +26,8 @@ interface Calls {
   charset: Array<[string, SubtitleCharset | null]>;
   offset: Array<[string, number | null]>;
   select: Array<string | null>;
+  /** 双语副轨（X11）与上面几个口共用一条时序：副轨要求「先下发修正再激活」，顺序反了就得看得见 */
+  seq: string[];
   overrides: Map<string, SubtitleCharset | null>;
   tracks: SubtitleTrack[];
   /** 指定档位模拟"解不出对白"（SubtitleManager 会抛 E_PARSE） */
@@ -92,11 +94,19 @@ vi.mock('@/player/PlayerController', () => {
 
     setSubtitle(id: string | null): Promise<void> {
       stub.calls.select.push(id);
+      stub.calls.seq.push(`select:${id}`);
+      return Promise.resolve();
+    }
+
+    /** 双语副轨（X11）：与主轨同一个「失败也同步」的收口，这里只记调用次序 */
+    setSecondarySubtitle(id: string | null): Promise<void> {
+      stub.calls.seq.push(`secondary:${id}`);
       return Promise.resolve();
     }
 
     setSubtitleCharset(id: string, charset: SubtitleCharset | null): Promise<void> {
       stub.calls.charset.push([id, charset]);
+      stub.calls.seq.push(`charset:${id}=${charset}`);
       if (charset && charset === stub.calls.rejects) {
         return Promise.reject(new AppError('E_PARSE', '按你指定的编码没解出对白'));
       }
@@ -106,6 +116,7 @@ vi.mock('@/player/PlayerController', () => {
 
     setSubtitleTrackOffset(id: string, offsetSec: number | null): void {
       stub.calls.offset.push([id, offsetSec]);
+      stub.calls.seq.push(`offset:${id}=${offsetSec}`);
     }
   }
   return { PlayerController: FakePlayerController };
@@ -134,6 +145,7 @@ function setup(tracks: SubtitleTrack[]): Api {
     charset: [],
     offset: [],
     select: [],
+    seq: [],
     overrides: new Map(),
     tracks,
     rejects: null,
@@ -208,6 +220,19 @@ describe('usePlayerController 的字幕修正下发（MD-04 批次 D）', () => 
     // 应用记忆不等于改写记忆
     expect(stub.persistCharset).not.toHaveBeenCalled();
     expect(stub.persistOffset).not.toHaveBeenCalled();
+  });
+
+  it('副轨：修正要在激活前下发（副轨还没进槽，激活时才认这份手选档）', async () => {
+    const api = setup([track({ id: 'a' }), track({ id: 'b', label: '英文', bindingKey: 'kb' })]);
+    stub.prefs.kb = { charset: 'gb18030', offsetSec: 12 };
+
+    await api.selectSecondarySubtitle('b');
+
+    // 与主轨那条顺序相反：主轨要「先激活再下发」才会触发重解；副轨此刻谁都不是，
+    // 下发只是把档位记在 id 上，随后 `setSecondary` 的懒加载才按这份手选档取字节
+    expect(stub.calls.seq).toEqual(['charset:b=gb18030', 'offset:b=12', 'secondary:b']);
+    expect(stub.calls.select).toEqual([]);
+    expect(stub.persistCharset).not.toHaveBeenCalled();
   });
 
   it('记忆里已是当前档位 → 不再重解一遍', async () => {

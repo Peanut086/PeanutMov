@@ -138,12 +138,18 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
    * `subtitleOn` 严格一致：原生引擎看内嵌轨，WebView 引擎看外挂字幕。
    */
   const subtitleTrackText = computed(() => {
+    const secondary =
+      player.subtitles.find((s) => s.id === player.activeSubtitleSecondaryId)?.label ?? '';
     const active = deps.engineIsNative()
       ? embeddedTracks.value.text.find(
           (t) => t.id === embeddedTracks.value.activeTextId,
-        )
+        ) ??
+        // 双语的第二条一定是 JS 轨（内嵌轨不参与，决策 D1）。这时外挂主轨也得报出来，
+        // 否则顶栏会写出「关 · English」这种自相矛盾的读数。单轨时不做这次回退，读数不变。
+        (secondary ? player.subtitles.find((s) => s.id === player.activeSubtitleId) : undefined)
       : player.subtitles.find((s) => s.id === player.activeSubtitleId);
-    return active?.label || (subtitleOn.value ? '开' : '关');
+    const head = active?.label || (subtitleOn.value ? '开' : '关');
+    return secondary ? `${head} · ${secondary}` : head;
   });
   /** 音轨的当前生效值；引擎未回报选中轨（播放器自选）时按「默认」口径 */
   const audioTrackText = computed(() => activeAudioTrack.value?.label ?? '默认');

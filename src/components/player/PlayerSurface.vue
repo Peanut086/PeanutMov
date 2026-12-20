@@ -5,6 +5,8 @@
  * 结构：黑底画布 + 视频容器（由 PlayerController 注入）+ 亮度遮罩 + 字幕叠加层。
  * 字幕由 SubtitleManager 计算文本后传入，**不使用浏览器原生字幕渲染**；
  * ASS / SSA 轨改由 `AssSubtitleLayer` 按帧渲染（MD-04 / 决策 Y4），此时纯文本层收起。
+ * 双语（X11）：主轨走上面那条路不变，副轨固定走画面顶部的纯文本条带——上下两个条带
+ * 由 CSS 分开，所以「位置不重叠」不依赖量主轨占了多高（spike E4 证明那个数量不到）。
  *
  * 遮罩只是亮度的其中一种落点：原生直接调窗口背光时，遮罩必须保持全透明，
  * 否则两层一起压，HUD 上的百分比就和眼睛看到的对不上了。
@@ -26,6 +28,8 @@ const props = withDefaults(
   defineProps<{
     /** 字幕文本（含换行）；ASS 轨下仅作无障碍/取词用途，不再渲染纯文本层 */
     subtitleText: string;
+    /** 双语副轨文本（X11）：非空即在画面顶部另起一条纯文本条带，不参与 ASS 结构化渲染 */
+    subtitleTextSecondary?: string;
     subtitle: SubtitleSettings;
     /** 当前激活轨道的 ASS 文档（MD-04 / 决策 Y4）；纯文本轨为 `null` */
     assDoc?: AssDocument | null;
@@ -48,6 +52,7 @@ const props = withDefaults(
   }>(),
   {
     assDoc: null,
+    subtitleTextSecondary: '',
     subtitleOffsetSec: 0,
     readSubtitleTime: undefined,
     immersive: false,
@@ -65,6 +70,20 @@ const subtitleClasses = computed(() => [
   {
     'subtitle-overlay--yellow': props.subtitle.color === 'yellow',
     'subtitle-overlay--no-bg': props.subtitle.background === 'none',
+  },
+]);
+
+/**
+ * 副轨与主轨共用字号/颜色/描边（同一份面板设置），只换锚边到画面顶部（X11 / 决策 D2）。
+ * 刻意复用 `.subtitle-overlay` 而不是新写一个类：两条轨该长得一样，样式也只该有一处真相。
+ */
+const secondarySubtitleClasses = computed(() => [
+  'subtitle-overlay',
+  SUBTITLE_SIZE_CLASS[props.subtitle.size],
+  {
+    'subtitle-overlay--yellow': props.subtitle.color === 'yellow',
+    'subtitle-overlay--no-bg': props.subtitle.background === 'none',
+    'subtitle-overlay--top': true,
   },
 ]);
 
@@ -128,6 +147,13 @@ watch(blocked, (reason) => {
       <span>{{ subtitleText }}</span>
     </div>
 
+    <!-- 双语副轨（X11）：主轨留在底部，副轨钉在画面顶部，两个条带天然不重叠。
+         副轨只走纯文本通道——ASS 副轨的样式、定位与卡拉 OK 不还原，但那条轨存过的
+         编码档与独立偏移照常生效（读的都是同一份 cue）。 -->
+    <div v-if="subtitleTextSecondary" :class="secondarySubtitleClasses" aria-live="off">
+      <span>{{ subtitleTextSecondary }}</span>
+    </div>
+
     <slot />
   </div>
 </template>
@@ -188,5 +214,12 @@ watch(blocked, (reason) => {
   bottom: calc(var(--space-8) + var(--safe-bottom));
   left: max(12%, var(--safe-left));
   right: max(12%, var(--safe-right));
+}
+
+/* 副轨换锚边：`bottom` 必须显式放开，否则上面那条继承下来的底锚会把顶轨拽回画面下方。
+   写在同权重之后，靠顺序压过 `.player-surface--immersive .subtitle-overlay`。 */
+.player-surface--immersive .subtitle-overlay--top {
+  bottom: auto;
+  top: calc(var(--space-8) + var(--safe-top));
 }
 </style>
