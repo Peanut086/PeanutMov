@@ -322,6 +322,14 @@ async function setTheme(mode: ThemeMode): Promise<void> {
   await update({ theme: mode }, '主题已更新');
 }
 
+/** X8：开关一拨就见效——`useGlobalAccent` watch 的是同一份设置，写库成功即重染 `<html>` */
+async function setAccentFromPoster(value: boolean): Promise<void> {
+  await update(
+    { accentFromPoster: value },
+    value ? '强调色已跟随海报' : '已恢复默认强调色',
+  );
+}
+
 async function setSensitivity(value: Sensitivity): Promise<void> {
   sensitivityOpen.value = false;
   await update({ gesture: { ...gestureSettings.value, sensitivity: value } }, '手势灵敏度已更新');
@@ -989,6 +997,12 @@ async function exportLogs(): Promise<void> {
 
         <SettingsGroup title="外观">
           <SettingsRow label="主题" :value="themeLabel" chevron @click="themeOpen = true" />
+          <SettingsRow
+            label="全局强调色跟随海报"
+            description="把当前影片的海报主色用作整站强调色（含首页与底栏）；关闭时保持默认琥珀金"
+            :switch-value="settings.settings?.accentFromPoster ?? false"
+            @update:switch-value="setAccentFromPoster"
+          />
           <SettingsRow
             label="隐藏演示内容"
             description="隐藏内置公开版权样片"

@@ -8,6 +8,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
 import SafeModeBanner from '@/components/common/SafeModeBanner.vue';
 import EpisodeLeader from '@/components/player/EpisodeLeader.vue';
 import { useTheme } from '@/composables/useTheme';
+import { useGlobalAccent } from '@/composables/useGlobalAccent';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { useToast } from '@/composables/useToast';
 import { useEdgeBackSwipe } from '@/composables/useEdgeBackSwipe';
@@ -149,6 +150,12 @@ const settings = useSettingsStore();
 const achievements = useAchievementStore();
 const toast = useToast();
 useOnlineStatus();
+/**
+ * X8：海报主色 → 全局强调色（设置默认关，关着时这条接线不落任何变量）。
+ * 必须在 `useTheme()` 之后调用：换主题时它要按新的页面底色重算角色色，
+ * 靠的是两个 watcher 的注册顺序——先有人把 `data-theme` 写下去，再有人据它派生。
+ */
+useGlobalAccent();
 
 /**
  * F2：离开播放页（player → 非 player）时复位连看会话。

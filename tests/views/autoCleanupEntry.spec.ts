@@ -635,3 +635,73 @@ describe('SettingsView HM-03 会话缓存上限', () => {
     expect(h.toast.error).toHaveBeenCalledWith('存储空间不足，设置未能保存');
   });
 });
+
+/**
+ * X8 外观开关（复用上面那具设置页壳）。
+ *
+ * 这一格是「默认关」的功能本体：行上必须如实显示关着，说明里要写清关掉时是什么样子，
+ * 否则用户不知道该期待什么。写库失败那条同样要出声——开关看着已经拨过去了、实际没落盘，
+ * 是这类全局配色开关最容易被忽略的坑。
+ */
+describe('SettingsView X8 全局强调色开关', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.load();
+    vi.spyOn(settings, 'update').mockResolvedValue(undefined as never);
+    h.toast.success.mockReset();
+    h.toast.error.mockReset();
+  });
+
+  function accentRow(wrapper: ReturnType<typeof mountSettings>) {
+    return wrapper
+      .findAllComponents(SettingsRow)
+      .find((row) => row.props('label') === '全局强调色跟随海报');
+  }
+
+  it('默认关，并写明关闭时保持出厂琥珀金', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    expect(accentRow(wrapper)?.props('switchValue')).toBe(false);
+    expect(accentRow(wrapper)?.props('description')).toContain('默认琥珀金');
+  });
+
+  it('拨到开：整格写设置并说明已生效', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    accentRow(wrapper)?.vm.$emit('update:switchValue', true);
+    await flushPromises();
+
+    expect(useSettingsStore().update).toHaveBeenCalledWith({ accentFromPoster: true });
+    expect(h.toast.success).toHaveBeenCalledWith('强调色已跟随海报');
+    expect(h.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('拨回关：改口「已恢复默认强调色」', async () => {
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    accentRow(wrapper)?.vm.$emit('update:switchValue', false);
+    await flushPromises();
+
+    expect(useSettingsStore().update).toHaveBeenCalledWith({ accentFromPoster: false });
+    expect(h.toast.success).toHaveBeenCalledWith('已恢复默认强调色');
+  });
+
+  it('写库失败不谎报已开启', async () => {
+    const settings = useSettingsStore();
+    vi.mocked(settings.update).mockRejectedValueOnce(
+      new AppError('E_STORAGE_QUOTA', '存储空间不足，设置未能保存'),
+    );
+    const wrapper = mountSettings();
+    await flushPromises();
+
+    accentRow(wrapper)?.vm.$emit('update:switchValue', true);
+    await flushPromises();
+
+    expect(h.toast.success).not.toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('存储空间不足，设置未能保存');
+  });
+});

@@ -1,5 +1,5 @@
 /**
- * 动态取色（详情页 / 播放页作用域染色）
+ * 动态取色（详情页 / 播放页作用域染色，以及 X8 的全局强调色）
  *
  * 海报是跨域资源，把 `<img>` 直接画进 canvas 会污染位图（`getImageData` 抛 SecurityError），
  * 所以统一走 `requestBytes` 拿字节流，再用 blob URL 解码后取样。
@@ -10,6 +10,9 @@
  *
  * 消费方分两条路：`paletteForPoster` 会补齐缓存（可能要拉海报字节），`peekPalette` 只读缓存
  * ——整墙浏览要用后者，否则首屏会变成几十张大图请求。
+ *
+ * 落点也分两条路：`applyPalette` 只管页面子树那十格，`applyGlobalAccent` 多覆盖一条主 CTA
+ * 渐变并挂到 `<html>`——同一套色彩数学，两种作用域，不会各算各的。
  */
 import { KV_PREFIX_PALETTE } from '@/db/kvKeys';
 import { kvRepo } from '@/db/repositories/kvRepo';
@@ -52,6 +55,18 @@ const PALETTE_VARS = [
   '--shadow-brand',
   '--shadow-focus',
 ] as const;
+
+/**
+ * 全局强调色（X8）额外覆盖的一条：主 CTA 渐变。
+ *
+ * 深色主题里它本来就是 `var(--gradient-brand)` 的别名，跟着品牌色走是白拿的；浅色主题
+ * 它是独立的一段深琥珀（P2-04 为了白字在全段都够 AA 才单开的）。所以只提升上面十格的话，
+ * 浅色主题最重那颗按钮会留在琥珀金——全站换个色却漏掉转化位，比不换更刺眼。
+ */
+const GLOBAL_EXTRA_VARS = ['--gradient-brand-cta'] as const;
+
+/** 全局染色真正落到 DOM 上的变量集合（作用域十格 + CTA） */
+export const GLOBAL_ACCENT_VARS = [...PALETTE_VARS, ...GLOBAL_EXTRA_VARS] as const;
 
 const memCache = new Map<string, PaletteSeed | null>();
 const inflight = new Map<string, Promise<PaletteSeed | null>>();
@@ -438,8 +453,9 @@ export function pageBackground(el: HTMLElement): Rgb {
 }
 
 /**
- * 派生作用域内覆盖的品牌色变量组。
- * 只覆盖品牌族 + 由品牌族组成的渐变/阴影，中性色（背景、文字、分割线）一律不动。
+ * 派生品牌色变量组（作用域与全局两条路共用这一份数学）。
+ * 只覆盖品牌族 + 由品牌族组成的渐变/阴影，中性色（背景、文字、分割线）一律不动；
+ * 谁落到 DOM 上由 `PALETTE_VARS` / `GLOBAL_ACCENT_VARS` 决定，不靠这里裁剪。
  */
 export function deriveVars(seed: PaletteSeed, bg: Rgb): Record<string, string> {
   const h = seed.h;
@@ -459,6 +475,8 @@ export function deriveVars(seed: PaletteSeed, bg: Rgb): Record<string, string> {
         : whiteInk >= darkInk
           ? '#FFFFFF'
           : '#170F00';
+  /** CTA 分段按「按钮上的字」反推，参照物是墨色而不是页面底色，所以留一份 RGB */
+  const inkRgb: Rgb = inkOnFill === '#FFFFFF' ? [255, 255, 255] : [23, 15, 0];
 
   const textL = fitLightness(h, s, dark ? 0.66 : 0.36, bg, MIN_TEXT_CONTRAST);
   const textRgb = hslToRgb(h, s, textL);
@@ -467,6 +485,12 @@ export function deriveVars(seed: PaletteSeed, bg: Rgb): Record<string, string> {
   const strongRgb = hslToRgb(h, strongS, strongL);
   const pressL = clamp(fillL + (dark ? -0.08 : -0.06), 0.06, 0.94);
   const pressRgb = hslToRgb(h, s, pressL);
+  // 主 CTA：与品牌渐变同取「亮 / 主 / 压」三段，但每一段都按墨色反推到 AA 才停。
+  // 多数海报反推不动（品牌渐变本身够读），于是这段就地等于 `--gradient-brand`——
+  // 与深色主题出厂值 `--gradient-brand-cta: var(--gradient-brand)` 同一取向。
+  const ctaStrong = hslToRgb(h, strongS, fitLightness(h, strongS, strongL, inkRgb, MIN_INK_CONTRAST));
+  const ctaFill = hslToRgb(h, s, fitLightness(h, s, fillL, inkRgb, MIN_INK_CONTRAST));
+  const ctaPress = hslToRgb(h, s, fitLightness(h, s, pressL, inkRgb, MIN_INK_CONTRAST));
 
   return {
     '--color-brand': toHex(fillRgb),
@@ -477,6 +501,7 @@ export function deriveVars(seed: PaletteSeed, bg: Rgb): Record<string, string> {
     '--color-text-on-brand': inkOnFill,
     '--color-brand-soft': toRgba(textRgb, dark ? 0.14 : 0.12),
     '--gradient-brand': `linear-gradient(135deg, ${toHex(strongRgb)} 0%, ${toHex(fillRgb)} 55%, ${toHex(pressRgb)} 100%)`,
+    '--gradient-brand-cta': `linear-gradient(135deg, ${toHex(ctaStrong)} 0%, ${toHex(ctaFill)} 55%, ${toHex(ctaPress)} 100%)`,
     '--shadow-brand': `0 6px 22px ${toRgba(fillRgb, 0.26)}`,
     '--shadow-focus': `0 0 0 3px ${toRgba(textRgb, 0.35)}`,
   };
@@ -486,7 +511,8 @@ export function deriveVars(seed: PaletteSeed, bg: Rgb): Record<string, string> {
 export function applyPalette(el: HTMLElement, seed: PaletteSeed | null): boolean {
   if (!seed) return false;
   const vars = deriveVars(seed, pageBackground(el));
-  for (const [name, value] of Object.entries(vars)) el.style.setProperty(name, value);
+  // 只落作用域那十格：多算出来的 CTA 段是全局档（X8）专用的，页面染色保持改动前形态
+  for (const name of PALETTE_VARS) el.style.setProperty(name, vars[name]);
   el.dataset.palette = 'on';
   return true;
 }
@@ -494,6 +520,26 @@ export function applyPalette(el: HTMLElement, seed: PaletteSeed | null): boolean
 export function clearPalette(el: HTMLElement): void {
   for (const name of PALETTE_VARS) el.style.removeProperty(name);
   delete el.dataset.palette;
+}
+
+/**
+ * 应用全局强调色（X8）：同一份派生结果挂到 `<html>`，比作用域染色多出主 CTA 渐变那一格。
+ * 返回 false 表示这张海报不适合染色（灰调 / 取不到），调用方保持出厂品牌色。
+ */
+export function applyGlobalAccent(el: HTMLElement, seed: PaletteSeed | null): boolean {
+  if (!seed) return false;
+  const vars = deriveVars(seed, pageBackground(el));
+  for (const name of GLOBAL_ACCENT_VARS) el.style.setProperty(name, vars[name]);
+  // 用 `data-accent` 而非复用 `data-palette`：页面子树那层染色仍打着 data-palette，
+  // 两个作用域得能分别看出来，装机取证时「全局有没有生效」才不必靠肉眼比色
+  el.dataset.accent = 'poster';
+  return true;
+}
+
+/** 摘掉全局强调色：整站回到 tokens.css 的出厂品牌色 */
+export function clearGlobalAccent(el: HTMLElement): void {
+  for (const name of GLOBAL_ACCENT_VARS) el.style.removeProperty(name);
+  delete el.dataset.accent;
 }
 
 /** 单测辅助：清空进程内缓存，避免用例互相串色 */

@@ -2581,6 +2581,12 @@ export interface AppSettings {
   hapticEnabled?: boolean;
   /** 彩蛋池：趣味彩蛋总开关（NG 场记板 / 爆米花桶里程碑，默认开） */
   easterEggsEnabled?: boolean;
+  /**
+   * X8：海报主色驱动**整站**强调色（默认关 = 出厂琥珀金，与开启前逐字节一致）。
+   * 打开后详情页 / 播放页那套「只染页面子树」的品牌色会一并挂到 `<html>`，
+   * 首页、底栏、设置页跟着走；判定与落点见 `@/composables/useGlobalAccent`。
+   */
+  accentFromPoster?: boolean;
   /** OPT-06：自动进入画中画（页面不可见且正在播放时，默认关） */
   pipAutoEnter?: boolean;
   /**

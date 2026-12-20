@@ -1,11 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
-import { accentFor, deriveVars, paletteForPoster, rgbToHsl, type PaletteSeed } from '@/services/paletteService';
+import {
+  accentFor,
+  applyGlobalAccent,
+  applyPalette,
+  clearGlobalAccent,
+  deriveVars,
+  GLOBAL_ACCENT_VARS,
+  paletteForPoster,
+  rgbToHsl,
+  type PaletteSeed,
+} from '@/services/paletteService';
 
 /**
  * 动态取色的对比度护栏（设计规范 §9 / AC-87 同一口径）：
  * 海报销出什么主色都可以，但落到文字级用途时必须满足 WCAG AA，
  * 否则详情页/播放页的染色会把可读性换成了好看。
+ *
+ * X8 在这套数学上多派生一条主 CTA 渐变，并把它单独留在「全局档」里——
+ * 所以本文件同时钉住作用域与全局两个落点各覆盖哪些变量。
  */
 
 type Rgb = [number, number, number];
@@ -79,6 +92,26 @@ describe('paletteService · 角色色派生', () => {
     expect(vars['--color-text-primary']).toBeUndefined();
   });
 
+  /**
+   * 全局档（X8）多出来的那一条：深色主题的出厂 CTA 本来就是 `var(--gradient-brand)` 的别名，
+   * 跟着走是白拿的；浅色主题它是独立的一段深琥珀（P2-04 专为白字够 AA 才单开的）。
+   * 只提升品牌十格的话，浅色主题最重那颗按钮会留在琥珀金——比不换更刺眼，所以补派生它，
+   * 并按「按钮上的字」而不是页面底色反推每一段。
+   */
+  it('主 CTA 渐变三段都配得上按钮上的字（≥4.5:1）', () => {
+    for (const seed of SEEDS) {
+      for (const bg of [DARK_BG, LIGHT_BG]) {
+        const vars = deriveVars(seed, bg);
+        const ink = hexToRgb(vars['--color-brand-ink']!);
+        const stops = vars['--gradient-brand-cta']!.match(/#[0-9a-f]{6}/g) ?? [];
+        expect(stops, `h=${seed.h}`).toHaveLength(3);
+        for (const stop of stops) {
+          expect(contrast(hexToRgb(stop), ink), `h=${seed.h} ${stop}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it('派生出的颜色格式可被 CSS 直接消费', () => {
     const vars = deriveVars(SEEDS[1]!, LIGHT_BG);
     for (const key of ['--color-brand', '--color-brand-strong', '--color-brand-press', '--color-brand-text']) {
@@ -121,5 +154,49 @@ describe('paletteService · 角色色派生', () => {
     const seed: PaletteSeed = { h: 200, s: 0.6, l: 0.5 };
     const shifted = rgbToHsl(...hexToRgb(accentFor(seed, 90, DARK_BG)));
     expect(Math.abs(shifted.h - 290)).toBeLessThan(12);
+  });
+});
+
+/**
+ * 两个落点各覆盖哪些变量（X8）。
+ *
+ * 色彩数学只有一份（`deriveVars`），差别全在「往 DOM 上落哪几格」：详情页 / 播放页那层
+ * 沿用上线那天的十格，全局档多一条 CTA。写成断言是因为这层分工没有别的信号可看——
+ * 少 filter 一次，详情页的 CTA 会跟着变；多 filter 一次，全站配色会缺最重那颗按钮。
+ */
+describe('作用域染色与全局强调色的变量分工', () => {
+  it('作用域染色只落那十格，CTA 留给全局档（详情页观感与开启 X8 前一致）', () => {
+    const el = document.createElement('div');
+    expect(applyPalette(el, SEEDS[3]!)).toBe(true);
+    expect(el.style.getPropertyValue('--color-brand')).not.toBe('');
+    expect(el.style.getPropertyValue('--gradient-brand-cta')).toBe('');
+    expect(el.dataset.palette).toBe('on');
+    expect(el.dataset.accent).toBeUndefined();
+  });
+
+  it('全局档多出 CTA，并用 data-accent 与作用域染色区分', () => {
+    const el = document.createElement('div');
+    expect(applyGlobalAccent(el, SEEDS[3]!)).toBe(true);
+    expect(el.style.getPropertyValue('--gradient-brand-cta')).toContain('linear-gradient(135deg');
+    expect(el.dataset.accent).toBe('poster');
+    // 两个标记不共用：页面子树那层染色仍打 data-palette
+    expect(el.dataset.palette).toBeUndefined();
+  });
+
+  it('clearGlobalAccent 逐格摘净，不留上一部影片的残色', () => {
+    const el = document.createElement('div');
+    applyGlobalAccent(el, SEEDS[0]!);
+    clearGlobalAccent(el);
+    for (const name of GLOBAL_ACCENT_VARS) expect(el.style.getPropertyValue(name), name).toBe('');
+    expect(el.dataset.accent).toBeUndefined();
+  });
+
+  it('拿不到主色时两个 apply 都返回 false，且不留任何标记', () => {
+    const el = document.createElement('div');
+    expect(applyPalette(el, null)).toBe(false);
+    expect(applyGlobalAccent(el, null)).toBe(false);
+    expect(el.dataset.palette).toBeUndefined();
+    expect(el.dataset.accent).toBeUndefined();
+    expect(el.getAttribute('style') ?? '').toBe('');
   });
 });

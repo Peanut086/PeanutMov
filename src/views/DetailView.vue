@@ -145,7 +145,7 @@ const backdropSrc = computed(() => {
   return sizedImage(item.value?.posterUrl ?? null, IMG_W_BLUR);
 });
 
-/** 染色作用域根节点（只染本页子树，TabBar 与首页保持默认品牌色） */
+/** 染色作用域根节点（默认只染本页子树；开了 X8 的全局档才会连首页与 TabBar 一起走） */
 const rootRef = ref<HTMLElement | null>(null);
 /** 共享元素转场的封面源 */
 const posterRef = ref<HTMLElement | null>(null);

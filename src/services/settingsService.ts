@@ -261,6 +261,8 @@ export function defaultSettings(now: number = Date.now()): AppSettings {
     hapticEnabled: true,
     /* 彩蛋池：趣味彩蛋总开关（默认开启） */
     easterEggsEnabled: true,
+    /* X8：海报主色作全局强调色（默认关——整站身份色不该由一部影片决定，要用户自己开） */
+    accentFromPoster: false,
     /* OPT-06：自动进入画中画（默认关闭，避免用户误触） */
     pipAutoEnter: false,
     /* OPT-04：搜索超时预算（standard = 既有 5s/8s/20s 单源超时） */
@@ -441,6 +443,8 @@ function sanitize(input: AppSettings): AppSettings {
     experimentalNativePlayer: Boolean(input.experimentalNativePlayer),
     hapticEnabled: input.hapticEnabled === undefined ? true : Boolean(input.hapticEnabled),
     easterEggsEnabled: input.easterEggsEnabled === undefined ? true : Boolean(input.easterEggsEnabled),
+    // X8：只有显式 true 才算开启——老设置库里没有这一格，手改进来的非布尔值也不该开始改全站配色
+    accentFromPoster: input.accentFromPoster === true,
     pipAutoEnter: input.pipAutoEnter === undefined ? false : Boolean(input.pipAutoEnter),
     // OPT-04：未知档位回落标准（旧设置/手改数据不会让搜索卡在非法预算上）
     searchBudget: isSearchBudgetPreset(input.searchBudget) ? input.searchBudget : SEARCH_BUDGET_DEFAULT,
