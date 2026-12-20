@@ -24,7 +24,13 @@ export interface LocalPosterCarrier {
 }
 
 export function useLocalPosterUrls<T extends LocalPosterCarrier>(items: Ref<T[]>) {
-  /** 已结算的封面：键在表里就是定论（值为地址或 `null`），不在表里就是还在等 */
+  /**
+   * 已结算的封面：键在表里就是定论（值为地址或 `null`），不在表里就是还在等。
+   *
+   * 结算时逐键就地写，不做 `{ ...resolved.value, [key]: url }`：整表重建会把读过的每一键依赖
+   * 全部作废（换的是 ref 的 `.value`，不是某格），N 张图结算完就是 O(N²) 次拷贝加 N 个临时对象，
+   * 而列表那一侧每张图结算都要重算全部行。就地赋值只让「读这一格」的行失效。
+   */
   const resolved = ref<Record<string, string | null>>({});
   /** 已经派过活的键（含在途的）：翻页与筛选反复触发 watch 时不重复排队 */
   const dispatched = new Set<string>();
@@ -39,7 +45,7 @@ export function useLocalPosterUrls<T extends LocalPosterCarrier>(items: Ref<T[]>
         if (dispatched.has(key)) continue;
         dispatched.add(key);
         void localPosterCache.urlOf(poster).then((url) => {
-          resolved.value = { ...resolved.value, [key]: url };
+          resolved.value[key] = url;
         });
       }
     },

@@ -55,25 +55,32 @@ const rows = computed(() =>
     rootName: props.rootNames?.[item.rootIds[0] ?? ''] ?? null,
     kindLabel: item.mediaKind ? MEDIA_TYPE_LABELS[item.mediaKind] : null,
     scanLabel: formatRelativeTime(item.lastScannedAt) || null,
-    // 地址是会话级的 `blob:`，取不到就是 null；容器 aria-hidden 着，所以不重复念一遍片名
-    posterUrl: localPosters.posterUrlOf(item),
     /** 用户确认过的那几格才打标：`medium` 是推断出来的，不是谁认定的，不占位置 */
     confirmed: item.parseConfidence === 'user',
     /** 封面是你指定的（不是同名图/第一张推出来的）：徽标文案与「改」这个动作都要跟着变 */
     posterManual: item.poster?.source === 'user',
   })),
 );
+// `posterUrl` 刻意不在上面这个 computed 里取：地址是逐张异步结算的，塞进 `rows` 就等于
+// 「每结算一张图 → 整表重算一遍」，行数越多越亏。模板逐行读 `posterUrlOf` 后，一次结算
+// 只让渲染这条的 effect 重跑（`rows` 不动），与 LocalPosterSheet 的读法保持一致。
 </script>
 
 <template>
   <ul class="work-list" aria-label="本地作品列表">
     <li
-      v-for="{ item, rootName, kindLabel, scanLabel, confirmed, posterManual, posterUrl } in rows"
+      v-for="{ item, rootName, kindLabel, scanLabel, confirmed, posterManual } in rows"
       :key="item.workId"
       class="work-row"
     >
+      <!-- 地址是会话级的 `blob:`，取不到就是 null；容器 aria-hidden 着，所以不重复念一遍片名 -->
       <div class="work-row__poster" aria-hidden="true">
-        <PosterImage v-if="posterUrl" :src="posterUrl" :alt="item.title" :rounded="false" />
+        <PosterImage
+          v-if="localPosters.posterUrlOf(item)"
+          :src="localPosters.posterUrlOf(item)"
+          :alt="item.title"
+          :rounded="false"
+        />
         <span v-else class="work-row__poster-mark">{{ POSTER_MARK }}</span>
       </div>
 
