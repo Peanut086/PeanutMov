@@ -25,7 +25,8 @@ const SLACK = 400;
 
 const CEILINGS: Record<string, number> = {
   // B1 第四批搬「本地产物完整性」，第五批搬「起播分级进度」：3,310 → 3,181 → 3,008
-  'src/views/PlayerView.vue': 3_008,
+  // B1 第六批搬「线路健康读数 / 历史播报 / 跳过标记 / 台词搜索 / 明信片与口令」：3,008 → 2,763
+  'src/views/PlayerView.vue': 2_763,
   'src/views/DetailView.vue': 1_523,
   'src/views/LibraryView.vue': 1_316,
   // B2 把下载页的展开意图 + 封顶渲染搬进 `useDownloadReveal`：1,084 → 1,011

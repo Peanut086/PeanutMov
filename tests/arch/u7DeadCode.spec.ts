@@ -154,8 +154,10 @@ describe('U7 入口仍在（红线 5）', () => {
   it('跳过片头仍由控制条胶囊负责', () => {
     expect(controls).toContain('pl-skip__btn');
     expect(controls).toMatch(/emit\("skip"\)|emit\('skip'\)/);
-    expect(view).toMatch(/@skip="skipIntro\.skip"/);
-    expect(view).toMatch(/useSkipIntro/);
+    // B1 第六批：胶囊的动作从 `useSkipMarkPanel` 摊平出来，接线改挂 `skipNow`
+    expect(view).toMatch(/@skip="skipNow"/);
+    expect(view).toMatch(/useSkipMarkPanel/);
+    expect(read('src/composables/useSkipMarkPanel.ts')).toMatch(/useSkipIntro/);
   });
 
   it('倍速仍是控制条就地弹层 + SpeedSheet 两个活入口', () => {

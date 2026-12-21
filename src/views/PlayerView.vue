@@ -75,11 +75,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSourceStore } from "@/stores/sourceStore";
 import { castService } from "@/services/castService";
 import { lineHealthService, lineKey } from "@/services/lineHealthService";
-import { rankLines } from "@/services/lineRanking";
 import { locatorTraceFields, playTraceService } from "@/services/playTraceService";
 import { playUrlLifetimeService } from "@/services/playUrlLifetimeService";
-import { skipMarkService, type SkipMarkTarget } from "@/services/skipMarkService";
-import { exportLineCard, type LineCardContent } from "@/services/lineCardService";
 import { useBackButton } from "@/composables/useBackButton";
 import { useDebounce } from "@/composables/useDebounce";
 import {
@@ -91,8 +88,11 @@ import { usePlaybackSession } from "@/composables/usePlaybackSession";
 import { usePlayerController } from "@/composables/usePlayerController";
 import { playEpisodeLeader } from "@/composables/useEpisodeLeader";
 import { usePinchResize } from "@/composables/usePinchResize";
-import { useSkipIntro } from "@/composables/useSkipIntro";
-import { useAbLoop } from "@/composables/useAbLoop";
+import { useSkipMarkPanel } from "@/composables/useSkipMarkPanel";
+import { useLineSearchPanel } from "@/composables/useLineSearchPanel";
+import { useShareSheets } from "@/composables/useShareSheets";
+import { useLineHealthReadout } from "@/composables/useLineHealthReadout";
+import { usePlaybackAnnouncements } from "@/composables/usePlaybackAnnouncements";
 import { useDanmakuPanel } from "@/composables/useDanmakuPanel";
 import { useLocalMediaIntegrity } from "@/composables/useLocalMediaIntegrity";
 import { useBootProgress } from "@/composables/useBootProgress";
@@ -106,7 +106,6 @@ import {
   offlineEpisodeMessage,
   resolvePlaybackEpisode,
   resolvePlaybackLineId,
-  resolveTargetEpisode,
 } from "@/player/episodeFallback";
 import {
   buildEpisodeNavigation,
@@ -159,7 +158,6 @@ import {
   peekBlackbox,
   type BlackboxSnapshot,
 } from "@/services/blackboxService";
-import { buildShareText, type ShareCodePayload } from "@/services/shareCodeService";
 import {
   downloadService,
   selectCompletedTask,
@@ -528,106 +526,28 @@ const danmakuIdentity = computed(() => {
   });
 });
 
-/** 批次1：线路健康状态 Map（供 LineSelector 显示状态点） */
-const lineStatuses = computed(() => {
-  const it = item.value;
-  if (!it)
-    return new Map<
-      string,
-      import("@/services/lineHealthService").LineHealthStatus
-    >();
-  const map = new Map<
-    string,
-    import("@/services/lineHealthService").LineHealthStatus
-  >();
-  for (const line of lines.value) {
-    const key = lineKey(it.sourceId, it.sourceItemId, line.name);
-    map.set(line.id, lineHealthService.statusOf(key));
-  }
-  return map;
+/* ---------- B1 第六批：线路健康读数与历史播报拆到 composable ---------- */
+
+const { lineStatuses, lineLatencies, recommendedLineId } = useLineHealthReadout({
+  item: () => item.value,
+  lines: () => lines.value,
+  episodes: () => episodes.value,
 });
 
-/** P1-4：线路最近一次探测耗时（ms）；未探测过的线路不给数字，不编造 */
-const lineLatencies = computed(() => {
-  const it = item.value;
-  const map = new Map<string, number | null>();
-  if (!it) return map;
-  for (const line of lines.value) {
-    const key = lineKey(it.sourceId, it.sourceItemId, line.name);
-    const known = lineHealthService.statusOf(key) !== "unknown";
-    map.set(
-      line.id,
-      known ? (lineHealthService.entryOf(key)?.lastResolveMs ?? null) : null,
-    );
-  }
-  return map;
+const {
+  offlineEpisodeNumber,
+  announceOfflineEpisode,
+  announceHistoryLineFallback,
+  resetAnnouncements,
+} = usePlaybackAnnouncements({
+  item: () => item.value,
+  lines: () => lines.value,
+  episodes: () => episodes.value,
+  episodeIdParam: () => episodeIdParam.value,
+  lineIdParam: () => lineIdParam.value,
+  detailReady: () => detailReady.value,
+  mediaHistoryRecord: () => mediaHistoryRecord.value,
 });
-
-/** 批次1：推荐的线路 ID（评分最高） */
-const recommendedLineId = computed(() => {
-  const it = item.value;
-  if (!it || lines.value.length === 0) return null;
-  const ranked = rankLines({
-    lines: lines.value,
-    historyEpisodeId: null, // 评分推荐与续播线路解耦
-    episodes: episodes.value,
-    buildKey: (line) => lineKey(it.sourceId, it.sourceItemId, line.name),
-  });
-  return ranked[0]?.id ?? null;
-});
-
-/**
- * 历史记录的集号已超出当前源范围（AC-68）。
- *
- * 路由里的 `episodeId` 在详情加载后可能已经不存在（剧集下线/换线路）。
- * 只有「记录集号 > 当前最大集号」才算已下线；同集号但 id 变了属于正常重映射，
- * 由 `resolveTargetEpisode` 按集号命中，不打扰用户。
- */
-const offlineEpisodeNumber = computed<number | null>(() => {
-  const it = item.value;
-  const param = episodeIdParam.value;
-  const list = episodes.value;
-  if (!it || !param || list.length === 0) return null;
-  if (list.some((ep) => ep.id === param)) return null;
-  const rec = history.progressOf(it.sourceId, it.id);
-  if (!rec) return null;
-  return resolveTargetEpisode({
-    recordedEpisodeId: rec.episodeId,
-    recordedNumber: rec.episodeNumber,
-    episodes: list,
-  }).offlineNumber;
-});
-
-/** 同一集号只提示一次（避免切线路/重载时重复弹） */
-const announcedOffline = ref<number | null>(null);
-
-/** 已下线提示：Toast 文案「看到第 N 集（已下线），已从第 1 集开始」 */
-function announceOfflineEpisode(): void {
-  const n = offlineEpisodeNumber.value;
-  if (n === null || announcedOffline.value === n) return;
-  announcedOffline.value = n;
-  toast.info(offlineEpisodeMessage(n), 3600);
-}
-
-const historyLineUnavailable = computed(() => {
-  const requested = lineIdParam.value;
-  const recorded = mediaHistoryRecord.value?.lineId;
-  return detailReady.value
-    && requested !== null
-    && recorded === requested
-    && lines.value.length > 0
-    && !lines.value.some((line) => line.id === requested);
-});
-
-const announcedHistoryLineFallback = ref<string | null>(null);
-
-function announceHistoryLineFallback(): void {
-  const requested = lineIdParam.value;
-  if (!historyLineUnavailable.value || requested === null) return;
-  if (announcedHistoryLineFallback.value === requested) return;
-  announcedHistoryLineFallback.value = requested;
-  toast.info("历史线路已不可用，已切换到可用线路", 3600);
-}
 
 /* ---------- 播放器 composable ---------- */
 /**
@@ -1062,186 +982,79 @@ const castSupported = ref<boolean | null>(null);
 /** 最近一次解析出的播放源（投屏/分享用，避免再次解析触发网络请求） */
 const currentPlayback = ref<PlaybackSource | null>(null);
 
-/* ---------- G-C04 一帧明信片 ---------- */
+/* ---------- B1 第六批：明信片 / 观影口令 / 跳过标记 / 台词搜索拆到 composable ---------- */
 
-const postcardOpen = ref(false);
-
-/** 元信息一行：年份 · 地区 · 首个类型；缺项跳过，不留「· · 」这种空档 */
-const postcardMeta = computed(() => {
-  const it = item.value;
-  if (!it) return null;
-  const parts = [it.year ? String(it.year) : null, it.area || null, it.genres?.[0] || null];
-  return parts.filter(Boolean).join(" · ") || null;
+const {
+  postcardOpen,
+  postcardMeta,
+  postcardEpisodeLabel,
+  postcardLocalPath,
+  shareCodeOpen,
+  shareCodePayload,
+  openShareCode,
+  copyShareCode,
+} = useShareSheets({
+  item: () => item.value,
+  episodes: () => episodes.value,
+  playingIdentity: () => playingIdentity.value,
+  playback: () => currentPlayback.value,
+  player,
+  drawerOpen,
 });
 
-/** 只有一集（电影/正片）不写集号，票根上留空更干净 */
-const postcardEpisodeLabel = computed(() => {
-  if (episodes.value.length <= 1) return null;
-  const n = playingIdentity.value?.episodeNumber ?? null;
-  return n === null ? null : `第 ${n} 集`;
-});
-
-/** 抽帧只认本机成品文件，与 A-03 进度条胶片同一判断（blob sink 没有可随机读的容器） */
-const postcardLocalPath = computed(() => {
-  const source = currentPlayback.value;
-  return source?.isLocal && source.localPath ? source.localPath : null;
-});
-
-/* ---------- 跳过片头 / 片尾（B-06） ---------- */
-
-const skipMarkOpen = ref(false);
-/** 片头/片尾标记按「正在播的这一集」存取；本地起播时不能被详情列表带偏 */
-const playingEpisodeId = computed(
-  () => playingIdentity.value?.episodeId ?? episodeIdParam.value ?? "",
-);
-/**
- * 标记归属：作品身份由标题解析（换源/换线路的同季条目共享一份标记），集号解析不出时
- * 退到「整季通用」。标题取条目原名——本地起播时它是下载时存下的那份快照。
- */
-const skipTarget = computed<SkipMarkTarget>(() => {
-  const it = item.value;
-  const line = lines.value.find((l) => l.id === currentLineId.value);
-  return {
-    mediaId: mediaId.value,
-    episodeNumber: playingIdentity.value?.episodeNumber ?? null,
-    // 详情还没加载完（本地优先起播）就用下载任务里存的那份标题快照
-    title: item.value?.title ?? playingLocalTask.value?.title ?? null,
-    // P2：同指纹版本按原秒直传；偏置键复用线路健康那套口径，学到的经验只作用于这一条线路
-    contentDigest: playingLocalTask.value?.contentDigest ?? null,
-    biasKey: it && line ? lineKey(it.sourceId, it.sourceItemId, line.name) : null,
-  };
-});
-
-const skipIntro = useSkipIntro({
-  target: skipTarget,
-  episodeId: playingEpisodeId,
-  currentTime: computed(() => player.currentTime),
-  duration: computed(() => player.duration),
-  autoSkip: computed(() => playerSettings.value.autoSkipIntro),
-  // 续播起播不当自动跳的触发条件：见 useSkipIntro 的 auto 闸门
-  resumed: computed(() => player.resumeStartSec > 0),
+const {
+  skipMarkOpen,
+  skipMarks,
+  skipZone,
+  skipAuto,
+  skipTier,
+  skipNow,
+  skipDismiss,
+  skipTargetSec,
+  onSkipMark,
+  onSkipClear,
+  onSkipNudge,
+  onSkipApplySeason,
+  onSkipLock,
+  onAutoSkipChange,
+} = useSkipMarkPanel({
+  item: () => item.value,
+  lines: () => lines.value,
+  mediaId: () => mediaId.value,
+  currentLineId: () => currentLineId.value,
+  playingLocalTask: () => playingLocalTask.value,
+  playingIdentity: () => playingIdentity.value,
+  episodeIdParam: () => episodeIdParam.value,
+  playerSettings: () => playerSettings.value,
+  player,
   seek: (sec) => void seek(sec),
 });
-// 嵌套 ref 在模板里不会自动解包，摊平成顶层绑定再喂给控件
-const skipMarks = skipIntro.marks;
-const skipZone = skipIntro.zone;
-const skipAuto = skipIntro.auto;
-const skipTier = skipIntro.tier;
 
-/**
- * 手动标记一次。
- * 源站返回体里没有章节载体（TVBox/爬虫都没有），所以现阶段只吃手动标记；
- * 将来有源站数据时在这里合并优先级，手动标记仍然最可信赖。
- */
-async function onSkipMark(
-  side: "intro" | "credits",
-  sec: number,
-): Promise<void> {
-  const label = side === "intro" ? "片头结束于" : "片尾开始于";
-  const ok =
-    side === "intro"
-      ? await skipMarkService.markIntroEnd(skipTarget.value, sec, player.duration)
-      : await skipMarkService.markCreditsStart(
-          skipTarget.value,
-          sec,
-          player.duration,
-        );
-  if (ok) toast.success(`${label} ${formatPlayerClock(sec)}，同季各版本按尾部锚点自动对齐`);
-  else toast.error("这个位置离片头/片尾太近，标了也不会跳");
-}
-
-async function onSkipClear(side: "intro" | "credits"): Promise<void> {
-  await skipMarkService.clearSide(skipTarget.value, side, player.duration);
-}
-
-/**
- * P1 人工校正三件套（微调 / 套用整季 / 锁定）。写库口径全在 skipMarkService 里，
- * 面板只发意图；失败只给一条 toast，不弹错误页——标记面板不该打断播放。
- */
-async function onSkipNudge(side: "intro" | "credits", deltaSec: number): Promise<void> {
-  const ok = await skipMarkService.nudgeSide(skipTarget.value, side, deltaSec, player.duration);
-  if (!ok) toast.error("这一侧还没有标记，先点「此刻」标一个位置");
-}
-
-async function onSkipApplySeason(): Promise<void> {
-  const ok = await skipMarkService.applyToSeason(skipTarget.value, player.duration);
-  if (ok) toast.success("已把当前边界设为整季默认，同季各集按时长各自对齐");
-  else toast.error("还没有可套用的边界");
-}
-
-async function onSkipLock(on: boolean): Promise<void> {
-  const ok = await skipMarkService.setLock(skipTarget.value, on, player.duration);
-  if (ok) {
-    toast.success(on ? "已锁定：本集边界不再被自动校准覆盖" : "已解锁：自动校准可覆盖本集边界");
-  } else {
-    toast.error("还没有可锁定的边界");
-  }
-}
-
-function onAutoSkipChange(value: boolean): void {
-  settings.updateNonBlocking({
-    player: { ...playerSettings.value, autoSkipIntro: value },
-  });
-}
-
-/* ---------- 台词搜索与 A-B 复读（X6 / X9） ---------- */
-
-const lineSearchOpen = ref(false);
-const abLoopOpen = ref(false);
-
-/**
- * 当前轨的台词。刻意先摸一遍 `player.subtitles`：cue 是异步解析出来的，解析完成会重发一次
- * 字幕状态——不挂这个依赖，面板可能一直拿着空的旧读数，用户看到的就是「明明有字幕却搜不到」。
- */
-const subtitleCues = computed(() => {
-  const active = player.subtitles.find((t) => t.id === player.activeSubtitleId);
-  if (!active) return [];
-  return controller.value?.getSubtitleCues() ?? [];
-});
-/** 无字幕 / 内嵌轨没有文本 → 入口整颗不出现（不是禁用）：禁用只会让人以为是 bug */
-const canSearchLines = computed(() => subtitleCues.value.length > 0);
-const activeSubtitleLabel = computed(() => {
-  const active = player.subtitles.find((t) => t.id === player.activeSubtitleId);
-  return active?.label ?? null;
-});
-
-const abLoop = useAbLoop({
-  currentTime: computed(() => player.currentTime),
-  duration: computed(() => player.duration),
-  seekReliable: computed(() => player.seekReliable),
+const {
+  lineSearchOpen,
+  abLoopOpen,
+  subtitleCues,
+  canSearchLines,
+  activeSubtitleLabel,
+  abA,
+  abB,
+  abRange,
+  abActive,
+  abReady,
+  abHint,
+  abSpan,
+  abMarkA,
+  abMarkB,
+  abToggle,
+  clearAbLoop,
+  onLineJump,
+  onLineSetPoint,
+  onLineExport,
+} = useLineSearchPanel({
+  player,
   controller: () => controller.value,
-  notify: (text) => toast.info(text, 2400),
+  seek: (sec) => void seek(sec),
 });
-// 嵌套 ref 在模板里不会自动解包，摊平成顶层绑定（同 skipMarks 的处理）
-const abA = abLoop.a;
-const abB = abLoop.b;
-const abRange = abLoop.range;
-const abActive = abLoop.active;
-const abReady = abLoop.ready;
-const abHint = abLoop.hint;
-const abSpan = abLoop.spanText;
-
-/** 点命中项：跳过去，面板留着——逐条回看是常态，跳一次就关等于让人重开重搜 */
-function onLineJump(sec: number): void {
-  void seek(sec);
-}
-
-function onLineSetPoint(kind: "a" | "b", sec: number): void {
-  if (kind === "a") abLoop.markA(sec);
-  else abLoop.markB(sec);
-  toast.info(`${kind.toUpperCase()} 点 = ${formatPlayerClock(sec)}`, 1600);
-}
-
-const lineCardBusy = ref(false);
-
-async function onLineExport(content: LineCardContent): Promise<void> {
-  if (lineCardBusy.value) return;
-  lineCardBusy.value = true;
-  const result = await exportLineCard(content);
-  if (result.ok) toast.success(result.message, 2200);
-  else toast.error(result.message, 2600);
-  lineCardBusy.value = false;
-}
 
 /** 线路切换进行中（防连点造成两次并发加载，REV-05） */
 /* ---------- B1 第四批：本地产物完整性（缺失指认 / 停滞重下 / 文件自检）拆到 composable ---------- */
@@ -2208,18 +2021,6 @@ const epIndex = computed(() => {
   const index = navigationEpisodes.value.findIndex((entry) => entry.id === identity.episodeId);
   return index >= 0 ? index + 1 : (identity.episodeNumber ?? 0);
 });
-/** 跳过条右侧的数字：片头给结束时刻，片尾给片尾长度 */
-const skipTargetSec = computed(() => {
-  const marks = skipMarks.value;
-  if (!marks) return 0;
-  if (skipZone.value === "credits") {
-    return marks.creditsStartSec === null
-      ? 0
-      : Math.max(0, player.duration - marks.creditsStartSec);
-  }
-  return marks.introEndSec ?? 0;
-});
-
 /** 精细倍速滑杆会给出预设档之外的值（0.5~2，步进 0.05），引擎按浮点接受 */
 function onSetRate(value: number): void {
   setRate(value as PlaybackRate);
@@ -2494,51 +2295,6 @@ const isFavorite = computed(() => {
 const downloadedIds = computed(() =>
   completedLocalTasks.value.map((task) => task.episodeId),
 );
-
-/**
- * SHARE-CODE：生成观影口令（G-C10 起带票根卡）。
- * 纯元数据（片名/年份/集号/时间点），不含任何播放地址、源或订阅——
- * 对方能否看到取决于其自有订阅，分享的是「坐标」，不是「资源」。
- *
- * 弹层里的「保存票根」取代了原来的纯文字系统分享：同一个分享面板，现在多带一张卡，
- * 而复制与卡上印的那串文本同源于 `buildShareText`，协议没有为卡片改动过任何字节。
- */
-const shareCodeOpen = ref(false);
-/** 打开弹层那一刻拍下坐标：播放还在走，口令不该跟着漂 */
-const shareCodePayload = ref<ShareCodePayload | null>(null);
-const shareCodeText = computed(() =>
-  shareCodePayload.value ? buildShareText(shareCodePayload.value) : "",
-);
-
-function openShareCode(): void {
-  const it = item.value;
-  if (!it) return;
-  shareCodePayload.value = {
-    title: it.title,
-    year: it.year ?? null,
-    // 单集内容（电影/正片）不带集号；多线路长剧才需要定位到集
-    episodeNumber:
-      episodes.value.length <= 1
-        ? null
-        : (playingIdentity.value?.episodeNumber ?? null),
-    positionSec: Math.floor(player.currentTime || 0),
-  };
-  drawerOpen.value = false;
-  shareCodeOpen.value = true;
-}
-
-async function copyShareCode(): Promise<void> {
-  const text = shareCodeText.value;
-  shareCodeOpen.value = false;
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success("观影口令已复制，粘到对方的搜索框即可续上");
-  } catch {
-    // 剪贴板被系统拒了（无焦点/无权限）：把文本原样摊出来，用户还能手选
-    toast.info(text, 8000);
-  }
-}
 
 /**
  * 字幕设置的持久化：字号/描边/偏移都是滑块，拖动一帧触发一次 `@input`，
@@ -2889,7 +2645,7 @@ watch(episodeIdParam, async (next, prev) => {
   stallRecoverRounds.value = 0;
   // X9：复读区间按集作废。控制器那边也会撤，这里清的是面板上的两个点，
   // 否则下一集会顶着上一集的 A/B 显示「正在循环」。
-  abLoop.clear();
+  clearAbLoop();
   if (localWorkIdentity.value) {
     if (next) await loadLocatorPlay(localWorkIdentity.value.workId, next, null);
     return;
@@ -2924,14 +2680,13 @@ watch(mediaId, async (next, prev) => {
   if (pendingMediaSwitch.value !== null && next === pendingMediaSwitch.value) return;
   // 复位每媒体状态（旧线路 id 对新片无效、旧下线提示不跨片）
   lineId.value = null;
-  announcedOffline.value = null;
-  announcedHistoryLineFallback.value = null;
+  resetAnnouncements();
   localMissingTaskId.value = null;
   // P0-2：换片属于新的用户意图——在飞的换源搜索作废，预算由随后的
   // `beginLoadAttempt` 判定为不同目标而自然取代上一轮
   cancelAlternateSourceSearch();
   // X9：换片同样作废复读——两部的时长与台词都不相干，留着点会把新片按旧位置来回拽
-  abLoop.clear();
+  clearAbLoop();
   // 外部导航改路由（如用户从相关列表点另一部片）：重新加载详情与播放
   await library.loadDetail(next);
   if (!pageAlive) return;
@@ -3210,8 +2965,8 @@ watch(danmakuSidecarOpen, (open) => {
               @toggle-sidecar="toggleDanmakuSidecar"
               @toggle-fullscreen="toggleFullscreen"
               @toggle-lock="toggleScreenLock"
-              @skip="skipIntro.skip"
-              @skip-dismiss="skipIntro.dismiss"
+              @skip="skipNow"
+              @skip-dismiss="skipDismiss"
               @pause-auto-hide="pauseAutoHide"
               @nudge="nudgeControls"
             />
@@ -4263,10 +4018,10 @@ watch(danmakuSidecarOpen, (open) => {
       :span-text="abSpan"
       :current-time="player.currentTime"
       :duration="player.duration"
-      @mark-a="abLoop.markA()"
-      @mark-b="abLoop.markB()"
-      @clear="abLoop.clear()"
-      @toggle="abLoop.toggle()"
+      @mark-a="abMarkA()"
+      @mark-b="abMarkB()"
+      @clear="clearAbLoop()"
+      @toggle="abToggle()"
       @jump="onLineJump"
     />
     <LineSearchSheet
