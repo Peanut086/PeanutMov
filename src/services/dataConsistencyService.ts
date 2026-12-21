@@ -4,7 +4,7 @@
  * 这个库里有四类「没人报错、但账已经不对」的行：源删了条目还留着、条目没了历史还在指、
  * 完成产物其实短了一截、手动合并的边指向已经不存在的东西。前三种各有入口在管
  * （删源级联、REV-24 快照自愈、B5 字节自检），第四种在 §B9 里明确写着「陈旧边无人清理，等 C2」，
- * `searchAggregate.resolveMergeRoot` 的注释也把环状边表推给本模块。这一页就是把它们收成一處可读的账，
+ * `searchAggregate.resolveMergeRoot` 的注释也把环状边表推给本模块。这一页就是把它们收成一处可读的账，
  * 并按「修复必须可撤销或先备份」给动作。
  *
  * 六条判据与各自的立场：
@@ -249,7 +249,7 @@ function buildFindings(input: {
     '源已删的条目',
     input.sourceIds === null || input.orphanMedia === null
       ? '条目台账超出巡检上限，本轮不判（宁可说没扫，也不说没有）'
-      : '`media.sourceId` 已不在订阅里。删源级联会连删条目/线路/分集，所以这种行意味着级联中途崩过或备份只导入了一半。修复只删条目行，线路与下载记录保持不动。',
+      : '条目的来源 ID 已不在订阅里。删源级联会连删条目/线路/分集，所以这种行意味着级联中途崩过或备份只导入了一半。修复只删条目行，线路与下载记录保持不动。',
     input.orphanMedia?.map((row) => ({
       id: row.id,
       label: shortTitleOf(row.title, row.id),
@@ -263,7 +263,7 @@ function buildFindings(input: {
     '指向已删条目的历史（无快照）',
     input.mediaIds === null || input.dangling === null
       ? '条目台账超出巡检上限，本轮不判'
-      : '源还在，但条目行已经不在 `media` 表，且这行没留媒体快照——列表点进去解析不到任何东西。本地播放（`sourceId=local`）与源已删的历史都不在本判据内。',
+      : '源还在，但条目行已经不在 media 表，且这行没留媒体快照——列表点进去解析不到任何东西。本地播放（`sourceId=local`）与源已删的历史都不在本判据内。',
     input.dangling?.map((row) => ({
       id: row.id,
       label: shortTitleOf(row.title, row.mediaId),
@@ -277,7 +277,7 @@ function buildFindings(input: {
     '靠快照自愈的历史',
     input.mediaIds === null || input.selfHealable === null
       ? '条目台账超出巡检上限，本轮不判'
-      : '条目行没了但这行留着媒体快照（REV-24）：仍能按快照渲染，打开详情时会重新解析。**只报不修**——删掉等于销毁用户仅剩的观看凭证。',
+      : '条目行没了但这行留着媒体快照（REV-24）：仍能按快照渲染，打开详情时会重新解析。只报不修——删掉等于销毁用户仅剩的观看凭证。',
     input.selfHealable?.map((row) => ({
       id: row.id,
       label: shortTitleOf(row.title, row.mediaId),
@@ -306,7 +306,7 @@ function buildFindings(input: {
     '空转的手动合并边',
     input.edgeCap
       ? '引用面台账（条目/历史/下载/本地作品）有超出巡检上限的，本轮不判'
-      : '`media.merge.<根>` 在四份台账里已经没有任何标题折叠到它——这条边不改变任何分组，删掉即可。',
+      : '这条边记的归一化根在四份台账里已经没有任何标题折叠到它——这条边不改变任何分组，删掉即可。',
     input.staleEdges?.map(([key, relation]) => ({
       id: key,
       label: key.slice(KV_PREFIX_MEDIA_MERGE.length),
@@ -320,7 +320,7 @@ function buildFindings(input: {
     '自环/成环的合并边',
     input.edgeCap
       ? '引用面台账有超出巡检上限的，本轮不判'
-      : '边表上出现了回环。`resolveMergeRoot` 会保证不死循环，但环上两端各自归位，结果是「本该并成一组却被分成两组」，属病态数据。',
+      : '边表上出现了回环。折叠逻辑会保证不死循环，但环上两端各自归位，结果是「本该并成一组却被分成两组」，属病态数据。',
     input.loopEdges?.map(([key, relation]) => ({
       id: key,
       label: key.slice(KV_PREFIX_MEDIA_MERGE.length),
