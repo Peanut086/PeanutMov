@@ -145,6 +145,17 @@ describe('折叠预览取「最近完成的两集」', () => {
     const legacy = [1, 2, 3].map((n) => task(n, { completedAt: undefined, updatedAt: BASE }));
     expect(reveal.completedVisible(group(legacy)).map((t) => t.episodeNumber)).toEqual([2, 3]);
   });
+
+  it('正控制：同一轮里的重复取用命中备忘，换数组才重算（B3）', () => {
+    const { reveal } = harness('all');
+    const list = tasks(5);
+    const g = group(list);
+    const first = reveal.completedVisible(g);
+    expect(reveal.completedVisible(g)).toBe(first);
+    const nextRound = group([...list]);
+    expect(reveal.completedVisible(nextRound)).not.toBe(first);
+    expect(reveal.completedVisible(nextRound).map((t) => t.id)).toEqual(first.map((t) => t.id));
+  });
 });
 
 describe('展开态的封顶渲染（B2 新增）', () => {

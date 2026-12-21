@@ -103,6 +103,17 @@ export function resolveMergeRoot(root: string, mergeTable: Record<string, string
 }
 
 /**
+ * B3：同一批任务的标题高度重复（500 集往往就是同一部剧，去重后只剩几十条），
+ * 而洗一次标题要跑七八趟正则（`rootTitleOf` / `seasonOf`）。这里按标题备忘一次，
+ * 调用方仍然拿到独立对象（现有语义是每次新建，调用方改字段不会污染备忘）。
+ *
+ * 上限是为了搜索路径：一次查询可能见过万个不同标题，Map 无上限增长会吃内存。
+ * `Map` 的迭代序就是插入序，淘汰首个即「最早写入的那条」，够用且不必维护双向链表。
+ */
+const SHOW_IDENTITY_CACHE_LIMIT = 4_096;
+const showIdentityCache = new Map<string, ShowIdentity>();
+
+/**
  * P3-3：把「是不是同一部内容」这个问题交给 P1-7 已经验收过的归组口径。
  *
  * 换线路下载时 `mediaId` 必然不同（不同源、不同 id），`existingKeyOf` 那种字面键判不出来，
@@ -110,11 +121,19 @@ export function resolveMergeRoot(root: string, mergeTable: Record<string, string
  * 全部复用上面的私有实现，避免搜索结果里合并成一组、下载列表里却判成两部。
  */
 export function showIdentityOf(title: string): ShowIdentity {
-  return {
+  const cached = showIdentityCache.get(title);
+  if (cached) return { ...cached };
+  const identity: ShowIdentity = {
     root: rootTitleOf(title),
     season: seasonOf(title),
     crossSeason: CROSS_SEASON_TEST.test(title),
   };
+  if (showIdentityCache.size >= SHOW_IDENTITY_CACHE_LIMIT) {
+    const oldest = showIdentityCache.keys().next().value;
+    if (oldest !== undefined) showIdentityCache.delete(oldest);
+  }
+  showIdentityCache.set(title, identity);
+  return { ...identity };
 }
 
 /**

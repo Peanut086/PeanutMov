@@ -130,16 +130,26 @@ export function useDownloadReveal(options: {
   /**
    * 折叠时预览哪两集：设计稿要的是「最近完成的两集」，不是集号最大的两集（`slice(-2)`）。
    * 选出来仍按集号升序渲染，收起态与展开态的先后顺序不分成两套。
+   *
+   * B3：模板每次渲染都会调一遍这里，而收起态的取法只看这一份数组——`buildDownloadRecordGroups`
+   * 每轮都换新数组，所以拿数组本身作键备忘，同一轮里的重复渲染不再 copy+sort。
    */
+  const previewCache = new WeakMap<DownloadTask[], DownloadTask[]>();
+
   function completedPreview(group: DownloadRecordGroup): DownloadTask[] {
     if (isCompletedExpanded(group)) return group.completedTasks;
+    const source = group.completedTasks;
+    const cached = previewCache.get(source);
+    if (cached) return cached;
     const recency = (task: DownloadTask): number => task.completedAt ?? task.updatedAt ?? task.createdAt;
-    const latest = [...group.completedTasks].sort((a, b) => {
+    const latest = [...source].sort((a, b) => {
       const span = recency(b) - recency(a);
       // 同一时刻完成（老记录没有 completedAt）退回集号大者优先，保持可重现
       return span !== 0 ? span : (b.episodeNumber ?? 0) - (a.episodeNumber ?? 0);
     }).slice(0, COLLAPSED_PREVIEW_COUNT);
-    return latest.sort(compareCompletedTasks);
+    const out = latest.sort(compareCompletedTasks);
+    previewCache.set(source, out);
+    return out;
   }
 
   function completedVisible(group: DownloadRecordGroup): DownloadTask[] {

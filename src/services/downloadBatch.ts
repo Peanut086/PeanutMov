@@ -11,7 +11,7 @@
 import { downloadRepo } from '@/db/repositories/downloadRepo';
 import { DOWNLOAD_BATCH_MAX, DOWNLOAD_QUEUE_MAX } from '@/shared/constants';
 import { AppError } from '@/shared/errors';
-import { isSuspectTask } from '@/shared/downloadIntegrity';
+import { isSuspectTask, onDiskBytesOf } from '@/shared/downloadIntegrity';
 // P3-3：作品身份口径与搜索归组（P1-7）共用同一套根标题/季号判定
 import { showIdentityOf } from '@/services/searchAggregate';
 import type { DownloadSettings, DownloadTask } from '@/types';
@@ -306,25 +306,124 @@ export interface DownloadRecordCounts {
   paused: number;
 }
 
+/**
+ * 单条任务在各读数里的归属（B3）：页签计数与队列汇总共用这一份谓词，
+ * 否则两处各写一遍 `matchesRecordStatus`，改口径时必漏一边（UI-D-A：同名必须同数）。
+ */
+function statusFlagsOf(task: DownloadTask) {
+  return {
+    active: matchesRecordStatus(task, 'active'),
+    completed: matchesRecordStatus(task, 'completed'),
+    /** 页签「需处理」= failed + canceled */
+    attention: matchesRecordStatus(task, 'failed'),
+    suspect: matchesRecordStatus(task, 'suspect'),
+    paused: task.status === 'paused',
+  };
+}
+
 export function countDownloadRecords(tasks: DownloadTask[]): DownloadRecordCounts {
   const counts: DownloadRecordCounts = { all: 0, active: 0, completed: 0, failed: 0, suspect: 0, paused: 0 };
   for (const task of tasks) {
+    const flags = statusFlagsOf(task);
     counts.all += 1;
-    if (matchesRecordStatus(task, 'active')) counts.active += 1;
-    if (matchesRecordStatus(task, 'completed')) counts.completed += 1;
-    if (matchesRecordStatus(task, 'failed')) counts.failed += 1;
-    if (matchesRecordStatus(task, 'suspect')) counts.suspect += 1;
-    if (task.status === 'paused') counts.paused += 1;
+    if (flags.active) counts.active += 1;
+    if (flags.completed) counts.completed += 1;
+    if (flags.attention) counts.failed += 1;
+    if (flags.suspect) counts.suspect += 1;
+    if (flags.paused) counts.paused += 1;
   }
   return counts;
 }
 
+/**
+ * B3｜下载页的全部「整表读数」，一趟遍历算完。
+ *
+ * 原来这些数各自是一个 computed（媒体数、在飞/暂停/失败/可疑的有无与条数、两类释放量、失败清单），
+ * 每个都单独扫一遍 `downloads.tasks`，而下载进度是按秒刷新的。合成一趟之后视图侧只留一个 computed，
+ * 读数按字段取。实测这点是**收益里最小的一块**（500 条：十来趟廉价扫描合起来只占约 7µs，
+ * 见 `downloadRecordGroupKey` 的标题备忘）——合趟真正的价值是口径只有一份（UI-D-A 同名必须同数）
+ * 和视图里少掉十来条 computed，不是 CPU。
+ *
+ * 两把尺子刻意分开：`counts.failed` 是页签「需处理」（含已取消），`failedTasks` / `failedOnly`
+ * 只认 `failed` 状态，因为 `clearFailed` 只删 failed，混用会把释放量报多（R1）。
+ */
+export interface DownloadQueueSummary extends DownloadRecordCounts {
+  /** 只认 `failed` 状态的任务（`clearFailed` 的口径） */
+  failedTasks: DownloadTask[];
+  failedOnly: number;
+  downloading: number;
+  manualPaused: number;
+  /** 按 `downloadRecordGroupKey` 归组后的作品数（组头汇总用） */
+  mediaCount: number;
+  completedBytes: number;
+  failedBytes: number;
+}
+
+export function summarizeDownloadQueue(tasks: DownloadTask[]): DownloadQueueSummary {
+  const summary: DownloadQueueSummary = {
+    all: 0,
+    active: 0,
+    completed: 0,
+    failed: 0,
+    suspect: 0,
+    paused: 0,
+    failedTasks: [],
+    failedOnly: 0,
+    downloading: 0,
+    manualPaused: 0,
+    mediaCount: 0,
+    completedBytes: 0,
+    failedBytes: 0,
+  };
+  const media = new Set<string>();
+  for (const task of tasks) {
+    const flags = statusFlagsOf(task);
+    summary.all += 1;
+    if (flags.active) summary.active += 1;
+    if (flags.attention) summary.failed += 1;
+    if (flags.suspect) summary.suspect += 1;
+    if (flags.paused) summary.paused += 1;
+    media.add(downloadRecordGroupKey(task));
+    if (task.status === 'downloading') summary.downloading += 1;
+    if (flags.completed) {
+      summary.completed += 1;
+      summary.completedBytes += onDiskBytesOf(task);
+    }
+    if (task.status === 'failed') {
+      summary.failedOnly += 1;
+      summary.failedTasks.push(task);
+      summary.failedBytes += onDiskBytesOf(task);
+    }
+    if (task.status === 'paused' && task.pausedBy === 'user') summary.manualPaused += 1;
+  }
+  summary.mediaCount = media.size;
+  return summary;
+}
+
+/**
+ * 下载记录的分组键（组头汇总、`allMediaCount`、分组渲染共用）。
+ * B3 实测这里是下载页整表读数的全部成本：每条都要洗一次标题，而洗名是七八趟正则。
+ * 洗名口径不变（仍是 `showIdentityOf`），只在键这一层按标题备忘——一部剧 500 集只算一次。
+ * 上限同 `showIdentityOf`：下载表标题去重后的量级远小于它，取满也占不了多少。
+ */
+const GROUP_KEY_CACHE_LIMIT = 4_096;
+const groupKeyCache = new Map<string, string | null>();
+
 export function downloadRecordGroupKey(task: DownloadTask): string {
   const title = task.title.trim();
   if (!title) return `media:${task.mediaId}`;
+  const cached = groupKeyCache.get(title);
+  if (cached !== undefined) return cached ?? `media:${task.mediaId}`;
   const identity = showIdentityOf(title);
-  if (!identity.root) return `media:${task.mediaId}`;
-  return `show:${encodeURIComponent(identity.root)}:${identity.season ?? '-'}:${identity.crossSeason ? 'all' : 'single'}`;
+  const key = identity.root
+    ? `show:${encodeURIComponent(identity.root)}:${identity.season ?? '-'}:${identity.crossSeason ? 'all' : 'single'}`
+    : null;
+  if (groupKeyCache.size >= GROUP_KEY_CACHE_LIMIT) {
+    const oldest = groupKeyCache.keys().next().value;
+    if (oldest !== undefined) groupKeyCache.delete(oldest);
+  }
+  groupKeyCache.set(title, key);
+  return key ?? `media:${task.mediaId}`;
 }
 
 export function buildDownloadRecordGroups(

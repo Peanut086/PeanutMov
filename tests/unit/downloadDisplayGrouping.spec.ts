@@ -9,7 +9,9 @@ import {
   groupCompletedByMedia,
   matchesRecordStatus,
   parseDownloadRecordFilter,
+  summarizeDownloadQueue,
 } from '@/services/downloadBatch';
+import { isSuspectTask } from '@/shared/downloadIntegrity';
 import type { DownloadTask } from '@/types';
 
 const NOW = 1_700_000_000_000;
@@ -366,5 +368,103 @@ describe('parseDownloadRecordFilter（?filter= 解析）', () => {
     expect(matchesRecordStatus(task({ status: 'paused' }), 'active')).toBe(true);
     expect(matchesRecordStatus(task({ status: 'completed' }), 'active')).toBe(false);
     expect(matchesRecordStatus(task({ status: 'failed' }), 'active')).toBe(false);
+  });
+});
+
+/**
+ * B3｜队列表：一趟遍历给全所有整表读数。
+ *
+ * 合并的前提是「同数」，所以逐条与既有谓词对齐，而不是只看它跑得快：
+ * 页签计数原样复用（UI-D-A），失败两项必须分开（`clearFailed` 只删 failed，混了已取消就是假账），
+ * 释放量按 `onDiskBytesOf` 的尺（完成项算总大小，未完成算已落盘）。
+ */
+describe('summarizeDownloadQueue 的整表读数（B3）', () => {
+  it('页签计数与 countDownloadRecords 逐字段同数，媒体数按组键归并', () => {
+    const rows = [
+      task({ id: 'a', status: 'downloading', mediaId: 'demo:m1' }),
+      task({ id: 'b', status: 'paused', pausedBy: 'user', mediaId: 'demo:m1' }),
+      task({ id: 'c', status: 'canceled', mediaId: 'demo:m2' }),
+      task({ id: 'd', status: 'failed', mediaId: 'demo:m2' }),
+      task({ id: 'e', mediaId: 'demo:m2', totalBytes: 5000, downloadedBytes: 5000 }),
+    ];
+    const summary = summarizeDownloadQueue(rows);
+    expect(summary).toMatchObject(countDownloadRecords(rows));
+    // 同标题同季：m1 两条并一张卡，m2 三条并一张卡
+    expect(summary.mediaCount).toBe(new Set(rows.map(downloadRecordGroupKey)).size);
+  });
+
+  it('在飞/手动暂停/失败清单各按状态原样数，不并页签口径', () => {
+    const rows = [
+      task({ id: 'a', status: 'downloading' }),
+      task({ id: 'b', status: 'queued' }),
+      task({ id: 'c', status: 'paused', pausedBy: 'user' }),
+      task({ id: 'd', status: 'paused', pausedBy: 'network' }),
+      task({ id: 'e', status: 'failed' }),
+      task({ id: 'f', status: 'canceled' }),
+    ];
+    const summary = summarizeDownloadQueue(rows);
+    expect(summary.downloading).toBe(1);
+    expect(summary.manualPaused).toBe(1);
+    expect(summary.failedOnly).toBe(1);
+    expect(summary.failedTasks.map((row) => row.id)).toEqual(['e']);
+    expect(summary.failed).toBe(2); // 页签「需处理」含已取消
+  });
+
+  it('释放量两把尺：完成项按总大小，失败项按已落盘', () => {
+    const rows = [
+      task({ id: 'done', totalBytes: 8000, downloadedBytes: 3000 }),
+      task({ id: 'half', status: 'downloading', totalBytes: 9000, downloadedBytes: 4000 }),
+      task({ id: 'bad', status: 'failed', totalBytes: 7000, downloadedBytes: 1500 }),
+    ];
+    const summary = summarizeDownloadQueue(rows);
+    expect(summary.completedBytes).toBe(8000);
+    expect(summary.failedBytes).toBe(1500);
+  });
+
+  it('正控制：空表什么都不算，可疑计数与 isSuspectTask 同数', () => {
+    expect(summarizeDownloadQueue([])).toMatchObject({
+      all: 0, active: 0, completed: 0, failed: 0, suspect: 0, paused: 0,
+      downloading: 0, manualPaused: 0, failedOnly: 0, mediaCount: 0,
+      completedBytes: 0, failedBytes: 0, failedTasks: [],
+    });
+    const rows = [
+      task({ id: 'sus', integrity: { state: 'suspect', reason: 'artifact-missing', checkedAt: NOW } }),
+      task({ id: 'clean', integrity: { state: 'ok', ratio: 1, checkedAt: NOW } }),
+    ];
+    const summary = summarizeDownloadQueue(rows);
+    expect(summary.suspect).toBe(1);
+    expect(summary.suspect).toBe(rows.filter(isSuspectTask).length);
+  });
+});
+
+describe('B3｜分组键的标题备忘', () => {
+  it('正控制：洗不出根标题时退回 mediaId，且不同条目不被同一备忘串味', () => {
+    const a = task({ id: 'x1', title: '第2季', mediaId: 'demo:ma' });
+    const b = task({ id: 'x2', title: '第2季', mediaId: 'demo:mb' });
+    expect(downloadRecordGroupKey(a)).toBe('media:demo:ma');
+    expect(downloadRecordGroupKey(b)).toBe('media:demo:mb');
+    // 再取一次仍然各自退回自己的 mediaId（备忘存的是「算不出根」这个事实，不是某个键）
+    expect(downloadRecordGroupKey(a)).toBe('media:demo:ma');
+  });
+
+  it('空标题同样退回 mediaId', () => {
+    expect(downloadRecordGroupKey(task({ title: '   ', mediaId: 'demo:mc' }))).toBe('media:demo:mc');
+  });
+
+  it('同一标题的不同条目共用一个键（备忘命中后仍然同数）', () => {
+    const rows = [
+      task({ id: 'e1', title: '士兵突击 第1季', mediaId: 'demo:m1' }),
+      task({ id: 'e2', title: '士兵突击 第1季', mediaId: 'demo:m2' }),
+    ];
+    expect(downloadRecordGroupKey(rows[0]!)).toBe(downloadRecordGroupKey(rows[1]!));
+  });
+
+  it('越过备忘上限后老标题仍然算得对（淘汰只是重算，不改口径）', () => {
+    const first = task({ id: 'k0', title: '第一部作品', mediaId: 'demo:k0' });
+    const before = downloadRecordGroupKey(first);
+    for (let i = 0; i < 4_200; i += 1) {
+      downloadRecordGroupKey(task({ id: `fill${i}`, title: `填充作品 ${i}`, mediaId: `demo:fill${i}` }));
+    }
+    expect(downloadRecordGroupKey(first)).toBe(before);
   });
 });

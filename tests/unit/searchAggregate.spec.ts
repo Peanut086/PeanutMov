@@ -18,6 +18,7 @@ import {
   relevanceScoreOf,
   resolveMergeRoot,
   scoreRelevance,
+  showIdentityOf,
   sortByRelevance,
   titleDedupKey,
 } from '@/services/searchAggregate';
@@ -554,5 +555,21 @@ describe('手动合并表（B9①：groupSearchResults 第 6 个入参 mergeTabl
     expect(landed.startsWith('n')).toBe(true);
     // 走满上限即停：不会跟着 40 跳链跑到终点
     expect(Number(landed.slice(1))).toBeLessThanOrEqual(9);
+  });
+});
+
+describe('B3｜作品身份的标题备忘', () => {
+  it('同一标题重复取用口径一致，但每次拿到的是自己的对象', () => {
+    const first = showIdentityOf('流浪地球 第2季');
+    expect(showIdentityOf('流浪地球 第2季')).toEqual(first);
+    expect(showIdentityOf('流浪地球 第2季')).not.toBe(first);
+    first.root = '被调用方改写的根标题';
+    expect(showIdentityOf('流浪地球 第2季').root).not.toBe('被调用方改写的根标题');
+  });
+
+  it('备忘有上限：越界只是重算，不改口径', () => {
+    const anchor = showIdentityOf('第一部作品');
+    for (let i = 0; i < 4_200; i += 1) showIdentityOf(`填充作品 ${i} 第${i}季`);
+    expect(showIdentityOf('第一部作品')).toEqual(anchor);
   });
 });

@@ -145,6 +145,16 @@ export function integrityLabelOf(mark: DownloadIntegrityMark | null | undefined)
   }
 }
 
+/**
+ * 这条记录现在真的占着多少盘（R7）。
+ *
+ * 完成项按总大小（与组头 `sizeBytes` 同一把尺），未完成项按已落盘部分——报总大小会把没下完的
+ * 高估成整集，报 0 又低估了断点文件。删除报账、批量栏、组头三处共用这一个口径。
+ */
+export function onDiskBytesOf(task: DownloadTask): number {
+  return task.status === 'completed' ? task.totalBytes ?? task.downloadedBytes : task.downloadedBytes;
+}
+
 function pctOf(mark: DownloadIntegrityMark): string {
   return `${Math.round((mark.ratio ?? 0) * 100)}%`;
 }

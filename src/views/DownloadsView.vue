@@ -34,7 +34,7 @@ import { useUiStore } from '@/stores/uiStore';
 import { toErrorShape } from '@/shared/errors';
 import {
   buildDownloadRecordGroups,
-  countDownloadRecords,
+  summarizeDownloadQueue,
   downloadBatchLabel,
   downloadRecordGroupKey,
   matchesRecordStatus,
@@ -49,7 +49,7 @@ import { getOfflineOptimizeState } from '@/services/offlineRemuxMigration';
 import { listCleanedEntries, restoreCleaned } from '@/services/autoCleanupService';
 import { formatRelativeTime } from '@/shared/time';
 import { isRepairableTsTask } from '@/services/localTsRepair';
-import { integrityLabelOf, isSuspectTask } from '@/shared/downloadIntegrity';
+import { integrityLabelOf, isSuspectTask, onDiskBytesOf } from '@/shared/downloadIntegrity';
 import { downloadStatusLabel } from '@/shared/downloadLabels';
 import { useDebounce } from '@/composables/useDebounce';
 import { COMPLETED_RENDER_CHUNK, useDownloadReveal } from '@/composables/useDownloadReveal';
@@ -196,7 +196,16 @@ const mediaGroups = computed(() => buildDownloadRecordGroups(downloads.tasks, {
   query: searchQuery.value,
   sort: sortMode.value,
 }));
-const allMediaCount = computed(() => new Set(downloads.tasks.map(downloadRecordGroupKey)).size);
+/**
+ * B3｜队列表：一趟遍历算完所有整表读数。
+ *
+ * 页签计数与汇总卡同源（UI-D-A）：数的是全量任务、不受当前页签影响，否则切一个页签其余数字
+ * 就跟着变；汇总与列表过滤同走 `matchesRecordStatus` 一份谓词（`summarizeDownloadQueue` 内部经
+ * `statusFlagsOf` 调它，`countDownloadRecords` 也是）。媒体数、在飞/暂停/失败/可疑、两类释放量、
+ * 失败清单都从同一个对象取字段，不再各写一遍全量扫描——进度按秒刷新，十来遍全量扫描就是这么来的。
+ */
+const queue = computed(() => summarizeDownloadQueue(downloads.tasks));
+const allMediaCount = computed(() => queue.value.mediaCount);
 const visibleTaskCount = computed(() => mediaGroups.value.reduce((sum, group) => sum + group.visibleCount, 0));
 const filtered = computed(() => mediaGroups.value.flatMap((group) => [
   ...group.activeBatches.flatMap((batch) => batch.tasks),
@@ -204,19 +213,15 @@ const filtered = computed(() => mediaGroups.value.flatMap((group) => [
   ...group.completedTasks,
 ]));
 
-const activeDownloading = computed(() => downloads.tasks.some((t) => t.status === 'downloading'));
-const hasPaused = computed(() => downloads.tasks.some((t) => t.status === 'paused'));
-const hasFailed = computed(() => downloads.tasks.some((t) => t.status === 'failed'));
+const activeDownloading = computed(() => queue.value.downloading > 0);
+const hasPaused = computed(() => queue.value.paused > 0);
+const hasFailed = computed(() => queue.value.failedOnly > 0);
 /** B5：自检标了「疑似不完整」的任务存在时才亮出对应筛选页签（否则点了是空列表） */
-const hasSuspect = computed(() => downloads.tasks.some(isSuspectTask));
+const hasSuspect = computed(() => queue.value.suspect > 0);
 const FILTER_OPTIONS = computed(() =>
   hasSuspect.value ? [...FILTER_OPTIONS_BASE, { value: 'suspect' as const, label: '不完整' }] : FILTER_OPTIONS_BASE,
 );
-/**
- * 页签计数与汇总卡同源（UI-D-A）：数的是全量任务、不受当前页签影响，否则切一个页签
- * 其余数字就跟着变；口径由 `countDownloadRecords` 与列表过滤共用同一个谓词。
- */
-const recordCounts = computed(() => countDownloadRecords(downloads.tasks));
+const recordCounts = queue;
 /** 可疑记录被删掉/重下完就没了页签，停在上面只剩空列表 → 退回「全部」 */
 watch(hasSuspect, (on) => {
   if (!on && filter.value === 'suspect') filter.value = 'all';
@@ -285,12 +290,19 @@ async function applyRouteEntry(): Promise<void> {
 /**
  * R1｜计数单位：组里有集号就说「集」，单片/电影那类 episodeNumber 为 null 的记录仍说「项」。
  * 设计稿把「已下载 5 项」改成「5 集」是为了消掉同页混用，不是为了统一而把电影说成一集。
+ * 一组一屏要念四五次（组头、小节、按钮、副文案），B3 起按组对象备忘，同一轮渲染只数一遍。
  */
+const unitCache = new WeakMap<DownloadRecordGroup, '集' | '项'>();
+
 function unitOf(group: DownloadRecordGroup): '集' | '项' {
+  const cached = unitCache.get(group);
+  if (cached) return cached;
   const batches = [...group.activeBatches, ...group.attentionBatches];
   const numbered = group.completedTasks.some((task) => task.episodeNumber !== null)
     || batches.some((batch) => batch.tasks.some((task) => task.episodeNumber !== null));
-  return numbered ? '集' : '项';
+  const unit = numbered ? '集' : '项';
+  unitCache.set(group, unit);
+  return unit;
 }
 
 /** R3｜禁用态自带原因：按钮还留着，但要点明白为什么点不动 */
@@ -414,16 +426,9 @@ const selectedCount = computed(() => selectedIds.value.size);
 const canBatchDelete = computed(() => selectedCount.value > 0);
 
 /**
- * R7｜删除先报账的三条读数。口径说明：
- * - 释放量只算「现在真的占着盘」的字节：完成项按总大小（与组头 `sizeBytes` 同一把尺），
- *   未完成项按已落盘部分——报总大小会把没下完的高估成整集，报 0 又低估了断点文件。
- * - 「无本地文件」= 既没有路径也没有 blob，且一个字节都没落盘：这类删掉只是清记录，
- *   不释放空间，混在「释放约 X」里就是假账。
+ * R7｜删除先报账。「无本地文件」= 既没有路径也没有 blob，且一个字节都没落盘：这类删掉只是清
+ * 记录，不释放空间，混在「释放约 X」里就是假账。字节口径在 `onDiskBytesOf`（与组头 `sizeBytes` 同尺）。
  */
-function onDiskBytesOf(task: DownloadTask): number {
-  return task.status === 'completed' ? task.totalBytes ?? task.downloadedBytes : task.downloadedBytes;
-}
-
 const selectedTasks = computed(() => downloads.tasks.filter((task) => selectedIds.value.has(task.id)));
 const selectedReleaseBytes = computed(() =>
   selectedTasks.value.reduce((sum, task) => sum + onDiskBytesOf(task), 0),
@@ -445,9 +450,8 @@ const batchDeleteTitle = computed(() => (batchOperating.value
     ? ''
     : '先勾选要删除的任务'));
 
-const downloadingCount = computed(() => downloads.tasks.filter((t) => t.status === 'downloading').length);
-const manualPausedCount = computed(() => downloads.tasks
-  .filter((task) => task.status === 'paused' && task.pausedBy === 'user').length);
+const downloadingCount = computed(() => queue.value.downloading);
+const manualPausedCount = computed(() => queue.value.manualPaused);
 
 /** R7｜一句话说清释放量：一个字节都不省的时候不许写「释放约 0 MB」 */
 function releasePhrase(bytes: number): string {
@@ -455,13 +459,10 @@ function releasePhrase(bytes: number): string {
 }
 
 /** D-E：操作面板两项破坏性动作的账，口径与批量栏、组头「已完成部分」同一把尺 */
-const completedReleaseBytes = computed(() => downloads.tasks
-  .filter((task) => task.status === 'completed')
-  .reduce((sum, task) => sum + onDiskBytesOf(task), 0));
+const completedReleaseBytes = computed(() => queue.value.completedBytes);
 /** 只认 `failed` 一个状态：页签「需处理」含已取消，但 `clearFailed` 只删 failed，混用会多报（R1） */
-const failedTasks = computed(() => downloads.tasks.filter((task) => task.status === 'failed'));
-const failedReleaseBytes = computed(() => failedTasks.value
-  .reduce((sum, task) => sum + onDiskBytesOf(task), 0));
+const failedTasks = computed(() => queue.value.failedTasks);
+const failedReleaseBytes = computed(() => queue.value.failedBytes);
 /**
  * D-E｜操作面板每项的行内副文案（草稿口径：触屏上没有 title，数量/释放量/置灰原因全部上屏）。
  */
