@@ -57,6 +57,7 @@ import type { MediaMergeRelation } from '@/services/mediaMerge';
 import type { LocalProgressRecord } from '@/types/playbackLocator';
 import type { LocalSavedView } from '@/services/localSavedViewService';
 import type { RelinkMatchStats } from '@/services/backupRelinkService';
+import type { ConsistencyUndoEntry } from '@/services/dataConsistencyService';
 
 /* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
 export {
@@ -118,6 +119,13 @@ export const KV_KEY_BACKUP_PRE_IMPORT_PREV = 'backup-pre-import:prev';
  * 刻意不进备份白名单：它记的是本机产物被删的时间点，搬到另一台机器既无对应文件也无意义。
  */
 export const KV_KEY_AUTO_CLEANUP_UNDO = 'auto-cleanup-undo';
+/**
+ * C2：数据一致性巡检的撤销记录数组（保留 7 天，最多 5 批）。
+ *
+ * 记的是「本机库里刚被删掉的行原样」——巡检修的是账目一致性，把结论搬到另一台机器
+ * 只会撤销一批那里根本不存在的行，所以与 `auto-cleanup-undo` 同口径：不进备份白名单。
+ */
+export const KV_KEY_CONSISTENCY_UNDO = 'consistency-undo';
 /**
  * P0-1④：同一播放现场（同片同集同线路线索）的连续崩溃计数。
  * 刻意不进备份白名单：它是本机一次性的避让状态，搬过去等于把另一台机器的崩溃史带过来。
@@ -307,6 +315,7 @@ export interface KvSchema {
   'backup-pre-import': PreImportSnapshot;
   'backup-pre-import:prev': PreImportSnapshot;
   'auto-cleanup-undo': CleanupUndoEntry[];
+  'consistency-undo': ConsistencyUndoEntry[];
   'relink-session': string;
   'playback-crash-streak': PlaybackCrashStreak;
   'local-search-index-version': number;
@@ -364,6 +373,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_BACKUP_PRE_IMPORT,
   KV_KEY_BACKUP_PRE_IMPORT_PREV,
   KV_KEY_AUTO_CLEANUP_UNDO,
+  KV_KEY_CONSISTENCY_UNDO,
   KV_KEY_PLAYBACK_CRASH_STREAK,
   KV_KEY_LOCAL_SEARCH_INDEX_VERSION,
   KV_KEY_RELINK_SESSION,

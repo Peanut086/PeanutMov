@@ -107,6 +107,12 @@ const REPO_CALL = /\b(historyRepo|playbackProgressRepo)\.([a-zA-Z]+)\s*\(/g;
  * `updatedAt`，既不涨代次也不过陈旧闸门——写进度的编排点仍然只有 `savePlaybackProgress` 一个，
  * 本清单不因归并而多出一条「可以直接写位置」的入口。删旧行与写新行同事务，失败即整批不落地，
  * 不会留下「文件行已删、进度挂在死 id 上」。
+ *
+ * C2 的 `dataConsistencyService` 两条与 HI-01/BK-02 同族，是「删除 + 放回」的两面：巡检清理的
+ * 是**源还在但条目行已消失且没留快照**的历史行（`removeMany`），撤销就把删除那一刻读到的原行
+ * 按主键放回去（`saveMany`）。这里既不套陈旧闸门也不走新者胜：行是刚被本机删掉的，快照就是本机事实，
+ * 没有可比较的对象。两条都在各自单表事务里，且修复前必须先过行数上限——超过 `UNDO_MAX_ROWS`
+ * 直接中止，所以不存在「删了一批拿不回来」的入口。
  */
 const WRITE_SURFACE_BASELINE = [
   'src/services/backupRelinkService.ts :: playbackProgressRepo.markAvailabilityByRoot',
@@ -119,6 +125,8 @@ const WRITE_SURFACE_BASELINE = [
   'src/services/backupService.ts :: playbackProgressRepo.deleteByOrigin',
   'src/services/backupService.ts :: playbackProgressRepo.saveMany',
   'src/services/backupService.ts :: playbackProgressRepo.saveManyGuarded',
+  'src/services/dataConsistencyService.ts :: historyRepo.removeMany',
+  'src/services/dataConsistencyService.ts :: historyRepo.saveMany',
   'src/services/historyService.ts :: historyRepo.clear',
   'src/services/historyService.ts :: historyRepo.remove',
   'src/services/historyService.ts :: historyRepo.save',

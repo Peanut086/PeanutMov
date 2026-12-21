@@ -21,6 +21,7 @@ import EmptyState from '@/components/common/EmptyState.vue';
 import ErrorState from '@/components/common/ErrorState.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import BatchActions from '@/components/health/BatchActions.vue';
+import DataConsistencyPanel from '@/components/health/DataConsistencyPanel.vue';
 import FailureDistribution from '@/components/health/FailureDistribution.vue';
 import HealthSummary from '@/components/health/HealthSummary.vue';
 import HealthTrend from '@/components/health/HealthTrend.vue';
@@ -247,8 +248,11 @@ async function onRestore(): Promise<void> {
 
         <LoadFailurePanel />
 
+        <DataConsistencyPanel />
+
         <p class="health-center__footer">
           趋势快照保存在本机（最多保留 30 天）；「已禁用」的失败源需先恢复才会重新参与复检。
+          一致性巡检只整理本机库的引用关系，删除批次可在卡内放回（保留 7 天）。
         </p>
       </template>
     </div>

@@ -166,6 +166,44 @@ export const mediaMergeService = {
     return members.length;
   },
 
+  /**
+   * C2 巡检用：按 **kv 全键** 精确删边（不再过 `normalizeMediaRoot`——巡检读到的键本身就是根），
+   * 返回真被删掉的条数。
+   *
+   * 为什么不走 `splitOut`：它入参是「条目标题」，要再洗一次名；巡检手里是已经落库的键，
+   * 多洗一次若不稳定就会静默漏删。删完仍然要 `refresh` + 重建投影，否则界面上那组卡片不会散开。
+   */
+  async dropEdges(keys: string[]): Promise<number> {
+    await ensureLoaded();
+    let dropped = 0;
+    for (const key of keys) {
+      if (!table.value[key.slice(KV_PREFIX_MEDIA_MERGE.length)]) continue;
+      await kvRepo.delete(key);
+      dropped += 1;
+    }
+    if (dropped > 0) {
+      await refresh();
+      invalidateWorkProjection();
+    }
+    return dropped;
+  },
+
+  /** `dropEdges` 的反向：把快照里的边原样放回（撤销巡检修复用），写回时刻不改 */
+  async restoreEdges(entries: Array<[string, MediaMergeRelation]>): Promise<number> {
+    await ensureLoaded();
+    let restored = 0;
+    for (const [key, relation] of entries) {
+      if (typeof relation?.into !== 'string' || !relation.into) continue;
+      await kvRepo.set(key, relation);
+      restored += 1;
+    }
+    if (restored > 0) {
+      await refresh();
+      invalidateWorkProjection();
+    }
+    return restored;
+  },
+
   /** 与 `title` 并在一起（同一有效根）的其它写法；空数组表示没有手动合并 */
   membersOf(title: string): string[] {
     const root = normalizeMediaRoot(title);
