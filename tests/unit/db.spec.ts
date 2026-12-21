@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：31 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues / collections / collectionItems）与全部索引均存在', async () => {
+  it('建表：32 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues / collections / collectionItems / posterCache）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -69,6 +69,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localPosterOverrides',
         'media',
         'playbackProgress',
+        'posterCache',
         'reminders',
         'relinkItems',
         'scanRuns',
@@ -106,6 +107,7 @@ describe('DB 表结构与事务（AC-14）', () => {
         'localScanIssues',
         'collections',
         'collectionItems',
+        'posterCache',
       ],
       'readonly',
     );
@@ -188,6 +190,10 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 根标题会被手动合并边改写，按它建索引迟早对不上，而建了又删不掉（升级规则 1）
     expect([...tx.objectStore('collectionItems').indexNames].sort()).toEqual(['by-collection']);
     expect(tx.objectStore('collectionItems').keyPath).toBe('id');
+    // v20（E6/C3）新增 posterCache：主键就是归一化后的封面 URL（不是自造 id——「同一张图撞到
+    // 同一行」只能靠键保证），唯一的批量读法是 by-seen（条数/字节双上限按最久未见淘汰）
+    expect([...tx.objectStore('posterCache').indexNames].sort()).toEqual(['by-seen']);
+    expect(tx.objectStore('posterCache').keyPath).toBe('url');
     await tx.done;
   });
 

@@ -142,8 +142,9 @@ describe('DB v19：collections / collectionItems（片单）', () => {
     })();
     await tick();
 
-    // 本代是最新一代，精确钉住；v18 那份用例只钉「到 18」
-    expect(DB_VERSION).toBe(19);
+    // 钉「至少到 19」而不是字面 19：v20（E6/C3 封面缓存）之后 DB_VERSION 还会走，
+    // 精确值由最新一代那份用例（dbMigrationV20）负责
+    expect(DB_VERSION).toBeGreaterThanOrEqual(19);
     expect(shape.hasCollections).toBe(true);
     expect(shape.hasItems).toBe(true);
     // 片单只有 by-updated（列表那一个读法），不预留 by-name（升级规则 1：建了删不掉）

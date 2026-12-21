@@ -48,8 +48,11 @@ export const DB_NAME = 'cinema-db';
  * v19（HI-02）：collections / collectionItems 两张 store（片单本体 + 片单条目）。
  *    条目绑的是「作品身份引用」而不是 `localWorks.workId`——后者是派生投影键，
  *    换语义即凭空丢数据；两张都是用户手工数据，随备份 v8 进出。
+ * v20（E6/C3）：posterCache store（网络封面的字节缓存，一行 = 一张图，主键是归一化 URL）。
+ *    整表可重建的可再生缓存，和 v16/v17/v18 同一立场**不进备份**：换设备重下一遍图即可，
+ *    把几百张位图塞进备份包只会让导出变慢。回滚方式：`git revert` 后旧客户端忽略多出的 store。
  */
-export const DB_VERSION = 19;
+export const DB_VERSION = 20;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -553,6 +556,39 @@ export const LOCAL_POSTER_DISK_MAX_ENTRIES = 300;
  * 再高就要从下载与弹幕缓存那边抢地方了。
  */
 export const LOCAL_POSTER_DISK_MAX_BYTES = 64 * 1024 * 1024;
+
+/* ---------- 网络封面离线缓存（E6/C3，DB v20） ---------- */
+/**
+ * 封面字节缓存最多占多少字节（与条数上限取先到者）。
+ *
+ * 48MB 而不是本地封面那格 64MB：这一格存的是**站点原尺寸海报**（常见 400×600 到 800×1200 的
+ * JPG，单张 60~250KB），一张比本地降采样后的 512 长边封面大好几倍；而它随时能重下，
+ * 代价只是飞行模式下看不到图。和 O3 的立场一致——可再生数据不该把下载挤出去。
+ */
+export const POSTER_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+/** 触顶后淘汰到多少字节（留余量，避免「每写一张都扫一遍」的抖动，同 `METADATA_CACHE_TRIM_TO`） */
+export const POSTER_CACHE_TRIM_TO_BYTES = 40 * 1024 * 1024;
+/** 一次最多淘汰多少行（单事务别拉太长，同 `METADATA_CACHE_TRIM_BATCH`） */
+export const POSTER_CACHE_TRIM_BATCH = 200;
+/** 最多留多少张（条数上限：几百张墙图 + 最近看过的详情，够几屏用） */
+export const POSTER_CACHE_MAX_ENTRIES = 600;
+/** 触顶后淘汰到多少张 */
+export const POSTER_CACHE_TRIM_TO_ENTRIES = 500;
+/**
+ * 一次最多预热几张（E6/C3）。
+ *
+ * 命中失败才回补缓存，一屏可能同时判出十几张。`<img>` 自己已经在请求了，回补是第二次取字节，
+ * 并发放开会把这些后台请求排到播放/取线路前面——闸门取 3，比本地封面的 4 再低一档
+ * （那一级读的是本机磁盘，这一级走的是网络）。
+ */
+export const POSTER_CACHE_MAX_CONCURRENCY = 3;
+/** 一张封面回补的超时：装饰级资源，拿不到就退占位（同 `POSTER_TIMEOUT_MS` 的立场） */
+export const POSTER_CACHE_FETCH_TIMEOUT_MS = 6_000;
+/**
+ * 内存里同时保留多少个已流转出的 `blob:` 地址（淘汰即 `revokeObjectURL`，同
+ * `LOCAL_POSTER_BLOB_MAX_ENTRIES` 的口径：留着就是整屏位图挂在进程里）。
+ */
+export const POSTER_CACHE_MEM_MAX_ENTRIES = 120;
 
 /* ---------- 本地片库概览（HM-01 批次 B） ---------- */
 /**

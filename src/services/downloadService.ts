@@ -63,6 +63,7 @@ import { isOfflineFileInUse, markOfflineFileInUse } from '@/services/offlineRemu
 import { scheduleSkipCalibration } from '@/services/skipRecalibrate';
 import { buildLocalHlsManifest, isCompleteLocalHlsIndex, localHlsIndexPathOf } from '@/services/localHlsIndex';
 import { repairLocalTsIndex, type LocalTsRepairResult } from '@/services/localTsRepair';
+import { posterCacheService } from '@/services/posterCacheService';
 import { createSafeReplacement, promoteReplacement } from '@/services/downloadReplacement';
 import { getPhase, isInTrackedPostProcess } from '@/services/downloadPhaseRegistry';
 import { isLocalArtifactUrl, LOCAL_ARTIFACT_MESSAGE } from '@/player/sourceGuard';
@@ -2309,6 +2310,19 @@ export const downloadService = {
     const response = await fetch(url, { headers, cache: 'no-store' });
     if (!response.ok) throw new AppError('E_NETWORK', `下载封面失败：${url}`);
     const data = new Uint8Array(await response.arrayBuffer());
+
+    // E6/C3：这条链路本来就把整张封面读进了内存，顺手在离线缓存里记一份是零额外流量。
+    // 一部剧几百集会取到同一张图，服务层按归一化 URL 去重，只落一行；记不进去绝不影响下载
+    // （封面是装饰级资源，下载产物才是用户资产）。
+    try {
+      // 只认 `image/*`：采集站常把海报标成 `application/octet-stream`，那种类型塞进缓存会
+      // 让 `<img>` 解不开。留空由服务层按扩展名判（判不出退 jpeg，与既有落盘口径一致）。
+      const declared = response.headers?.get?.('content-type') ?? '';
+      const mime = declared.startsWith('image/') ? declared : '';
+      await posterCacheService.storeBlob(url, new Blob([data], { type: mime }));
+    } catch {
+      // 忽略：配额满 / 写入失败都只是「下次离线看不到这张图」
+    }
 
     if (isNative()) {
       // Android：写入文件系统

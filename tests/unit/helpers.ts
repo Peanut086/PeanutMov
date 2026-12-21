@@ -145,6 +145,8 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   // v19（HI-02）：片单本体 + 条目，两张都是纯新增
   [STORE_NAMES.collections]: 19,
   [STORE_NAMES.collectionItems]: 19,
+  // v20（E6/C3）：网络封面字节缓存，纯新增（可整表重建，不进备份）
+  [STORE_NAMES.posterCache]: 20,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

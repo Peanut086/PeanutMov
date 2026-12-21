@@ -5,6 +5,7 @@
  * "真正的删除"落到一个 UI 可依赖的入口上，避免 UI 直接 import `@/db/**`：
  *
  * - `clearMetadataCache()`：清空 `media/lines/episodes/categories`（元数据缓存），
+ *   连带撤销显示层那三份（鉴权封面的 `blob:`、本地封面内存 + 落盘、网络封面字节缓存），
  *   **保留** `history` / `favorites` / `downloads` / `blobs`（AC-91 要求条数不变）；
  * - `removeMediaCache(mediaId)`：按媒体删除其缓存条目（media + 该媒体的 lines/episodes）。
  *
@@ -27,6 +28,7 @@ import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { authedPosterService } from '@/services/authedPosterService';
 import { localPosterCache } from '@/services/localPosterCache';
+import { posterCacheService } from '@/services/posterCacheService';
 import { toAppError, toErrorShape } from '@/shared/errors';
 import type { AppErrorShape } from '@/types';
 
@@ -39,6 +41,14 @@ export interface CacheClearResult {
   total: number;
   /** 本地封面落盘缓存删掉的张数（MD-03 批次 D；Web 端没有这一级，恒 0） */
   posterFiles: number;
+  /**
+   * 网络封面离线缓存删掉的张数（E6/C3）。
+   *
+   * 与 `posterFiles` 是两笔账：那一格是**本地片库**封面重编码后落在应用私有目录的文件，
+   * 这一格是站点海报字节落在 IndexedDB `posterCache` 的行。两者都由「清理缓存」负责，
+   * 但一个删文件、一个删表行，能报出来的量纲也不同。
+   */
+  netPosters: number;
   /** 清理前后 `navigator.storage.estimate()` 差值；不可度量时为 null */
   freedBytes: number | null;
   /** 因被历史/收藏/下载引用而保留的 media 条数 */
@@ -163,6 +173,10 @@ export const useCacheStore = defineStore('cache', () => {
       // `freedBytes` 看不见这些文件——`navigator.storage.estimate()` 只量 WebView 自己的配额，
       // 私有目录不在其中，所以"删了几张"只能由 `posterFiles` 报出来，不能等字节差值。
       const posterFiles = await localPosterCache.clearDisk();
+      // 网络封面的字节缓存（E6/C3）是同一档「显示层」：`media.posterUrl` 清掉后这些行
+      // 只能靠重新浏览再攒，留在库里就是几十 MB 没人再看的图。撤销 `blob:` 与清表一起做，
+      // 否则「清理缓存」只清了磁盘那半截，进程里还挂着整屏位图。
+      const netPosters = await posterCacheService.clearAll();
       const freedBytes = freedBetween(before, await estimateUsage());
       return {
         media: counts.media,
@@ -170,7 +184,8 @@ export const useCacheStore = defineStore('cache', () => {
         episodes: counts.episodes,
         categories: counts.categories,
         posterFiles,
-        total: counts.media + counts.lines + counts.episodes + counts.categories + posterFiles,
+        netPosters,
+        total: counts.media + counts.lines + counts.episodes + counts.categories + posterFiles + netPosters,
         freedBytes,
         retained: counts.retained,
       };

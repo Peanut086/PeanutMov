@@ -25,6 +25,7 @@ import { withTx } from '@/db/index';
 import { DEMO_SOURCE_ID, seedDemoData } from '@/data/demo/demoSeed';
 import { sanitizeShortcuts } from '@/player/keyboardActions';
 import { appEvents } from '@/services/events';
+import { posterCacheService } from '@/services/posterCacheService';
 import {
   COMPLIANCE_VERSION,
   DEFAULT_GESTURE_SETTINGS,
@@ -679,15 +680,30 @@ export const settingsService = {
     appEvents.emit('work-history:changed', { workId: null });
   },
 
-  /** 存储统计（设置页展示；Web 端 blobs + 下载任务记录） */
-  async storageStats(): Promise<{ blobsBytes: number; blobCount: number; downloadBytes: number; itemCount: number }> {
-    const [blobsBytes, blobCount, summary, itemCount] = await Promise.all([
+  /** 存储统计（设置页展示；Web 端 blobs + 下载任务记录 + 网络封面缓存） */
+  async storageStats(): Promise<{
+    blobsBytes: number;
+    blobCount: number;
+    downloadBytes: number;
+    itemCount: number;
+    posterCacheBytes: number;
+    posterCacheCount: number;
+  }> {
+    const [blobsBytes, blobCount, summary, itemCount, posterCache] = await Promise.all([
       blobRepo.totalBytes(),
       blobRepo.count(),
       downloadRepo.summary(),
       mediaRepo.count(),
+      posterCacheService.stats(),
     ]);
-    return { blobsBytes, blobCount, downloadBytes: summary.downloadedBytes, itemCount };
+    return {
+      blobsBytes,
+      blobCount,
+      downloadBytes: summary.downloadedBytes,
+      itemCount,
+      posterCacheBytes: posterCache.bytes,
+      posterCacheCount: posterCache.count,
+    };
   },
 
   /** 测试辅助：清空内存缓存 */

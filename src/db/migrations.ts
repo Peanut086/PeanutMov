@@ -134,6 +134,18 @@
  *   所以回滚后老客户端连这份 v8 备份整体都导不进来——要回滚得连备份一起回，别指望
  *   「老 App 导新备份只是少了片单」；装过 v19 的设备装回 v18 包同样走 `E_VERSION_UNSUPPORTED`
  *   （db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v20（2026-12-21，E6/C3）：新增 `posterCache` store（网络封面的字节缓存，主键 = 归一化后的
+ *   封面 URL，索引 `by-seen` = 最近一次被界面命中的时刻）。纯新增 store，迁移内**不回填**：
+ *   缓存行只能由真实取到字节那一刻产生，versionchange 窗口里既没有网络也没有图。
+ *   主键用 URL 原文而不是哈希（对计划「归一化哈希为键」的偏离，在案）：WebCrypto 在非安全
+ *   上下文不可用，而哈希撞车在这张表上的表现是「A 片显示 B 片的封面」且永久错档；键里留着
+ *   host+path 还能在日志里直接看出哪张图没进缓存。归一化本身照计划做（洗掉签名/时效参数）。
+ *   **不进备份**，不升 `BACKUP_SCHEMA_VERSION`（沿用 v11/v16/v18 口径）：整表是可再生缓存，
+ *   换设备重看一遍就回来了，把几百张位图塞进备份包只会让导出变慢、且备份里全是指向别的
+ *   站点死链的键。
+ *   回滚方式：`git revert` 后 v19 及以下客户端忽略多出的 store，封面退回「只有内存 blob」的
+ *   既有行为，既不读也不写这张表；装过 v20 的设备装回 v19 包走 `E_VERSION_UNSUPPORTED`
+ *   （db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -412,5 +424,19 @@ export function upgrade(
     collections.createIndex('by-updated', 'updatedAt');
     const collectionItems = db.createObjectStore('collectionItems', { keyPath: 'id' });
     collectionItems.createIndex('by-collection', ['collectionId', 'sortOrder']);
+  }
+
+  // v20（E6/C3）：posterCache（网络封面的字节缓存）。纯新增 store，只建 `by-seen`。
+  // 主键是归一化 URL 而不是自造 id：同一张图在卡片/详情/历史里是不同尺寸的 URL，归一化后
+  // 必须撞到同一行才算缓存命中，而「撞到同一行」这件事只有键本身能保证（加唯一索引做不到——
+  // 索引不阻止写入，只报错）。`by-seen` 是这张表唯一的批量读法（LRU 淘汰按最久未见走），
+  // 新建 store 才敢带索引：存量行全都由新代码写入，必然含 `lastSeenAt`，不存在
+  // 「给既有 store 补索引把老行漏在索引外」那个坑（v5/v6 之所以只敢给已有字段建）。
+  // 不回填：缓存行只能来自真实取到的字节。
+  // 回滚方式：git revert 后 v19 及以下客户端忽略多出的 store，封面退回只走内存 blob；
+  // 装过 v20 的设备装回 v19 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库）。
+  if (oldVersion < 20) {
+    const posterCache = db.createObjectStore('posterCache', { keyPath: 'url' });
+    posterCache.createIndex('by-seen', 'lastSeenAt');
   }
 }

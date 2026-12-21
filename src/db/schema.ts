@@ -93,7 +93,29 @@ export const STORE_NAMES = {
   collections: 'collections',
   /** v19（HI-02）：片单条目（一行 = 一个作品在这一张片单里，按根标题绑） */
   collectionItems: 'collectionItems',
+  /** v20（E6/C3）：网络封面的字节缓存（归一化 URL → Blob），整表可重建，不进备份 */
+  posterCache: 'posterCache',
 } as const;
+
+/**
+ * 网络封面缓存行（E6/C3）。
+ *
+ * 主键就是**归一化后的 URL 本身**，不是它的哈希——见 `posterCacheService` 顶部：同一张图
+ * 的两个尺寸变体必须先被归一化洗成同一个键，键里保留可见的 host+path 才能让「哪张图没进缓存」
+ * 在设备日志里查得出来；哈希只把这个能力换走，换不来任何收益。
+ */
+export interface PosterCacheRecord {
+  /** 归一化后的封面地址（`normalizePosterUrl` 的产物，同时是主键） */
+  url: string;
+  blob: Blob;
+  /** `blob.size`，落库时顺手记下：字节上限要按已用量淘汰，不该每次淘汰都全表读 blob */
+  bytes: number;
+  mime: string;
+  /** 首次写入的时刻 */
+  savedAt: number;
+  /** 最近一次被界面命中的时刻（LRU 判据；索引 `by-seen` 走的就是它） */
+  lastSeenAt: number;
+}
 
 /** Web 端下载内容（技术方案 5.1） */
 export interface BlobRecord {
@@ -179,6 +201,14 @@ export interface CinemaDB extends DBSchema {
   blobs: {
     key: string;
     value: BlobRecord;
+  };
+  /** v20（E6/C3）：网络封面字节缓存，`by-seen` 供字节/条数双上限按最久未见淘汰 */
+  posterCache: {
+    key: string;
+    value: PosterCacheRecord;
+    indexes: {
+      'by-seen': number;
+    };
   };
   kv: {
     key: string;

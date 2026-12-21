@@ -12,10 +12,14 @@
  *   按媒体 id 重新查询当前 rect（虚拟列表会回收 DOM，引用必然是过期的）
  * - `sourceId` 让带鉴权的源（WebDAV / AList）走「带头取字节 → blob」：`<img>` 注不进
  *   Authorization 头，这类封面直连恒 401（D2）
+ * - 网络地址**加载失败**时才去问离线缓存（E6/C3）：命中就换成本地字节流出的 `blob:`，
+ *   飞行模式下媒体库不再是一片片名兜底图；加载**成功**时顺带回补一份字节进缓存，
+ *   下次离线就有。两条都不改变首帧渲染时机，也就不会因为多一次异步读而闪骨架。
  */
 import { computed, ref, watch } from 'vue';
 
 import { authedPosterService } from '@/services/authedPosterService';
+import { posterCacheService } from '@/services/posterCacheService';
 import { sizedImage } from '@/shared/imageSize';
 import { titlePoster } from '@/shared/posterFallback';
 
@@ -58,6 +62,10 @@ const authedSrc = ref<string | null>(null);
 const authPending = ref(false);
 /** 同一条地址可能被源 / 尺寸改动连续触发，只认最后一次的结果 */
 let authSeq = 0;
+/** 离线缓存里取回的本地图（E6/C3）：只在网络那一趟失败后才可能有值 */
+const cachedSrc = ref<string | null>(null);
+/** 缓存查询是在飞的：期间先退兜底图，查到再换（不为了等它而空一帧骨架） */
+let cacheSeq = 0;
 
 const networkSrc = computed(() => sizedImage(props.src, props.widthPx));
 
@@ -68,6 +76,8 @@ watch(
     loaded.value = false;
     fallbackFailed.value = false;
     authedSrc.value = null;
+    cachedSrc.value = null;
+    cacheSeq += 1;
     const seq = (authSeq += 1);
     // 只有「适配器会出头」的源（WebDAV / AList）才走 blob；其余保持同步渲染，不多一个 promise
     if (!url || !authedPosterService.needsHeaders(sourceId)) {
@@ -88,15 +98,59 @@ const fallbackSrc = computed(() => {
   const title = props.fallbackTitle?.trim();
   return title ? titlePoster(title) : null;
 });
-/** 鉴权源先等 blob；其余仍是「网络地址 → 生成图 → 空」 */
+/** 鉴权源先等 blob；其余仍是「网络地址 → 离线缓存 → 生成图 → 空」 */
 const shownSrc = computed(() => {
   if (authPending.value) return null;
   if (authedSrc.value) return authedSrc.value;
+  if (cachedSrc.value) return cachedSrc.value;
   const direct = networkSrc.value && !failed.value ? networkSrc.value : null;
   return direct ?? fallbackSrc.value;
 });
 const showPlaceholder = computed(() => !authPending.value && (!shownSrc.value || fallbackFailed.value));
 const loadingAttr = computed(() => (props.eager ? 'eager' : 'lazy'));
+
+/**
+ * 网络那趟没成之后问一句离线缓存（E6/C3）。
+ *
+ * 放在失败分支而不是失败之前：缓存命中与否都不该改变首帧时机——在线时网络地址本来就是
+ * 最快的那条路，多等一次 IndexedDB 读只会让海报墙闪骨架。失败后才查，代价正好落在
+ * 「没有缓存就必然退兜底图」那批位子上。
+ */
+function tryOfflineCache(url: string): void {
+  const seq = (cacheSeq += 1);
+  void posterCacheService.objectUrlFor(url).then((objectUrl) => {
+    if (seq !== cacheSeq || url !== networkSrc.value) return;
+    if (!objectUrl) return;
+    cachedSrc.value = objectUrl;
+    // 查缓存这几毫秒里界面可能已经落到「无封面」占位，图回来了要把占位收掉
+    fallbackFailed.value = false;
+  });
+}
+
+/**
+ * 图已经显示出来了，顺手把这批字节存一份到离线缓存。
+ *
+ * 同 URL 的第二次 fetch 通常直接命中浏览器自己的 HTTP 缓存，不走网络；服务层另有
+ * 「同键一会话一次 + 并发闸门 + origin 熔断」三道闸，一屏海报不会变成一屏后台请求。
+ */
+function warmOfflineCache(url: string): void {
+  if (!authedPosterService.needsHeaders(props.sourceId)) {
+    void posterCacheService.warm(url);
+    return;
+  }
+  void authedPosterService
+    .headersFor(props.sourceId)
+    .then((headers) => posterCacheService.warm(url, headers ?? undefined))
+    .catch(() => undefined);
+}
+
+function onImgLoad(): void {
+  loaded.value = true;
+  const url = shownSrc.value;
+  // blob: / data: 都是本地字节，回补等于把已经有的东西再存一遍
+  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return;
+  warmOfflineCache(url);
+}
 
 function onImgError(): void {
   if (shownSrc.value === fallbackSrc.value) fallbackFailed.value = true;
@@ -104,7 +158,16 @@ function onImgError(): void {
     // 字节拿到了却解不开：原地址同样解不开（还多半会 401），直接退兜底而不是再试一次
     authedSrc.value = null;
     failed.value = true;
-  } else failed.value = true;
+  } else if (cachedSrc.value) {
+    // 缓存里那份字节也解不开（原图本身就坏了）：丢掉这条，退兜底，不再回查——
+    // 回查会命中同一个坏字节，变成 error → 换 src → error 的死循环
+    cachedSrc.value = null;
+    failed.value = true;
+  } else {
+    failed.value = true;
+    // 网络那一趟没成（离线 / 防盗链 / 域名已死）：先问离线缓存，再退兜底图
+    if (networkSrc.value) tryOfflineCache(networkSrc.value);
+  }
 }
 </script>
 
@@ -120,7 +183,7 @@ function onImgError(): void {
       :alt="alt"
       :loading="loadingAttr"
       decoding="async"
-      @load="loaded = true"
+      @load="onImgLoad"
       @error="onImgError"
     />
 
