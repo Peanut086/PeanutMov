@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, nextTick, ref } from 'vue';
 
 import type { DownloadTask, HistoryRecord, MediaItem } from '@/types';
@@ -119,6 +119,7 @@ async function mountHome(records: HistoryRecord[], tasks: DownloadTask[], recent
   library.homeState = 'success';
 
   const wrapper = mount(HomeView, { global: { plugins: [pinia], stubs: { ContinueWatchingRow: ROW } } });
+  mounted.push(wrapper);
   await flushPromises();
   return wrapper;
 }
@@ -138,6 +139,19 @@ beforeEach(() => {
   film.request.mockReset();
   film.frames.clear();
   routerPush.mockClear();
+});
+
+/**
+ * 本文件的 wrapper 原先从不卸载，环境销毁时才被顺带拆掉，而 `tests/setup.ts` 的
+ * `document.body.innerHTML = ''` 已经把节点抽走：卸载路径走到
+ * `removeFragment → hostNextSibling(null)` 抛 `Cannot read properties of null (reading 'nextSibling')`
+ * （全量末尾那条归属本文件的 unhandled rejection，`<KeepAlive>` 那个用例最容易踩）。
+ * afterEach 按注册反序先于 setup 的清空跑，DOM 还在，卸载就是正常路径。
+ */
+const mounted: Array<{ unmount(): void }> = [];
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount();
 });
 
 describe('HomeView KeepAlive 入场动画', () => {
@@ -170,6 +184,7 @@ describe('HomeView KeepAlive 入场动画', () => {
     const wrapper = mount(Host, {
       global: { plugins: [pinia], stubs: { ContinueWatchingRow: ROW } },
     });
+    mounted.push(wrapper);
     await flushPromises();
 
     expect(wrapper.find('.home-grid__item').classes()).toContain('home-grid__item--enter');

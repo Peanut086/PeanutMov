@@ -1,6 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent } from 'vue';
 
 import type { Episode, MediaDetail, MediaItem, PlayLine } from '@/types';
@@ -121,11 +121,27 @@ async function mountDetail() {
   vi.spyOn(library, 'loadDetail').mockResolvedValue(undefined as never);
 
   const wrapper = mount(DetailView, { global: { plugins: [pinia], stubs: { EpisodeList: ListStub } } });
+  mounted.push(wrapper);
   // 两轮：第一轮把纯微任务的版本表读跑完，第二轮跨过历史那笔的宏任务，否则断言读到的是半成品
   await flushPromises();
   await flushPromises();
   return wrapper;
 }
+
+/**
+ * 本文件每个用例都挂一份详情页且原先从不卸载：`DetailView.vue:289` 那个
+ * `watch([() => item.value, () => history.items], …, { immediate: true })` 的排队作业会在
+ * 环境销毁之后才被 flush 一拍，此时模块桩已失效、`listEpisodeProgressMarks()` 返回 undefined，
+ * 于是 `.then` 抛 `Cannot read properties of undefined` —— 表现为「用例全绿但全量报 2 条
+ * unhandled rejection」（`.then` 那条栈在 `tests/views/DetailViewEpisodeMarks.spec.ts`）。
+ * 卸载会停掉 setup 里的 effect，作业不再进队列；afterEach 按注册反序先于
+ * `tests/setup.ts` 的 `document.body.innerHTML = ''` 跑，DOM 还在，卸载路径也不会踩空。
+ */
+const mounted: Array<{ unmount(): void }> = [];
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount();
+});
 
 beforeEach(() => {
   marks.list.mockReset();
