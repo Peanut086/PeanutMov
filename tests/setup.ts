@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 
+import { enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, vi } from 'vitest';
 
 /**
@@ -9,7 +10,7 @@ import { afterEach, vi } from 'vitest';
  * 2. 补齐 happy-dom 缺失的浏览器 API：`matchMedia`、`ResizeObserver`、
  *    `IntersectionObserver`、`scrollTo`、`URL.createObjectURL`、`MediaError`
  * 3. 静默 Vue 的 warn（组件测试关注断言，不关注噪音）
- * 4. 每个用例后清理 DOM
+ * 4. 每个用例后清理 DOM，并自动卸载该用例挂载的根组件（见文件末尾 `enableAutoUnmount`）
  */
 
 /* ---------- matchMedia ---------- */
@@ -130,3 +131,18 @@ afterEach(() => {
     document.documentElement.removeAttribute('data-theme');
   }
 });
+
+/**
+ * B7：全局卸载（原先靠各 spec 自觉 `unmount()`，实测 627 个文件里 93 个从不卸载）。
+ *
+ * 用例跑完不卸载，组件的 effect 就一直挂在环境里：环境销毁后那些仍在排队的 watcher 作业
+ * 还会被 flush 一拍，撞上已失效的模块桩（`.then` of undefined）或已被上面
+ * `document.body.innerHTML = ''` 抽走的 DOM（`removeFragment → hostNextSibling(null)`），
+ * 表现为「用例全绿但整轮报 unhandled rejection」。`a7035b2` 手收了踩中的两个文件，
+ * 这一笔收掉整类。
+ *
+ * 注册顺序决定成败：Vitest 的 `afterEach` 按注册的**反序**执行，本钩子必须在上面的 DOM
+ * 清空之后注册，才能在节点还在的时候卸载；反了就是给每个用例造一个新崩溃。
+ * VTU 的 `enableAutoUnmount` 只允许注册一次（重复调用直接抛），所以只写在这一个入口。
+ */
+enableAutoUnmount(afterEach);

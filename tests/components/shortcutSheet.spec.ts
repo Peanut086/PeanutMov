@@ -11,8 +11,8 @@
  * `BottomSheet` 用最简桩：它自己那套拖拽/焦点陷阱由 `BottomSheet.spec.ts` 负责，
  * 这里全渲染只会让「第几行」变得不可靠。
  */
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { afterEach, describe, expect, it } from 'vitest';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { describe, expect, it } from 'vitest';
 
 import ShortcutSheet from '@/components/settings/ShortcutSheet.vue';
 import { DEFAULT_SHORTCUTS, SHORTCUT_SLOTS, type ShortcutMap } from '@/player/keyboardActions';
@@ -47,8 +47,9 @@ function emitsSave(wrapper: VueWrapper): ShortcutMap | undefined {
   return calls ? (calls[calls.length - 1]![0] as ShortcutMap) : undefined;
 }
 
-// 面板的捕获监听挂在 `window` 上，不自动卸载的话上一节的捕获态会吃掉下一节的按键
-enableAutoUnmount(afterEach);
+// 面板的捕获监听挂在 `window` 上，不自动卸载的话上一节的捕获态会吃掉下一节的按键。
+// 这笔原先由本文件自己 `enableAutoUnmount(afterEach)`，现由 `tests/setup.ts` 全局注册
+// （VTU 只允许注册一次，这里再调一次会让整个文件加载失败）。
 
 describe('ShortcutSheet · 键位捕获（X4）', () => {
   it('18 档逐档成行，出厂态念默认键位且不给自己添堵', () => {
