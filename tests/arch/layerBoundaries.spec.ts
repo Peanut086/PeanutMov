@@ -17,6 +17,9 @@
  *    备份分享出去的 `https://localhost/_capacitor_file_/…` 是只属于本应用 WebView 的虚拟主机，
  *    `@capacitor/share` 只把 `file:` 开头的 url 送进 FileProvider，http 形态会被当成一段纯文本链接，
  *    系统面板回「没有任何推荐的分享对象」。分享必须走 `toShareUrl` 或手拼 `file://`。
+ * 6. C5：`services` / `stores` / `data` 对 `@/sources/**` 的**值**依赖只许落在接缝清单上，
+ *    且引用文件数与清单严格相等；适配器的**类**本身一律不许出 `src/sources/`。
+ *    （`KvSchema` ↔ 登记表的等集校验另在 `tests/arch/kvSchemaParity.spec.ts`。）
  *
  * 关于「会不会误伤」：每条规则都配了一条**正控制**（同一段代码里必须能抓到人造违规），
  * 防止正则退化成永真断言。扫描口径见 `srcOf`/`literalsOf`：字符串字面量按 token 取，
@@ -64,6 +67,58 @@ const SOURCES_IMPORT_BASELINE = [
 
 /** 表现层口径：视图、组件，以及 B3 之后承接业务逻辑的组合式函数 */
 const PRESENTATION_SCOPE = /^src\/(views|components|composables)\//;
+
+/**
+ * C5：`services` / `stores` / `data` 对 `@/sources/**` 的**值**依赖清单（按被依赖模块计）。
+ *
+ * B10 把表现层守住了，剩下的 76 处值依赖（18 个模块）留在服务层里，此前无人认领。C5 没有把它们
+ * 一股脑搬走——逐条看过后分三类，各自写进 `reason`：
+ * - **门面**：`registry` 就是服务层访问适配层的唯一入口，这类依赖是设计本身；
+ * - **基建**：HTTP 客户端、错误映射、超时窗口、解析器——它们住在 `src/sources/` 只是因为
+ *   当年从适配器里长出来，服务层用它们是正当需求；
+ * - **纯函数错位**：标题归一化 / 文件名解析 / 直播清单解析这类无状态文本函数，**本该在
+ *   `src/shared/`**，是 C5 后续该做的搬迁（改一次动 30+ 文件，与在途批次交叉，不在本批半做）。
+ *
+ * 口径：模块必须列在这里，且**引用它的文件数与 `files` 严格相等**——新增一处耦合、或搬掉一处，
+ * 都要改这一页，评审看得见；把适配器**类**本身递出 `src/sources/` 则是另一条硬禁令（下一条规则）。
+ */
+const SOURCES_SEAM_MODULES: Record<string, { files: number; reason: string }> = {
+  '@/sources/registry': { files: 5, reason: '门面：服务层拿适配器的唯一入口' },
+  '@/sources/base/httpClient': { files: 11, reason: '基建：统一的 HTTP/超时/重试通道' },
+  '@/sources/base/BaseAdapter': { files: 1, reason: '基建：healthOfError 把源错误映射成健康度' },
+  '@/sources/base/normalize': { files: 1, reason: '基建：分类/格式归一化（demo 种子在用它）' },
+  '@/sources/probeWindow': { files: 1, reason: '基建：探活窗口口径与适配器同源' },
+  '@/sources/pipeline/scheduler': { files: 1, reason: '基建：抓取调度（导入侧嗅探用 crawl）' },
+  '@/sources/pipeline/detectors': { files: 1, reason: '基建：订阅载荷类型嗅探' },
+  '@/sources/pipeline/jsonTolerant': { files: 1, reason: '基建：容错 JSON 解析' },
+  '@/sources/mapping/TitleNormalizer': { files: 5, reason: '纯函数错位：标题归一化应在 shared/' },
+  '@/sources/douban/playMatch': { files: 11, reason: '纯函数错位：标题工具寄生在豆瓣播放匹配里' },
+  '@/sources/mapping/localFileNameParser': { files: 3, reason: '纯函数错位：文件名解析应在 shared/' },
+  '@/sources/mapping/localMetadata': { files: 3, reason: '纯函数错位：NFO 读取应在 shared/' },
+  '@/sources/mapping/EpisodeMappingService': { files: 1, reason: '纯函数错位：选集打分应在 shared/' },
+  '@/sources/live/liveParsers': { files: 2, reason: '纯函数错位：直播清单解析应在 shared/' },
+  '@/sources/live/liveExtras': { files: 1, reason: '纯函数错位：直播扩展字段解析应在 shared/' },
+  '@/sources/douban/doubanClient': { files: 1, reason: '源侧协议细节：豆瓣 API 客户端（榜单分类）' },
+  '@/sources/douban/doubanRuntime': { files: 1, reason: '装配根：bootstrap 启动时注入豆瓣运行时开关' },
+  '@/sources/spider/SpiderAdapter': { files: 1, reason: '源侧状态读数：原生承载/预热预算两个判定函数' },
+};
+
+/** 适配器的类本身不许递到 `src/sources/` 之外——服务层只能经 `registry` 拿到实例 */
+const ADAPTER_CLASS_NAME = /^(Base|Site|Spider|Alist|Jellyfin|WebDav|Demo|Douban)Adapter$/;
+
+/** 非表现层、又不在源适配层内部的三层：C5 的扫描面 */
+const SERVICE_SCOPE = /^src\/(services|stores|data)\//;
+
+/** 一段源码里对 `@/sources/**` 的值依赖（纯类型 import 不计）：`{ module, name }` */
+function sourcesValueDeps(code: string): { module: string; name: string }[] {
+  const hits: { module: string; name: string }[] = [];
+  for (const m of code.matchAll(IMPORT_STMT)) {
+    if (!m[2].startsWith('@/sources/')) continue;
+    if (isTypeOnly(m[1])) continue;
+    for (const name of importedNames(m[1])) hits.push({ module: m[2], name });
+  }
+  return hits;
+}
 
 /** 备份白名单的字面快照（迁移前后必须一致；改动它属于安全评审） */
 const BACKUP_ALLOWLIST_SNAPSHOT = {
@@ -234,6 +289,54 @@ describe('B10② 分层边界守卫', () => {
     expect(isTypeOnly('type { LiveChannel }')).toBe(true);
     expect(isTypeOnly('{ httpClient, type HttpRequestOptions }')).toBe(false);
     expect(importedNames('{ a, type B }')).toEqual(['a', 'B']);
+  });
+
+  it('C5：服务侧三层对 @/sources/** 的值依赖落在接缝清单内且文件数不漂移', () => {
+    const users = new Map<string, Set<string>>();
+    for (const rel of files) {
+      if (!SERVICE_SCOPE.test(rel)) continue;
+      for (const hit of sourcesValueDeps(srcOf(rel))) {
+        let set = users.get(hit.module);
+        if (!set) {
+          set = new Set<string>();
+          users.set(hit.module, set);
+        }
+        set.add(rel);
+      }
+    }
+    const unlisted = [...users.keys()].filter((mod) => !(mod in SOURCES_SEAM_MODULES));
+    expect(unlisted, '新增的源适配层模块依赖——要么改成走 registry，要么在清单里写清理由').toEqual([]);
+    const drifted = [...users.entries()]
+      .filter(([mod, set]) => set.size !== SOURCES_SEAM_MODULES[mod]?.files)
+      .map(([mod, set]) => `${mod}: 清单 ${SOURCES_SEAM_MODULES[mod]?.files ?? '-'} / 实际 ${set.size}`);
+    for (const [mod, spec] of Object.entries(SOURCES_SEAM_MODULES)) {
+      if (!users.has(mod) && spec.files > 0) drifted.push(`${mod}: 清单 ${spec.files} / 实际 0（已清零，删掉这条）`);
+    }
+    expect(drifted, '引用文件数变了——把 SOURCES_SEAM_MODULES 同步改掉即可').toEqual([]);
+  });
+
+  it('C5：适配器类本身不出 `src/sources/`（服务层只经 registry 拿实例）', () => {
+    const hits: string[] = [];
+    for (const rel of files) {
+      if (rel.startsWith('src/sources/')) continue;
+      if (!/^(src\/(services|stores|data|views|components|composables))\//.test(rel)) continue;
+      for (const hit of sourcesValueDeps(srcOf(rel))) {
+        if (ADAPTER_CLASS_NAME.test(hit.name)) hits.push(`${rel} :: ${hit.name}`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it('C5 正控制：清单外模块与适配器类 import 都会被抓到，同模块的函数 import 不误报', () => {
+    const fake = "import { SpiderAdapter, isNativeBearingSpiderSource } from '@/sources/spider/SpiderAdapter';";
+    const hits = sourcesValueDeps(fake);
+    expect(hits.map((h) => h.name)).toEqual(['SpiderAdapter', 'isNativeBearingSpiderSource']);
+    expect(hits.filter((h) => ADAPTER_CLASS_NAME.test(h.name)).map((h) => h.name)).toEqual(['SpiderAdapter']);
+    expect(hits.every((h) => h.module in SOURCES_SEAM_MODULES)).toBe(true);
+
+    const offList = sourcesValueDeps("import { magic } from '@/sources/spider/JarGuard';");
+    expect(offList.map((h) => h.module)).toEqual(['@/sources/spider/JarGuard']);
+    expect(offList.every((h) => h.module in SOURCES_SEAM_MODULES)).toBe(false);
   });
 
   it('登记的键唯一，且字面量只在登记表/冻结层出现一次', () => {

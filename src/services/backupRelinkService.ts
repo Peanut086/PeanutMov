@@ -155,7 +155,7 @@ export async function getRelinkReport(sessionId: string): Promise<RelinkReport> 
 }
 
 /** 一次匹配跑掉的证据台账（`unhashed` 未核算、`hashUsed` 采样次数、`cappedGroups` 候选触顶格数） */
-interface RelinkMatchStats {
+export interface RelinkMatchStats {
   unhashed: number;
   hashUsed: number;
   cappedGroups: number;

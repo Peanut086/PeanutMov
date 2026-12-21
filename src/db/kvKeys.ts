@@ -19,7 +19,8 @@
  *   属于安全评审：kv 里既有用户数据，也有 `backup-encryption-key` 这种 PBKDF2 派生密钥；
  * - `KvSchema` 写的是「落库形状」。它是查表用的契约，不是编译器闸门——防御式读取
  *   （老数据可能是任意形状）仍应 `kvRepo.get<unknown>(key)` 再 normalize，本表不拦这种读法。
- *   真正的闸门在守卫测试里：`kvRepo.*` 的键位不许出现裸字面量，视图/组件不许 import 数据层；
+ *   真正的闸门在守卫测试里：`kvRepo.*` 的键位不许出现裸字面量，视图/组件不许 import 数据层，
+ *   `KvSchema` 与登记表必须两侧等集（C5）；
  * - 本页对服务层只有 `import type` 依赖（构建期擦除，不产生 db → services 的运行时反向边）。
  */
 import {
@@ -55,6 +56,7 @@ import type { AppSettings, BackupRecord, CleanupUndoEntry, LocalScanIgnoreRecord
 import type { MediaMergeRelation } from '@/services/mediaMerge';
 import type { LocalProgressRecord } from '@/types/playbackLocator';
 import type { LocalSavedView } from '@/services/localSavedViewService';
+import type { RelinkMatchStats } from '@/services/backupRelinkService';
 
 /* ---------- 历史键（字面量仍在 `@/shared/constants`，此处收口为登记表条目） ---------- */
 export {
@@ -324,15 +326,18 @@ export interface KvSchema {
   [key: `local-preferred-version:${string}`]: string;
   [key: `local-progress:${string}`]: LocalProgressRecord;
   [key: `relink-journal:${string}`]: RelinkApplyJournal;
+  [key: `relink-stats:${string}`]: Record<string, RelinkMatchStats>;
   [key: `local-scan-ignored:${string}`]: LocalScanIgnoreRecord;
 }
 
 /* ---------- 备份白名单（从本页派生，集合内容受守卫测试锁定） ---------- */
 
 /**
- * 登记表里的全部精确键，供守卫测试反查「同一个字面量不在别处再出现」。
- * 注意：`KvSchema` 的键位是类型，运行时拿不到——这条清单与它的一致性靠人工维护，
- * 测试只能保证「列出的键唯一且单主」，不能保证「每个 KvSchema 条目都登记了」。
+ * 登记表里的全部精确键，供守卫测试反查两件事：「同一个字面量不在别处再出现」
+ * （`tests/arch/layerBoundaries.spec.ts`）与「和 `KvSchema` 的键位两侧等集」
+ * （`tests/arch/kvSchemaParity.spec.ts`，C5）。后者用编译器 API 直接解析本页的接口成员，
+ * 所以「`KvSchema` 加了一条、登记表漏登记」不再是人工口径——首跑就是它抓出
+ * `relink-stats:` 有键有读写点却没进 schema。
  */
 export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_SETTINGS,
@@ -365,7 +370,8 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_LOCAL_SAVED_VIEWS,
 ];
 
-/** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键） */
+/** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键）；
+ *  每条都必须在 `KvSchema` 里有同前缀的模板串键位，反向亦然（`kvSchemaParity`） */
 export const KV_PREFIX_KEYS: readonly string[] = [
   KV_PREFIX_DANMAKU_LIKES,
   KV_PREFIX_PALETTE,
