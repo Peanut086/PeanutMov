@@ -37,7 +37,8 @@ const downloadService = stripComments(read('src', 'services', 'downloadService.t
 const downloadStore = stripComments(read('src', 'stores', 'downloadStore.ts'));
 const backupService = stripComments(read('src', 'services', 'backupService.ts'));
 const migrations = stripComments(read('src', 'db', 'migrations.ts'));
-const types = stripComments(read('src', 'types', 'index.ts'));
+/** B5（2026-12-21）：`danmakuPrefetch` 随类型契约拆进了下载域文件 */
+const types = stripComments(read('src', 'types', 'download.ts'));
 const downloadItem = stripComments(read('src', 'components', 'download', 'DownloadItem.vue'));
 const iconDanmaku = stripComments(read('src', 'components', 'icons', 'IconDanmaku.vue'));
 

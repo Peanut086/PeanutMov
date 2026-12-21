@@ -218,7 +218,8 @@ describe('投影的消费面（不得被当事实源引用）', () => {
 });
 
 describe('投影不进备份面（HI-01 决策 W2 + PL-02 决策 V4 同口径）', () => {
-  const types = src('src/types/index.ts');
+  /** B5（2026-12-21）：`BackupFile` / `BackupImportReport` 随类型契约拆进了下载备份域文件 */
+  const types = src('src/types/backup.ts');
   const backup = src('src/services/backupService.ts');
 
   it('BackupFile 与 BackupImportReport 里都没有投影字段', () => {

@@ -28,7 +28,8 @@ const WORKER_SOURCE = 'src/workers/backupParse.worker.ts';
 const WORKER_CLIENT_SOURCE = 'src/services/backupParseWorkerClient.ts';
 const PARSE_SOURCE = 'src/services/backupParse.ts';
 const STREAM_SOURCE = 'src/services/backupStream.ts';
-const TYPES_SOURCE = 'src/types/index.ts';
+/** B5（2026-12-21）：类型契约按域拆文件，本守卫要的那几个接口都在下载备份域 */
+const TYPES_SOURCE = 'src/types/backup.ts';
 
 function sourceOf(rel: string): string {
   return readFileSync(join(ROOT, rel), 'utf8');

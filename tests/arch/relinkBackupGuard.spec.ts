@@ -156,8 +156,11 @@ const EXPORT_SOURCE = 'src/services/backupLocalLibrary.ts';
 /** HI-02 批次 C：片单域快照是第二个导出侧，规则 ① 同样适用（条目里那格 `nav` 是本机身份的宿主） */
 const COLLECTIONS_EXPORT_SOURCE = 'src/services/backupCollections.ts';
 const PURGE_SOURCE = 'src/services/localScanService.ts';
-/** 备份文档里本地片库那部分的类型定义（结构与导出实现分处两文件，两条都要扫） */
-const TYPES_SOURCE = 'src/types/index.ts';
+/**
+ * 备份文档里本地片库那部分的类型定义（结构与导出实现分处两文件，两条都要扫）。
+ * B5（2026-12-21）：类型契约按域拆文件后，重关联节点在 `relink.ts`、片单快照节点在 `backup.ts`。
+ */
+const TYPES_SOURCES = ['src/types/relink.ts', 'src/types/backup.ts'];
 const NODE_INTERFACES = [
   'BackupLocalRootNode',
   'BackupLocalFileNode',
@@ -189,6 +192,8 @@ const STAGING_ALLOWLIST = new Set([
   'src/services/localScanService.ts',
   'src/shared/constants.ts',
   'src/types/index.ts',
+  // B5 拆分后类型契约分散在域文件里，暂存表的字段说明随之搬迁
+  ...TYPES_SOURCES,
 ]);
 
 /** 暂存表的标识符（quoted store 名 / 仓储 / `STORE_NAMES.x`），刻意不含 `relinkItems` 裸词——那是字段名 */
@@ -218,7 +223,7 @@ describe('备份重关联守卫（BK-02）', () => {
     for (const fn of ['collectCollections', 'toItemNode']) {
       for (const key of nonPortableKeysOf(bodyOf(collectionsSource, fn))) hits.push(`${fn} -> ${key}`);
     }
-    const types = sourceOf(TYPES_SOURCE);
+    const types = TYPES_SOURCES.map(sourceOf).join('\n');
     for (const name of NODE_INTERFACES) {
       for (const key of nonPortableKeysOf(interfaceBodyOf(types, name))) hits.push(`${name} -> ${key}`);
     }
