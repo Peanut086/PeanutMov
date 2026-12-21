@@ -328,6 +328,26 @@ describe('C2 数据一致性巡检', () => {
     expect((await dataConsistencyService.repair('stale-merge-edge')).removed).toBe(0);
   });
 
+  it('合并边台账触顶：两族判据都算未判，修复也中止（不拿扫到一半的边做删除裁决）', async () => {
+    await seedWorld();
+    vi.spyOn(kvRepo, 'scanPrefix').mockImplementation(async (_prefix, _limit, onRow) => {
+      onRow(`${KV_PREFIX_MEDIA_MERGE}丁剧`, { into: '甲剧', at: NOW });
+      return { rows: 20_001, truncated: true };
+    });
+
+    const report = await dataConsistencyService.inspect(NOW);
+    expect(report.overCap).toContain('mergeEdges');
+    for (const kind of ['stale-merge-edge', 'loop-merge-edge']) {
+      expect(findingOf(report.findings, kind).evidence, kind).toBe('unavailable');
+      expect(findingOf(report.findings, kind).count, kind).toBeNull();
+      expect(findingOf(report.findings, kind).repairable, kind).toBe(false);
+    }
+    // 台账那一格照旧给数（它是「扫到的条数」），但「本轮未扫」里点名了 mergeEdges
+    expect(report.census.mergeEdges).toBe(1);
+    expect((await dataConsistencyService.repair('stale-merge-edge')).removed).toBe(0);
+    expect(await kvRepo.get(`${KV_PREFIX_MEDIA_MERGE}丁剧`)).not.toBeNull();
+  });
+
   it('超出单次快照上限时中止修复，不做不可回退的批量删除', async () => {
     await seedWorld();
     // 现场造 2001 行没有意义（`saveVia` 会按 `HISTORY_MAX` 淘汰），越界判定看的是全量集合本身，

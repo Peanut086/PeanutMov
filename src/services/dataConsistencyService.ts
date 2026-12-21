@@ -148,17 +148,24 @@ async function scanLocalRoots(): Promise<{ roots: Set<string> | null; total: num
   return { roots, total };
 }
 
-/** 读 `media.merge.*` 的原始边（含写入时刻 `at`，`mediaMerge.table` 把它丢了，巡检要用） */
-async function readMergeEdges(): Promise<Array<[string, MediaMergeRelation]>> {
-  const keys = (await kvRepo.keys()).filter((key) => key.startsWith(KV_PREFIX_MEDIA_MERGE));
+/**
+ * 读 `media.merge.*` 的原始边（含写入时刻 `at`，`mediaMerge.table` 把它丢了，巡检要用）。
+ *
+ * 用 `scanPrefix` 而不是 `keys()` + 逐键 `get()`：`keys()` 是无上限的 `getAllKeys()`，而 kv 里
+ * 同时住着随片库无界增长的键（`local-progress:` 每集一条），全库取键再过滤、再一键一个事务回读，
+ * 代价正好落在健康中心挂载那一刻。游标一次走完，触顶就主动收工并如实报「没扫完」。
+ */
+async function readMergeEdges(): Promise<{ rows: Array<[string, MediaMergeRelation]>; overCap: boolean }> {
   const rows: Array<[string, MediaMergeRelation]> = [];
-  for (const key of keys) {
-    const value = await kvRepo.get<unknown>(key);
+  const scan = await kvRepo.scanPrefix<unknown>(KV_PREFIX_MEDIA_MERGE, CONSISTENCY_SCAN_CAP + 1, (key, value) => {
     // 防御式读取，与 `mediaMerge.rawEdges` 同立场：kv 是手改得到的通道，形状不对的条目跳过而不是抛
-    if (typeof (value as MediaMergeRelation | null)?.into !== 'string' || !(value as MediaMergeRelation).into) continue;
+    if (typeof (value as MediaMergeRelation | null)?.into !== 'string' || !(value as MediaMergeRelation).into) {
+      return undefined;
+    }
     rows.push([key, value as MediaMergeRelation]);
-  }
-  return rows;
+    return undefined;
+  });
+  return { rows, overCap: scan.truncated };
 }
 
 /* ------------------------------------------------------------------ 判据 */
@@ -336,7 +343,7 @@ export const dataConsistencyService = {
   /**
    * 只读巡检：六条判据各算一遍，不写库、不改任何标记。
    *
-   * 健康中心挂载即跑（同 `LoadFailurePanel`），正常量级下是几毫秒的三段 `getAll`；
+   * 健康中心挂载即跑（同 `LoadFailurePanel`），正常量级下是几毫秒：四张表各一次带上限的读，
    * 台账触顶时对应判据退化为 `unavailable` 而不是 0。
    */
   async inspect(now = Date.now()): Promise<ConsistencyReport> {
@@ -348,7 +355,7 @@ export const dataConsistencyService = {
       loadCapped(() => downloadRepo.count(), () => downloadRepo.listAll()),
       scanLocalRoots(),
     ]);
-    const mergeEdges = await readMergeEdges();
+    const merge = await readMergeEdges();
 
     const overCap = [
       ...(sources.rows === null ? ['sources'] : []),
@@ -356,6 +363,7 @@ export const dataConsistencyService = {
       ...(history.rows === null ? ['history'] : []),
       ...(downloads.rows === null ? ['downloads'] : []),
       ...(local.roots === null ? ['localWorks'] : []),
+      ...(merge.overCap ? ['mergeEdges'] : []),
     ];
     const sourceIds = sources.rows ? new Set(sources.rows.map((row) => row.id)) : null;
     const mediaIds = media.rows ? new Set(media.rows.map((row) => row.id)) : null;
@@ -372,14 +380,15 @@ export const dataConsistencyService = {
       downloads.rows?.filter((task) => task.status === 'completed' && !task.integrity).length ?? 0;
 
     // 引用面：条目标题、历史标题、下载标题、本地作品标题，都先洗成根再比
-    const edgeCap = media.rows === null || history.rows === null || downloads.rows === null || local.roots === null;
+    const edgeCap =
+      media.rows === null || history.rows === null || downloads.rows === null || local.roots === null || merge.overCap;
     const referenced = new Set<string>();
     for (const row of media.rows ?? []) referenced.add(normalizeMediaRoot(row.title));
     for (const row of history.rows ?? []) referenced.add(normalizeMediaRoot(row.title));
     for (const task of downloads.rows ?? []) referenced.add(normalizeMediaRoot(task.title));
     for (const root of local.roots ?? []) referenced.add(root);
 
-    const { stale: staleEdges, loop: loopEdges } = classifyEdges(mergeEdges, edgeCap ? null : referenced);
+    const { stale: staleEdges, loop: loopEdges } = classifyEdges(merge.rows, edgeCap ? null : referenced);
 
     const { findings } = buildFindings({
       sourceIds,
@@ -403,7 +412,7 @@ export const dataConsistencyService = {
         history: history.total,
         downloads: downloads.total,
         localWorks: local.total,
-        mergeEdges: mergeEdges.length,
+        mergeEdges: merge.rows.length,
       },
       overCap,
       findings,
@@ -581,7 +590,9 @@ export const dataConsistencyService = {
             ...local.roots,
           ])
         : null;
-    const groups = classifyEdges(await readMergeEdges(), referenced);
+    const merge = await readMergeEdges();
+    // 边自己触顶也算「判不了」：拿一批扫到一半的边去删，就是照着不完整的账做破坏性裁决
+    const groups = classifyEdges(merge.rows, referenced && !merge.overCap ? referenced : null);
     return kind === 'stale-merge-edge' ? groups.stale : groups.loop;
   },
 
