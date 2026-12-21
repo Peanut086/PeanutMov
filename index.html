@@ -11,6 +11,10 @@
     <meta name="format-detection" content="telephone=no" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <!-- E1/C4：Web 端可安装 + 离线壳。图标同时供 iOS 主屏使用；SW 由 main.ts 仅在 Web 注册 -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>PeanutMov</title>
     <style>
       /* 启动骨架：内联以避免首屏样式阻塞；底色与 tokens.css 双主题基线一致 */

@@ -62,6 +62,9 @@ const IS_NATIVE_BASELINE: Record<string, number> = {
   'src/services/subscriptionLifecycleService.ts': 1,
   'src/services/urlLivenessProbe.ts': 1,
   'src/shared/logBus.ts': 1,
+  // C4 随批登记：应用壳注册的第一道闸门就是「是不是原生容器」——APK 与 Web 共用同一份产物，
+  // 原生侧必须早于任何浏览器 API 探测退出，这条用法正是本模块存在的理由
+  'src/shared/pwaShell.ts': 1,
   'src/sources/site/SiteAdapter.ts': 1,
   'src/sources/site/playPageResolver.ts': 1,
   'src/sources/spider/SpiderAdapter.ts': 4,

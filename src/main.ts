@@ -1,4 +1,5 @@
 import { installConsoleCapture } from "@/shared/logBus";
+import { registerAppShell } from "@/shared/pwaShell";
 import { restoreLogLevel } from "@/native/logs";
 
 // P1：安装 console 捕获（必须在所有业务代码之前，确保 logger.* 和裸 console.* 都被记录）
@@ -147,6 +148,10 @@ async function bootstrap(): Promise<void> {
   app.use(router);
   await router.isReady();
   app.mount("#app");
+
+  // E1/C4：Web 端应用壳离线缓存。放在挂载之后且不 await——注册与预缓存不该占首帧，
+  // 而原生容器里这条恒为 skip:native（判定见 pwaShell，四道闸门逐条有测试钉住）。
+  void registerAppShell();
 }
 
 void bootstrap();

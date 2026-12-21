@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { cspHtmlPlugin } from './build/csp';
+import { swPrecachePlugin } from './build/swPrecache';
 
 // 直接读取 package.json 版本号，避免 npx vite build 时 process.env.npm_package_version 为 "0.0.0"
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8'));
 const appVersion = pkg.version ?? '0.0.0';
 
 export default defineConfig({
-  plugins: [vue(), cspHtmlPlugin()],
+  plugins: [vue(), cspHtmlPlugin(), swPrecachePlugin()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
