@@ -622,6 +622,15 @@ export const LOCAL_NFO_BUDGET_PER_RUN = 200;
 export const LOCAL_NFO_PARSE_VER = 1;
 /** 一次读回多少行 NFO 元数据用于 join（行 = 一个有可用 NFO 的目录，量级小于 `localWorks`） */
 export const LOCAL_METADATA_SCAN_CAP = 20_000;
+/**
+ * B4｜`workMetadataRepo.loadMap()` 整表游标结果的内存备忘存活时长（毫秒）。
+ *
+ * 取 15 秒的理由：这一份游标只在「年代排序 / 四维筛选 / 筛选项清单」时被要，一次开屏往往连着
+ * 要好几遍（敲一个字查一遍），而 `workMetadata` 只在扫完一轮 nfo 之后才变。命中的同时还会用
+ * `count()` 复核一次行数，所以绕过仓储的整表写（备份恢复、根清账）不必等满 TTL 就能失效；
+ * TTL 只兜「行数不变的原地改写」这一种，把它压到用户感知不到的一次交互之内。
+ */
+export const LOCAL_METADATA_MAP_CACHE_TTL_MS = 15_000;
 
 /* ---------- 本地搜索索引（SE-01） ---------- */
 /**

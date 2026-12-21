@@ -15,7 +15,7 @@
  */
 import { withTx } from '@/db/index';
 import { STORE_NAMES, type CinemaReadTx, type CinemaTx } from '@/db/schema';
-import { LOCAL_METADATA_SCAN_CAP, LOCAL_WORKS_REBUILD_BATCH } from '@/shared/constants';
+import { LOCAL_METADATA_MAP_CACHE_TTL_MS, LOCAL_METADATA_SCAN_CAP, LOCAL_WORKS_REBUILD_BATCH } from '@/shared/constants';
 import type { LocalWorkMetadata } from '@/types';
 
 /** 写前还原成纯值（同 `localWorksRepo.toStorable`）：`provenance` 若来自响应式容器会 DataCloneError */
@@ -35,6 +35,15 @@ async function deleteByRootVia(tx: CinemaTx, rootId: string): Promise<number> {
   return keys.length;
 }
 
+/** 整根替换的事务体：先删该根旧行，再分批写新行，返回删掉的旧行数 */
+async function replaceVia(tx: CinemaTx, rootId: string, rows: LocalWorkMetadata[]): Promise<number> {
+  const removed = await deleteByRootVia(tx, rootId);
+  for (let i = 0; i < rows.length; i += LOCAL_WORKS_REBUILD_BATCH) {
+    await putBatchVia(tx, rows.slice(i, i + LOCAL_WORKS_REBUILD_BATCH));
+  }
+  return removed;
+}
+
 async function countByRootVia(tx: CinemaReadTx, rootId: string): Promise<number> {
   return tx.objectStore(STORE_NAMES.workMetadata).index('by-root').count(rootId);
 }
@@ -48,6 +57,59 @@ async function pickVia(tx: CinemaReadTx, workIds: string[]): Promise<LocalWorkMe
   const store = tx.objectStore(STORE_NAMES.workMetadata);
   const hits = await Promise.all(workIds.map((id) => store.get(id)));
   return hits.filter((row): row is LocalWorkMetadata => Boolean(row));
+}
+
+type MetadataMapRead = { byWork: Map<string, LocalWorkMetadata>; truncated: boolean };
+
+/**
+ * B4｜整表游标的内存备忘。
+ *
+ * 这份游标只在「年代排序 / 四维筛选 / 筛选项清单」那一轮被要，而一次开屏往往连着要好几遍
+ * （敲一个字查一遍、清单再查一遍）——每遍都是最多 `LOCAL_METADATA_SCAN_CAP` 行的流式读。
+ * 表本身按口径「量级小于 `localWorks`」，但片库大起来时这笔就是每次交互的固定开销。
+ *
+ * 三道闸门，任一条不过就重扫：
+ *
+ * 1. 本仓储的写（`replaceRoot` / `deleteByRoot` / `removeMany`）当场作废——nfo 采集那一轮必然走这里。
+ * 2. 命中前用一次 O(1) 的 `count()` 复核行数：备份恢复、根清账这类**绕过本仓储**的整表写不会来敲门，
+ *    但它们的增删一定改行数。不为这件事建索引（`workMetadata` 的索引建了删不掉，升级规则 1）。
+ * 3. TTL 只兜「行数一模一样的原地改写」，取 15 秒（见常量注释）。
+ *
+ * 命中的 `Map` 在多轮之间是同一个对象：两个消费面都只读（查表与遍历），别往里写；
+ * 整库换了数据而要立刻看见新值，调 `__resetCache()`（测试的 `resetAll()` 就是这么接的）。
+ */
+interface MetadataMapCache {
+  limit: number;
+  finishedAt: number;
+  /** 扫描那一轮表里的总行数，命中时用它复核 */
+  rows: number;
+  result: MetadataMapRead;
+}
+
+let metadataMapCache: MetadataMapCache | null = null;
+
+/** 失效计数：扫描期间发生的写会让「这次扫出来的结果」过期，不能扫完再写回缓存 */
+let metadataMapEpoch = 0;
+let metadataMapPending: Promise<MetadataMapRead> | null = null;
+
+function invalidateMetadataMap(): void {
+  metadataMapEpoch += 1;
+  metadataMapCache = null;
+  metadataMapPending = null;
+}
+
+/**
+ * 写入口的敲门姿势：写前写后各作废一次。
+ * 写前那次是为了让「写之前就开始的那轮扫描」扫完也不认领结果（见 `loadMap` 里的 epoch 守卫）；
+ * 写后那次是兜住「写进行为与并发读交叉排队」——顶多多扫一遍，不会把旧值续命。
+ */
+async function viaWriteTx<T>(run: () => Promise<T>): Promise<T> {
+  invalidateMetadataMap();
+  try {
+    return await run();
+  } finally {
+    invalidateMetadataMap();
+  }
 }
 
 export const workMetadataRepo = {
@@ -87,13 +149,12 @@ export const workMetadataRepo = {
    */
   async removeMany(workIds: string[], tx?: CinemaTx): Promise<number> {
     if (workIds.length === 0) return 0;
-    const run = async (inner: CinemaTx): Promise<number> => {
+    const del = async (inner: CinemaTx): Promise<number> => {
       const store = inner.objectStore(STORE_NAMES.workMetadata);
       for (const id of workIds) await store.delete(id);
       return workIds.length;
     };
-    if (tx) return run(tx);
-    return withTx(['workMetadata'], 'readwrite', run);
+    return viaWriteTx(() => (tx ? del(tx) : withTx(['workMetadata'], 'readwrite', del)));
   },
 
   /**
@@ -108,25 +169,16 @@ export const workMetadataRepo = {
     rows: LocalWorkMetadata[],
     tx?: CinemaTx,
   ): Promise<number> {
-    if (tx) {
-      const removed = await deleteByRootVia(tx, rootId);
-      for (let i = 0; i < rows.length; i += LOCAL_WORKS_REBUILD_BATCH) {
-        await putBatchVia(tx, rows.slice(i, i + LOCAL_WORKS_REBUILD_BATCH));
-      }
-      return removed;
-    }
-    return withTx(['workMetadata'], 'readwrite', async (inner) => {
-      const removed = await deleteByRootVia(inner, rootId);
-      for (let i = 0; i < rows.length; i += LOCAL_WORKS_REBUILD_BATCH) {
-        await putBatchVia(inner, rows.slice(i, i + LOCAL_WORKS_REBUILD_BATCH));
-      }
-      return removed;
+    return viaWriteTx(() => {
+      if (tx) return replaceVia(tx, rootId, rows);
+      return withTx(['workMetadata'], 'readwrite', (inner) => replaceVia(inner, rootId, rows));
     });
   },
 
   async deleteByRoot(rootId: string, tx?: CinemaTx): Promise<number> {
-    if (tx) return deleteByRootVia(tx, rootId);
-    return withTx(['workMetadata'], 'readwrite', (inner) => deleteByRootVia(inner, rootId));
+    return viaWriteTx(() => (tx
+      ? deleteByRootVia(tx, rootId)
+      : withTx(['workMetadata'], 'readwrite', (inner) => deleteByRootVia(inner, rootId))));
   },
 
   /**
@@ -135,22 +187,52 @@ export const workMetadataRepo = {
    * 为什么不是按页点查：`year` 排序发生在分页之前，只握得住当前这 20 行的元数据就没法排全库。
    * 上限是必须的——触顶时调用方要**把年代维度关掉并说明**，而不是拿半截数据排出一个看似
    * 全局的顺序（与 `LOCAL_SCAN_MAX_ENTRIES` 那条「触顶不算完整」的口径同源）。
+   *
+   * B4 起带一层内存备忘（规则见 `metadataMapCache` 那段）：命中的是同一个 `Map` 对象，只读。
    */
-  async loadMap(limit = LOCAL_METADATA_SCAN_CAP): Promise<{
-    byWork: Map<string, LocalWorkMetadata>;
-    truncated: boolean;
-  }> {
-    return withTx(['workMetadata'], 'readonly', async (tx) => {
-      const store = tx.objectStore(STORE_NAMES.workMetadata);
-      const byWork = new Map<string, LocalWorkMetadata>();
-      let cursor = await store.openCursor();
-      while (cursor) {
-        if (byWork.size >= limit) return { byWork, truncated: true };
-        byWork.set(cursor.value.workId, cursor.value);
-        cursor = await cursor.continue();
+  async loadMap(limit = LOCAL_METADATA_SCAN_CAP): Promise<MetadataMapRead> {
+    const cached = metadataMapCache;
+    if (cached
+      && cached.limit === limit
+      && Date.now() - cached.finishedAt <= LOCAL_METADATA_MAP_CACHE_TTL_MS) {
+      // 一次 O(1) 的行数复核：绕过本仓储的整表写（备份恢复、根清账）不会来敲门
+      const rows = await withTx(['workMetadata'], 'readonly',
+        (tx) => tx.objectStore(STORE_NAMES.workMetadata).count());
+      if (rows === cached.rows) return cached.result;
+    }
+    if (metadataMapPending) return metadataMapPending;
+    const epochAtStart = metadataMapEpoch;
+    const run = (async (): Promise<MetadataMapRead> => {
+      const out = await withTx(['workMetadata'], 'readonly', async (tx) => {
+        const store = tx.objectStore(STORE_NAMES.workMetadata);
+        const rows = await store.count();
+        const byWork = new Map<string, LocalWorkMetadata>();
+        let cursor = await store.openCursor();
+        while (cursor) {
+          if (byWork.size >= limit) return { byWork, truncated: true, rows };
+          byWork.set(cursor.value.workId, cursor.value);
+          cursor = await cursor.continue();
+        }
+        return { byWork, truncated: false, rows };
+      });
+      const result: MetadataMapRead = { byWork: out.byWork, truncated: out.truncated };
+      // 扫的这段时间里有写就不认领这份结果：它出自写入之前的快照，写回缓存等于把旧值续命 15 秒
+      if (metadataMapEpoch === epochAtStart) {
+        metadataMapCache = { limit, finishedAt: Date.now(), rows: out.rows, result };
       }
-      return { byWork, truncated: false };
-    });
+      return result;
+    })();
+    metadataMapPending = run;
+    try {
+      return await run;
+    } finally {
+      if (metadataMapPending === run) metadataMapPending = null;
+    }
+  },
+
+  /** 测试与「整库换了一批数据」的调用方敲门用（`resetAll()` 里那条） */
+  __resetCache(): void {
+    invalidateMetadataMap();
   },
 };
 

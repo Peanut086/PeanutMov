@@ -5,6 +5,7 @@ import { closeDb, deleteDatabase, resetDbConnection } from '@/db/index';
 import { closeSearchIndexDb, deleteSearchIndexDb } from '@/db/searchIndexDb';
 import { STORE_NAMES } from '@/db/schema';
 import { kvRepo } from '@/db/repositories/kvRepo';
+import { workMetadataRepo } from '@/db/repositories/workMetadataRepo';
 import { settingsService } from '@/services/settingsService';
 import { downloadService } from '@/services/downloadService';
 import { appEvents } from '@/services/events';
@@ -24,6 +25,9 @@ export async function resetAll(): Promise<void> {
   // SE-03：索引可用性带缓存（`available()` 不再每轮数一遍倒排库），删库必须一并作废，
   // 否则上一个用例的「可用」会漏到下一个用例，把退回全表扫描那条路测不出来。
   localSearchIndexService.__reset();
+  // B4：`workMetadataRepo.loadMap()` 起了一层带 TTL 的整表游标备忘。删库不改行数的用例
+  // （前后都是 0 行）拿 `count()` 复核挡不住，必须在这里敲门，否则上一个用例的元数据会漏进下一个。
+  workMetadataRepo.__resetCache();
   appEvents.clear();
   resetRegistryToDefaults();
   // 后台补偿链路（如空结果搜索的别名读）可能恰好在 closeDb 之后、deleteDB 期间
