@@ -36,7 +36,14 @@ export async function resetAll(): Promise<void> {
   // closeDb 会把它关掉，先前挂着的 deleteDB 随即落地。
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await closeDb();
+    // `closeDb()` 会 await 那个仍在 pending 的 open promise（`src/db/index.ts:151`）：有漏网
+    // 连接把 versionchange 挡住时它永不落地，本钩子就顶到 60s/240s 超时——仪器化全量偶发红
+    // 只红在这一行，同一文件单跑全绿。限时一拍即可：`closeDb` 已同步把 dbPromise 置空，
+    // 后续 `getDb()` 会重开，本拍 `deleteDatabase` 照常推进（与下面 500ms 同档）。
+    await Promise.race([
+      closeDb(),
+      new Promise((resolve) => setTimeout(resolve, 500)),
+    ]);
     try {
       await Promise.race([
         deleteDatabase(),
