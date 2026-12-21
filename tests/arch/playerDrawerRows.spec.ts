@@ -12,7 +12,9 @@
  * 4. **倍速与锁屏不进抽屉**：P-C 把倍速放回底栏与竖屏参数带就地弹层，锁屏是壳层状态；
  * 5. **闸门只说真话**：投屏只在明确不支持时给原因，探测中不出现；原生引擎的「需原生引擎」
  *    只在不可用时出现，可用时不占位；
- * 6. **行上文案不再复述参数表**：睡眠档位、片头微调步长、手势条数留在各自主人那里。
+ * 6. **行上文案不再复述参数表**：睡眠档位、片头微调步长、手势条数留在各自主人那里；
+ * 7. **字幕/音轨行的读数来自 composable**：X11 之后「字幕开没开」有两个真相源候选（内嵌轨与
+ *    外挂轨），视图再自己推一遍就会和顶栏 chip 打架（12-21 立为缺陷）。
  *
  * 每条扫描都配正控制，防止锚点字符串失配时把「抓不到」当成「通过」。
  */
@@ -249,6 +251,33 @@ describe('行上文案不再复述参数表（一个参数一个主人）', () =
     ].sort((a, b) => a - b);
     expect(steps).toEqual([5, 30]);
     expect(pane('more')).not.toMatch(/±\d+s/);
+  });
+});
+
+describe('字幕行的读数与顶栏同源（X11 尾巴，12-21）', () => {
+  /** 某一行的本体：从行名到它的箭头图标，避免把相邻行的「已开启」一起算进来 */
+  function row(label: string): string {
+    const av = pane('av');
+    const start = av.indexOf(`>${label}</span>`);
+    const end = av.indexOf('sheet-list__chev', start);
+    return start < 0 || end < 0 ? '' : av.slice(start, end);
+  }
+
+  it('字幕行读数取 `subtitleTrackText`，高亮仍取 `subtitleOn`', () => {
+    const subtitle = row('字幕');
+    expect(subtitle).not.toBe('');
+    expect(subtitle).toContain('{{ subtitleTrackText }}');
+    expect(subtitle).toContain("'sheet-list__value--on': subtitleOn");
+    // 正控制：这一行不许再自己写一套开关态文案——同一个事实三处说法，正是 12-21 那条
+    // 「pill 报关、画面上有字」的同类病灶
+    expect(subtitle).not.toContain('已开启');
+    expect(subtitle).not.toContain('未开启');
+  });
+
+  it('音轨行同口径：读数来自 `audioTrackText`，不是又一份自行推导', () => {
+    const audio = row('音轨');
+    expect(audio).not.toBe('');
+    expect(audio).toContain('audioTrackText');
   });
 });
 

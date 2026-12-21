@@ -3764,7 +3764,7 @@ watch(danmakuSidecarOpen, (open) => {
                     class="sheet-list__value"
                     :class="{ 'sheet-list__value--on': subtitleOn }"
                   >
-                    {{ subtitleOn ? "已开启" : "未开启" }}
+                    {{ subtitleTrackText }}
                   </span>
                   <IconChevron :size="16" class="sheet-list__chev" />
                 </button>

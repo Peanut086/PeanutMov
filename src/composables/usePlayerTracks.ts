@@ -1,7 +1,7 @@
 /**
  * 播放器的音轨 / 字幕轨域：内嵌轨状态镜像、按集应用一次偏好、字幕入口的引擎分流。
  *
- * B3（第三批①）从 `PlayerView.vue` 的 EXT-07 段整段搬出，行为与拆前逐行一致。这三件事
+ * B3（第三批①）从 `PlayerView.vue` 的 EXT-07 段整段搬出，行为与拆前逐行一致。这几件事
  * 本来就是一套，分开放会各说各话：
  * - **内嵌轨状态的唯一镜像**：控制器在 `onMounted` 里才创建，所以订阅（`bindEmbeddedTracks`）
  *   只能在那之后挂、且必须靠 `detachTrackSubscription` 防重挂；`embeddedTracks` 同时被字幕
@@ -13,7 +13,10 @@
  *   真列表到位后就不再下发（真机实证：页内切集后菜单仍是上一轮的音轨）；收口还要求引擎已晋升，
  *   否则那一轮额度会烧在一次必然抛错的下发上（#59）；
  * - **入口按引擎分流**：原生引擎看内嵌轨，WebView 引擎看外挂字幕，判定只在
- *   `openSubtitlePanel` 里做一次，`toggleSubtitle` 的「没得切就打开面板」才不用再判一次引擎。
+ *   `openSubtitlePanel` 里做一次，`toggleSubtitle` 的「没得切就打开面板」才不用再判一次引擎；
+ * - **两条绘制通道互锁**：原生引擎下内嵌轨由 `SubtitleView` 画、侧车轨由 DOM 画，同时有轨就是
+ *   两行重叠且位置不受控。互锁与生效态读数放在同一份状态里，正是因为它要同时看
+ *   `embeddedTracks` 与 `player.activeSubtitleId`——分开两处就会各说各话（X11 尾巴，12-21）。
  *
  * 边界与第一、二批一致：视图自持状态（引擎、当前集、控制器）按 getter 注入，本模块不认识
  * `PlayerView`；播放器 store 按既有写法直取（与 `usePlayerChrome` 同一实例）；三个浮层开关
@@ -57,7 +60,7 @@ export interface PlayerTracks {
   embeddedTracks: Ref<EmbeddedTrackState>;
   tracksLoading: Ref<boolean>;
   tracksError: Ref<string | null>;
-  /** 字幕是否生效：原生引擎看内嵌轨选中项，WebView 引擎看外挂字幕 id */
+  /** 字幕是否生效：内嵌轨与外挂字幕任一有轨（通道互锁保证同时只有一条在画） */
   subtitleOn: ComputedRef<boolean>;
   activeAudioTrack: ComputedRef<EmbeddedTrackState['audio'][number] | null>;
   /** 沉浸态浮动音轨入口文案：有选中轨时带名称 */
@@ -116,11 +119,25 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
   let audioPrefDone = false;
   let detachTrackSubscription: (() => void) | null = null;
 
-  const subtitleOn = computed(() =>
-    deps.engineIsNative()
-      ? embeddedTracks.value.activeTextId !== null
-      : player.activeSubtitleId !== null,
+  /**
+   * 原生通道是否有轨在画（Media3 的 `SubtitleView`，JS 管不了它的位置）。
+   *
+   * 只在原生引擎下认这份镜像：原生失败回落内置引擎时，镜像里可能还留着上一轮的选中项，
+   * 而新引擎根本不会有内嵌轨——不判这一步，pill 会报一条已经不存在的字幕。
+   */
+  const embeddedSubtitleOn = computed(
+    () => deps.engineIsNative() && embeddedTracks.value.activeTextId !== null,
   );
+  /** DOM 通道是否有轨在画（侧车 / 外挂 / 下载轨，含 X11 的副轨） */
+  const externalSubtitleOn = computed(() => player.activeSubtitleId !== null);
+  /**
+   * 字幕是否生效：**任一通道有轨就算开**。
+   *
+   * 此前按引擎分流（原生只看内嵌轨），于是「原生引擎 + 只开侧车字幕」这一格 pill 报「关」
+   * 而画面上确实有字——12-21 立为 X11 尾巴缺陷。互锁保证两条通道不会同时有轨，所以这里
+   * 不必再判引擎：WebView 下内嵌轨恒为 null，同一条表达式自然退化成只看外挂。
+   */
+  const subtitleOn = computed(() => embeddedSubtitleOn.value || externalSubtitleOn.value);
   const activeAudioTrack = computed(
     () =>
       embeddedTracks.value.audio.find(
@@ -133,26 +150,77 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
   /**
    * 字幕的当前生效值：认得轨名就写轨名，认不出才退成开关态。
    *
-   * 顶栏 chip 与竖屏参数带共用这一个口径（此前 chip 的 `subtitleLabel` 视图从没传过，
+   * 顶栏 chip、竖屏参数带与抽屉那一行共用这一个口径（此前 chip 的 `subtitleLabel` 视图从没传过，
    * 抽屉那行又自己写了「已开启 / 未开启」，同一个事实三套说法）。取值通道与
-   * `subtitleOn` 严格一致：原生引擎看内嵌轨，WebView 引擎看外挂字幕。
+   * `subtitleOn` 严格一致：内嵌轨优先，没有内嵌轨时读外挂那一份——互锁之后两条通道不会
+   * 同时有轨，所以不必再按引擎分岔；X11 的副轨必然是 JS 轨（决策 D1），主轨读数跟着走。
    */
   const subtitleTrackText = computed(() => {
     const secondary =
       player.subtitles.find((s) => s.id === player.activeSubtitleSecondaryId)?.label ?? '';
-    const active = deps.engineIsNative()
-      ? embeddedTracks.value.text.find(
-          (t) => t.id === embeddedTracks.value.activeTextId,
-        ) ??
-        // 双语的第二条一定是 JS 轨（内嵌轨不参与，决策 D1）。这时外挂主轨也得报出来，
-        // 否则顶栏会写出「关 · English」这种自相矛盾的读数。单轨时不做这次回退，读数不变。
-        (secondary ? player.subtitles.find((s) => s.id === player.activeSubtitleId) : undefined)
-      : player.subtitles.find((s) => s.id === player.activeSubtitleId);
-    const head = active?.label || (subtitleOn.value ? '开' : '关');
+    const embedded = embeddedSubtitleOn.value
+      ? embeddedTracks.value.text.find((t) => t.id === embeddedTracks.value.activeTextId)
+      : undefined;
+    const external = player.subtitles.find((s) => s.id === player.activeSubtitleId);
+    const head = (embedded ?? external)?.label || (subtitleOn.value ? '开' : '关');
     return secondary ? `${head} · ${secondary}` : head;
   });
   /** 音轨的当前生效值；引擎未回报选中轨（播放器自选）时按「默认」口径 */
   const audioTrackText = computed(() => activeAudioTrack.value?.label ?? '默认');
+
+  /**
+   * 通道互锁（X11 尾巴，12-21 立为缺陷）：原生引擎下字幕有两条互不知晓的绘制通道——内嵌轨
+   * 由 Media3 的 `SubtitleView` 画，侧车 / 外挂轨由本页 DOM 画。两边同时有轨就是**两行重叠、
+   * 位置不受控**，而内嵌菜单与字幕面板各自显示自己是「当前」，谁也看不见谁。
+   *
+   * 规则：**后写入的那次赢**，输的一方被明确关掉（不是隐藏），所以在原面板重选一次就能回来。
+   * watcher 用 `flush: 'sync'`，每次只会有一条通道翻真，`prev` 直接指出新点亮的那条——不存在
+   * 「同 tick 双双点亮」需要额外裁决的形态。
+   *
+   * 落点选在响应式不变量而不是各入口：点亮 DOM 通道的不止字幕面板（`addLocalSubtitle` 直接
+   * 写 store、引擎回落也会翻 `engineIsNative`），漏一处就是线上双行。
+   */
+  async function yieldExternalSubtitle(): Promise<void> {
+    try {
+      await deps.selectExternalSubtitle(null);
+      logger.info('字幕通道互锁：外挂字幕让位给内嵌轨', {
+        embeddedId: embeddedTracks.value.activeTextId,
+      });
+      toast.info('字幕只显示一条：已关闭外挂字幕', 1800);
+    } catch (e) {
+      logger.warn('字幕通道互锁：外挂让位失败', toErrorShape(e).message);
+    }
+  }
+
+  async function yieldEmbeddedSubtitle(): Promise<void> {
+    const c = deps.controller();
+    if (!c) return;
+    try {
+      await c.setEmbeddedSubtitleTrack(null);
+      logger.info('字幕通道互锁：内嵌轨让位给外挂字幕', {
+        externalId: player.activeSubtitleId,
+      });
+      toast.info('字幕只显示一条：已关闭内嵌字幕轨', 1800);
+    } catch (e) {
+      // 引擎还没晋升（切集空窗）或旧安装包无此能力：双行可能仍在，但已留痕。让位不在这里重试，
+      // 靠下一次通道翻转再下发——空窗是会自愈的，做成粘性「内嵌不可切」反而把恢复堵死。
+      // 这里**不写** `subtitlePreferredLang(null)`——用户没有关闭字幕，只是换了一条通道，
+      // 写成 null 会让下一部片子连自动选轨都被禁掉。
+      logger.warn('字幕通道互锁：内嵌轨让位失败', toErrorShape(e, 'E_NOT_IMPLEMENTED').message);
+    }
+  }
+
+  watch(
+    [embeddedSubtitleOn, externalSubtitleOn],
+    ([emb, ext], [prevEmb]) => {
+      // 只会有一条通道刚翻真，`prev` 直接指出新点亮的那条；让位失败后两条同时为真也不会再触发
+      // （没有变化），所以这里不需要额外的「同时点亮」裁决，也不需要去重闸门。
+      if (!emb || !ext) return;
+      if (!prevEmb) void yieldExternalSubtitle();
+      else void yieldEmbeddedSubtitle();
+    },
+    { flush: 'sync' },
+  );
 
   /** 订阅控制器轨道状态（控制器在 onMounted 里创建，创建后调用一次） */
   function bindEmbeddedTracks(): void {
@@ -241,7 +309,10 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
     if (
       applyText &&
       textLang &&
-      embeddedTracks.value.activeTextId === null
+      embeddedTracks.value.activeTextId === null &&
+      // 互锁的第三道入口：自动偏好不得顶掉用户显式选的那条外挂字幕。走 watcher 也能收口，
+      // 但那时用户什么都没做，侧车字幕就被内嵌轨吃掉了——让路比让位更合适。
+      !externalSubtitleOn.value
     ) {
       const hit = embeddedTracks.value.text.find((t) => t.language === textLang);
       if (hit) {
@@ -354,25 +425,27 @@ export function usePlayerTracks(deps: PlayerTracksDeps): PlayerTracks {
   /**
    * `S`：有轨可切就直接切/关，一轨都没有时打开字幕面板——
    * 这键在没得切的情况下必须说句话，而不是什么都不发生。
-   * 原生引擎切内嵌轨（id 是数字），WebView 引擎切外挂轨，与面板同一条落点；
-   * `openSubtitlePanel()` 本身就按引擎分流（原生 = 内嵌字幕轨菜单），兜底不必再判一次。
+   *
+   * 关的是**当下真的在画的那条通道**：互锁之后两条通道不会同时有轨，所以先内嵌后外挂即可。
+   * 都空着时才按引擎选起点（原生切内嵌轨，id 是数字；WebView 切外挂轨），与面板同一条落点，
+   * `openSubtitlePanel()` 本身就按引擎分流，兜底不必再判一次。
    */
   async function toggleSubtitle(): Promise<void> {
+    if (embeddedSubtitleOn.value) {
+      await onSelectEmbeddedSubtitle(null);
+      return;
+    }
+    if (externalSubtitleOn.value) {
+      await deps.selectExternalSubtitle(null);
+      return;
+    }
     if (deps.engineIsNative()) {
-      if (subtitleOn.value) {
-        await onSelectEmbeddedSubtitle(null);
-        return;
-      }
       const first = embeddedTracks.value.text[0]?.id;
       if (first === undefined) {
         openSubtitlePanel();
         return;
       }
       await onSelectEmbeddedSubtitle(first);
-      return;
-    }
-    if (subtitleOn.value) {
-      await deps.selectExternalSubtitle(null);
       return;
     }
     const first = player.subtitles[0]?.id;

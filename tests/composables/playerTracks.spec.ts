@@ -624,6 +624,131 @@ describe('usePlayerTracks · 生效态与 S 键', () => {
     expect(h.tracks.subtitleTrackText.value).toBe('简体中文 · English');
   });
 
+  /** X11 尾巴（12-21 立为缺陷）：内嵌轨与外挂字幕是两条互不知晓的绘制通道 */
+  function externalTracks(): SubtitleTrack[] {
+    return [
+      { id: 'sub-1', label: '简体中文', lang: 'zh', url: 'file:///zh.vtt', format: 'vtt', source: 'remote' },
+      { id: 'sub-2', label: 'English', lang: 'en', url: 'file:///en.vtt', format: 'vtt', source: 'remote' },
+    ];
+  }
+
+  describe('usePlayerTracks · 字幕通道互锁', () => {
+    it('内嵌轨刚点亮而外挂本来在画：外挂让位，且不写「主动关闭字幕」的偏好', async () => {
+      const h = setup();
+      const player = usePlayerStore();
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      h.tracks.bindEmbeddedTracks();
+      h.emit({ ...loadedText(), activeTextId: 1 });
+      await flushPromises();
+      expect(h.selectExternal).toHaveBeenCalledWith(null);
+      expect(stub.info).toHaveBeenCalledWith('字幕只显示一条：已关闭外挂字幕', 1800);
+      expect(h.setPref).not.toHaveBeenCalled();
+    });
+
+    it('外挂刚点亮而内嵌本来在画：内嵌让位走控制器，同样不得把偏好写成 null', async () => {
+      // 写成 null 的语义是「用户主动关掉过字幕」，会让下一部片子连自动选轨都不做——
+      // 用户在这里只是换了条通道，没有关字幕。
+      const h = setup();
+      const player = usePlayerStore();
+      h.tracks.bindEmbeddedTracks();
+      h.emit({ ...loadedText(), activeTextId: 1 });
+      await flushPromises();
+      expect(h.selectExternal).not.toHaveBeenCalled();
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      await flushPromises();
+      expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenLastCalledWith(null);
+      expect(stub.info).toHaveBeenCalledWith('字幕只显示一条：已关闭内嵌字幕轨', 1800);
+      expect(h.setPref).not.toHaveBeenCalled();
+    });
+
+    it('单条通道在画时互锁完全不介入（外挂单独开是正常用法）', async () => {
+      const h = setup();
+      const player = usePlayerStore();
+      h.tracks.bindEmbeddedTracks();
+      h.emit(loadedText());
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      await flushPromises();
+      expect(h.selectExternal).not.toHaveBeenCalled();
+      expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+      expect(stub.info).not.toHaveBeenCalled();
+    });
+
+    it('subtitleOn：原生引擎 + 只开侧车字幕也算「开」（改前这条报 false，画面却有字）', () => {
+      const h = setup();
+      const player = usePlayerStore();
+      h.tracks.bindEmbeddedTracks();
+      h.emit(loadedText());
+      expect(h.tracks.subtitleOn.value).toBe(false);
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      expect(h.tracks.subtitleOn.value).toBe(true);
+      expect(h.tracks.subtitleTrackText.value).toBe('简体中文');
+    });
+
+    it('S 键关的是当下真的在画的那条，而不是按引擎空切', async () => {
+      const h = setup();
+      const player = usePlayerStore();
+      h.tracks.bindEmbeddedTracks();
+      h.emit({ ...loadedText(), activeTextId: null });
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      await h.tracks.toggleSubtitle();
+      expect(h.selectExternal).toHaveBeenCalledWith(null);
+      expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+    });
+
+    it('内嵌轨切不动（空窗/旧安装包）时只留痕：不弹提示、不写偏好，同轮快照不重复下发', async () => {
+      const h = setup();
+      const player = usePlayerStore();
+      h.ctl.setEmbeddedSubtitleTrack.mockImplementation(async () => {
+        throw new Error(NOT_IMPLEMENTED);
+      });
+      h.tracks.bindEmbeddedTracks();
+      h.emit({ ...loadedText(), activeTextId: 1 });
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      await flushPromises();
+      // 让位确实下发过但失败了：用户侧不该看到「已关闭内嵌字幕轨」这种没发生的说法
+      const yields = h.ctl.setEmbeddedSubtitleTrack.mock.calls.filter(([id]) => id === null);
+      expect(yields).toHaveLength(1);
+      expect(stub.info).not.toHaveBeenCalled();
+      expect(h.setPref).not.toHaveBeenCalled();
+      // 同一轮里 audio 才到位的后续快照没有变化，不得再触发一次必然失败的让位
+      h.emit({ ...loadedText(), activeTextId: 1, audio: [audio(9, '英语 2.0', 'en')] });
+      await flushPromises();
+      expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(1);
+      // 空窗会自愈，所以失败不能做成粘性状态：下一次通道翻转要重新尝试
+      player.activeSubtitleId = null;
+      await flushPromises();
+      player.activeSubtitleId = 'sub-2';
+      await flushPromises();
+      expect(h.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledTimes(2);
+    });
+
+    it('自动字幕偏好不得顶掉用户显式选的外挂轨', async () => {
+      const h = setup();
+      const player = usePlayerStore();
+      h.preferredLang.value = 'zh';
+      h.tracks.bindEmbeddedTracks();
+      h.emit(loadedText());
+      player.subtitles = externalTracks();
+      player.activeSubtitleId = 'sub-1';
+      await flushPromises();
+      expect(h.ctl.setEmbeddedSubtitleTrack).not.toHaveBeenCalled();
+      // 正控制：同一份快照把外挂摘掉，自动偏好照常下发
+      player.activeSubtitleId = null;
+      const h2 = setup();
+      h2.preferredLang.value = 'zh';
+      h2.tracks.bindEmbeddedTracks();
+      h2.emit(loadedText());
+      await flushPromises();
+      expect(h2.ctl.setEmbeddedSubtitleTrack).toHaveBeenCalledWith(1);
+    });
+  });
+
   it('audioTrackText：播放器自选（未回报选中 id）时按「默认」口径，抽屉行与竖屏 pill 同源', () => {
     const h = setup();
     h.tracks.bindEmbeddedTracks();
