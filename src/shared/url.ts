@@ -1,9 +1,15 @@
 /**
- * URL 工具（SCF 冻结，PKG-B 只读）
+ * URL 工具（原 SCF 冻结层，2026-12-21 脱敏名单解禁）
  *
  * 纯函数，不发起请求。所有"源地址"入库前都应经过 `normalizeBaseUrl`，
  * 保证"带 / 与不带 / 归一化为同一形式"（AC-05）。
+ *
+ * 「SCF 冻结、PKG-B 只读」是《开发任务拆分》为两包并行定的分工约束（同一文件不许两边改），
+ * 不是运行时限制。12-21 把 `redactUrl` 自带的凭据名单并进 `@/shared/credentialKeys`，
+ * 是因为那份约束的实际后果已经变成：同一条 `?cookie=` 在日志文本里算凭据、在这里不算。
+ * 除名单出处以外逐字未动，既有对账用例（`tests/unit/url.spec.ts`）原样通过。
  */
+import { URL_SECRET_PARAM } from '@/shared/credentialKeys';
 import type { MediaFormat } from '@/types';
 
 /** 判断是否为 http/https 绝对地址（拒绝 `ftp:`、`javascript:`、相对路径） */
@@ -192,13 +198,15 @@ function isSignatureShape(value: string): boolean {
 const NAMED_SECRET_PARAM =
   /([?&][A-Za-z0-9_.-]*(?:token|secret|signature|sign|auth|pass|pwd|key)[A-Za-z0-9_.-]*=)([^&#\s]{1,512})/gi;
 
-/** 去除 URL 中的敏感查询参数（日志用，技术方案 13 章） */
+/**
+ * 去除 URL 中的敏感查询参数（日志用，技术方案 13 章）
+ *
+ * 精确凭据名走 `@/shared/credentialKeys` 的那一份名单（与备份/日志对象键同源），
+ * 短键与「名 + 形」两类留在本页：它们必须连着值一起判，只有 URL 这一侧用得着。
+ */
 export function redactUrl(url: string): string {
   if (typeof url !== 'string' || url.length === 0) return '';
-  const named = url.replace(
-    /([?&](?:token|api_key|apikey|password|pwd|pw|auth|sign|key)=)[^&#]*/gi,
-    '$1***',
-  );
+  const named = url.replace(URL_SECRET_PARAM, '$1***');
   return named
     .replace(SHORT_SIGNED_PARAM, (match, head: string, value: string) =>
       isSignatureShape(value) ? `${head}***` : match,

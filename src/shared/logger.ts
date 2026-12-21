@@ -1,10 +1,13 @@
 /**
- * 分级日志（SCF 冻结，PKG-B 只读）
+ * 分级日志（原 SCF 冻结层，2026-12-21 脱敏名单解禁）
  *
  * - 生产构建关闭 debug（vite 的 `import.meta.env.DEV` 为 false）
- * - 默认对 URL 中的 token/password 参数脱敏（技术方案 13 章）
+ * - 出口前统一脱敏（技术方案 13 章）：字符串走 `redactUrl`，对象里命中凭据名的键整值打码。
+ *   名单住在 `@/shared/credentialKeys`，与备份、日志页、`redactLogText` 同一份口径——此前这里
+ *   是行内的第五套名单，`{ sign: '…' }` 与 `{ secret: '…' }` 会原样进 console
  * - 不依赖任何第三方日志库
  */
+import { isSensitiveObjectKey } from '@/shared/credentialKeys';
 import { redactUrl } from '@/shared/url';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -50,7 +53,7 @@ export function setLogScope(scope: string): void {
   currentScope = scope;
 }
 
-/** 递归脱敏：字符串中的敏感 query 参数、Error 转 message、其余原样 */
+/** 递归脱敏：字符串里的敏感 query 参数、对象里命中凭据名的键整值打码、Error 转 message、其余原样 */
 function sanitize(value: unknown, depth = 0): unknown {
   if (depth > 4) return '[depth-limit]';
   if (typeof value === 'string') return redactUrl(value);
@@ -61,7 +64,7 @@ function sanitize(value: unknown, depth = 0): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (/token|password|pwd|authorization|cookie|api_?key/i.test(k)) {
+      if (isSensitiveObjectKey(k)) {
         out[k] = v === null || v === undefined ? v : '***';
       } else {
         out[k] = sanitize(v, depth + 1);

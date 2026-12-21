@@ -6,12 +6,14 @@
  * 2. 捕获 window.onerror / unhandledrejection / securitypolicyviolation（B7①）
  * 3. 环形缓冲（2000 条），供 Web 环境直接查看
  * 4. 批量转发到原生 SpiderLogStore（500ms / 32 条一批）
- * 5. 脱敏（口径在 `@/shared/redact`：文本走 `redactLogText`，对象 key 走 `SENSITIVE_META_KEY`）
+ * 5. 脱敏（口径在 `@/shared/redact` 与 `@/shared/credentialKeys`：文本走 `redactLogText`，
+ *    对象 key 走 `isSensitiveObjectKey`——与 `logger.sanitize` 同一个判定）
  * 6. 防递归（内部错误不走 logger）
  */
 import { logApi, type LogEntry } from '@/native/logs';
 import { redactUrl } from '@/shared/url';
-import { redactLogText, SENSITIVE_META_KEY } from '@/shared/redact';
+import { redactLogText } from '@/shared/redact';
+import { isSensitiveObjectKey } from '@/shared/credentialKeys';
 import { isNative } from '@/shared/platform';
 
 export type LogLevel = 'D' | 'I' | 'W' | 'E';
@@ -231,7 +233,7 @@ function serialize(value: unknown, depth = 0): string {
   if (typeof value === 'object') {
     const entries: string[] = [];
     for (const [k, v] of Object.entries(value)) {
-      if (SENSITIVE_META_KEY.test(k)) {
+      if (isSensitiveObjectKey(k)) {
         entries.push(`"${k}": "***"`);
       } else {
         entries.push(`"${k}": ${serialize(v, depth + 1)}`);

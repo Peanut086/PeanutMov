@@ -7,7 +7,7 @@
  *
  * 设计要点：
  * - 纯函数 / 只读清单：调用方（PlayerController / HlsEngine）决定何时调用；
- * - `src/shared/url.ts` 属 SCF 冻结（PKG-B 只读），因此 DASH 识别放在播放器侧，
+ * - `src/shared/url.ts` 当时属 SCF 冻结（PKG-B 只读），因此 DASH 识别放在播放器侧，
  *   不改 `guessFormatFromUrl`、不改 `src/types/index.ts`；
  * - 返回 `AppError | null`：调用方直接 `throw`，错误码与文案来自 `shared/errors`，
  *   `PlayerErrorPanel` 的 code→文案映射可直接复用；

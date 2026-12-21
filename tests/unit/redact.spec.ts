@@ -4,17 +4,14 @@
  * 两半：结构级（备份导出按键名剔除）与文本级（日志/提示只打值）。
  * 文本级刻意与 `android/app/src/test/java/com/qoder/cinema/LogRedactorTest.java` 的
  * 断言一一对照——同一行字在原生文件里和从日志页复制出来，必须是同一个样子。
+ *
+ * 名单本体自 12-21 起住在 `@/shared/credentialKeys`，本文件验的是它的消费方行为。
  */
 import { describe, expect, it } from 'vitest';
 
+import { SENSITIVE_META_KEY } from '@/shared/credentialKeys';
 import { formatEntry, parseLogText } from '@/shared/logLine';
-import {
-  redactExt,
-  redactHeaders,
-  redactLogText,
-  SENSITIVE_META_KEY,
-  stripSensitiveQuery,
-} from '@/shared/redact';
+import { redactExt, redactHeaders, redactLogText, stripSensitiveQuery } from '@/shared/redact';
 
 describe('结构级：按键名剔除整项（备份导出用）', () => {
   it('SENSITIVE_META_KEY 覆盖 A4 立名单时的六类键名', () => {

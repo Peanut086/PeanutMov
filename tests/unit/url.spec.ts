@@ -115,4 +115,27 @@ describe('URL 工具（AC-05 / AC-40）', () => {
       `https://a.com/search?keyword=${encoded}`,
     );
   });
+
+  /**
+   * 脱敏第五套并表（12-21）：精确名表从 `url.ts` 的行内正则搬到 `@/shared/credentialKeys`，
+   * 同时补上结构级名单早就认作凭据、这里却够不到的四个名字。
+   * 这四条此前只能指望「名 + 形」门控，而 `cookie` 连门控的语素表都不在——整串原样出门。
+   */
+  it('并表后新认的精确凭据名无条件打值', () => {
+    expect(redactUrl('https://a.com/p/d?cookie=__pus=abcdef&x=1')).toBe(
+      'https://a.com/p/d?cookie=***&x=1',
+    );
+    expect(redactUrl('https://a.com/p/d?secret=abcd&x=1')).toBe('https://a.com/p/d?secret=***&x=1');
+    expect(redactUrl('https://a.com/p/d?authorization=abc123&x=1')).toBe(
+      'https://a.com/p/d?authorization=***&x=1',
+    );
+    expect(redactUrl('https://a.com/p/d?passwd=abc123')).toBe('https://a.com/p/d?passwd=***');
+    // 正控制：本表按**精确名**匹配，不是子串——`cookies` / `secretKey` 这类近名参数不受牵连
+    // （`secretKey` 走形状门控那条，值不像签名就留着）
+    expect(redactUrl('https://a.com/p/d?cookies=abc123XYZ&secretKey=1')).toBe(
+      'https://a.com/p/d?cookies=abc123XYZ&secretKey=1',
+    );
+    // 正控制：`signature` 刻意不进本表，`?signature=1` 仍是采集站的普通序号
+    expect(redactUrl('https://a.com/p/d?signature=1')).toBe('https://a.com/p/d?signature=1');
+  });
 });
