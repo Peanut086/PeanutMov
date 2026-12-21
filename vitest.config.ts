@@ -40,6 +40,26 @@ export default defineConfig({
       reporter: ['text', 'html'],
       include: ['src/**/*.ts', 'src/**/*.vue'],
       exclude: ['src/**/*.d.ts', 'src/main.ts', 'src/mocks/**'],
+      // B6：默认 false 时「任一用例红 → 整张覆盖率表不打」。2026-12-21 两次全量实测都踩中：
+      // 用例本身只是 `resetAll()` 在仪器化下挂死（单跑同一文件全绿），却因为表缺失而
+      // 看不出覆盖率有没有回归。红的时候更要拿到表。
+      reportOnFailure: true,
+      // B6：覆盖率地板。数值不是愿望值，是 2026-12-21 全量实测（627 文件 / 7462 例全绿，
+      // `npx vitest run --coverage --hookTimeout=120000`，1225s）：
+      //   语句 82.01 / 分支 82.87 / 函数 76.74 / 行 82.01
+      // 各取「实测减 1 点」当底线——只留够一轮增删文件的抖动余量，掉真档才拦得住。
+      // 与体量棘轮反着咬：那边是「实况降了要压记录值」，这边是「实况升了要抬地板」，
+      // 否则地板形同虚设（低的是函数档 76.74，`src/components/download` 25%、
+      // `src/components/source` 19.71% 这些整目录无人调用的展示组件在拖）。
+      // 注意 CI 目前不跑覆盖率（`.github/workflows` 里无 `--coverage`），本地板只在
+      // `npm run test:cov` 时生效；重新量一次就改这里，别改成想要-but-没达到的数。
+      // 只在全量运行上有意义：跑单个文件时 `all` 会把其余文件算成 0%，地板必红——那是口径，不是回归。
+      thresholds: {
+        statements: 81,
+        branches: 81,
+        functions: 75,
+        lines: 81,
+      },
     },
   },
 });
