@@ -51,8 +51,9 @@ export default defineConfig({
       // 与体量棘轮反着咬：那边是「实况降了要压记录值」，这边是「实况升了要抬地板」，
       // 否则地板形同虚设（低的是函数档 76.74，`src/components/download` 25%、
       // `src/components/source` 19.71% 这些整目录无人调用的展示组件在拖）。
-      // 注意 CI 目前不跑覆盖率（`.github/workflows` 里无 `--coverage`），本地板只在
-      // `npm run test:cov` 时生效；重新量一次就改这里，别改成想要-but-没达到的数。
+      // 注意：B7 起 CI 的 Test 步骤就是 `npm run test:cov`（`.github/workflows/ci.yml`），
+      // 地板每次推送都真的拦红；判据与实测计时写在那处注释里。
+      // 重新量一次就改这里，别改成想要-but-没达到的数。
       // 只在全量运行上有意义：跑单个文件时 `all` 会把其余文件算成 0%，地板必红——那是口径，不是回归。
       thresholds: {
         statements: 81,

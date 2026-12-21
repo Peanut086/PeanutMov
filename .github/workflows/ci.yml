@@ -61,10 +61,16 @@ jobs:
       # 额外确认"确实收集到用例"：`passWithNoTests: true` 会让一个都没跑的情况以 exit 0 收场
       # （本地实测 `npx vitest run tests/unit/__definitely_missing__.spec.ts` →
       # "No test files found, exiting with code 0"）。include 口径被改坏时，CI 不能是绿的。
+      #
+      # B7：这一步带覆盖率跑，让 `coverage.thresholds` 的地板真的拦红。判据是实测而非担心超时：
+      #   a7035b2 那轮 runner 步骤计时 Test = 485s、整个 job = 563s，上限 45min ⇒ 余量约 35min；
+      #   本地全量串行 plain ≈1180s、`--coverage` ≈1225s ⇒ 仪器化开销约 +4%，
+      #   CI 侧按同量级估这一步 <700s。`@vitest/coverage-v8` 已在 devDependencies，`npm ci` 直接给。
+      # 地板只在全量运行上有意义（跑单文件时 `all` 会把其余算成 0%），CI 恰好每次都是全量。
       - name: Test
         run: |
           set -o pipefail
-          npm run test:run 2>&1 | tee vitest.log
+          npm run test:cov 2>&1 | tee vitest.log
           # 摘要里 "Test Files" 与数字之间夹着 ANSI 序列（CI 非 TTY 也在），先去色再判
           sed -e 's/\x1b\[[0-9;]*m//g' vitest.log > vitest.plain.log
           grep -qE 'Test Files[[:space:]]+[1-9][0-9]*[[:space:]]' vitest.plain.log || {
