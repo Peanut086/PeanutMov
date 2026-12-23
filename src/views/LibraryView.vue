@@ -74,6 +74,7 @@ import { useUiStore } from '@/stores/uiStore';
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll';
 import { useDebounce } from '@/composables/useDebounce';
 import { HUE_WINDOW_DEFAULT, HUE_WINDOWS, useHueWall } from '@/composables/useHueWall';
+import { useLibraryDisclosure } from '@/composables/useLibraryDisclosure';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { useToast } from '@/composables/useToast';
 import { logger } from '@/shared/logger';
@@ -935,63 +936,9 @@ const downloadedIds = computed(() =>
   downloads.tasks.filter((t) => t.status === 'completed').map((t) => t.mediaId),
 );
 
-const noEnabledSources = computed(() => sources.enabledSources.length === 0);
-/**
- * 空态的原因分档（批次 C）。
- *
- * 旧的三档会把两件事说混：没选中分类时也叫「该分类暂无内容」，而「分类接口坏了」
- * 「源压根不给分类」「给了分类但这一页是空的」是三条不同的处置路径——
- * 第一条要先修连接或刷新订阅，第二条只能改走搜索，第三条换个分类就有。
- */
-const sourceEmptyReason = computed<
-  'no-source' | 'filtered' | 'category' | 'category-error' | 'search-only' | 'source'
->(() => {
-  if (noEnabledSources.value) return 'no-source';
-  if (sourceFilterCount.value > 0) return 'filtered';
-  if (library.currentCategoryId) return 'category';
-  if (library.categoryState === 'error') return 'category-error';
-  if (library.categoryState === 'empty') return 'search-only';
-  return 'source';
-});
-
-/**
- * 分类那一格的实况（批次 C）：坏在哪、是不是缓存，都要说得出，
- * 但不能因此把内容页一起判死——两者是独立的两件事。
- */
-const categoryNotice = computed<{ tone: 'warning' | 'info'; text: string } | null>(() => {
-  if (library.categoryState === 'error') {
-    return {
-      tone: 'warning',
-      text: `分类没能加载：${library.categoryError?.message ?? '源侧分类接口异常'}。下方内容不受影响，可继续浏览或按片名搜索。`,
-    };
-  }
-  if (library.categoriesFromCache && library.categoryError) {
-    return {
-      tone: 'info',
-      text: `分类来自上次保存的缓存（本次刷新失败：${library.categoryError.message}）`,
-    };
-  }
-  return null;
-});
-
-/** 内容这一格的来源：缓存就是缓存，附上本次回源失败的原文，不伪装成本次源数据 */
-const itemsNotice = computed<{ tone: 'warning' | 'info'; text: string } | null>(() => {
-  if (!library.itemsFromCache) return null;
-  if (library.itemsCacheError) {
-    return {
-      tone: 'warning',
-      text: `以下为本地缓存内容（本次未能从源刷新：${library.itemsCacheError.message}）`,
-    };
-  }
-  return { tone: 'info', text: '以下为本地缓存内容，可能不是源上的最新列表' };
-});
-
-async function retryCategories(): Promise<void> {
-  await library.loadCategories(true);
-  if (library.categoryState === 'error') {
-    toast.error(library.categoryError?.message ?? '分类仍然加载失败');
-  }
-}
+/** 加载实况（批次 C 的判断，批次 D 抽进 composable）：空态分档、两格来源披露、错误态说明 */
+const { sourceEmptyReason, categoryNotice, itemsNotice, errorHint, retryCategories } =
+  useLibraryDisclosure({ filterCount: sourceFilterCount });
 
 function goSubscriptions(): void {
   void router.push({ name: 'subscriptions' });
@@ -1014,28 +961,6 @@ const showEmpty = computed(
 const stateText = computed(() => {
   if (isOffline.value) return '离线，仅显示缓存内容';
   return '没有更多了';
-});
-
-/**
- * 错误态补充说明（AC-110 / 17.6.4）：自动切换只会发生一次；手动选源则压根不换（批次 C）。
- * 停在错误态时明确告诉用户还有其它源可用，把决定权交回用户。
- */
-const errorHint = computed(() => {
-  if (library.error?.code === 'E_SOURCE_DISABLED') {
-    return '可能原因：该源已被禁用。请在源管理中启用，或切换其他源。';
-  }
-  const alternatives = sources.enabledSources.filter(
-    (source) => source.id !== sources.currentSourceId && source.health === 'ok',
-  );
-  if (library.fallbackPolicy === 'manual') {
-    return alternatives.length > 0
-      ? `这个源是你手动选中的，失败时不会自动换到别的源。可切换其他源（当前有 ${alternatives.length} 条标记为正常）。`
-      : '这个源是你手动选中的，且没有其他标记为正常的线路。请到源管理检查或新增源。';
-  }
-  if (alternatives.length > 0) {
-    return `可能原因：该线路已失效。可手动切换其他源（当前有 ${alternatives.length} 条可用线路）。`;
-  }
-  return '可能原因：该线路已失效，且没有其他可用线路。请到源管理检查或新增源。';
 });
 
 /*
@@ -1736,6 +1661,19 @@ function openSettings(): void {
           <button class="btn btn--secondary btn--md" type="button" @click="sourceOpen = true">
             切换其他源
           </button>
+          <!--
+            批次 D：错误态也要有出路，光有「重试 / 切源」等于把用户关在坏源里。
+            「更新订阅」只在这个源确实是订阅下发的才给——手动添加的源没有可更新的对象。
+          -->
+          <button
+            v-if="sources.currentSource?.subscriptionId"
+            class="btn btn--ghost btn--md"
+            type="button"
+            @click="goSubscriptions"
+          >
+            更新订阅
+          </button>
+          <button class="btn btn--ghost btn--md" type="button" @click="openSearch">去搜索</button>
         </template>
       </ErrorState>
 

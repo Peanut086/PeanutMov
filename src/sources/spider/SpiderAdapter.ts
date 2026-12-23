@@ -128,6 +128,26 @@ function extOf(source: Source): SpiderSourceExt {
 }
 
 /**
+ * 爬虫配置不完整时怎么说（批次 D）。
+ *
+ * 过去只留一句「该爬虫源缺少 jar 或爬虫类名」——它说清了少什么，却没说为什么少、能干什么。
+ * 这类源原本都是订阅下发时带着 jar 地址的，最普遍的成因是用户在源表单里编辑过一次，
+ * 把 `ext` 整格覆盖成 null；出路是更新订阅/重新导入，不是去表单里凭空补一个地址。
+ */
+function missingSpiderConfigError(ext: SpiderSourceExt): AppError {
+  const what =
+    ext.kind !== 'jar' && ext.kind !== 'js'
+      ? `的爬虫引擎「${ext.kind}」暂不支持`
+      : ext.jarUrl === null
+        ? '里没有 jar / 规则地址'
+        : '里没有爬虫类名';
+  return new AppError(
+    'E_UNSUPPORTED_FORMAT',
+    `该爬虫源${what}，调不起爬虫。若是编辑过这个源才变成这样的，请到订阅管理更新订阅，或重新导入该源。`,
+  );
+}
+
+/**
  * P4-3: 把画质/线程配置合并进网盘源的 JSON ext
  *
  * 只认 JSON 对象形态。drpy/catvod 侧靠 `JSON.parse(ext)` 取源配置
@@ -562,7 +582,12 @@ function nativeErrorOf(e: unknown, fallback: AppError): AppError {
     return new AppError('E_HTTP_5XX', undefined, { detail: message, cause: e });
   }
   if (/md5/i.test(message)) {
-    return new AppError('E_PARSE', 'jar 校验失败，源文件已损坏或被替换', { detail: message, cause: e });
+    // 批次 D：md5 不过通常是订阅方换了 jar 而本地还按旧校验值要货，说「文件损坏」会把人引去删源。
+    // 错误码仍是 E_PARSE（健康标记与隔离口径不动），只改这句人话。
+    return new AppError('E_PARSE', 'jar 校验失败（md5 不匹配），源文件可能已更新。请更新订阅或重新导入该源。', {
+      detail: message,
+      cause: e,
+    });
   }
   // P1-2：链接期/二进制不兼容的错都归到同一句人话——对用户都是「这个 jar 跟当前 App 装不上」，
   // 逐个透出 `IncompatibleClassChangeError` 只会变成看不懂的英文堆栈词。
@@ -671,7 +696,7 @@ export class SpiderAdapter extends BaseAdapter {
       };
     }
     if (ext.kind !== 'jar' || ext.jarUrl === null || ext.api === null) {
-      throw new AppError('E_UNSUPPORTED_FORMAT', '该爬虫源缺少 jar 或爬虫类名');
+      throw missingSpiderConfigError(ext);
     }
     // A 段：HEAD jar 快速判死（CHG-09），失败直接归类（403 → auth_failed 等），
     // 不再走 20~30s 的原生 jar 下载；结论不确定时继续 B 段。
@@ -954,7 +979,7 @@ export class SpiderAdapter extends BaseAdapter {
       return this.loadJs(source, ext, signal);
     }
     if (ext.kind !== 'jar' || ext.jarUrl === null || ext.api === null) {
-      throw new AppError('E_UNSUPPORTED_FORMAT', '该爬虫源缺少 jar 或爬虫类名');
+      throw missingSpiderConfigError(ext);
     }
     const cleanJarUrl = ext.jarUrl.split(';')[0] ?? ext.jarUrl;
     const md5Suffix = ext.jarUrl.slice(cleanJarUrl.length);

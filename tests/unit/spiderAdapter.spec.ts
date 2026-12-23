@@ -701,10 +701,33 @@ describe('SpiderAdapter', () => {
     const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
     const adapter = new Adapter();
     const source = makeSource({ ext: { kind: 'jar', api: 'csp_XBPQ', jarUrl: null, initExt: '' } });
-    await expect(adapter.testConnection(source)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'E_UNSUPPORTED_FORMAT' },
-    });
+    const result = await adapter.testConnection(source);
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe('E_UNSUPPORTED_FORMAT');
+    // 批次 D：要说清缺哪一格，并给出出路——这类源多半是被源表单编辑过一次才变空的
+    expect(result.error?.message).toContain('jar / 规则地址');
+    expect(result.error?.message).toContain('更新订阅');
+    expect(result.error?.message).toContain('重新导入');
+  });
+
+  it('缺爬虫类名 → 说的是缺类名，不是缺 jar', async () => {
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource({ ext: { kind: 'jar', api: null, jarUrl: 'https://a.com/1.jar', initExt: '' } });
+    const result = await adapter.testConnection(source);
+    expect(result.error?.code).toBe('E_UNSUPPORTED_FORMAT');
+    expect(result.error?.message).toContain('爬虫类名');
+    expect(result.error?.message).not.toContain('jar / 规则地址');
+  });
+
+  it('未知爬虫引擎 → 点出引擎名，不套「缺少 jar」的说法', async () => {
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const source = makeSource({ ext: { kind: 'python', api: 'x', jarUrl: 'https://a.com/1.jar', initExt: '' } });
+    const result = await adapter.testConnection(source);
+    expect(result.error?.code).toBe('E_UNSUPPORTED_FORMAT');
+    expect(result.error?.message).toContain('python');
+    expect(result.error?.message).toContain('暂不支持');
   });
 
   it('加载失败 → 错误原因透传（HTTP 404 → E_HTTP_404，健康态 unreachable）', async () => {
@@ -726,6 +749,35 @@ describe('SpiderAdapter', () => {
     expect(result.ok).toBe(false);
     expect(result.error?.code).toBe('E_HTTP_404');
     expect(result.health).toBe('unreachable');
+  });
+
+  /**
+   * 批次 D：md5 不过的真实成因几乎都是「订阅方换了 jar，本地还按旧校验值要货」，
+   * 说「文件损坏」会把人引去删源重配。错误码与健康档口径都不动（仍 E_PARSE / unreachable），
+   * 只把这句话换成有出路的。
+   */
+  it('jar 校验失败（md5）→ 仍是 E_PARSE，但说的是更新订阅而不是文件损坏', async () => {
+    vi.resetModules();
+    vi.doMock('@/shared/platform', () => ({ isNative: () => true }));
+    vi.doMock('@/native/spiderPlugin', () => ({
+      Spider: {
+        load: vi.fn().mockRejectedValue(new Error('jar md5 校验不通过: expect bb155c3f, got deadbeef')),
+        invoke: vi.fn(),
+        proxy: vi.fn(),
+        unload: vi.fn(),
+      },
+      isSpiderAvailable: vi.fn().mockResolvedValue(true),
+      spiderInvoke: vi.fn(),
+    }));
+    const { SpiderAdapter: Adapter } = await import('@/sources/spider/SpiderAdapter');
+    const adapter = new Adapter();
+    const result = await adapter.testConnection(makeSource());
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe('E_PARSE');
+    expect(result.error?.message).toContain('请更新订阅或重新导入该源');
+    expect(result.error?.message).not.toContain('损坏');
+    // 原文进 detail，体检与日志还能看到具体哈希差
+    expect(result.error?.detail).toContain('md5');
   });
 
   it('规则下载拿到 HTML 页 → E_SOURCE_UNAVAILABLE，且保留可读原因', async () => {

@@ -164,6 +164,41 @@ const showAuth = computed(() => form.type === 'alist' || form.type === 'webdav')
 const showJellyfin = computed(() => form.type === 'jellyfin');
 const showHeaders = computed(() => form.type === 'site');
 
+/**
+ * 正在编辑订阅下发的爬虫源（批次 D）。
+ *
+ * 判据取 `props.source.type` 而不是 `form.type`：用户可能已经把类型卡点走了，
+ * 但那份 jar 配置还在库里——本表单没有能编辑它的格子，所以无论类型怎么改都不该把它清空。
+ */
+const spiderSource = computed(() => (props.source?.type === 'spider' ? props.source : null));
+
+/**
+ * 只读回显的行。`initExt` 里常裹着网盘 cookie/token（备份侧已把这列为已知边界 A4），
+ * 因此这里只说「配了没有」，不把内容渲染出来。
+ */
+const spiderRows = computed<Array<{ label: string; value: string }>>(() => {
+  const ext = spiderSource.value?.ext;
+  if (!ext) return [];
+  const jarUrl = typeof ext.jarUrl === 'string' ? ext.jarUrl : '';
+  const api = typeof ext.api === 'string' ? ext.api : '';
+  return [
+    { label: '爬虫引擎', value: ext.kind === 'js' ? '规则脚本（drpy）' : 'Jar' },
+    { label: 'Jar / 规则地址', value: jarUrl.length > 0 ? jarUrl : '（缺失）' },
+    { label: '爬虫类名', value: api.length > 0 ? api : '（缺失）' },
+    {
+      label: '初始化参数',
+      value: typeof ext.initExt === 'string' && ext.initExt.trim().length > 0 ? '已配置（不在此处显示）' : '未配置',
+    },
+  ];
+});
+
+/** 类型卡：编辑爬虫源时把「爬虫源」摆在最前，改走别的类型等于让爬虫引擎接管不了它，还能点回来 */
+const typeCards = computed(() =>
+  spiderSource.value
+    ? [{ value: 'spider' as FormType, label: '爬虫源', hint: '订阅下发，配置只读' }, ...TYPE_CARDS]
+    : TYPE_CARDS,
+);
+
 const authOptions = computed(() => {
   const options = [
     { value: 'none', label: '无认证' },
@@ -201,9 +236,13 @@ function buildInput(): SourceInput {
   const sourceType: SourceType = isCms ? 'site' : type;
   const ext = isCms
     ? { ...(props.source?.ext ?? {}), cmsDirect: true, searchable: true }
-    : type === 'jellyfin' && form.userId.trim().length > 0
-      ? { userId: form.userId.trim() }
-      : null;
+    : spiderSource.value
+      ? // 爬虫配置（jar 地址 / 类名 / 初始化参数）在本表单里没有编辑格子，原样带回。
+        // 早先这里是 `null`，等于「改个名字就把源弄坏」——测试连接会报没有 jar 地址。
+        { ...(spiderSource.value.ext ?? {}) }
+      : type === 'jellyfin' && form.userId.trim().length > 0
+        ? { userId: form.userId.trim() }
+        : null;
   return {
     name: form.name.trim(),
     type: sourceType,
@@ -245,7 +284,7 @@ function onTest(): void {
       <h2 class="source-form__section-title">源类型</h2>
       <div class="type-grid" role="radiogroup" aria-label="源类型">
         <button
-          v-for="opt in TYPE_CARDS"
+          v-for="opt in typeCards"
           :key="opt.value"
           class="type-card"
           :class="{ 'type-card--active': form.type === opt.value }"
@@ -258,6 +297,27 @@ function onTest(): void {
           <span class="type-card__hint">{{ opt.hint }}</span>
         </button>
       </div>
+    </section>
+
+    <!--
+      批次 D：爬虫源的配置只读回显。
+      这几格以前在表单里根本看不见，用户以为「改个名字而已」，实际把 jar 配置整格清了——
+      先让它可见，再谈可编辑（换 jar 属于重新导入的活，不塞进普通表单）。
+    -->
+    <section v-if="spiderSource" class="source-form__section">
+      <h2 class="source-form__section-title">爬虫配置（只读）</h2>
+      <dl class="spider-config">
+        <template v-for="row in spiderRows" :key="row.label">
+          <dt class="spider-config__label">{{ row.label }}</dt>
+          <dd class="spider-config__value">{{ row.value }}</dd>
+        </template>
+      </dl>
+      <p v-if="form.type === 'spider'" class="field__hint">
+        这类源在这里只能改名和子路径；jar 地址与爬虫类名以订阅下发的那份为准。要换 jar，请到订阅管理更新订阅，或重新导入该订阅。
+      </p>
+      <p v-else class="field__warn">
+        你把它换成了别的类型：保存后爬虫引擎不再接管这个源（上面的 jar 配置会留着但不生效），搜不到内容时先换回「爬虫源」。
+      </p>
     </section>
 
     <section class="source-form__section">
@@ -460,6 +520,30 @@ function onTest(): void {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-2);
+}
+
+/* 批次 D：只读配置块。用定义列表而不是输入框，免得看着像能改 */
+.spider-config {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+}
+
+.spider-config__label {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
+}
+
+.spider-config__value {
+  margin: 0;
+  font: var(--text-caption);
+  color: var(--color-text-primary);
+  word-break: break-all;
 }
 
 .type-card {

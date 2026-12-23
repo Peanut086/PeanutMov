@@ -198,6 +198,45 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount();
 });
 
+describe('错误态的出路（批次 D）', () => {
+  /**
+   * 批次 C 把空态分档说清楚了，错误态却只有一个「切换其他源」：
+   * 订阅下发的 jar 源坏了（校验不过、类缺失），最对症的动作是去更新订阅，
+   * 但入口不在这一屏；手动添加的源没有可更新的对象，于是那个按钮要收着。
+   */
+  async function mountWithError(subscriptionId: string | null): Promise<VueWrapper> {
+    sourceMocks.list.mockResolvedValue([
+      { ...makeSource('src-a', '甲源', 'unreachable', 'E_SOURCE_UNAVAILABLE'), subscriptionId },
+    ]);
+    libraryMocks.browse.mockRejectedValue(new AppError('E_SOURCE_UNAVAILABLE', '源拒绝服务'));
+    const wrapper = await mountView();
+    expect(wrapper.find('.error-state').exists(), '这一屏应当落在错误态').toBe(true);
+    return wrapper;
+  }
+
+  it('订阅下发的源：给切换其他源 / 更新订阅 / 去搜索三条出路', async () => {
+    const wrapper = await mountWithError('sub-1');
+
+    expect(buttonByText(wrapper, '切换其他源')).toBeTruthy();
+    const update = buttonByText(wrapper, '更新订阅');
+    expect(update).toBeTruthy();
+    expect(buttonByText(wrapper, '去搜索')).toBeTruthy();
+
+    await update!.trigger('click');
+    expect(routerMocks.push).toHaveBeenCalledWith({ name: 'subscriptions' });
+
+    await buttonByText(wrapper, '去搜索')!.trigger('click');
+    expect(routerMocks.push).toHaveBeenCalledWith('/search');
+  });
+
+  it('手动添加的源：不给「更新订阅」，免得点进订阅页找不着北', async () => {
+    const wrapper = await mountWithError(null);
+
+    expect(buttonByText(wrapper, '更新订阅')).toBeFalsy();
+    expect(buttonByText(wrapper, '去搜索')).toBeTruthy();
+  });
+});
+
 describe('LibraryView 加载实况披露（批次 C）', () => {
   it('分类失败只横幅说明，内容页照常在', async () => {
     libraryMocks.listCategoriesWithMeta.mockResolvedValueOnce({
