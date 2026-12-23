@@ -304,8 +304,8 @@ function onFeedback(): void {
       <section class="about-card">
         <h2 class="about-card__title">投屏说明</h2>
         <p class="about-card__text">
-          首版为系统级投屏/分享，不含 App 内 DLNA 设备发现；如需完整 DLNA 请等待二期。
-          在浏览器中运行时，投屏按钮会给出「当前平台不支持」的提示，不会报错。
+          App 内投屏走 DLNA：在同一个局域网里找电视，找到后由手机做控制器；系统分享作为备选，把地址交给别的 App。
+          在浏览器中运行时 DLNA 通道不可用，投屏按钮会给出「当前平台不支持」的提示，不会报错。
         </p>
       </section>
 
@@ -340,10 +340,10 @@ function onFeedback(): void {
 
     <BottomSheet v-model="castOpen" title="投屏能力说明">
       <p class="cast-text">
-        投屏使用 Android 系统选择器（Intent.ACTION_SEND），把当前播放地址或已下载文件交给系统中的投屏/播放应用。
+        App 内投屏用 DLNA（UPnP AVTransport）：手机在局域网里发现渲染器，把这一集交给电视播放并继续遥控。系统选择器（Intent.ACTION_SEND）作为备选，把当前播放地址或已下载文件交给系统中的投屏/播放应用。
       </p>
       <ul class="cast-list">
-        <li>不支持 App 内 DLNA 设备发现与遥控（二期）。</li>
+        <li>DLNA 仅在 Android App 可用，且要求电视与手机在同一个局域网；个别渲染器不支持拖动进度或读不回位置，界面按失败处理，不会假装在放。</li>
         <li>部分视频 App 仅支持接收 URL，受版权保护的内容可能拒绝播放。</li>
         <li>浏览器环境通常不支持系统投屏，会提示「当前平台不支持」。</li>
       </ul>

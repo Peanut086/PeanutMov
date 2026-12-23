@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   REPORT_MONTH_WINDOW,
+  REPORT_YEAR_MONTH_WINDOW,
   almostFinished,
   buildWatchReport,
   estimatedWatchSeconds,
@@ -197,6 +198,78 @@ describe('月度窗口', () => {
       now: new Date(2027, 1, 10).getTime(),
     });
     expect(report.months.map((m) => m.label)).toEqual(['2026/9', '10月', '11月', '12月', '2027/1', '2月']);
+  });
+});
+
+describe('年度口径（F07A）', () => {
+  it('availableYears 来自全部记录，年度模式只纳入 updatedAt 落在该年的记录', () => {
+    const earlier = new Date(2025, 5, 10, 12).getTime();
+    const all = build([
+      rec('now', { createdAt: NOW, updatedAt: NOW }),
+      rec('then', { createdAt: earlier, updatedAt: earlier }),
+    ]);
+    const report = buildWatchReport({
+      records: [
+        rec('now', { createdAt: NOW, updatedAt: NOW }),
+        rec('then', { createdAt: earlier, updatedAt: earlier }),
+      ],
+      meta: new Map(),
+      sourceNames: new Map(),
+      now: NOW,
+      year: 2025,
+    });
+    expect(all.availableYears).toEqual([2026, 2025]);
+    expect(report.year).toBe(2025);
+    expect(report.totalRecords).toBe(1);
+    expect(report.titles.map((record) => record.mediaId)).toEqual(['then']);
+    expect(report.months).toHaveLength(REPORT_YEAR_MONTH_WINDOW);
+    expect(report.months[0]?.key).toBe('2025-01');
+    expect(report.months[0]?.label).toBe('1月');
+    expect(report.months[5]?.count).toBe(1);
+  });
+
+  it('年度跨度以该年最后一条记录收口，不把选择年度之后的空档算进去', () => {
+    const report = buildWatchReport({
+      records: [
+        rec('a', {
+          createdAt: new Date(2025, 0, 1, 8).getTime(),
+          updatedAt: new Date(2025, 5, 10, 8).getTime(),
+        }),
+      ],
+      meta: new Map(),
+      sourceNames: new Map(),
+      now: NOW,
+      year: 2025,
+    });
+    expect(report.spanDays).toBe(161);
+    expect(report.currentStreakDays).toBe(0);
+  });
+
+  it('没有记录的年份仍补齐 12 个空桶，且不影响全部模式', () => {
+    const empty = buildWatchReport({
+      records: [rec('a', { updatedAt: NOW })],
+      meta: new Map(),
+      sourceNames: new Map(),
+      now: NOW,
+      year: 2024,
+    });
+    expect(empty.totalRecords).toBe(0);
+    expect(empty.months).toHaveLength(REPORT_YEAR_MONTH_WINDOW);
+    expect(empty.months.every((month) => month.count === 0)).toBe(true);
+  });
+
+  it('分享文案会明确标出年度，而不是把年度读数冒充累计总量', () => {
+    const report = buildWatchReport({
+      records: [rec('a', { finished: true, progress: 1, updatedAt: new Date(2025, 0, 2).getTime() })],
+      meta: new Map(),
+      sourceNames: new Map(),
+      now: NOW,
+      year: 2025,
+    });
+    const text = formatReportText(report, () => '电影');
+    expect(text).toContain('2025 年度观影报告 · PeanutMov');
+    expect(text).toContain('全年估算观看');
+    expect(text).toContain('非精确统计');
   });
 });
 

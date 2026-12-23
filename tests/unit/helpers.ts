@@ -147,6 +147,10 @@ const STORE_ADDED_AT_VERSION: Record<string, number> = {
   [STORE_NAMES.collectionItems]: 19,
   // v20（E6/C3）：网络封面字节缓存，纯新增（可整表重建，不进备份）
   [STORE_NAMES.posterCache]: 20,
+  // v21（F04）：离线片单台账，纯新增（只存本机身份，不进备份）
+  [STORE_NAMES.offlinePlans]: 21,
+  // v22（F01）：更新雷达台账，纯新增（只存本机身份，不进备份）
+  [STORE_NAMES.updateRadar]: 22,
 };
 
 /** 只用到「查/删 store」两件事：`IDBDatabase` 与 idb 的 `IDBPDatabase` 都能传进来 */

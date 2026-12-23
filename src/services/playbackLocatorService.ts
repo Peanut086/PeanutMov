@@ -53,7 +53,8 @@ import type {
   LocalProgressRecord,
 } from '@/types/playbackLocator';
 
-const RESOLUTION_RANK: Record<string, number> = { '4K': 4, '2160P': 4, '1080P': 3, '720P': 2, '480P': 1 };
+/** 档位序（F10 版本侦探的画质评分同源，避免两张表各自漂移） */
+export const RESOLUTION_RANK: Record<string, number> = { '4K': 4, '2160P': 4, '1080P': 3, '720P': 2, '480P': 1 };
 
 /** 默认版本：用户指定 > 文件名画质 > 最近可用 > 文件最完整 */
 export function pickDefaultVersion(versions: readonly PlaybackVersion[], preferredId: string | null): PlaybackVersion | null {

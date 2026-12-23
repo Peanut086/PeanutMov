@@ -131,8 +131,9 @@ describe('会话缓存快照与收口（HM-03B）', () => {
     expect(sessionCacheStats().candidate.entries).toBe(0);
     expect(sessionCacheStats().aggregate.entries).toBe(0);
     expect(sessionCacheStats().resolvedPlay.entries).toBe(0);
-    // 8 个 store 的收口结论不受这一步影响：登记表仍是 store 全集，没混进服务层的名字
-    expect(report.disposed).toHaveLength(8);
+    // 10 个 store 的收口结论不受这一步影响：登记表仍是 store 全集，没混进服务层的名字
+    //（F04 起含 `offlinePlan`，F01 起含 `updateRadar`）
+    expect(report.disposed).toHaveLength(10);
     expect(report.failed).toEqual([]);
     expect(report.missing).toEqual([]);
     searchSpy.mockRestore();

@@ -23,6 +23,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import ErrorState from '@/components/common/ErrorState.vue';
 import OfflineBanner from '@/components/common/OfflineBanner.vue';
 import EpisodePickerSheet from '@/components/download/EpisodePickerSheet.vue';
+import OfflinePlanSheet from '@/components/download/OfflinePlanSheet.vue';
 import IconBack from '@/components/icons/IconBack.vue';
 import IconHeart from '@/components/icons/IconHeart.vue';
 import IconDownload from '@/components/icons/IconDownload.vue';
@@ -48,6 +49,7 @@ import {
   requestEpisodeFilms,
   type EpisodeFilmTarget,
 } from '@/services/episodeFilmService';
+import { episodeRadarService } from '@/services/episodeRadarService';
 import { libraryService } from '@/services/libraryService';
 // PL-02 批次 F：逐集已看/进度标记改由版本表给（原来只有历史那一条）
 import { listEpisodeProgressMarks, type EpisodeProgressMark } from '@/services/playbackProgressService';
@@ -183,6 +185,8 @@ watch(item, () => void nextTick(refreshNarrative));
 
 const descExpanded = ref(false);
 const pickerOpen = ref(false);
+/** F04：离线片单面板（生成 ≠ 入队，确认才建任务） */
+const offlinePlanOpen = ref(false);
 const moreOpen = ref(false);
 const lineId = ref<string | null>(null);
 const manualLineId = ref<string | null>(null); // 用户手动选择的线路（会话内不再自动覆盖）
@@ -1198,6 +1202,32 @@ async function addWatchLater(): Promise<void> {
   }
 }
 
+/**
+ * 追这部剧（F01）：只往雷达台账写一行，这里不镜像「已追更」状态——追更读数由后台检查随时改写，
+ * 在详情页抄一份只会得到两张脸。已知集数就带上，省掉「先建基线」那一轮空跑。
+ */
+const radarPending = ref(false);
+async function trackRadar(): Promise<void> {
+  const it = item.value;
+  if (!it || radarPending.value) return;
+  radarPending.value = true;
+  moreOpen.value = false;
+  try {
+    const known = episodes.value.reduce((max, episode) => Math.max(max, episode.number), 0);
+    await episodeRadarService.track({
+      title: it.title,
+      year: it.year,
+      mediaId: it.id,
+      knownEpisode: known > 0 ? known : null,
+    });
+    toast.success('已加入更新雷达，检查记录在「更新雷达」页');
+  } catch (e) {
+    toast.error(toErrorShape(e).message);
+  } finally {
+    radarPending.value = false;
+  }
+}
+
 async function toggleFavorite(): Promise<void> {
   const it = item.value;
   if (!it || favoritePending.value) return;
@@ -1694,6 +1724,25 @@ async function splitMergeClass(): Promise<void> {
             </button>
           </div>
 
+          <!-- F10：版本侦探入口。纯模板链接（本页脚本已到行数上限），只带身份不带地址 -->
+          <RouterLink
+            class="detail-detective"
+            data-test="detail-detective-link"
+            :to="{
+              name: 'version-detective',
+              query: {
+                mediaId,
+                title: item.title,
+                ...(item.year ? { year: String(item.year) } : {}),
+                ...(progressRecord?.episodeNumber ? { ep: String(progressRecord.episodeNumber) } : {}),
+              },
+            }"
+          >
+            <span class="detail-detective__name">版本侦探</span>
+            <span class="detail-detective__hint">这一集有哪些版本可比、凭什么推荐</span>
+            <IconChevron :size="14" />
+          </RouterLink>
+
           <template v-if="hasEpisodes">
             <p v-if="currentLine?.quality" class="detail-section__quality">
               线路：{{ currentLine.name }} · {{ currentLine.quality }}
@@ -1832,6 +1881,18 @@ async function splitMergeClass(): Promise<void> {
         <li><button class="sheet-list__item" type="button" @click="openMetaSheet">自定义名称与封面…</button></li>
         <li><button class="sheet-list__item" type="button" @click="moreOpen = false; collectionSheetOpen = true">加入片单…</button></li>
         <li><button class="sheet-list__item" type="button" @click="addWatchLater">稍后再看</button></li>
+        <!-- F04：片单入口只对有分集的条目有意义（电影一条集就是一次下载，走原下载按钮即可） -->
+        <li v-if="hasEpisodes">
+          <button class="sheet-list__item" type="button" @click="moreOpen = false; offlinePlanOpen = true">
+            生成离线片单…
+          </button>
+        </li>
+        <!-- F01：追更是「我会回来看有没有新集」，同样只对分集条目成立；写完结账在雷达页，这里不常驻状态 -->
+        <li v-if="hasEpisodes">
+          <button class="sheet-list__item" type="button" :disabled="radarPending" @click="trackRadar">
+            {{ radarPending ? '正在加入…' : '追这部剧（更新雷达）' }}
+          </button>
+        </li>
         <li><button class="sheet-list__item" type="button" @click="openMergeSheet">与其它作品合并…</button></li>
         <li v-if="mergeFoldedInto">
           <button class="sheet-list__item" type="button" @click="splitMerge(rawItem?.title ?? '')">
@@ -1891,6 +1952,9 @@ async function splitMergeClass(): Promise<void> {
       :title="`下载 · ${item?.title ?? ''}`"
       @confirm="downloadEpisodes"
     />
+
+    <!-- F04：智能离线片单（先算后确认，未确认只留一张未入队的台账行） -->
+    <OfflinePlanSheet v-model="offlinePlanOpen" :media-id="item?.id ?? ''" :title="item?.title ?? ''" />
   </main>
 </template>
 
@@ -2574,6 +2638,32 @@ async function splitMergeClass(): Promise<void> {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
   font: var(--text-caption);
+}
+
+/* F10：版本侦探入口——贴在来源行下面，念的是"这里能摊开比一遍"，不承诺结论 */
+.detail-detective {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-card);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  font: var(--text-caption);
+}
+
+.detail-detective__name {
+  flex: 0 0 auto;
+  color: var(--color-accent);
+  font: var(--text-label-strong);
+}
+
+.detail-detective__hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-text-tertiary);
 }
 
 @media (prefers-reduced-motion: reduce) {

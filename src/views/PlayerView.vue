@@ -56,6 +56,7 @@ import AbLoopSheet from "@/components/player/AbLoopSheet.vue";
 import LineSearchSheet from "@/components/player/LineSearchSheet.vue";
 import PostcardSheet from "@/components/player/PostcardSheet.vue";
 import ShareCodeSheet from "@/components/player/ShareCodeSheet.vue";
+import CastSheet from "@/components/player/CastSheet.vue";
 import SleepTimerSheet from "@/components/player/SleepTimerSheet.vue";
 import PlayerErrorPanel from "@/components/player/PlayerErrorPanel.vue";
 import PlayerScreenLock from "@/components/player/PlayerScreenLock.vue";
@@ -979,6 +980,8 @@ const {
 const downloading = ref(false);
 
 const castSupported = ref<boolean | null>(null);
+/** F08 投屏面板自持状态（播放器脚本块已到顶格），这里只留一个开面板的把手 */
+const castSheet = ref<InstanceType<typeof CastSheet> | null>(null);
 /** 最近一次解析出的播放源（投屏/分享用，避免再次解析触发网络请求） */
 const currentPlayback = ref<PlaybackSource | null>(null);
 
@@ -2188,41 +2191,15 @@ async function openExternalUrl(url: string): Promise<void> {
   toast.error(result.error?.message ?? "打开失败，请安装下载器后重试");
 }
 
-/** v1.8/CHG-26：跳设置页源管理区（一键禁用失效源入口） */
+/** v1.8/CHG-26：跳设置页源管理区（一键禁用失效源入口）；F05 后该区也是源体检所在，只推 `/settings` 会停在首页 */
 function goHealthCheck(): void {
-  void router.push("/settings");
+  void router.push({ name: "settings", query: { sources: "1" } });
 }
 
-async function onCast(): Promise<void> {
-  // 首版仅系统分享（API-11）；能力探测失败必须给出提示而不是抛错（AC-82）。
-  try {
-    const supported = await castService.isSupported();
-    if (!supported) {
-      castSupported.value = false;
-      toast.info("当前平台不支持投屏，请在 Android App 内使用");
-      return;
-    }
-    const playback = currentPlayback.value;
-    if (!playback) {
-      toast.info("暂无可投屏的内容");
-      return;
-    }
-    playerCtl.controller.value?.pause();
-    const result = await castService.cast({
-      kind: "url",
-      url: playback.url,
-      mime: playback.format === "hls" ? "application/x-mpegURL" : "video/*",
-      title: titleText.value,
-      linkedUrl: playback.url,
-    });
-    if (!result.started) {
-      toast.info(
-        result.reason === "canceled" ? "已取消投屏" : "未找到可用的投屏目标",
-      );
-    }
-  } catch (e) {
-    toast.info(toErrorShape(e).message);
-  }
+/** 交回手机：投屏前本机是暂停的，所以按电视的位置定位之后要重新起播 */
+function resumeFromCast(sec: number): void {
+  seek(sec);
+  void playerCtl.controller.value?.play();
 }
 
 async function onDownloadCurrent(): Promise<void> {
@@ -3484,7 +3461,7 @@ watch(danmakuSidecarOpen, (open) => {
                   :disabled="castSupported === false"
                   @click="
                     drawerOpen = false;
-                    onCast();
+                    castSheet?.open();
                   "
                 >
                   <span class="sheet-list__label">投屏</span>
@@ -4056,6 +4033,14 @@ watch(danmakuSidecarOpen, (open) => {
       :poster-url="item?.posterUrl ?? null"
       :duration-sec="player.duration"
       @copy="copyShareCode"
+    />
+    <CastSheet
+      ref="castSheet"
+      :playback="() => currentPlayback"
+      :title="() => titleText"
+      :duration-sec="() => player.duration"
+      :pause-local="() => playerCtl.controller.value?.pause()"
+      :resume-local="resumeFromCast"
     />
     <SubtitleSheet
       v-model="subtitleOpen"

@@ -30,8 +30,10 @@ import { useDownloadStore } from '@/stores/downloadStore';
 import { useFavoriteStore } from '@/stores/favoriteStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useLibraryStore } from '@/stores/libraryStore';
+import { useOfflinePlanStore } from '@/stores/offlinePlanStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useSourceStore } from '@/stores/sourceStore';
+import { useUpdateRadarStore } from '@/stores/updateRadarStore';
 import { logger } from '@/shared/logger';
 
 /** setup store 返回的同名属性会盖掉 Pinia 自带的 `$dispose`，这里只按「有没有」判定 */
@@ -42,6 +44,10 @@ const DISPOSAL_TARGETS: ReadonlyArray<readonly [string, () => DisposableStore]> 
   ['history', useHistoryStore],
   ['favorite', useFavoriteStore],
   ['collection', useCollectionStore],
+  // F04：台账页订了 `offline-plans:changed`，不收口的话热更新与退出时会留下无人认领的订阅
+  ['offlinePlan', useOfflinePlanStore],
+  // F01：同上，雷达页订的是 `update-radar:changed`；后台检查随时会 emit，订阅不收就会跨会话留着
+  ['updateRadar', useUpdateRadarStore],
   ['settings', useSettingsStore],
   ['download', useDownloadStore],
   ['cache', useCacheStore],

@@ -110,8 +110,9 @@ describe('收口出口本身（幂等 + 真的清账）', () => {
     const second = runExitDisposal();
     const third = runExitDisposal();
 
-    // 登记表是 8 个 store（HI-02 起含 `collection`）：数量写死是有意的，新增 store 必须在这里显式认账
-    expect(first?.disposed).toHaveLength(8);
+    // 登记表是 10 个 store（HI-02 起含 `collection`，F04 起含 `offlinePlan`，F01 起含 `updateRadar`）：
+    // 数量写死是有意的，新增 store 必须在这里显式认账
+    expect(first?.disposed).toHaveLength(10);
     expect(first?.failed).toEqual([]);
     expect(first?.missing).toEqual([]);
     expect(second).toBeNull();

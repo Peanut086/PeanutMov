@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const routerMocks = vi.hoisted(() => ({ back: vi.fn(), push: vi.fn(), replace: vi.fn() }));
 const shareMocks = vi.hoisted(() => ({ share: vi.fn() }));
 const cardMocks = vi.hoisted(() => ({ render: vi.fn(), share: vi.fn() }));
+const annualCardMocks = vi.hoisted(() => ({ render: vi.fn(), share: vi.fn() }));
 
 vi.mock('vue-router', () => ({ useRouter: () => routerMocks }));
 vi.mock('@capacitor/share', () => ({ Share: shareMocks }));
@@ -19,6 +20,11 @@ vi.mock('@capacitor/share', () => ({ Share: shareMocks }));
 vi.mock('@/services/achievementCardService', () => ({
   renderAchievementCard: cardMocks.render,
   shareAchievementCard: cardMocks.share,
+}));
+// 年度报告卡的几何由 tests/services/annualReportCardService.spec.ts 逐条钉；这里只验页面串接
+vi.mock('@/services/annualReportCardService', () => ({
+  renderAnnualReportCard: annualCardMocks.render,
+  shareAnnualReportCard: annualCardMocks.share,
 }));
 
 import WatchReportView from '@/views/WatchReportView.vue';
@@ -456,5 +462,83 @@ describe('WatchReportView · 观影成就（X5）', () => {
     release(new Blob(['png']));
     await settle(4);
     expect(cardMocks.share).toHaveBeenCalledOnce();
+  });
+});
+
+describe('WatchReportView · 年度口径（F07A）', () => {
+  it('年度模式补齐 12 个月、按所选年份重算，成就仍按全部记录累计', async () => {
+    const currentYear = new Date(NOW).getFullYear();
+    const previousYear = currentYear - 1;
+    const previousTime = new Date(previousYear, 5, 10, 8).getTime();
+    await sourceRepo.save(makeSource('s1', '花生源'));
+    await mediaRepo.upsertMany([makeMedia('now'), makeMedia('prev')]);
+    await historyRepo.saveMany([
+      makeHistory('now', { finished: true, progress: 1, createdAt: NOW, updatedAt: NOW }),
+      makeHistory('prev', { finished: true, progress: 1, createdAt: previousTime, updatedAt: previousTime }),
+    ]);
+    const page = await mountPage();
+
+    expect(page.findAll('.rhythm__col')).toHaveLength(6);
+    const earnedBefore = page.findAll('.medal--done').map((node) => node.text());
+
+    await buttonByText(page, '年度').trigger('click');
+    await settleCountUp();
+    expect(page.findAll('.rhythm__col')).toHaveLength(12);
+    expect(page.find('.hero__eyebrow').text()).toContain(String(currentYear));
+    expect(page.find('.scope-bar__hint').text()).toContain('成就仍按全部记录累计');
+
+    await buttonByText(page, String(previousYear)).trigger('click');
+    await settleCountUp();
+    expect(page.find('.hero__num').text()).toBe('1.0');
+    expect(page.findAll('.titles__row')).toHaveLength(1);
+    expect(page.find('.titles__row').text()).toContain('片 prev');
+    expect(page.findAll('.medal--done').map((node) => node.text())).toEqual(earnedBefore);
+  });
+
+  it('导出年度报告卡按所选年份取数，分享失败会说出来', async () => {
+    annualCardMocks.render
+      .mockResolvedValueOnce(new Blob(['first'], { type: 'image/png' }))
+      .mockResolvedValueOnce(new Blob(['second'], { type: 'image/png' }));
+    annualCardMocks.share
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, message: '本机没有分享面板' });
+    const currentYear = new Date(NOW).getFullYear();
+    const previousYear = currentYear - 1;
+    const previousTime = new Date(previousYear, 5, 10, 8).getTime();
+    await sourceRepo.save(makeSource('s1', '花生源'));
+    await mediaRepo.upsertMany([makeMedia('now'), makeMedia('prev')]);
+    await historyRepo.saveMany([
+      makeHistory('now', { finished: true, progress: 1, createdAt: NOW, updatedAt: NOW }),
+      makeHistory('prev', { finished: true, progress: 1, createdAt: previousTime, updatedAt: previousTime }),
+    ]);
+    const page = await mountPage();
+    const ui = useUiStore();
+
+    await buttonByText(page, '年度').trigger('click');
+    await buttonByText(page, String(previousYear)).trigger('click');
+    await settleCountUp();
+
+    await buttonByText(page, '导出年度报告卡').trigger('click');
+    await settle(4);
+    expect(annualCardMocks.render.mock.calls[0]?.[0]).toMatchObject({
+      year: previousYear,
+      hoursText: '1.0',
+      titleCount: 1,
+      finishedCount: 1,
+      topTitle: '片 prev',
+    });
+    expect(annualCardMocks.share).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Blob),
+      `${previousYear} 年度观影报告`,
+    );
+    expect(ui.toasts.some((t) => t.text.includes('本机没有分享面板'))).toBe(false);
+
+    annualCardMocks.render.mockResolvedValueOnce(new Blob(['retry'], { type: 'image/png' }));
+    annualCardMocks.share.mockResolvedValueOnce({ ok: false, message: '本机没有分享面板' });
+    await buttonByText(page, '导出年度报告卡').trigger('click');
+    await settle(4);
+    expect(annualCardMocks.render).toHaveBeenCalledTimes(2);
+    expect(ui.toasts.some((t) => t.text.includes('本机没有分享面板'))).toBe(true);
   });
 });

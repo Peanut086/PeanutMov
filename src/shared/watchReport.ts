@@ -16,8 +16,10 @@ import type { HistoryRecord, MediaType } from '@/types';
 
 /** 集号异常兜底：某些综艺把日期当集号（20240101），乘上去会估出几千小时 */
 const MAX_COUNTABLE_EPISODES = 500;
-/** 月度柱状图窗口 */
+/** 总览模式的月度柱状图窗口 */
 export const REPORT_MONTH_WINDOW = 6;
+/** 年度模式的自然月窗口 */
+export const REPORT_YEAR_MONTH_WINDOW = 12;
 /** 口味榜最多展示几项，其余并入「其它」 */
 export const REPORT_TOP_SLICES = 6;
 /** 片源榜最多展示几项 */
@@ -63,6 +65,10 @@ export interface ReportTitleRef {
 }
 
 export interface WatchReport {
+  /** 自然年口径；null 表示全部记录 */
+  year: number | null;
+  /** 有记录且可作为年度筛选入口的自然年，按年份倒序 */
+  availableYears: number[];
   totalRecords: number;
   finishedCount: number;
   /** 完播率 0~1 */
@@ -93,6 +99,8 @@ export interface ReportInput {
   /** key = sourceId */
   sourceNames: Map<string, string>;
   now?: number;
+  /** 传入自然年时只统计 `updatedAt` 落在该年的记录；省略则保持原有全部记录口径 */
+  year?: number | null;
 }
 
 const UNKNOWN_KEY = '__unknown';
@@ -111,6 +119,11 @@ function dayStamp(ts: number): number {
 function monthKeyOf(ts: number): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+}
+
+function yearOf(ts: number): number | null {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? null : d.getFullYear();
 }
 
 /**
@@ -178,7 +191,17 @@ function rankSlices(
 
 export function buildWatchReport(input: ReportInput): WatchReport {
   const now = input.now ?? Date.now();
-  const records = [...input.records].sort((a, b) => b.updatedAt - a.updatedAt);
+  const rawYear = input.year ?? null;
+  const selectedYear =
+    typeof rawYear === 'number' && Number.isFinite(rawYear) ? Math.trunc(rawYear) : null;
+  const allRecords = [...input.records].sort((a, b) => b.updatedAt - a.updatedAt);
+  const availableYears = [...new Set(allRecords.map((r) => yearOf(r.updatedAt)))].filter(
+    (year): year is number => year !== null,
+  ).sort((a, b) => b - a);
+  const records =
+    selectedYear === null
+      ? allRecords
+      : allRecords.filter((r) => yearOf(r.updatedAt) === selectedYear);
   const totalRecords = records.length;
 
   const typeBuckets = new Map<string, { label: string; count: number; seconds: number }>();
@@ -280,31 +303,51 @@ export function buildWatchReport(input: ReportInput): WatchReport {
   const currentStreakDays = today - lastDay <= DAY_MS ? run : 0;
 
   const months: ReportMonth[] = [];
-  const cursor = new Date(now);
-  cursor.setDate(1);
-  for (let i = REPORT_MONTH_WINDOW - 1; i >= 0; i -= 1) {
-    const d = new Date(cursor.getFullYear(), cursor.getMonth() - i, 1);
-    const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
-    const bucket = monthBuckets.get(key);
-    const showYear = i === REPORT_MONTH_WINDOW - 1 || d.getMonth() === 0;
-    months.push({
-      key,
-      label: showYear ? `${d.getFullYear()}/${d.getMonth() + 1}` : `${d.getMonth() + 1}月`,
-      count: bucket?.count ?? 0,
-      seconds: bucket?.seconds ?? 0,
-    });
+  if (selectedYear !== null) {
+    for (let monthIndex = 0; monthIndex < REPORT_YEAR_MONTH_WINDOW; monthIndex += 1) {
+      const key = `${selectedYear}-${pad2(monthIndex + 1)}`;
+      const bucket = monthBuckets.get(key);
+      months.push({
+        key,
+        label: `${monthIndex + 1}月`,
+        count: bucket?.count ?? 0,
+        seconds: bucket?.seconds ?? 0,
+      });
+    }
+  } else {
+    const cursor = new Date(now);
+    cursor.setDate(1);
+    for (let i = REPORT_MONTH_WINDOW - 1; i >= 0; i -= 1) {
+      const d = new Date(cursor.getFullYear(), cursor.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+      const bucket = monthBuckets.get(key);
+      const showYear = i === REPORT_MONTH_WINDOW - 1 || d.getMonth() === 0;
+      months.push({
+        key,
+        label: showYear ? `${d.getFullYear()}/${d.getMonth() + 1}` : `${d.getMonth() + 1}月`,
+        count: bucket?.count ?? 0,
+        seconds: bucket?.seconds ?? 0,
+      });
+    }
   }
 
-  // 跨度用 createdAt（首次观看，覆盖写入时保留），比 updatedAt 更接近"陪伴了多少天"
+  // 跨度用 createdAt（首次观看，覆盖写入时保留），比 updatedAt 更接近"陪伴了多少天"。
+  // 年度模式不能拿今天当右端，否则选择 2024 时会把 2025、2026 的空档也计入跨度。
   let earliest = now;
+  let latest = 0;
   for (const record of records) {
     const start = Number(record.createdAt) || record.updatedAt;
     if (start < earliest) earliest = start;
+    if (record.updatedAt > latest) latest = record.updatedAt;
   }
-  const spanDays = totalRecords > 0 ? Math.round((dayStamp(now) - dayStamp(earliest)) / DAY_MS) + 1 : 0;
+  const periodEnd = selectedYear === null ? now : Math.min(now, latest);
+  const spanDays =
+    totalRecords > 0 ? Math.round((dayStamp(periodEnd) - dayStamp(earliest)) / DAY_MS) + 1 : 0;
   const totalDenominator = { count: totalRecords, seconds: estimatedSeconds };
 
   return {
+    year: selectedYear,
+    availableYears,
     totalRecords,
     finishedCount,
     completionRate: totalRecords > 0 ? finishedCount / totalRecords : 0,
@@ -359,8 +402,8 @@ export function almostFinished(records: HistoryRecord[], limit = 4): HistoryReco
 export function formatReportText(report: WatchReport, typeLabel: (key: string) => string): string {
   const hours = report.estimatedSeconds / 3600;
   const lines = [
-    'PeanutMov 观影报告',
-    `累计估算观看 ${hours.toFixed(1)} 小时 · ${report.totalRecords} 部作品`,
+    report.year ? `${report.year} 年度观影报告 · PeanutMov` : 'PeanutMov 观影报告',
+    `${report.year ? '全年估算观看' : '累计估算观看'} ${hours.toFixed(1)} 小时 · ${report.totalRecords} 部作品`,
     `完播 ${report.finishedCount} 部（${Math.round(report.completionRate * 100)}%） · 活跃 ${report.activeDays} 天`,
     `最长连续观影 ${report.bestStreakDays} 天`,
   ];

@@ -20,6 +20,7 @@ import DownloadSummary from '@/components/download/DownloadSummary.vue';
 import { formatBytes } from '@/components/common/format';
 import { readHeadroom, type HeadroomView } from '@/services/storageHeadroom';
 import DownloadItem from '@/components/download/DownloadItem.vue';
+import OfflinePlanLedger from '@/components/download/OfflinePlanLedger.vue';
 import PosterImage from '@/components/common/PosterImage.vue';
 import IconSearch from '@/components/icons/IconSearch.vue';
 import IconChevron from '@/components/icons/IconChevron.vue';
@@ -1399,6 +1400,9 @@ function goDownloadSettings(): void {
           @action="resetResults"
           @secondary-action="relaxToAll"
         />
+
+        <!-- F04：离线片单台账（自己隐身，不受当前状态筛选影响） -->
+        <OfflinePlanLedger />
 
         <p v-if="refreshing" class="downloads-refreshing">正在刷新…</p>
       </template>

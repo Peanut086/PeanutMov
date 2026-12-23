@@ -19,6 +19,7 @@ import {
   initCapabilities,
   initDoubanRuntime,
   initDownloads,
+  initEpisodeRadar,
   initLineHealth,
   initLocalRoots,
   initLocalScans,
@@ -105,6 +106,10 @@ async function bootstrap(): Promise<void> {
 
   // v1.7/CHG-19：订阅自动刷新（24h TTL，fire-and-forget，不阻塞启动）
   initSubscriptionAutoRefresh();
+
+  // F01：更新雷达（追更台账）。同样只在「启动 + 回前台 + 进本页」发轮，不常驻定时器；
+  // 一轮要逐个打源，且内部已给播放/搜索/下载高峰让路，因此不 await。
+  initEpisodeRadar();
 
   // F7：延迟一段时间后批量预热爬虫源，让「装完/重启后第一次搜索」不必现场加载 jar
   // （内部并发 ≤4，搜索一在途就自动让路）

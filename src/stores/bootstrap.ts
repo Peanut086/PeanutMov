@@ -303,6 +303,26 @@ export function initSubscriptionAutoRefresh(): void {
 }
 
 /**
+ * F01：更新雷达的启动装配（冷启动补一轮 + 接线回前台，无常驻定时器）。
+ *
+ * 与 `initSubscriptionAutoRefresh` 同一套取舍：触发点只有「启动 / 回前台 / 进雷达页」，
+ * 因为后台轮询在 Android 上既会被省电策略杀掉，又会长期占着和点播同一批爬虫实例。
+ * 让路判定（播放/搜索/下载高峰）、TTL 去重、在途合并全在 `episodeRadarService.checkDue` 内部，
+ * 这里只负责发起与接线；`bindLifecycle` 幂等，返回的 unbind 由服务自己的 `__resetRadarState` 摘除。
+ *
+ * 不 await：一轮要逐个打源，首屏不该为此等。动态导入与 P1-6 同因——静态引入会把
+ * `updateRadarRepo` + 聚合链压进首屏 chunk。
+ */
+export function initEpisodeRadar(): void {
+  void import('@/services/episodeRadarService').then(({ episodeRadarService }) => {
+    episodeRadarService.bindLifecycle();
+    void episodeRadarService.checkDue('startup').catch((e: unknown) => {
+      logger.warn('更新雷达启动检查失败（不阻塞使用）', toAppError(e, 'E_DB').message);
+    });
+  });
+}
+
+/**
  * F7 / FR-51：启动后批量预热爬虫源（fire-and-forget，不阻塞启动）。
  *
  * 既有的 `prewarm` 全部挂在真实请求路径上，所以「装完 / 重启后的第一次搜索」必然把

@@ -647,6 +647,16 @@ let warmupSweepRunning = false;
 let searchInFlight = 0;
 
 /**
+ * F01：搜索是否在途（更新雷达的让路判据之一）。
+ *
+ * 计数是模块私有的：外部只能问「有没有」，拿不到条数也不会误改它。
+ * 雷达与预热读同一道判据，避免两处各写一套「算不算前台在忙」。
+ */
+export function hasSearchInFlight(): boolean {
+  return searchInFlight > 0;
+}
+
+/**
  * P1-3：瞬态失败重投前，最多陪等多久让在飞调用落定。
  *
  * 与 `SpiderAdapter.BUSY_WAIT_MAX_MS` 同一条真机观测：挡回它的那次调用常态只剩 1~2 秒

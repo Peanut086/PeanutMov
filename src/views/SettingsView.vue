@@ -872,6 +872,40 @@ async function exportLogs(): Promise<void> {
             chevron
             @click="go('/collections')"
           />
+          <!-- F01：更新雷达入口。不报「在追 N 部」是要多少行就得开多少表，设置页不该为此多读一次库 -->
+          <SettingsRow
+            label="更新雷达"
+            description="追的剧在启动、回前台、进这一页时顺带查一次有没有新集"
+            chevron
+            @click="go('/radar')"
+          />
+          <!-- F06：接力包搬的是「坐标」不是库，入口放在内容组，和收藏/片单同一层 -->
+          <SettingsRow
+            label="观影片段接力包"
+            description="把片名、集号与进度发给朋友，他导入后接着看；不含播放地址与凭据"
+            chevron
+            @click="go('/relay')"
+          />
+          <!-- F02：助手页自己带端点配置，这里只给入口；Key 不在设置里，随备份出门等于把密钥交给备份文件 -->
+          <SettingsRow
+            label="AI 观影助手"
+            description="一句话找片；没配端点时退成本地规则解析，照样能用"
+            chevron
+            @click="go('/ai-assistant')"
+          />
+          <!-- F03：字幕工作台。字幕源地址与翻译都在这页里配，设置里只留入口（同 AI 助手那一条的理由） -->
+          <SettingsRow
+            label="字幕工作台"
+            description="修时间轴、AI 翻译、存下导出手册字幕；不联网也能只用本机文件"
+            chevron
+            @click="go('/subtitle-workbench')"
+          />
+          <SettingsRow
+            label="元数据刮削"
+            description="按目录名去 TMDB 补片名/年份/演职员，生成 NFO 草稿；默认关闭，令牌只存本机"
+            chevron
+            @click="go('/metadata-scrape')"
+          />
           <SettingsRow label="网盘账号" description="支持 8 家网盘登录，夸克可校验账号，其余保存登录态" chevron @click="go('/settings/netdisk')" />
           <SettingsRow
             label="搜索超时预算"

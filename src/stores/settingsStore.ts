@@ -4,17 +4,20 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { settingsService } from '@/services/settingsService';
+import { settingsService, AI_DEFAULTS, METADATA_SCRAPE_DEFAULTS, SUBTITLE_PROVIDER_DEFAULTS } from '@/services/settingsService';
 import { appEvents } from '@/services/events';
 import { COMPLIANCE_VERSION } from '@/shared/constants';
 import { toErrorShape } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 import type {
+  AiSettings,
   AppErrorShape,
   AppSettings,
   BackupSettings,
   DeepPartial,
   NetdiskSettings,
+  MetadataScrapeSettings,
+  SubtitleProviderSettings,
 } from '@/types';
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -53,6 +56,24 @@ export const useSettingsStore = defineStore('settings', () => {
 
   /** 彩蛋池总开关（缺省开）：NG 场记板 / 爆米花桶里程碑都受它 gate */
   const easterEggsEnabled = computed(() => settings.value?.easterEggsEnabled ?? true);
+
+  /**
+   * F02：AI 助手端点设置（缺省即「未配置」，读它不需要先开页）。
+   * 兜底值直接取 `AI_DEFAULTS`，免得设置页和助手页各写一份「什么叫没配」。
+   */
+  const ai = computed<AiSettings>(() => settings.value?.ai ?? { ...AI_DEFAULTS });
+
+  /**
+   * F03：在线字幕 provider（同样默认即「未配置」，未配置时搜索面一个请求都不发）。
+   * 与 `ai` 同一条理由：兜底值只从 `SUBTITLE_PROVIDER_DEFAULTS` 取，界面不再各自定义"什么叫没配"。
+   */
+  const subtitleProvider = computed<SubtitleProviderSettings>(() => settings.value?.subtitleProvider ?? { ...SUBTITLE_PROVIDER_DEFAULTS });
+
+  /**
+   * F09：媒体库自动刮削设置（默认关 = 一个外部请求都不发）。
+   * 令牌不在这一组，走 KV 单键，见 `tmdbClientService.readTokenStatus`。
+   */
+  const metadataScrape = computed<MetadataScrapeSettings>(() => settings.value?.metadataScrape ?? { ...METADATA_SCRAPE_DEFAULTS });
 
   /**
    * EXT-05：借 App 启动（`App.vue` 在 onMounted 调 `load()`）拉起备份调度器。
@@ -110,6 +131,28 @@ export const useSettingsStore = defineStore('settings', () => {
     await update({ backup: { ...backup.value, ...patch } });
   }
 
+  /**
+   * F02：整组写回 AI 端点设置。与 `updateBackup` 同一个理由——`ai` 不参与 `DeepPartial`
+   * 展开，逐格 patch 会写出 `{ ai: { baseUrl } }` 这种缺开关的半份设置。
+   * Key 不在这里：它单独走 KV，见 `aiClientService.setApiKey`。
+   */
+  async function updateAi(patch: Partial<AiSettings>): Promise<void> {
+    await update({ ai: { ...ai.value, ...patch } });
+  }
+
+  /**
+   * F03：整组写回字幕 provider 设置，理由与 `updateAi` 同一条——`subtitleProvider` 不参与
+   * `DeepPartial` 展开，逐格 patch 会写出缺开关的半份设置。
+   */
+  async function updateSubtitleProvider(patch: Partial<SubtitleProviderSettings>): Promise<void> {
+    await update({ subtitleProvider: { ...subtitleProvider.value, ...patch } });
+  }
+
+  /** F09：整组写回刮削设置，理由与 `updateSubtitleProvider` 同一条 */
+  async function updateMetadataScrape(patch: Partial<MetadataScrapeSettings>): Promise<void> {
+    await update({ metadataScrape: { ...metadataScrape.value, ...patch } });
+  }
+
   async function acceptCompliance(): Promise<void> {
     await settingsService.acceptCompliance(COMPLIANCE_VERSION);
     await reload();
@@ -149,10 +192,16 @@ export const useSettingsStore = defineStore('settings', () => {
     download,
     netdisk,
     backup,
+    ai,
+    subtitleProvider,
+    metadataScrape,
     easterEggsEnabled,
     load,
     update,
     updateBackup,
+    updateAi,
+    updateSubtitleProvider,
+    updateMetadataScrape,
     updateNonBlocking,
     acceptCompliance,
     resetAllData,

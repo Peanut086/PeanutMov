@@ -71,8 +71,10 @@ const METRICS: Metric[] = [
     key: 'doubleCast',
     label: '`as unknown as`（认可的双段断言）',
     patterns: [/\bas\s+unknown\s+as\b/g],
-    // 实况 28，集中在 `backupEncryption.ts`(8) / `pipService.ts`(5) / `backupParse.ts`(5)
-    limit: 28,
+    // 实况 29，集中在 `backupEncryption.ts`(8) / `pipService.ts`(5) / `backupParse.ts`(5)。
+    // 第 29 处是 F10 版本侦探把 KV 缓存的整份报告收进 `DetectiveRow`（外部 JSON 形状 → 内部类型），
+    // 同档其余用法一致；逐字段重述 34 个读数只会把口径写两遍。
+    limit: 29,
     slack: 6,
     note: '这一档只锁增量；把外部形状落成内部类型时它是首选，但堆多了说明边界该建类型了',
   },

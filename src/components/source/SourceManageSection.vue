@@ -13,6 +13,8 @@
  * 4. 检测进度「检测中 n/total」+ 六档质量排序持久化（AC-106~108）；
  * 5. 批量清理：禁用全部失效源、删除全部已禁用源（确认 + 统计）。
  * OPT-03：健康检查支持取消与「仅检测失败源」。
+ * F05：新增「源体检」——在探活之下再走列表/详情/取字节/格式四层，给一份分层结论；
+ *      结论只进 KV 短期缓存，超时按警告处理，不把网络抖动写成死源。
  */
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -38,6 +40,11 @@ import HealthBadge from '@/components/source/HealthBadge.vue';
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
+import SourcePreflightPanel from '@/components/source/SourcePreflightPanel.vue';
+import {
+  sourcePreflightService,
+  type SourcePreflightReport,
+} from '@/services/sourcePreflightService';
 import { useSourceStore } from '@/stores/sourceStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useUiStore } from '@/stores/uiStore';
@@ -357,6 +364,77 @@ function cancelHealth(): void {
   toast.info('已取消健康检查');
 }
 
+/* ---------- 源体检（F05） ---------- */
+/**
+ * 批量体检上限。单源最长 45s，几百条源全量跑不现实也不必要——
+ * 按「最该看的先跑」截断，其余走单源「重测」。
+ */
+const PREFLIGHT_BATCH_LIMIT = 12;
+
+const preflightOpen = ref(false);
+const preflightRunning = ref(false);
+const preflightProgress = ref<{ done: number; total: number } | null>(null);
+const preflightReports = ref<SourcePreflightReport[]>([]);
+let preflightAbort: AbortController | null = null;
+
+/** 体检目标：当前源 → 已检测但非 ok 的源 → 其余启用源 */
+const preflightTargets = computed(() => {
+  const score = (source: Source): number => {
+    if (source.id === sources.currentSourceId) return 0;
+    if (source.healthCheckedAt !== null && source.health !== 'ok') return 1;
+    return 2;
+  };
+  return [...sources.sources.filter((source) => source.enabled)]
+    .sort((a, b) => score(a) - score(b))
+    .slice(0, PREFLIGHT_BATCH_LIMIT);
+});
+
+function upsertReport(report: SourcePreflightReport): void {
+  const next = preflightReports.value.filter((row) => row.sourceId !== report.sourceId);
+  next.push(report);
+  preflightReports.value = next.sort((a, b) => b.checkedAt - a.checkedAt);
+}
+
+async function runPreflight(sourceIds?: string[]): Promise<void> {
+  if (preflightRunning.value) return;
+  if (isOffline.value) {
+    toast.info('当前离线，源体检不发起请求');
+    return;
+  }
+  const ids = sourceIds ?? preflightTargets.value.map((source) => source.id);
+  if (ids.length === 0) {
+    toast.info('没有可体检的源');
+    return;
+  }
+  preflightRunning.value = true;
+  preflightOpen.value = true;
+  preflightProgress.value = { done: 0, total: ids.length };
+  const controller = new AbortController();
+  preflightAbort = controller;
+  try {
+    await sourcePreflightService.runMany({
+      sourceIds: ids,
+      signal: controller.signal,
+      onProgress: (done, total, report) => {
+        preflightProgress.value = { done, total };
+        if (report) upsertReport(report);
+      },
+    });
+    if (!controller.signal.aborted) toast.success(`已体检 ${ids.length} 个源`);
+  } catch (e) {
+    if (!controller.signal.aborted) toast.error(toErrorShape(e).message);
+  } finally {
+    preflightRunning.value = false;
+    preflightAbort = null;
+    void sources.load();
+  }
+}
+
+function cancelPreflight(): void {
+  preflightAbort?.abort();
+  toast.info('已取消源体检');
+}
+
 /* ---------- 批量治理（FIX-01） ---------- */
 const batchBusy = ref<'disable' | 'purge' | 'restore' | null>(null);
 const batchProgress = ref<{ done: number; total: number } | null>(null);
@@ -518,6 +596,13 @@ async function refreshSubscriptions(): Promise<void> {
 onMounted(() => {
   void sources.loadSummaries();
   void loadOutcomes();
+  // F05：回填上一次的体检结论。只读 KV 缓存，不在这个时机发任何请求
+  void sourcePreflightService
+    .listCached()
+    .then((rows) => {
+      preflightReports.value = rows;
+    })
+    .catch(() => undefined);
 });
 </script>
 
@@ -589,7 +674,46 @@ onMounted(() => {
       >
         仅检测失败源（{{ failedTargets.length }}）
       </button>
+      <!-- F05：源体检（五层分层结论，与「健康检查」的探活不是一回事） -->
+      <button
+        v-if="!preflightRunning"
+        class="btn btn--secondary btn--sm"
+        type="button"
+        :disabled="preflightTargets.length === 0"
+        @click="runPreflight()"
+      >
+        源体检（{{ preflightTargets.length }}）
+      </button>
+      <button v-else class="btn btn--secondary btn--sm" type="button" disabled>
+        <LoadingSpinner :size="14" />
+        体检中 {{ preflightProgress?.done ?? 0 }}/{{ preflightProgress?.total ?? 0 }}
+      </button>
+      <button
+        v-if="preflightRunning"
+        class="btn btn--secondary btn--sm"
+        type="button"
+        @click="cancelPreflight"
+      >
+        取消体检
+      </button>
+      <button
+        v-else-if="preflightReports.length > 0"
+        class="btn btn--ghost btn--sm"
+        type="button"
+        @click="preflightOpen = !preflightOpen"
+      >
+        {{ preflightOpen ? '收起体检结论' : '展开体检结论' }}
+      </button>
     </div>
+
+    <!-- F05：体检结论面板（重测单源走同一入口，只跑那一个） -->
+    <SourcePreflightPanel
+      v-if="preflightOpen"
+      :reports="preflightReports"
+      :running="preflightRunning"
+      :progress="preflightProgress"
+      @retest="(id) => runPreflight([id])"
+    />
 
     <!-- 排序 + 质量概览（AC-106 / AC-108） -->
     <div v-if="sources.sources.length > 0" class="source-manage__sort">

@@ -195,11 +195,14 @@ jobs:
             sourcemaps-*.zip
           if-no-files-found: error
 
-      - name: Create draft release
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          # 必须直接 published：应用内检查更新走 releases/latest/download/update.json，
+          # draft 不进 latest，发一次版就要人到网页上点一次 Publish，否则设备收不到更新。
+          draft: false
           prerelease: false
+          make_latest: "true"
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
@@ -207,3 +210,29 @@ jobs:
             update.json
             SHA256SUMS
             sourcemaps-*.zip
+
+      - name: Verify update channel
+        run: |
+          # 发布步骤 success 只代表 release 建出来了，不代表 latest 已指向本版
+          # （并发发版、make_latest 判定、资产上传竞态都能让它停在旧版）。
+          # 这里按客户端用的同一个 URL 复核，把静默失效变成显式失败。
+          VERSION="${GITHUB_REF_NAME#v}"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update.json"
+          FETCHED=0
+          for attempt in 1 2 3; do
+            if curl -fsSL "$URL" -o update-channel.json; then
+              FETCHED=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$FETCHED" -ne 1 ]; then
+            echo "releases/latest 取不到 update.json，应用内检查更新链路不可用" >&2
+            exit 1
+          fi
+          CHANNEL_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('update-channel.json','utf8')).versionName")"
+          if [ "$CHANNEL_VERSION" != "$VERSION" ]; then
+            echo "releases/latest 指向 ${CHANNEL_VERSION}，不是刚发布的 ${VERSION}" >&2
+            exit 1
+          fi
+          echo "更新链路可用：releases/latest → ${CHANNEL_VERSION}"

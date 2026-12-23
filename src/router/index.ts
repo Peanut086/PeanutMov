@@ -130,6 +130,13 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresLayout: false, depth: 1, title: '收藏' },
   },
   {
+    // F06：观影片段接力包。只搬「坐标」不搬数据库，导出与导入都在这一页闭环
+    path: '/relay',
+    name: 'relay',
+    component: () => import('@/views/RelayPackView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '观影片段接力包' },
+  },
+  {
     // HI-02：片单（与收藏、历史各自记账，不做双向同步 —— 决策 D4）
     path: '/collections',
     name: 'collections',
@@ -141,6 +148,41 @@ const routes: RouteRecordRaw[] = [
     name: 'collection-detail',
     component: () => import('@/views/CollectionDetailView.vue'),
     meta: { requiresLayout: false, depth: 2, title: '片单' },
+  },
+  {
+    // F01：更新雷达（一卡一部在追的剧；主语是「我在追」而不是「搜得到」，所以不并进媒体库）
+    path: '/radar',
+    name: 'radar',
+    component: () => import('@/views/UpdateRadarView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '更新雷达' },
+  },
+  {
+    // F02：AI 观影助手。自然语言 → 结构化意图 → 本机搜索；没有端点也能用（退规则解析）
+    path: '/ai-assistant',
+    name: 'ai-assistant',
+    component: () => import('@/views/AiAssistantView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: 'AI 观影助手' },
+  },
+  {
+    // F03：字幕工作台。载入 → 修时间轴 → AI 翻译 → 存本机 / 导出（可带 ?rootId=&fileId= 从片库进来）
+    path: '/subtitle-workbench',
+    name: 'subtitle-workbench',
+    component: () => import('@/views/SubtitleWorkbenchView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '字幕工作台' },
+  },
+  {
+    // F09：媒体库自动刮削。挑候选 → 生成 NFO 草稿 → 复制或导出（写回片库目录本批未接，见服务注释）
+    path: '/metadata-scrape',
+    name: 'metadata-scrape',
+    component: () => import('@/views/MetadataScrapeView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '元数据刮削' },
+  },
+  {
+    // F10：版本侦探。同一集的片库文件 / 下载产物 / 在线候选并排比较，评分逐维摊开依据
+    path: '/version-detective',
+    name: 'version-detective',
+    component: () => import('@/views/VersionDetectiveView.vue'),
+    meta: { requiresLayout: false, depth: 1, title: '版本侦探' },
   },
   {
     path: '/settings',

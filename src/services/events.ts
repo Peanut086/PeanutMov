@@ -96,6 +96,20 @@ export type AppEventMap = {
   'offline:optimize': OfflineOptimizeSnapshot;
   /** B6 看完自动清理跑完一轮：UI 据此刷新列表与撤销入口 */
   'cleanup:auto': { removed: number; freedBytes: number };
+  /**
+   * F04：离线片单台账发生变化（生成落库 / 确认入队 / 删除 / 修剪）。
+   *
+   * 只在写库成功后发，草稿阶段不发——`OfflinePlanLedger` 订它刷新，草稿还没成型就广播
+   * 只会让台账页闪一次空态。`id` 是发生变化的片单，`null` 留给整表操作（清空）。
+   */
+  'offline-plans:changed': { id: string | null };
+  /**
+   * F01：更新雷达台账发生变化（追更 / 取消 / 改开关 / 一轮检查写入了读数或事件）。
+   *
+   * 只在写库成功后发。`id` 是发生变化的作品键，`null` 留给整表操作（`markSeen` 一次清完、清空数据）。
+   * 后台发起的检查也走这条——雷达页自己不轮询，新鲜度全靠这个事件驱动重取。
+   */
+  'update-radar:changed': { id: string | null };
 };
 
 export type AppEventName = keyof AppEventMap;

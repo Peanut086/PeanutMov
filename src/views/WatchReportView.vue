@@ -20,6 +20,7 @@ import { Share } from '@capacitor/share';
 import type { AppErrorShape, MediaType } from '@/types';
 import {
   REPORT_MONTH_WINDOW,
+  REPORT_YEAR_MONTH_WINDOW,
   almostFinished,
   buildWatchReport,
   estimatedWatchSeconds,
@@ -59,12 +60,17 @@ import {
   type MilestoneDef,
 } from '@/shared/milestones';
 import { countFinishedEpisodes, mergeFinishedLedger } from '@/shared/watchLedger';
+import { buildAnnualReportCardContent } from '@/shared/annualReportCard';
 import { PostcardError } from '@/services/postcardService';
 import {
   renderAchievementCard,
   shareAchievementCard,
   type AchievementCardContent,
 } from '@/services/achievementCardService';
+import {
+  renderAnnualReportCard,
+  shareAnnualReportCard,
+} from '@/services/annualReportCardService';
 
 const router = useRouter();
 const history = useHistoryStore();
@@ -79,6 +85,10 @@ const animatedHours = ref(0);
 /** 环从 0 扫到实际完播率：首帧直接给终值的话 CSS 过渡不会触发 */
 const ringRate = ref(0);
 
+type ReportScope = 'all' | 'year';
+
+const scope = ref<ReportScope>('all');
+const selectedYear = ref<number | null>(null);
 const dimension = ref<TasteDimension>('type');
 const measure = ref<TasteMeasure>('count');
 const selectedMonth = ref<string | null>(null);
@@ -99,17 +109,34 @@ const FILTER_OPTIONS: Array<{ value: TitleFilter; label: string }> = [
   { value: 'finished', label: '已看完' },
   { value: 'watching', label: '没看完' },
 ];
+const SCOPE_OPTIONS: Array<{ value: ReportScope; label: string }> = [
+  { value: 'all', label: '总览' },
+  { value: 'year', label: '年度' },
+];
 
 const sourceNames = computed(() => new Map(sources.sources.map((s) => [s.id, s.name])));
+const reportInput = computed(() => ({
+  records: history.items,
+  meta: metaMap.value,
+  sourceNames: sourceNames.value,
+}));
+const allTimeReport = computed(() => buildWatchReport(reportInput.value));
+const activeYear = computed(() => {
+  if (scope.value !== 'year') return null;
+  if (selectedYear.value !== null) return selectedYear.value;
+  return allTimeReport.value.availableYears[0] ?? null;
+});
 const report = computed(() =>
   buildWatchReport({
-    records: history.items,
-    meta: metaMap.value,
-    sourceNames: sourceNames.value,
+    ...reportInput.value,
+    year: activeYear.value,
   }),
 );
 
-const isEmpty = computed(() => !building.value && report.value.totalRecords === 0);
+const isEmpty = computed(() => !building.value && allTimeReport.value.totalRecords === 0);
+const annualCardContent = computed(() =>
+  buildAnnualReportCardContent(report.value, (key) => mediaTypeLabel(key as MediaType)),
+);
 const tasteSlices = computed(() => rankedByMeasure(report.value.taste[dimension.value]));
 const nearlyDone = computed(() => almostFinished(report.value.titles));
 
@@ -153,7 +180,11 @@ const monthCaption = computed(() => {
     return `${picked.label} · ${picked.count} 部 · 约 ${formatDuration(picked.seconds)}`;
   }
   const busiest = [...months].sort((a, b) => b.count - a.count)[0];
-  if (!busiest || busiest.count === 0) return `最近 ${REPORT_MONTH_WINDOW} 个月还没有观看记录`;
+  if (!busiest || busiest.count === 0) {
+    return report.value.year
+      ? `${report.value.year} 年还没有观看记录`
+      : `最近 ${REPORT_MONTH_WINDOW} 个月还没有观看记录`;
+  }
   return `最活跃 ${busiest.label}（${busiest.count} 部）· 点柱子可筛选下方片单`;
 });
 
@@ -330,8 +361,8 @@ onBeforeUnmount(() => {
 const finishedEpisodes = computed(() => countFinishedEpisodes(mergeFinishedLedger(history.items)));
 const milestoneStats = computed(() => ({
   episodes: finishedEpisodes.value,
-  hours: report.value.estimatedSeconds / 3600,
-  days: report.value.bestStreakDays,
+  hours: allTimeReport.value.estimatedSeconds / 3600,
+  days: allTimeReport.value.bestStreakDays,
 }));
 
 interface MilestoneRow {
@@ -368,6 +399,7 @@ const earnedCount = computed(() => achievements.milestoneBadges.length);
 /** 这一轮刚拿到的那几枚：只有它们带高亮，别的一律按常态画 */
 const justEarned = ref(new Set<string>());
 const exportingId = ref<string | null>(null);
+const exportingAnnualCard = ref(false);
 
 function milestoneValueText(row: MilestoneRow): string {
   return formatMilestoneValue(row.def.metric, row.value);
@@ -420,11 +452,44 @@ async function exportBadge(row: MilestoneRow): Promise<void> {
   }
 }
 
+async function exportAnnualCard(): Promise<void> {
+  const content = annualCardContent.value;
+  if (!content || exportingAnnualCard.value) return;
+  exportingAnnualCard.value = true;
+  try {
+    const blob = await renderAnnualReportCard(content);
+    const result = await shareAnnualReportCard(blob, `${content.year} 年度观影报告`);
+    if (!result.ok) toast.error(`分享没走通：${result.message ?? result.reason}`);
+  } catch (e) {
+    toast.error(
+      e instanceof PostcardError
+        ? `没能画出年度报告卡：${e.message}`
+        : '这台机器没能画出年度报告卡',
+    );
+  } finally {
+    exportingAnnualCard.value = false;
+  }
+}
+
 /* ---------- 交互 ---------- */
 function pickMonth(key: string): void {
   selectedMonth.value = selectedMonth.value === key ? null : key;
 }
 
+function pickScope(next: ReportScope): void {
+  scope.value = next;
+  if (next === 'year' && selectedYear.value === null) {
+    selectedYear.value = allTimeReport.value.availableYears[0] ?? null;
+  }
+}
+
+function pickYear(year: number): void {
+  selectedYear.value = year;
+}
+
+watch([scope, activeYear], () => {
+  selectedMonth.value = null;
+});
 watch([titleFilter, selectedMonth], () => {
   visibleCount.value = 12;
 });
@@ -523,6 +588,45 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
       />
 
       <template v-else>
+        <div class="scope-bar" data-reveal>
+          <SegmentedControl
+            :model-value="scope"
+            :options="SCOPE_OPTIONS"
+            label="报告查看口径"
+            @update:model-value="pickScope($event as ReportScope)"
+          />
+          <p class="scope-bar__hint">
+            {{ scope === 'year' ? '按最后一次观看归年，成就仍按全部记录累计' : '包含本机全部本地记录' }}
+          </p>
+        </div>
+
+        <div v-if="scope === 'year' && allTimeReport.availableYears.length > 0" class="years" role="group" aria-label="选择年份">
+          <button
+            v-for="year in allTimeReport.availableYears"
+            :key="year"
+            class="chip chip--year"
+            :class="{ 'chip--on': activeYear === year }"
+            type="button"
+            :aria-pressed="activeYear === year"
+            @click="pickYear(year)"
+          >
+            {{ year }}
+          </button>
+        </div>
+
+        <div v-if="annualCardContent" class="annual-card__row">
+          <button
+            class="annual-card__export"
+            type="button"
+            :disabled="exportingAnnualCard || exportingId !== null"
+            aria-label="导出年度报告卡"
+            @click="exportAnnualCard"
+          >
+            {{ exportingAnnualCard ? '正在画卡…' : '导出年度报告卡' }}
+          </button>
+          <span class="annual-card__hint">只带本地统计与片名，不联网</span>
+        </div>
+
         <!-- 报告单头部 -->
         <section class="hero" data-reveal>
           <div class="hero__aura" aria-hidden="true" />
@@ -531,7 +635,9 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
           <div class="hero__perf hero__perf--right" aria-hidden="true" />
 
           <div class="hero__inner">
-            <p class="hero__eyebrow">本地放映报告 · 近 {{ report.spanDays }} 天</p>
+            <p class="hero__eyebrow">
+              {{ report.year ? `${report.year} 年度放映报告 · 本地记录` : `本地放映报告 · 近 ${report.spanDays} 天` }}
+            </p>
 
             <div class="hero__main">
               <div class="hero__total">
@@ -645,11 +751,16 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
           <header class="panel__head">
             <h2 class="panel__title">观影节奏</h2>
             <span class="panel__hint">
-              最近 {{ REPORT_MONTH_WINDOW }} 个月{{ measure === 'seconds' ? ' · 小时' : '' }}
+              {{ report.year ? `${REPORT_YEAR_MONTH_WINDOW} 个月` : `最近 ${REPORT_MONTH_WINDOW} 个月` }}{{ measure === 'seconds' ? ' · 小时' : '' }}
             </span>
           </header>
 
-          <div class="rhythm" role="group" aria-label="按最后一次观看时间归月的分布">
+          <div
+            class="rhythm"
+            :class="{ 'rhythm--year': report.year !== null }"
+            role="group"
+            aria-label="按最后一次观看时间归月的分布"
+          >
             <button
               v-for="(month, index) in report.months"
               :key="month.key"
@@ -950,6 +1061,84 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
   gap: var(--space-2);
   padding: var(--space-8);
   font: var(--text-label);
+  color: var(--color-text-tertiary);
+}
+
+.scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.scope-bar :deep(.segmented) {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 2px;
+  background-color: var(--color-bg-pressed);
+}
+
+.scope-bar :deep(.segmented__item) {
+  min-width: 58px;
+  height: 28px;
+  padding: 0 var(--space-3);
+  font: var(--text-label);
+  line-height: 28px;
+}
+
+.scope-bar__hint {
+  min-width: 0;
+  font: var(--text-caption);
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: right;
+  color: var(--color-text-tertiary);
+}
+
+.years {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.chip--year {
+  min-width: 64px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.annual-card__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.annual-card__export {
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-overlay-subtle);
+  font: var(--text-caption);
+  color: var(--color-text-secondary);
+  transition: var(--transition-color);
+}
+
+.annual-card__export:active:not(:disabled) {
+  background-color: var(--color-overlay-press-strong);
+}
+
+.annual-card__export:disabled {
+  color: var(--color-text-disabled);
+}
+
+.annual-card__hint {
+  font: var(--text-caption);
+  font-size: 10.5px;
   color: var(--color-text-tertiary);
 }
 
@@ -1415,6 +1604,25 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
 
 .rhythm__col--on .rhythm__track {
   box-shadow: inset 0 0 0 1px var(--color-brand);
+}
+
+.rhythm--year {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-2) 2px;
+}
+
+.rhythm--year .rhythm__col {
+  gap: 4px;
+}
+
+.rhythm--year .rhythm__track {
+  max-width: 20px;
+  height: 62px;
+}
+
+.rhythm--year .rhythm__label {
+  font-size: 9.5px;
 }
 
 .rhythm__caption {

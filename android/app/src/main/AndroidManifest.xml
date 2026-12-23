@@ -11,7 +11,9 @@
       · POST_NOTIFICATIONS：Android 13+ 下载进度通知 + 节目提醒（EXT-06）；
       · ACCESS_NETWORK_STATE：检测网络类型（WiFi/移动数据）决定是否下载；
       · SCHEDULE_EXACT_ALARM：节目提醒需准点触发（Android 12+，EXT-06/AC-168）；
-      · RECEIVE_BOOT_COMPLETED：重启后重建已排期的节目提醒（EXT-06/AC-170）。
+      · RECEIVE_BOOT_COMPLETED：重启后重建已排期的节目提醒（EXT-06/AC-170）；
+      · CHANGE_WIFI_MULTICAST_STATE + ACCESS_WIFI_STATE：DLNA 投屏要发组播 M-SEARCH 找电视，
+        Android 在应用持锁前会把组播收包丢掉（F08）。持锁只在一次发现期间，拿完即放。
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -21,6 +23,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <!--
       EXT-06 / FR-71（API-24）：节目提醒的准点触发。

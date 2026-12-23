@@ -5,6 +5,9 @@ import type { PlaybackRate, ResizeMode, Sensitivity, SubtitleSettings, ThemeMode
 import type { LocalScanState } from './localScan';
 import type { BackupSettings } from './backup';
 import type { DanmakuSettings } from './danmaku';
+import type { AiSettings } from './aiAssistant';
+import type { SubtitleProviderSettings } from './subtitleWorkbench';
+import type { MetadataScrapeSettings } from './metadataScrape';
 import type { EpgSourceLimits } from './liveEpg';
 
 /** 键位槽位名单定义在识别层（同为 type-only），避免「有哪些可改的档」在本仓有两份清单 */
@@ -580,6 +583,16 @@ export interface AppSettings {
   danmaku?: DanmakuSettings;
   /** v1.8/P4：网盘画质与线程配置 */
   netdisk?: NetdiskSettings;
+  /** F02：AI 观影助手的端点与模型（Key 不在设置里，随备份出门等于把密钥交给备份文件） */
+  ai?: AiSettings;
+  /** F03：在线字幕 provider（默认未配置 = 零请求；这一组没有凭据字段，见类型注释） */
+  subtitleProvider?: SubtitleProviderSettings;
+  /**
+   * F09：媒体库自动刮削（默认关 = 一个外部请求都不发）。
+   * 与 `ai` / `subtitleProvider` 同一条理由：这一组**没有凭据字段**，TMDB 令牌单独存 KV
+   * 且不在备份白名单内，见 `KV_KEY_METADATA_SCRAPE_TOKEN`。
+   */
+  metadataScrape?: MetadataScrapeSettings;
   /** 功能扩展-4：WebDAV 云备份配置 */
   webdav?: WebDAVSettings;
   /** EXT-05 phase1：定时备份 / 版本保留 / 加密配置 */

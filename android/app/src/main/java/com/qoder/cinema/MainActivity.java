@@ -65,6 +65,9 @@ public class MainActivity extends BridgeActivity {
         // IM-01 批次 B：本地目录根（SAF）——前端契约见 src/native/localFs.ts。
         // 同属本地插件，必须在 super.onCreate() 之前注册，否则桥 404（REV-21）。
         registerPlugin(LocalRootsPlugin.class);
+        // F08：DLNA 客厅投屏（SSDP 发现 + AVTransport 控制 + 手机侧 LAN 媒体服务）。
+        // 同属本地插件，必须在 super.onCreate() 之前注册，否则桥 404（REV-21）。
+        registerPlugin(DlnaPlugin.class);
         // S-01：core-splashscreen 依赖一直装着，但没人调 installSplashScreen()，于是
         // postSplashScreenTheme 从未生效——Activity 全程挂在开屏主题上，窗口背景成了开屏图层。
         // 必须在 super.onCreate() 之前安装（它会就地切换主题）。

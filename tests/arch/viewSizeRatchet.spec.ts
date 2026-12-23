@@ -26,11 +26,17 @@ const SLACK = 400;
 const CEILINGS: Record<string, number> = {
   // B1 第四批搬「本地产物完整性」，第五批搬「起播分级进度」：3,310 → 3,181 → 3,008
   // B1 第六批搬「线路健康读数 / 历史播报 / 跳过标记 / 台词搜索 / 明信片与口令」：3,008 → 2,763
-  'src/views/PlayerView.vue': 2_763,
-  'src/views/DetailView.vue': 1_523,
+  // F08 投屏：面板状态与界面全在 `useCastSheet` + `CastSheet.vue` 里自持，播放页只留一个开面板的把手
+  // 与一个「按电视位置续播」的回调，顺手删掉旧的 `onCast`（系统选择器现在只是面板里的第二选择）：2,763 → 2,742
+  'src/views/PlayerView.vue': 2_742,
+  // F04 挂「生成离线片单」面板：一条 import + 一个开合状态，+3 行（入口在更多操作里，不新增函数）
+  // F01 挂「追这部剧」：一条 import + 一个在飞闸门 + 一个 20 行的写入函数（雷达不镜像已追更状态，
+  // 否则就是第二个真相源），+27 行。要再瘦得把详情页这三个动作面板一起抽进 composable，本批不做。
+  'src/views/DetailView.vue': 1_553,
   'src/views/LibraryView.vue': 1_316,
   // B2 把下载页的展开意图 + 封顶渲染搬进 `useDownloadReveal`：1,084 → 1,011
-  'src/views/DownloadsView.vue': 1_011,
+  // F04 挂离线片单台账一节：只多一条 import，读数与入队都在组件自己的 store 里，+1 行
+  'src/views/DownloadsView.vue': 1_012,
 };
 
 /** script 块本体行数（不含 `<script>` 与 `</script>` 两行标记） */

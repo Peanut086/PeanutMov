@@ -213,8 +213,8 @@ export interface SubtitleTrack {
   url: string;
   /** `ass` 是降级挂载（只还原对白与粗斜下划线），样式丢失见 `styleLost`（MD-04 / 决策 U5） */
   format: SubtitleFormat;
-  /** `sidecar` = 视频同目录的字幕文件，由 `localSubtitleService` 配对而来 */
-  source: 'remote' | 'local' | 'downloaded' | 'sidecar';
+  /** `sidecar` = 视频同目录的字幕文件，由 `localSubtitleService` 配对而来；`ai` = F03 工作台产物 */
+  source: 'remote' | 'local' | 'downloaded' | 'sidecar' | 'ai';
   /**
    * 侧车字幕对应的本地文件身份（`localFiles.id` / `revision`，决策 V2/W5）。
    * 远程与手动选择的文件没有这层身份 → 不填。缓存键与失效判定都靠它，见 `localFileCacheKey`。

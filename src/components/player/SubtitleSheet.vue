@@ -138,7 +138,14 @@ function isUnavailable(id: string): boolean {
 /** 轨道行的编码标记：只标结论站得住的（`encoding` 为空就是"没把握"，不猜给用户看） */
 function trackTag(track: SubtitleTrack): string {
   if (isUnavailable(track.id)) return '';
-  const head = track.source === 'local' ? '本地' : track.source === 'sidecar' ? '同目录' : track.format.toUpperCase();
+  const head =
+    track.source === 'local'
+      ? '本地'
+      : track.source === 'sidecar'
+        ? '同目录'
+        : track.source === 'ai'
+          ? '工作台'
+          : track.format.toUpperCase();
   return track.encoding ? `${head} · ${SUBTITLE_CHARSET_LABELS[track.encoding]}` : head;
 }
 

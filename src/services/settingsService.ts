@@ -17,8 +17,10 @@ import { favoriteRepo } from '@/db/repositories/favoriteRepo';
 import { historyRepo } from '@/db/repositories/historyRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
+import { offlinePlanRepo } from '@/db/repositories/offlinePlanRepo';
 import { playbackProgressRepo } from '@/db/repositories/playbackProgressRepo';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { updateRadarRepo } from '@/db/repositories/updateRadarRepo';
 import { workHistoryRepo } from '@/db/repositories/workHistoryRepo';
 import { KV_KEY_HI_WORK_HISTORY_REBUILT } from '@/db/kvKeys';
 import { withTx } from '@/db/index';
@@ -44,14 +46,17 @@ import { SEARCH_BUDGET_DEFAULT, isSearchBudgetPreset } from '@/shared/searchBudg
 import { AppError } from '@/shared/errors';
 import type {
   AppSettings,
+  AiSettings,
   BackupSettings,
   DanmakuBlockRule,
   DanmakuSettings,
   DeepPartial,
   DownloadSettings,
   GestureSettings,
+  MetadataScrapeSettings,
   PlayerSettings,
   SessionCacheCaps,
+  SubtitleProviderSettings,
 } from '@/types';
 
 /**
@@ -86,6 +91,77 @@ const BACKUP_DEFAULTS: BackupSettings = {
 
 const BACKUP_RETENTION_MIN = 1;
 const BACKUP_RETENTION_MAX = 20;
+
+/**
+ * F02：AI 观影助手的默认端点。
+ *
+ * `enabled` 默认开，但**默认没有端点**：`baseUrl` 与 `model` 都空 ⇒ `aiAssistantService`
+ * 一个请求都不发，直接走本地规则解析。这样「开关是开着的」和「没配端点就不上行」并不矛盾，
+ * 也免得用户填完端点还得再找一格开关打开。
+ *
+ * API Key 不在这里——`settingsForBackup` 会把整份设置写进备份文件，密钥躺进设置等于
+ * 把密钥交给备份。它单独存在 KV 且不在备份白名单内，见 `KV_KEY_AI_ASSISTANT_API_KEY`。
+ */
+export const AI_DEFAULTS: AiSettings = { enabled: true, baseUrl: '', model: '' };
+
+/** 端点与模型名都收敛成可安全拼进 URL / 请求体的形状：去空白、限长、只接受 http(s) */
+function sanitizeAi(input: unknown): AiSettings {
+  const base = { ...AI_DEFAULTS };
+  if (!isRecord(input)) return base;
+  base.enabled = input['enabled'] !== false;
+
+  const baseUrl = typeof input['baseUrl'] === 'string' ? input['baseUrl'].trim().replace(/\/+$/, '') : '';
+  // 只收 http/https：`file:` / `javascript:` / 裸 host 既发不出去，也不是这个设置项该表达的意图
+  base.baseUrl = /^https?:\/\/[^\s]{1,300}$/i.test(baseUrl) ? baseUrl : '';
+
+  const model = typeof input['model'] === 'string' ? input['model'].trim() : '';
+  base.model = model.length > 0 && model.length <= 200 ? model : '';
+  return base;
+}
+
+/**
+ * F03：在线字幕 provider（默认未配置 = 零请求）。
+ *
+ * 与 `AI_DEFAULTS` 同一条设计：**没有凭据字段**。`settingsForBackup` 会把整份设置写进备份文件，
+ * 任何 token 躺在这里都等于把凭据交给备份；需要鉴权的 provider 因此在本功能里不可用，
+ * 界面上说明而不是悄悄支持一半。
+ */
+export const SUBTITLE_PROVIDER_DEFAULTS: SubtitleProviderSettings = { enabled: true, baseUrl: '', language: null };
+
+/** 端点收敛成能安全拼进 URL 的形状：去空白、限长、只接受 http(s)（口径同 `sanitizeAi`） */
+function sanitizeSubtitleProvider(input: unknown): SubtitleProviderSettings {
+  const base = { ...SUBTITLE_PROVIDER_DEFAULTS };
+  if (!isRecord(input)) return base;
+  base.enabled = input['enabled'] !== false;
+
+  const baseUrl = typeof input['baseUrl'] === 'string' ? input['baseUrl'].trim().replace(/\/+$/, '') : '';
+  base.baseUrl = /^https?:\/\/[^\s]{1,300}$/i.test(baseUrl) ? baseUrl : '';
+
+  const lang = typeof input['language'] === 'string' ? input['language'].trim().toLowerCase() : '';
+  base.language = lang.length > 0 && lang.length <= 16 ? lang : null;
+  return base;
+}
+
+/**
+ * F09：媒体库自动刮削（**默认关**）。
+ *
+ * 与上面两组不同的地方只在开关：字幕 provider 默认「开着但没配地址」，一个请求也发不出去；
+ * 刮削要用户自己填令牌才有意义，但开关仍然默认关——它会连着发几十上百个外部请求，
+ * 打开必须是主动动作（口令 §「新增设置必须可选且有默认值」）。
+ * 令牌不在这里：见 `KV_KEY_METADATA_SCRAPE_TOKEN`，理由同 `AI_DEFAULTS` 那段。
+ */
+export const METADATA_SCRAPE_DEFAULTS: MetadataScrapeSettings = { enabled: false, language: 'zh-CN' };
+
+/** 语言码收成 TMDB 认得的形状：`xx` 或 `xx-YY`，其余回落默认（口径同 `sanitizeSubtitleProvider` 的 length 段） */
+function sanitizeMetadataScrape(input: unknown): MetadataScrapeSettings {
+  const base = { ...METADATA_SCRAPE_DEFAULTS };
+  if (!isRecord(input)) return base;
+  base.enabled = input['enabled'] === true;
+
+  const language = typeof input['language'] === 'string' ? input['language'].trim() : '';
+  base.language = /^[a-z]{2}(-[A-Z]{2})?$/.test(language) ? language : METADATA_SCRAPE_DEFAULTS.language;
+  return base;
+}
 
 /** 归一化备份设置（越界回落默认，避免脏数据让 UI/调度器崩） */
 function sanitizeBackup(input: unknown): BackupSettings {
@@ -278,6 +354,12 @@ export function defaultSettings(now: number = Date.now()): AppSettings {
     backup: { ...BACKUP_DEFAULTS },
     /* HM-03 批次 3：媒体库会话缓存上限（默认即 Y1 那组常量） */
     sessionCacheCaps: defaultSessionCacheCaps(),
+    /* F02：AI 观影助手端点（默认未配置，见 `AI_DEFAULTS`） */
+    ai: { ...AI_DEFAULTS },
+    /* F03：在线字幕 provider（默认未配置，见 `SUBTITLE_PROVIDER_DEFAULTS`） */
+    subtitleProvider: { ...SUBTITLE_PROVIDER_DEFAULTS },
+    /* F09：媒体库自动刮削（默认关，见 `METADATA_SCRAPE_DEFAULTS`） */
+    metadataScrape: { ...METADATA_SCRAPE_DEFAULTS },
     updatedAt: now,
   };
 }
@@ -455,6 +537,12 @@ function sanitize(input: AppSettings): AppSettings {
     // HM-03 批次 3：旧设置里没有这一格，缺省即默认档；档位外的脏值同样退回默认而不是原样落盘
     sessionCacheCaps: sanitizeSessionCacheCaps(input.sessionCacheCaps),
     backup: sanitizeBackup(input.backup),
+    // F02：整组归一化，不让 `...input` 把手改出来的非 http 端点原样带回运行时
+    ai: sanitizeAi(input.ai),
+    // F03：同上，provider 地址只接受 http(s)，非 http 形态一律退回「未配置」
+    subtitleProvider: sanitizeSubtitleProvider(input.subtitleProvider),
+    // F09：只有显式 true 才算开启；语言码不在格式内就退回 zh-CN
+    metadataScrape: sanitizeMetadataScrape(input.metadataScrape),
     danmaku,
     searchHistory: Array.isArray(input.searchHistory)
       ? input.searchHistory.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).slice(0, SEARCH_HISTORY_MAX)
@@ -630,7 +718,7 @@ export const settingsService = {
       [
         'sources', 'media', 'lines', 'episodes', 'categories', 'history', 'favorites',
         'downloads', 'blobs', 'danmakuCache', 'epgCache', 'reminders', 'playbackProgress',
-        'workHistory', 'collections', 'collectionItems',
+        'workHistory', 'collections', 'collectionItems', 'offlinePlans', 'updateRadar',
       ],
       'readwrite',
       async (tx) => {
@@ -649,6 +737,12 @@ export const settingsService = {
         // HI-02：片单是手工数据，「清空全部」不含它的话，用户清完换订阅还会看见旧单
         await collectionRepo.clear(tx);
         await collectionItemRepo.clear(tx);
+        // F04：片单台账同样是手工发起的东西，且行里全是指向本机条目的 id——清完换订阅后
+        // 旧片单的 mediaId 会指向别的作品，留着它比留着旧片单更危险
+        await offlinePlanRepo.clear(tx);
+        // F01：追更台账同样是本机 id 拼出来的读数台账（mediaId / sourceIds / 事件里的 batchId），
+        // 换订阅后旧行会把「上一部的集数」念在新作品上，留着比删掉更危险
+        await updateRadarRepo.clear(tx);
         // blobs / 缓存 / 提醒也在此事务内（tx 已包含这些 store）
         await tx.objectStore('blobs').clear();
         await tx.objectStore('danmakuCache').clear();
@@ -678,6 +772,8 @@ export const settingsService = {
     appEvents.emit('collections:changed', { id: null });
     appEvents.emit('downloads:changed', { id: null });
     appEvents.emit('work-history:changed', { workId: null });
+    // F01：雷达页若正开着，整表已清空 → 让它重取成空态，而不是停在一屏已删的行上
+    appEvents.emit('update-radar:changed', { id: null });
   },
 
   /** 存储统计（设置页展示；Web 端 blobs + 下载任务记录 + 网络封面缓存） */

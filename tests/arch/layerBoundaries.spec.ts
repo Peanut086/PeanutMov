@@ -84,16 +84,19 @@ const PRESENTATION_SCOPE = /^src\/(views|components|composables)\//;
  */
 const SOURCES_SEAM_MODULES: Record<string, { files: number; reason: string }> = {
   '@/sources/registry': { files: 5, reason: '门面：服务层拿适配器的唯一入口' },
-  '@/sources/base/httpClient': { files: 11, reason: '基建：统一的 HTTP/超时/重试通道' },
+  '@/sources/base/httpClient': { files: 14, reason: '基建：统一的 HTTP/超时/重试通道（F03 字幕 provider、F09 TMDB 都走同一条，不另开请求口）' },
   '@/sources/base/BaseAdapter': { files: 1, reason: '基建：healthOfError 把源错误映射成健康度' },
   '@/sources/base/normalize': { files: 1, reason: '基建：分类/格式归一化（demo 种子在用它）' },
   '@/sources/probeWindow': { files: 1, reason: '基建：探活窗口口径与适配器同源' },
   '@/sources/pipeline/scheduler': { files: 1, reason: '基建：抓取调度（导入侧嗅探用 crawl）' },
   '@/sources/pipeline/detectors': { files: 1, reason: '基建：订阅载荷类型嗅探' },
   '@/sources/pipeline/jsonTolerant': { files: 1, reason: '基建：容错 JSON 解析' },
-  '@/sources/mapping/TitleNormalizer': { files: 5, reason: '纯函数错位：标题归一化应在 shared/' },
+  '@/sources/mapping/TitleNormalizer': { files: 7, reason: '纯函数错位：标题归一化应在 shared/' },
   '@/sources/douban/playMatch': { files: 11, reason: '纯函数错位：标题工具寄生在豆瓣播放匹配里' },
-  '@/sources/mapping/localFileNameParser': { files: 3, reason: '纯函数错位：文件名解析应在 shared/' },
+  '@/sources/mapping/localFileNameParser': {
+    files: 4,
+    reason: '纯函数错位：文件名解析应在 shared/（F10 版本侦探复用同一份分辨率/编码/HDR 标记表，不再自己正则一遍）',
+  },
   '@/sources/mapping/localMetadata': { files: 3, reason: '纯函数错位：NFO 读取应在 shared/' },
   '@/sources/mapping/EpisodeMappingService': { files: 1, reason: '纯函数错位：选集打分应在 shared/' },
   '@/sources/live/liveParsers': { files: 2, reason: '纯函数错位：直播清单解析应在 shared/' },
