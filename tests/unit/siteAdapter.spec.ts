@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SiteAdapter } from '@/sources/site/SiteAdapter';
+import { AppError } from '@/shared/errors';
 import type { Source } from '@/types';
 
 /**
@@ -299,6 +300,151 @@ describe('SiteAdapter ac=videolist 回退', () => {
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain('ac=custom');
+  });
+
+  it('ac=detail 超时 → 回退 ac=videolist 并返回其条目', async () => {
+    const urls: string[] = [];
+    const videoList = JSON.stringify({
+      code: 1,
+      list: [{ vod_id: 8, vod_name: '回退超时影片', vod_play_from: '线路1', vod_play_url: '正片$https://cdn.example.com/a.mp4' }],
+      total: 1,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('ac=detail')) throw new AppError('E_TIMEOUT', '测试超时');
+      return respond(videoList, { contentType: 'application/json' });
+    });
+
+    const page = await adapter.browse({
+      source: makeSource(),
+      categoryId,
+      page: 1,
+      pageSize: 20,
+      filters: { type: null, yearFrom: null, yearTo: null, area: null },
+    });
+
+    expect(urls[0]).toContain('ac=detail');
+    expect(urls.some((url) => url.includes('ac=videolist'))).toBe(true);
+    expect(page.items.map((item) => item.title)).toEqual(['回退超时影片']);
+  });
+
+  it('ac=detail 返回 HTML → 回退 ac=videolist 并恢复内容', async () => {
+    const urls: string[] = [];
+    const videoList = JSON.stringify({
+      code: 1,
+      list: [{ vod_id: 9, vod_name: '回退 HTML 影片', vod_play_from: '线路1', vod_play_url: '正片$https://cdn.example.com/a.mp4' }],
+      total: 1,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      return respond(url.includes('ac=videolist') ? videoList : HTML_BODY, {
+        contentType: url.includes('ac=videolist') ? 'application/json' : 'text/html',
+      });
+    });
+
+    const page = await adapter.browse({
+      source: makeSource(),
+      categoryId,
+      page: 1,
+      pageSize: 20,
+      filters: { type: null, yearFrom: null, yearTo: null, area: null },
+    });
+
+    expect(urls[0]).toContain('ac=detail');
+    expect(urls.some((url) => url.includes('ac=videolist'))).toBe(true);
+    expect(page.items.map((item) => item.title)).toEqual(['回退 HTML 影片']);
+  });
+
+  it('ac=detail 服务器错误 → 回退 ac=videolist', async () => {
+    const urls: string[] = [];
+    const videoList = JSON.stringify({
+      code: 1,
+      list: [{ vod_id: 10, vod_name: '回退服务器错误影片', vod_play_from: '线路1', vod_play_url: '正片$https://cdn.example.com/a.mp4' }],
+      total: 1,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('ac=detail')) return respond('', { status: 500 });
+      return respond(videoList, { contentType: 'application/json' });
+    });
+
+    const page = await adapter.browse({
+      source: makeSource(),
+      categoryId,
+      page: 1,
+      pageSize: 20,
+      filters: { type: null, yearFrom: null, yearTo: null, area: null },
+    });
+
+    expect(urls.some((url) => url.includes('ac=videolist'))).toBe(true);
+    expect(page.items.map((item) => item.title)).toEqual(['回退服务器错误影片']);
+  });
+
+  it('ac=detail 认证失败 → 不回退 ac=videolist', async () => {
+    const urls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      urls.push(String(input));
+      return respond('', { status: 401 });
+    });
+
+    await expect(
+      adapter.browse({
+        source: makeSource(),
+        categoryId,
+        page: 1,
+        pageSize: 20,
+        filters: { type: null, yearFrom: null, yearTo: null, area: null },
+      }),
+    ).rejects.toMatchObject({ code: 'E_AUTH' });
+
+    expect(urls.some((url) => url.includes('ac=videolist'))).toBe(false);
+  });
+
+  it('ac=detail 被取消 → 不回退 ac=videolist', async () => {
+    const urls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      urls.push(String(input));
+      throw new AppError('E_ABORTED', '已取消');
+    });
+
+    await expect(
+      adapter.browse({
+        source: makeSource(),
+        categoryId,
+        page: 1,
+        pageSize: 20,
+        filters: { type: null, yearFrom: null, yearTo: null, area: null },
+      }),
+    ).rejects.toMatchObject({ code: 'E_ABORTED' });
+
+    expect(urls.some((url) => url.includes('ac=videolist'))).toBe(false);
+  });
+
+  it('ac=detail 与 ac=videolist 都失败 → 保留首次错误并附带回退错误', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('ac=detail')) throw new AppError('E_TIMEOUT', '测试超时');
+      return respond('', { status: 500 });
+    });
+
+    await expect(
+      adapter.browse({
+        source: makeSource(),
+        categoryId,
+        page: 1,
+        pageSize: 20,
+        filters: { type: null, yearFrom: null, yearTo: null, area: null },
+      }),
+    ).rejects.toMatchObject({
+      code: 'E_TIMEOUT',
+      detail: expect.stringContaining('E_HTTP_5XX'),
+    });
   });
 });
 

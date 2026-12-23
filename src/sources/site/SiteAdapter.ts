@@ -5,13 +5,13 @@
  * 播放地址按 `线路$集数` 解析规则处理。
  * 功能扩展-6：支持解析接口（jx）——优先直连 API 解析，回退 WebView 嗅探。
  */
-import { AppError } from '@/shared/errors';
+import { AppError, isCanceled } from '@/shared/errors';
 import { mediaIdOf } from '@/shared/id';
 import { joinUrl, toAbsoluteUrl, withQuery } from '@/shared/url';
 import { logger } from '@/shared/logger';
 import { BaseAdapter, type ProbeResult } from '@/sources/base/BaseAdapter';
 import { deriveHasMore } from '@/sources/base/pagination';
-import { crawl } from '@/sources/pipeline/scheduler';
+import { crawl, DEFAULT_BUDGET_MS } from '@/sources/pipeline/scheduler';
 import { UNSUPPORTED_FORMAT_MESSAGE as UNSUPPORTED_FORMAT_MESSAGE_PIPELINE } from '@/sources/pipeline/messages';
 import { inferMediaType, normalizeFormat, parseCategoryValue } from '@/sources/base/normalize';
 import { looksLikeResolverUrl, type SiteExt, type TvboxListResponse, type TvboxVod } from '@/sources/site/tvboxTypes';
@@ -81,6 +81,44 @@ function extractOriginalVideoUrl(resolverUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+const SITE_FALLBACK_MIN_ATTEMPT_MS = 500;
+const SITE_FALLBACK_ERROR_CODES: ReadonlySet<AppError['code']> = new Set([
+  'E_NETWORK',
+  'E_TIMEOUT',
+  'E_HTTP_404',
+  'E_HTTP_429',
+  'E_HTTP_5XX',
+  'E_PARSE',
+  'E_UNSUPPORTED_FORMAT',
+  'E_SOURCE_UNAVAILABLE',
+]);
+
+function isFallbackableSiteError(error: unknown): boolean {
+  if (isCanceled(error)) return false;
+  return error instanceof AppError && SITE_FALLBACK_ERROR_CODES.has(error.code);
+}
+
+function asSiteAppError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  const detail = error instanceof Error ? error.message : String(error);
+  return new AppError('E_UNKNOWN', undefined, { detail, cause: error });
+}
+
+function combineSiteFallbackError(firstError: unknown, fallbackError: unknown): AppError {
+  const first = asSiteAppError(firstError);
+  const fallback = asSiteAppError(fallbackError);
+  const fallbackDetail = `${fallback.code}${fallback.detail ? `：${fallback.detail}` : `：${fallback.message}`}`;
+  return new AppError(first.code, first.message, {
+    detail: [first.detail ?? first.message, `回退 ac=videolist 失败，${fallbackDetail}`].filter(Boolean).join('；'),
+    retryable: first.retryable,
+    httpStatus: first.httpStatus,
+    reason: first.reason,
+    retryAfterMs: first.retryAfterMs,
+    meta: first.meta,
+    cause: first,
+  });
 }
 
 export class SiteAdapter extends BaseAdapter {
@@ -347,6 +385,7 @@ export class SiteAdapter extends BaseAdapter {
     const ext = extOf(source);
     const base = source.baseUrl;
     const page = opts.page ?? 1;
+    const intent = action === 'search' ? 'search' : action === 'detail' ? 'detail' : 'catalog';
 
     const custom =
       action === 'list'
@@ -390,17 +429,17 @@ export class SiteAdapter extends BaseAdapter {
       return withQuery(url, { ...opts.filter, f: JSON.stringify(opts.filter) });
     };
 
-    const send = async (ac: 'detail' | 'videolist'): Promise<TvboxListResponse> => {
+    const send = async (ac: 'detail' | 'videolist', budgetMs: number): Promise<TvboxListResponse> => {
       const url = withFilterParams(buildUrl(ac));
       try {
         // 格式判定与解析统一交给爬虫管道（指纹 → 规则 → 解析器），
         // 这里只负责拼 URL 与 `ac=videolist` 业务回退。
         const result = await crawl<TvboxListResponse>({
-          intent: action === 'search' ? 'search' : action === 'detail' ? 'detail' : 'catalog',
+          intent,
           url,
           headers: this.headersWith(source, { Accept: 'application/json' }),
           signal: opts.signal,
-          budgetMs: opts.budgetMs,
+          budgetMs,
         });
         return result.value;
       } catch (e) {
@@ -415,20 +454,65 @@ export class SiteAdapter extends BaseAdapter {
       }
     };
 
+    const totalBudgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS[intent];
+
     // SO-09：搜索直接走 videolist，跳过先试 detail 再回退的两步流程（省一半预算）。
     // 列表/详情仍保留 detail→videolist 回退。
     if (action === 'search') {
-      return send('videolist');
+      return send('videolist', totalBudgetMs);
     }
 
-    const first = await send('detail');
-    // 老版 CMS 只认 `ac=videolist`：列表/详情返回空时回退一次。
-    // 自定义路径不参与回退（用户已显式指定 URL 模板）。
-    if (usesCustomPath) return first;
-    if ((first.list?.length ?? 0) > 0) return first;
+    const deadlineAt = Date.now() + totalBudgetMs;
+    const firstBudgetMs = Math.min(
+      totalBudgetMs,
+      Math.max(SITE_FALLBACK_MIN_ATTEMPT_MS, Math.floor(totalBudgetMs * 0.55)),
+    );
+    let first: TvboxListResponse | null = null;
+    let firstError: unknown = null;
+    try {
+      first = await send('detail', firstBudgetMs);
+    } catch (e) {
+      // 自定义路径是用户显式指定的模板，不能擅自换 ac=videolist；认证、禁用和取消也不值得再撞一次。
+      if (usesCustomPath || !isFallbackableSiteError(e)) throw e;
+      firstError = e;
+      const error = asSiteAppError(e);
+      logger.warn('SiteAdapter.request: ac=detail 失败，回退 ac=videolist', {
+        source: source.name,
+        action,
+        code: error.code,
+        detail: error.detail ?? error.message,
+      });
+    }
 
-    const fallback = await send('videolist');
-    return (fallback.list?.length ?? 0) > 0 ? fallback : first;
+    if (usesCustomPath) {
+      if (firstError) throw firstError;
+      return first as TvboxListResponse;
+    }
+    if (first && (first.list?.length ?? 0) > 0) return first;
+
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < SITE_FALLBACK_MIN_ATTEMPT_MS) {
+      if (first) return first;
+      throw firstError ?? new AppError('E_TIMEOUT', undefined, { detail: `站点回退预算不足（${remainingMs}ms）` });
+    }
+
+    let fallback: TvboxListResponse;
+    try {
+      fallback = await send('videolist', remainingMs);
+    } catch (e) {
+      if (firstError) throw combineSiteFallbackError(firstError, e);
+      throw e;
+    }
+
+    if ((fallback.list?.length ?? 0) > 0) {
+      logger.debug('SiteAdapter.request: ac=videolist 回退成功', {
+        source: source.name,
+        action,
+        itemCount: fallback.list?.length ?? 0,
+      });
+      return fallback;
+    }
+    return firstError === null && first ? first : fallback;
   }
 
   /* ---------------- 内部 ---------------- */
