@@ -358,6 +358,24 @@ describe('进度微调与发现结果的隐私口径', () => {
     expect(trace[1]).toBe('control:Seek:00:00:30');
   });
 
+  it('只回位置不回传输态的电视，快进仍按真实位置起算', async () => {
+    // 真机实测：规范把传输态放在 GetTransportInfo 里，合规电视的 GetPositionInfo 不带它。
+    // 旧口径把「态读不到」当成「位置读不到」，70 秒处点快进 30 秒会把电视倒回 00:00:30。
+    const { deps, trace, positionResults } = fakeDeps();
+    const service = createDlnaService(deps);
+    await service.start({
+      device: DEVICE,
+      playback: playback({ isLocal: true, localPath: 'a.mp4' }),
+      title: 't',
+      durationSec: 1200,
+    });
+    positionResults.push({ state: 'unknown', relTimeSec: 70, durationSec: 1200 });
+    trace.length = 0;
+
+    await service.nudge(30);
+    expect(trace[1]).toBe('control:Seek:00:01:40');
+  });
+
   it('发现结果只留有控制地址的设备，日志里既不出现地址也不出现 token', async () => {
     const info = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
     const { deps } = fakeDeps({

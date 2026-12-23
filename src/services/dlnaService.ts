@@ -325,9 +325,10 @@ export function createDlnaService(deps: DlnaServiceDeps = DEFAULT_DEPS): DlnaSer
     async nudge(deltaSec) {
       if (!session) return { ok: false, error: CAST_REFUSAL_TEXT['no-device'] };
       const here = await deps.position(session.device.controlUrl);
-      // 读不到位置就退回会话里的时长上界做基准？不行——那会把进度推到片尾。
-      // 拿不到就按 0 起算，宁可少跳也不假装知道。
-      const base = here.error || here.state === 'unknown' ? 0 : here.relTimeSec;
+      // 基准只看「位置读没读到」，不看传输态：`CurrentTransportState` 走的是另一个动作，
+      // 个别渲染器只回 RelTime 不回传输态，拿 state 当门禁会把电视从片头重新算，越点越倒回去。
+      // 位置也读不到时才按 0 起算——宁可少跳也不假装知道。
+      const base = here.error || !(here.relTimeSec > 0) ? 0 : here.relTimeSec;
       const cap = session.durationSec > 0 ? session.durationSec : Number.MAX_SAFE_INTEGER;
       const target = Math.min(cap, Math.max(0, base + deltaSec));
       return await sendSoap('Seek', { unit: 'REL_TIME', target: clockOf(target) });

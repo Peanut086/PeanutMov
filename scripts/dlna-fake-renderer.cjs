@@ -157,18 +157,38 @@ function firstTag(text, tag) {
 }
 
 function fetchMedia(url) {
-  // 拿到 URI 后真的去取一段流：这既验证手机 LAN 媒体服务可达，也验证 Range 语义
+  // 拿到 URI 后真的去取一段流：这既验证手机 LAN 媒体服务可达，也验证 Range 语义。
+  // 按协议选库：`http.get('https://…')` 在调用点是同步抛的，会把整个渲染器进程带走，
+  // 而投屏交接给电视的第一跳就是 https 直连源，必须留读数而不是留一个死进程。
   const started = Date.now();
-  const req = http.get(url, { headers: { Range: 'bytes=0-65535' }, timeout: 8000 }, (res) => {
-    let bytes = 0;
-    res.on('data', (c) => {
-      bytes += c.length;
-      if (bytes > 2_000_000) req.destroy();
-    });
-    res.on('end', () => log('media_fetch', { status: res.statusCode, bytes, ms: Date.now() - started, contentType: res.headers['content-type'] }));
-    res.on('close', () => log('media_fetch', { status: res.statusCode, bytes, ms: Date.now() - started, closed: true }));
-  });
-  req.on('error', (e) => log('media_fetch_error', { message: e.message, code: e.code }));
+  let lib;
+  try {
+    const proto = new URL(url).protocol;
+    if (proto === 'http:') lib = http;
+    else if (proto === 'https:') lib = require('https');
+    else return log('media_fetch_skip', { proto });
+  } catch (e) {
+    return log('media_fetch_error', { message: String((e && e.message) || e) });
+  }
+  let req;
+  try {
+    req = lib.get(
+      url,
+      { headers: { Range: 'bytes=0-65535' }, timeout: 8000 },
+      (res) => {
+        let bytes = 0;
+        res.on('data', (c) => {
+          bytes += c.length;
+          if (bytes > 2_000_000) req.destroy();
+        });
+        res.on('end', () => log('media_fetch', { status: res.statusCode, bytes, ms: Date.now() - started, contentType: res.headers['content-type'] }));
+        res.on('close', () => log('media_fetch', { status: res.statusCode, bytes, ms: Date.now() - started, closed: true }));
+      },
+    );
+    req.on('error', (e) => log('media_fetch_error', { message: e.message, code: e.code }));
+  } catch (e) {
+    log('media_fetch_error', { message: String((e && e.message) || e) });
+  }
 }
 
 const server = http.createServer((req, res) => {

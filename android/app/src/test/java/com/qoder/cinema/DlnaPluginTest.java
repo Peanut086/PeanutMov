@@ -239,6 +239,24 @@ public class DlnaPluginTest {
     }
 
     @Test
+    public void specShapedPositionInfoOmitsTransportStateThatOnlyGetTransportInfoCarries() {
+        // 真机实测的前提：合规渲染器在 GetPositionInfo 里不回 CurrentTransportState，
+        // 传输态只在 GetTransportInfo 的应答里。position() 因此在前者读不到时补一跳，
+        // 这条断言钉住补跳的依据，免得日后又当成一次调用就够。
+        String positionInfo = "<s:Envelope><s:Body><u:GetPositionInfoResponse>"
+                + "<Track>1</Track><RelTime>00:01:10</RelTime><AbsTime>00:01:10</AbsTime>"
+                + "<Duration>01:00:00</Duration><TimeRange>00:00:00</TimeRange>"
+                + "<TrackDuration>01:00:00</TrackDuration><TrackMetadata/><TrackURI>http://h/y.mp4</TrackURI>"
+                + "</u:GetPositionInfoResponse></s:Body></s:Envelope>";
+        String transportInfo = "<s:Envelope><s:Body><u:GetTransportInfoResponse>"
+                + "<CurrentTransportState>PLAYING</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus>"
+                + "<CurrentSpeed>1</CurrentSpeed></u:GetTransportInfoResponse></s:Body></s:Envelope>";
+
+        assertNull(DlnaPlugin.Soap.first(positionInfo, "CurrentTransportState"));
+        assertEquals("PLAYING", DlnaPlugin.Soap.first(transportInfo, "CurrentTransportState"));
+    }
+
+    @Test
     public void soapReaderDoesNotMatchATagThatMerelyEndsWithTheName() {
         String xml = "<TrackDuration>01:00:00</TrackDuration>";
 

@@ -91,7 +91,9 @@ export function useCastSheet(options: CastSheetOptions): CastSheet {
     if (!session.value) return;
     const here = await dlnaService.readPosition();
     if (!here) return;
-    remoteState.value = here.state;
+    // 读不到传输态就保留上一次已知态：把它抹成 unknown 会让「暂停」按钮变成「继续」，
+    // 下一次点击于是给正在放的电视又发一遍 Play。
+    if (here.state && here.state !== 'unknown') remoteState.value = here.state;
     // 渲染器偶尔在暂停时回 0，别把读数抹成 00:00 让用户以为片头重放
     if (here.relTimeSec > 0) remoteSec.value = here.relTimeSec;
     if (here.durationSec > 0) totalSec.value = here.durationSec;

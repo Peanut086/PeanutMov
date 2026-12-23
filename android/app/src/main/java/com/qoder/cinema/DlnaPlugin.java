@@ -240,7 +240,20 @@ public class DlnaPlugin extends Plugin {
             JSObject ret = new JSObject();
             try {
                 String info = postSoapBody(controlUrl, AV_SERVICE, "GetPositionInfo", "<InstanceID>0</InstanceID>").body;
-                ret.put("state", text(Soap.first(info, "CurrentTransportState"), "unknown"));
+                // 规范只把 CurrentTransportState 放进 GetTransportInfo 的应答，合规电视在
+                // GetPositionInfo 里根本不带这个字段。不补这一跳，面板永远「状态未知」，
+                // 暂停/继续的指令方向与快进的基准位置会一起错位（真机实测：70 秒处点快进 30 秒，
+                // 电视被 Seek 到 00:00:30 倒回去）。
+                String state = Soap.first(info, "CurrentTransportState");
+                if (state == null || state.isEmpty()) {
+                    try {
+                        String transport = postSoapBody(controlUrl, AV_SERVICE, "GetTransportInfo", "<InstanceID>0</InstanceID>").body;
+                        state = Soap.first(transport, "CurrentTransportState");
+                    } catch (Exception ignored) {
+                        /* 取不到传输态不影响进度读数，按 unknown 报上去，界面保留上一次已知态 */
+                    }
+                }
+                ret.put("state", text(state, "unknown"));
                 ret.put("relTimeSec", clockToSeconds(Soap.first(info, "RelTime")));
                 ret.put("durationSec", clockToSeconds(Soap.first(info, "TrackDuration")));
                 call.resolve(ret);

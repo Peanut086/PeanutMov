@@ -261,6 +261,21 @@ describe('投出去与交回手机', () => {
     wrapper.unmount();
   });
 
+  it('电视不回传输态时保留已知态：按钮不许从「暂停」翻成「继续」', async () => {
+    const wrapper = mounted();
+    hq.readPosition
+      .mockResolvedValueOnce({ state: 'unknown', relTimeSec: 100, durationSec: 1200 })
+      .mockResolvedValueOnce({ state: 'unknown', relTimeSec: 130, durationSec: 1200 });
+
+    await sheet!.pick(DEVICE);
+    expect(sheet!.remoteState.value).toBe('PLAYING');
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sheet!.remoteState.value).toBe('PLAYING');
+    expect(sheet!.remoteLabel.value).toBe('02:10 / 20:00');
+    wrapper.unmount();
+  });
+
   it('回到手机看按电视位置续播，并关掉面板', async () => {
     const wrapper = mounted();
     await sheet!.pick(DEVICE);
