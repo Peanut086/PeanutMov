@@ -447,7 +447,9 @@ describe('恢复条件时按源分情形，不无脑重开源', () => {
     await picker.trigger('click');
     await settle();
 
-    expect(open).toHaveBeenCalledWith('src-2');
+    const [openedId, , openedOpts] = open.mock.calls[0] ?? [];
+    expect(openedId, '要点名切到 src-2').toBe('src-2');
+    expect(openedOpts, '面板里手动选的源不该被自动换掉（批次 C）').toEqual({ allowFallback: false });
     const q = lastBrowseQuery();
     expect(q.categoryId, '分类是源私有的，切过去不该留着').toBeNull();
     expect(q.filters.type).toBeNull();

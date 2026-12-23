@@ -3,8 +3,9 @@
  * 媒体库海报墙（页面蓝图 §3）
  *
  * 分类 Tab + 工具行（源选择 / 筛选 / 刷新）+ 2:3 海报网格 + 无限滚动。
- * 四态：loading 骨架（Tab/工具行保持真实渲染）/ empty（三种原因分别给行动）/
+ * 四态：loading 骨架（Tab/工具行保持真实渲染）/ empty（每种原因分别给行动）/
  * error（已有数据保留）/ offline（缓存 + hasMore=false）。
+ * 批次 C 起，分类与内容各自披露实况（坏了 / 退回缓存），两格互不顶替。
  */
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, nextTick } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
@@ -42,6 +43,7 @@ import LibraryFilterSheet from '@/components/library/LibraryFilterSheet.vue';
 import CollectionSheet from '@/components/collections/CollectionSheet.vue';
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
+import HealthBadge from '@/components/source/HealthBadge.vue';
 import IconRefresh from '@/components/icons/IconRefresh.vue';
 import IconChevron from '@/components/icons/IconChevron.vue';
 import IconClose from '@/components/icons/IconClose.vue';
@@ -934,11 +936,66 @@ const downloadedIds = computed(() =>
 );
 
 const noEnabledSources = computed(() => sources.enabledSources.length === 0);
-const sourceEmptyReason = computed<'no-source' | 'filtered' | 'category'>(() => {
+/**
+ * 空态的原因分档（批次 C）。
+ *
+ * 旧的三档会把两件事说混：没选中分类时也叫「该分类暂无内容」，而「分类接口坏了」
+ * 「源压根不给分类」「给了分类但这一页是空的」是三条不同的处置路径——
+ * 第一条要先修连接或刷新订阅，第二条只能改走搜索，第三条换个分类就有。
+ */
+const sourceEmptyReason = computed<
+  'no-source' | 'filtered' | 'category' | 'category-error' | 'search-only' | 'source'
+>(() => {
   if (noEnabledSources.value) return 'no-source';
   if (sourceFilterCount.value > 0) return 'filtered';
-  return 'category';
+  if (library.currentCategoryId) return 'category';
+  if (library.categoryState === 'error') return 'category-error';
+  if (library.categoryState === 'empty') return 'search-only';
+  return 'source';
 });
+
+/**
+ * 分类那一格的实况（批次 C）：坏在哪、是不是缓存，都要说得出，
+ * 但不能因此把内容页一起判死——两者是独立的两件事。
+ */
+const categoryNotice = computed<{ tone: 'warning' | 'info'; text: string } | null>(() => {
+  if (library.categoryState === 'error') {
+    return {
+      tone: 'warning',
+      text: `分类没能加载：${library.categoryError?.message ?? '源侧分类接口异常'}。下方内容不受影响，可继续浏览或按片名搜索。`,
+    };
+  }
+  if (library.categoriesFromCache && library.categoryError) {
+    return {
+      tone: 'info',
+      text: `分类来自上次保存的缓存（本次刷新失败：${library.categoryError.message}）`,
+    };
+  }
+  return null;
+});
+
+/** 内容这一格的来源：缓存就是缓存，附上本次回源失败的原文，不伪装成本次源数据 */
+const itemsNotice = computed<{ tone: 'warning' | 'info'; text: string } | null>(() => {
+  if (!library.itemsFromCache) return null;
+  if (library.itemsCacheError) {
+    return {
+      tone: 'warning',
+      text: `以下为本地缓存内容（本次未能从源刷新：${library.itemsCacheError.message}）`,
+    };
+  }
+  return { tone: 'info', text: '以下为本地缓存内容，可能不是源上的最新列表' };
+});
+
+async function retryCategories(): Promise<void> {
+  await library.loadCategories(true);
+  if (library.categoryState === 'error') {
+    toast.error(library.categoryError?.message ?? '分类仍然加载失败');
+  }
+}
+
+function goSubscriptions(): void {
+  void router.push({ name: 'subscriptions' });
+}
 
 const showSkeleton = computed(
   () => library.state === 'loading' && library.items.length === 0,
@@ -960,7 +1017,7 @@ const stateText = computed(() => {
 });
 
 /**
- * 错误态补充说明（AC-110 / 17.6.4）：自动切换只会发生一次；
+ * 错误态补充说明（AC-110 / 17.6.4）：自动切换只会发生一次；手动选源则压根不换（批次 C）。
  * 停在错误态时明确告诉用户还有其它源可用，把决定权交回用户。
  */
 const errorHint = computed(() => {
@@ -970,6 +1027,11 @@ const errorHint = computed(() => {
   const alternatives = sources.enabledSources.filter(
     (source) => source.id !== sources.currentSourceId && source.health === 'ok',
   );
+  if (library.fallbackPolicy === 'manual') {
+    return alternatives.length > 0
+      ? `这个源是你手动选中的，失败时不会自动换到别的源。可切换其他源（当前有 ${alternatives.length} 条标记为正常）。`
+      : '这个源是你手动选中的，且没有其他标记为正常的线路。请到源管理检查或新增源。';
+  }
   if (alternatives.length > 0) {
     return `可能原因：该线路已失效。可手动切换其他源（当前有 ${alternatives.length} 条可用线路）。`;
   }
@@ -1194,8 +1256,11 @@ const filteredSources = computed(() => {
 async function chooseSource(sourceId: string | null): Promise<void> {
   sourceOpen.value = false;
   resetSourceSearch();
-  await library.openSource(sourceId);
-  if (library.state === 'error') toast.error(library.error?.message ?? '加载失败');
+  // 用户点名要这个源（批次 C 的 manual 档）：失败只记健康，不悄悄换成别的源
+  await library.openSource(sourceId, undefined, { allowFallback: false });
+  if (library.state === 'error') {
+    toast.error(`${library.error?.message ?? '加载失败'}（已按你的选择停在该源，未自动切换）`);
+  }
 }
 
 async function refresh(): Promise<void> {
@@ -1477,6 +1542,21 @@ function openSettings(): void {
       </template>
     </div>
 
+    <!--
+      批次 C：分类与内容各说各的实况。分类这一格坏了不再连带把内容页判死，
+      但也不能闷着不吭声——用户看到的「少了分类 Tab」得有一句解释和两条出路。
+    -->
+    <div
+      v-if="!library.localMode && categoryNotice"
+      class="library-notice"
+      :class="`library-notice--${categoryNotice.tone}`"
+      :role="categoryNotice.tone === 'warning' ? 'alert' : 'status'"
+    >
+      <span class="library-notice__text">{{ categoryNotice.text }}</span>
+      <button class="library-notice__btn" type="button" @click="retryCategories">重试分类</button>
+      <button class="library-notice__btn" type="button" @click="openSearch">按片名搜索</button>
+    </div>
+
     <template v-if="!library.localMode && hueOn">
       <div class="library-hue-panel">
         <HueSpectrumBar v-model:hue="hueCenter" :window="hueWindow" />
@@ -1659,7 +1739,7 @@ function openSettings(): void {
         </template>
       </ErrorState>
 
-      <!-- empty：三种原因 -->
+      <!-- empty：按原因分开给话（批次 C），每条都要有能立刻做的下一步 -->
       <template v-else-if="showEmpty">
         <EmptyState
           v-if="sourceEmptyReason === 'no-source'"
@@ -1675,7 +1755,39 @@ function openSettings(): void {
           title="没有符合条件的内容"
           description="试试放宽筛选条件，或清除筛选后刷新"
           action-text="清除筛选"
+          secondary-action-text="按片名搜索"
           @action="resetFilters"
+          @secondary-action="openSearch"
+        />
+        <EmptyState
+          v-else-if="sourceEmptyReason === 'category-error'"
+          variant="source"
+          title="分类接口没打通，这一屏列不出东西"
+          description="内容是单独的一格：上方要是有海报，那是本地缓存的。可以先按片名搜索，或去订阅管理刷新一次这个源。"
+          action-text="按片名搜索"
+          secondary-action-text="更新订阅"
+          @action="openSearch"
+          @secondary-action="goSubscriptions"
+        />
+        <EmptyState
+          v-else-if="sourceEmptyReason === 'search-only'"
+          variant="source"
+          title="这个源没给出可浏览的分类"
+          description="不少订阅源只提供搜索与播放，不提供分类列表——这类源从搜索进去是能播的。要恢复分类墙可去订阅管理刷新一次。"
+          action-text="按片名搜索"
+          secondary-action-text="更新订阅"
+          @action="openSearch"
+          @secondary-action="goSubscriptions"
+        />
+        <EmptyState
+          v-else-if="sourceEmptyReason === 'source'"
+          variant="box"
+          title="这个源没有返回可浏览的内容"
+          description="分类是正常的，但首页列表是空的，多半是源侧线路调整。可以先换个分类，或按片名搜索。"
+          action-text="刷新"
+          secondary-action-text="按片名搜索"
+          @action="refresh"
+          @secondary-action="openSearch"
         />
         <EmptyState
           v-else
@@ -1683,7 +1795,9 @@ function openSettings(): void {
           title="该分类暂无内容"
           description="换个分类或刷新试试"
           action-text="刷新"
+          secondary-action-text="看全部"
           @action="refresh"
+          @secondary-action="changeCategory(null)"
         />
       </template>
 
@@ -1692,6 +1806,16 @@ function openSettings(): void {
         <div v-if="library.state === 'error' || library.error" class="library-inline-error" role="alert">
           <span>{{ library.error?.message ?? '刷新失败，以下为上次加载的内容' }}</span>
           <button class="btn btn--secondary btn--sm" type="button" @click="refresh">重试</button>
+        </div>
+
+        <div
+          v-if="itemsNotice"
+          class="library-notice"
+          :class="`library-notice--${itemsNotice.tone}`"
+          :role="itemsNotice.tone === 'warning' ? 'alert' : 'status'"
+        >
+          <span class="library-notice__text">{{ itemsNotice.text }}</span>
+          <button class="library-notice__btn" type="button" @click="refresh">从源刷新</button>
         </div>
 
         <PosterGrid
@@ -1766,13 +1890,26 @@ function openSettings(): void {
               :disabled="!source.enabled"
               @click="chooseSource(source.id)"
             >
-              <span class="truncate-1">{{ source.name }}</span>
+              <span class="truncate-1 source-picker__item-name">{{ source.name }}</span>
+              <!--
+                批次 C：体检过但没通过的源照样留在名单里，只是把状态念出来。
+                藏掉它等于让用户以为订没有——「下拉里没有」比「下拉里有但标了红」更难解释。
+              -->
+              <HealthBadge
+                v-if="source.enabled"
+                class="source-picker__health"
+                :health="source.health"
+                :last-error-code="source.lastErrorCode"
+              />
               <span v-if="!source.enabled" class="sheet-list__hint">已禁用</span>
             </button>
           </li>
         </ul>
         <p v-if="filteredSources.length === 0" class="sheet-empty">
           {{ sourceSearchKeyword ? '没有匹配的源' : '还没有配置任何源' }}
+        </p>
+        <p v-else class="source-picker__note">
+          选中的源失败时只标记健康状态，不会自动换成别的源；标为「无法连接」「空壳」的源也可以选，只是大概率打不开。
         </p>
       </div>
     </BottomSheet>
@@ -2270,6 +2407,50 @@ function openSettings(): void {
   min-width: 0;
 }
 
+/* ---------- 批次 C：分类/缓存来源的实况披露 ---------- */
+
+.library-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--layout-page-padding-x) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font: var(--text-caption);
+  color: var(--color-text-primary);
+}
+
+.library-notice--warning {
+  background-color: var(--color-warning-soft);
+  border-color: var(--color-warning);
+}
+
+.library-notice--info {
+  background-color: var(--color-info-soft);
+  border-color: var(--color-info);
+}
+
+.library-notice__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.library-notice__btn {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font: var(--text-caption);
+  white-space: nowrap;
+}
+
+.library-notice__btn:active {
+  background-color: var(--color-bg-pressed);
+}
+
 .library-sentinel {
   height: 1px;
 }
@@ -2451,5 +2632,21 @@ function openSettings(): void {
 .source-picker__list {
   max-height: 50vh;
   overflow-y: auto;
+}
+
+.source-picker__item-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.source-picker__health {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.source-picker__note {
+  margin-top: var(--space-2);
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
 }
 </style>
