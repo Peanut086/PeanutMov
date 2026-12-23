@@ -41,7 +41,7 @@ describe('DB 表结构与事务（AC-14）', () => {
     await resetAll();
   });
 
-  it('建表：32 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues / collections / collectionItems / posterCache）与全部索引均存在', async () => {
+  it('建表：34 个 store（v3 的 13 个 + epgSources / channelPrefs / reminders / subscriptions / skipMarks / localRoots / scanRuns / localFiles / localWorks / localParseOverrides / localPosterOverrides / workMetadata / playbackProgress / workHistory / relinkItems / localScanIssues / collections / collectionItems / posterCache / offlinePlans / updateRadar）与全部索引均存在', async () => {
     const db = await getDb();
     const stores = [...db.objectStoreNames].sort();
     expect(stores).toEqual(
@@ -78,6 +78,8 @@ describe('DB 表结构与事务（AC-14）', () => {
         'subscriptions',
         'workMetadata',
         'workHistory',
+        'offlinePlans',
+        'updateRadar',
       ].sort(),
     );
 
@@ -108,6 +110,8 @@ describe('DB 表结构与事务（AC-14）', () => {
         'collections',
         'collectionItems',
         'posterCache',
+        'offlinePlans',
+        'updateRadar',
       ],
       'readonly',
     );
@@ -194,6 +198,16 @@ describe('DB 表结构与事务（AC-14）', () => {
     // 同一行」只能靠键保证），唯一的批量读法是 by-seen（条数/字节双上限按最久未见淘汰）
     expect([...tx.objectStore('posterCache').indexNames].sort()).toEqual(['by-seen']);
     expect(tx.objectStore('posterCache').keyPath).toBe('url');
+    // v21（F04）新增 offlinePlans：主键是片单 id（行由前端生成，同 id 覆盖写就是「就地推进状态」），
+    // 唯一的批量读法是 by-created（台账倒序）；不给 mediaId / workKey 建索引——反查一张 ≤20 行的表
+    // 现扫即可，而索引建了删不掉（migrations 规则 1）
+    expect([...tx.objectStore('offlinePlans').indexNames].sort()).toEqual(['by-created']);
+    expect(tx.objectStore('offlinePlans').keyPath).toBe('id');
+    // v22（F01）新增 updateRadar：主键是作品键（一部剧一行，同键覆盖就是就地推进读数），
+    // 唯一的批量读法是 by-next-check（检查轮次只取到点的）；title / mediaId 都不建索引——
+    // 整表 ≤RADAR_MAX_WORKS 行，反查现扫即可，而索引建了删不掉（migrations 规则 1）
+    expect([...tx.objectStore('updateRadar').indexNames].sort()).toEqual(['by-next-check']);
+    expect(tx.objectStore('updateRadar').keyPath).toBe('workKey');
     await tx.done;
   });
 

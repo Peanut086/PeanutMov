@@ -51,8 +51,23 @@ export const DB_NAME = 'cinema-db';
  * v20（E6/C3）：posterCache store（网络封面的字节缓存，一行 = 一张图，主键是归一化 URL）。
  *    整表可重建的可再生缓存，和 v16/v17/v18 同一立场**不进备份**：换设备重下一遍图即可，
  *    把几百张位图塞进备份包只会让导出变慢。回滚方式：`git revert` 后旧客户端忽略多出的 store。
+ * v21（F04）：offlinePlans store（智能离线片单台账，一行 = 一张「出发前排好的下载计划」）。
+ *    纯新增 store，迁移内不回填：片单只能由用户点「生成片单」建出来，老库里没有等着被转正的东西。
+ *    只建 `by-created`（台账页唯一的批量读法是「最近生成的排前面」），不给 mediaId / workKey 建索引
+ *    ——反查一张只有几十字节的表，全表扫比多一个删不掉的索引便宜（升级规则 1）。
+ *    **不进备份**：行里全是本机 id（mediaId / episodeIds / batchIds），换机搬过去会指向别的东西，
+ *    重新生成一遍比搬台账更正确。回滚方式：`git revert` 后旧客户端忽略多出的 store，片单入口整块消失；
+ *    装过 v21 的设备装回 v20 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+ * v22（F01）：updateRadar store（更新雷达台账，一行 = 一部在追的剧，主键就是作品键）。
+ *    纯新增 store，迁移内不回填：追更只能由用户点「追这部剧」建出来，收藏与历史都不算追更。
+ *    只建 `by-next-check`（检查轮次唯一的批量读法是「到点的先查」），不给 title / mediaId 建索引
+ *    ——整表 ≤RADAR_MAX_WORKS 行，反查现扫比多一个删不掉的索引便宜（升级规则 1）。
+ *    **不进备份**：行里是 mediaId / sourceIds / 事件上的 batchId 这些本机 id，换机搬过去会指向
+ *    别的东西；「追这部剧」靠片名 + 年份在另一台机器上点一次就重建了。回滚方式：`git revert` 后
+ *    旧客户端忽略多出的 store，雷达页与追更入口整块消失，已入队的自动下载不动；装过 v22 的设备
+ *    装回 v21 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
  */
-export const DB_VERSION = 20;
+export const DB_VERSION = 22;
 
 /** kv 表中存放应用设置的 key */
 export const KV_KEY_SETTINGS = 'app-settings';
@@ -444,6 +459,104 @@ export const LOCAL_SUBTITLE_MAX_BYTES = 4 * 1024 * 1024;
  * 再点一次接着读——已判过的走会话缓存不重复读，总量靠多次点击收敛，单次等待有界。
  */
 export const LOCAL_SUBTITLE_PROBE_LIMIT = 200;
+/**
+ * F03：一次 AI 翻译取多少条 cue 进一个请求块（方案定的 40–80 档，取中位）。
+ *
+ * 太小会让一集字幕打成上百次请求（限流按次计），太大会让模型整块漏译且难以定位是哪块坏了。
+ * 60 条 ≈ 一屏半对白，是"单块失败只重跑这一块"能成立的粒度。
+ */
+export const SUBTITLE_AI_CHUNK_CUES = 60;
+/**
+ * F03：翻译并发上限。
+ *
+ * 与 F02 助手的"一次一问"同源约束：OpenAI 兼容端点的免费档普遍按并发/每分钟双限，
+ * 并发 3 以上在真机上会以 429 连成一片，反而更慢。要快让用户去提高块大小，别加并发。
+ */
+export const SUBTITLE_AI_MAX_CONCURRENCY = 2;
+/**
+ * F03：一份字幕最多送多少条去翻译。
+ *
+ * 电影约 1500–2500 条，动画能到 4000+；不设闸门时"翻译一集"会变成几十分钟的黑盒等待。
+ * 超限**拒绝并说明**，让用户先按当前进度导出已译部分（口径同"不静默截断"）。
+ */
+export const SUBTITLE_AI_MAX_CUES = 4000;
+/** F03：工作台台账的保留条数（单键存整表，无界台账会让首屏读取随使用时长线性变慢） */
+export const SUBTITLE_WORKBENCH_LEDGER_LIMIT = 100;
+/** F03：在线 provider 一次最多回多少条命中（超出只报"还有 N 条没列出"，不谎报总数封顶） */
+export const SUBTITLE_PROVIDER_MAX_HITS = 40;
+/** F03：拉取 provider 字幕文件的字节上限（沿用侧车读入门闸的峰值内存理由） */
+export const SUBTITLE_PROVIDER_MAX_BYTES = 2 * 1024 * 1024;
+/** F03：工作台产物在应用私有目录下的子目录名（与 `downloads/`、`postcards/` 平级） */
+export const SUBTITLE_WORKBENCH_DIR = 'subtitle-workbench';
+
+/* ---------- 创新功能 F09：媒体库自动刮削 ---------- */
+/**
+ * TMDB 接口基址。写死而不是做成设置项：它是公开 API 端点，不是凭据，做成可填的
+ * 地址只会多一条"填错了报什么错"的路径。自建镜像需求出现时再说。
+ */
+export const TMDB_API_BASE = 'https://api.themoviedb.org/3';
+/**
+ * F09：一轮批量刮削最多处理多少部。
+ *
+ * 库可能有几千部，一次全刮 = 几千个外部请求 + 十几分钟黑盒；界面上按"这一轮 N 部"
+ * 分批推进，触顶就明说还剩多少（口径同 F05 体检的入口批处理上限）。
+ */
+export const SCRAPE_MAX_TARGETS_PER_RUN = 120;
+/** F09：对 TMDB 的并发上限。TMDB 公开限流约 50 次/秒，这里取远小于它的值 */
+export const SCRAPE_MAX_CONCURRENCY = 3;
+/** F09：单次 TMDB 请求超时（超时算"这部没刮成"，不算失败账里的硬错误） */
+export const SCRAPE_TIMEOUT_MS = 8000;
+/** F09：一次搜索最多保留几个候选给用户挑 */
+export const SCRAPE_MAX_CANDIDATES = 8;
+/** F09：一部作品最多写进 NFO 的演员数（Kodi 侧全量渲染会很慢，且本仓库 `LocalShowMeta` 也是限幅的） */
+export const SCRAPE_MAX_ACTORS = 20;
+/** F09：导演条数上限（剧集常有多位，取前 5 位足够） */
+export const SCRAPE_MAX_DIRECTORS = 5;
+/** F09：简介写进 NFO 的字数上限 */
+export const SCRAPE_OVERVIEW_MAX = 1000;
+/** F09：已入账的匹配行保留上限（超出按 `scrapedAt` 淘汰最旧；单行一键，靠 scanPrefix 回收） */
+export const SCRAPE_LEDGER_KEEP = 5000;
+/** F09：读已有 nfo 做差异预览时的字节上限（沿用 MD-02 `MAX_NFO_BYTES` 的量级，避免整份大文件进内存） */
+export const SCRAPE_NFO_READ_MAX_BYTES = 256 * 1024;
+/** F09：NFO 草稿在应用私有目录下的子目录名（与 `subtitle-workbench/`、`relay/` 平级） */
+export const METADATA_NFO_DIR = 'metadata-nfo';
+
+/* ---------- 创新功能 F10：版本侦探 ---------- */
+/**
+ * F10：比较结论的缓存有效期（24 小时）。
+ *
+ * 判据戳（文件 revision / 源健康读数 / 用户设置）变了会提前失效，TTL 只是兜底上限——
+ * 一个从没播过的版本没必要天天重算，但刚换过的线路绝不能拿着昨天的结论继续推荐。
+ */
+export const DETECTIVE_TTL_MS = 24 * 60 * 60 * 1000;
+/** F10：缓存条目上限（按 `probedAt` 淘汰最旧）。单键存整表，无上限等于让 kv 随集数无界增长 */
+export const DETECTIVE_MAX_ENTRIES = 40;
+/** F10：一轮比较最多列几个版本。再多界面读不动，也越过了「给用户挑」变成「给用户堆」的量级 */
+export const DETECTIVE_MAX_VERSIONS = 12;
+/**
+ * F10：等抽帧结论的上限。
+ *
+ * 抽帧走原生解码串行闸门，与选集胶片墙共用同一条队列（低端机自动减半档），所以这里只是
+ * 「顺便等一下」：到点没回来就按「还没抽出来」呈现，不让整页干等一个后台画质预览。
+ */
+export const DETECTIVE_FILM_WAIT_MS = 2500;
+/** F10：等抽帧的轮询次数上限。注入式时钟在单测里不会自己走，靠这一层保证一定出得来 */
+export const DETECTIVE_FILM_MAX_TICKS = 15;
+/** F10：跨源展开时并入几个源的候选（与 F05 入口批处理上限同档，不做全源扇出） */
+export const DETECTIVE_MAX_SOURCES = 6;
+/**
+ * F10：五个维度的满分权重，合计 100。
+ *
+ * 常量放这里而不是写进组件：界面上的分项进度条、卡片副标题、单测断言必须引用同一份数字，
+ * 否则「分数透明」会变成「界面自己解释了一套算法」。
+ */
+export const DETECTIVE_SCORE_WEIGHTS = {
+  playability: 40,
+  quality: 25,
+  integrity: 15,
+  subtitle: 10,
+  source_health: 10,
+} as const;
 /** 侧车元数据与海报（MD-01/02/03 消费），本批只负责认出来 */
 export const LOCAL_SCAN_NFO_EXTENSIONS: readonly string[] = ['nfo'];
 export const LOCAL_SCAN_IMAGE_EXTENSIONS: readonly string[] = ['jpg', 'jpeg', 'png', 'webp'];
@@ -845,6 +958,143 @@ export const COLLECTION_ITEM_NOTE_MAX_LENGTH = 200;
 export const WATCH_LATER_COLLECTION_ID = 'col:watch-later';
 /** 内置片单名：落库那一行与界面文案同源，改这里是改产品口径而不是改样式 */
 export const WATCH_LATER_COLLECTION_NAME = '稍后再看';
+
+/* ---------- 观影片段接力包（F06） ---------- */
+/**
+ * 接力包的作品条目上限。
+ *
+ * 接力包是发给朋友的，不是备份：几十部的量级才像一份片单，上千条既没人会在手机上
+ * 逐条确认匹配，也会把粘贴板的文本形态撑到不可用。触顶时导出明确拒绝并说明是这一格。
+ */
+export const RELAY_ITEMS_MAX = 200;
+/** 接力包里的片单张数上限（同 `COLLECTIONS_MAX` 的量级理由，但接力包是外发文档，收得更紧） */
+export const RELAY_COLLECTIONS_MAX = 20;
+/** 单张接力片单的条目上限：与 `COLLECTION_ITEMS_PER_COLLECTION_MAX` 同阶，取外发侧的紧值 */
+export const RELAY_COLLECTION_ITEMS_MAX = 200;
+/** 接力包片源说明条数上限 */
+export const RELAY_SOURCE_HINTS_MAX = 10;
+/** 接力包里的片名长度上限（与 `COLLECTION_NAME_MAX_LENGTH * 2` 的条目片名口径一致） */
+export const RELAY_TITLE_MAX_LENGTH = 80;
+/** 接力包里的备注/说明长度上限（决策同 `COLLECTION_ITEM_NOTE_MAX_LENGTH`：一句话短评，不是长文） */
+export const RELAY_NOTE_MAX_LENGTH = 200;
+
+/* ---------- 智能离线片单（F04） ---------- */
+/**
+ * 「准备 N 小时」的默认档。
+ *
+ * 取 4 小时的理由是机型而不是口味：中端机 128GB 里能安全让给离线内容的量约 2 部 4K 或
+ * 6~8 部 1080p，4 小时 ≈ 2 集 4K，首次生成既不会把空间吃满，也不会短到「一集就收口」看不出效果。
+ */
+export const OFFLINE_PLAN_DEFAULT_HOURS = 4;
+/** 默认集数档（与小时档并列存在：切到集数模式时才读它） */
+export const OFFLINE_PLAN_DEFAULT_COUNT = 6;
+/**
+ * 时长预算上限。
+ *
+ * 上限不是给界面用的而是给取址用的：一集要付一次 `toDownloadInputs`，24 小时 ≈ 24 集，
+ * 已经接近 `DOWNLOAD_BATCH_MAX`，再往上一次生成的墙钟时间会顶到用户耐心（同 SO-03 的收口立场）。
+ */
+export const OFFLINE_PLAN_MAX_HOURS = 24;
+/**
+ * 台账保留张数上限。
+ *
+ * 片单是「出发前用一次」的东西，攒着没有第二读者；而每次 `listPlans()` 都要按 `batchIds`
+ * 现查 `downloads` 推导状态，无界台账等于让下载页首屏的推导量随使用时长线性增长。
+ * 超限从最旧的开始删（只删台账行，已建任务不动）。
+ */
+export const OFFLINE_PLAN_MAX_PLANS = 20;
+/** 源没给分集时长时，一集按 45 分钟计（国产剧普遍 40~45 分钟，取偏保守的一侧） */
+export const OFFLINE_PLAN_UNKNOWN_EPISODE_SEC = 2_700;
+/** 电影类条目缺时长时按 90 分钟计（够装下绝大多数正片，且不会虚高到把预算一口气吃光） */
+export const OFFLINE_PLAN_MOVIE_FALLBACK_SEC = 5_400;
+
+/* ---------- 更新雷达（F01） ---------- */
+/**
+ * 两次自动检查的最小间隔。
+ *
+ * 12 小时是「一天最多打两轮」而不是「随时新鲜」：追更的新集普遍按日更/周更出现， TTL 再短
+ * 只是把同一批源多打几遍；而进本页与点「立即检查」都能强制一轮，用户要更新鲜度时有入口。
+ */
+export const RADAR_CHECK_TTL_MS = 12 * 3600_000;
+/**
+ * 一轮检查里同时比对的作品数。
+ *
+ * 取 2 的理由在前台：每部剧都要付一次跨源聚合（最多 `RADAR_MAX_SOURCES` 个源的详情），
+ * 与点播共用同一个爬虫池——并发再高就会把前台搜索的源线程吃光（原生池的后台档位只有 8）。
+ */
+export const RADAR_CONCURRENCY = 2;
+/** 每部作品保留的检查事件条数：只留最近这些，全量历史没有读者却会让单行随使用时长线性变大 */
+export const RADAR_MAX_EVENTS = 20;
+/**
+ * 追更部数上限。
+ *
+ * 上限是给检查轮次用的而不是给用户收着用：一轮最多 `RADAR_CONCURRENCY` 并发 × 每部一次聚合，
+ * 无界台账会让「回前台补一轮」变成分钟级的请求墙。超限时报错而不是静默淘汰最旧的——
+ * 被淘汰那部剧的用户并不会知道。
+ */
+export const RADAR_MAX_WORKS = 50;
+/**
+ * 检查失败后的重试间隔（比 TTL 短）。
+ *
+ * 6 小时≈「当天晚些时候再试一次」：源抖动多半几小时后自愈，等满 12 小时会让用户以为雷达坏了；
+ * 但也不许短到分钟级——失败计数在源健康里已经会加重过滤，雷达不该再叠一层重试风暴。
+ */
+export const RADAR_ERROR_RETRY_MS = 6 * 3600_000;
+/** 被前台让路后的重试间隔：让路不是失败，只需在下一段空闲里补上 */
+export const RADAR_BUSY_RETRY_MS = 10 * 60_000;
+/**
+ * 单部作品一轮检查的墙钟上限。
+ *
+ * 45 秒比搜索超时（单源 8~30 秒）宽、比整轮耐心紧：后台侧路没有人在等，但一个卡死的源
+ * 会把 `RADAR_CONCURRENCY` 两个坑位一起占住，让整轮停在第一部上。
+ */
+export const RADAR_WORK_TIMEOUT_MS = 45_000;
+/**
+ * 雷达聚合最多参与几个源（默认档是 6）。
+ *
+ * 只读「最大集号」这件事不需要覆盖面，2~3 个源足够判断有没有新集；少一个源就少一份
+ * 对前台的挤占——这也是本功能不与搜索/下载抢资源的兑现处。
+ */
+export const RADAR_MAX_SOURCES = 3;
+/** 每个源最多比对几条搜索结果（默认 2）：集号单调判定只要头几条命中即可，不必翻完整季 */
+export const RADAR_DETAIL_LIMIT = 1;
+/**
+ * 下载队列达到这个条数就判定「下载在高峰」，雷达整轮让路。
+ *
+ * 取 4 是因为自动下载新集要往同一个队列里塞任务：队列本来就在排队时再叠一批，
+ * 用户看到的是「我什么都没点，下载却排到明天」，且高峰期的取址也会拖慢雷达自己。
+ */
+export const RADAR_DOWNLOAD_BUSY_AT = 4;
+/** 一次更新最多自动排进几集（长篇一次性放二十集会灌满队列，挤掉用户自己排的任务） */
+export const RADAR_AUTO_DOWNLOAD_MAX = 4;
+
+/* ---------- AI 观影助手（F02） ---------- */
+/**
+ * 单次上行超时。比默认 10s 宽：聊天补全的排队与生成本来就慢；比搜索的 28s 全局截止严，
+ * 因为它卡在用户正盯着的那条输入框上，等满半分钟不如早点回退到规则搜索。
+ */
+export const AI_REQUEST_TIMEOUT_MS = 20_000;
+/** 随请求上行的本机候选条数上限（只含片名/年份/类型，条数直接决定 prompt 体积） */
+export const AI_MAX_CANDIDATES = 20;
+/** prompt 字符预算：超了就砍候选，而不是砍指令——指令被截断会让模型吐回自然语言散文 */
+export const AI_MAX_PROMPT_CHARS = 4_000;
+/** 会话历史保留轮数（KV 单键内嵌数组，与雷达事件流同一套封顶口径） */
+export const AI_MAX_TURNS = 20;
+/** 一次推荐最多列几部 */
+export const AI_RECOMMEND_LIMIT = 5;
+/**
+ * 推荐里最多验几部「本机片库里有没有」。
+ *
+ * 每条验证是一次本地片库查询（走 SE-01 的索引，不打网络），但串行做 5 条仍会让「看一眼推荐」
+ * 变成等一下；3 条够覆盖一屏，剩下的标「没查」而不是默认能用。
+ */
+export const AI_VERIFY_TITLES = 3;
+/** AI 给的关键词长度上限：超长的「查询」多半是它开始讲道理而不是给检索词 */
+export const AI_QUERY_MAX_CHARS = 40;
+/** 单条候选片名进 prompt 前的截断长度（源侧脏标题能长到几百字） */
+export const AI_TITLE_MAX_CHARS = 60;
+/** 助手页一次列多少条：比搜索页少（页面还要放问答与推荐区），也比一屏多（要能往下滚） */
+export const AI_ASSISTANT_PAGE_SIZE = 24;
 
 /* ---------- 校验 ---------- */
 export const SOURCE_NAME_MAX_LENGTH = 30;

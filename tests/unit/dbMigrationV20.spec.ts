@@ -76,8 +76,9 @@ describe('DB v20：posterCache（网络封面字节缓存）', () => {
     })();
     await tick();
 
-    // 本代是最新一代，精确钉住；v19 那份用例只钉「到 19」
-    expect(DB_VERSION).toBe(20);
+    // 钉「至少到 20」而不是字面 20：v21（F04 离线片单）之后 DB_VERSION 还会走，
+    // 精确值由最新一代那份用例（dbMigrationV21）负责
+    expect(DB_VERSION).toBeGreaterThanOrEqual(20);
     expect(shape.hasPosterCache).toBe(true);
     // 键就是 URL：不给它自造 id，也不用哈希（撞车会静默错档一张永久错误的封面）
     expect(shape.keyPath).toBe('url');

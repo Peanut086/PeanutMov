@@ -52,10 +52,12 @@ import type { BlackboxSnapshot } from '@/services/blackboxService';
 import type { SpiderLoadFailure } from '@/services/spiderLoadLedger';
 import type { SubscriptionRefreshOutcome } from '@/services/subscriptionLifecycleService';
 import type { UrlLifetimeEntry } from '@/services/playUrlLifetimeService';
-import type { AppSettings, BackupRecord, CleanupUndoEntry, LocalScanIgnoreRecord, MediaOverlay, RelinkApplyJournal, SkipCalibration } from '@/types';
+import type { AppSettings, AssistantTurn, BackupRecord, CleanupUndoEntry, LocalScanIgnoreRecord, MediaOverlay, RelinkApplyJournal, SavedSubtitleTrack, ScrapeMatch, SkipCalibration, SubtitleTranslateCache } from '@/types';
 import type { MediaMergeRelation } from '@/services/mediaMerge';
 import type { LocalProgressRecord } from '@/types/playbackLocator';
 import type { LocalSavedView } from '@/services/localSavedViewService';
+import type { SourcePreflightReport } from '@/services/sourcePreflightService';
+import type { DetectiveReport } from '@/types/versionDetective';
 import type { RelinkMatchStats } from '@/services/backupRelinkService';
 import type { ConsistencyUndoEntry } from '@/services/dataConsistencyService';
 
@@ -171,7 +173,94 @@ export const KV_KEY_RELINK_SESSION = 'relink-session';
  */
 export const KV_KEY_LOCAL_SAVED_VIEWS = 'local-saved-views';
 
+/**
+ * F05 源体检：每个源最近一次分层结论（`source-preflight-v1` → `{ [sourceId]: 报告 }`）。
+ *
+ * 与 `local-saved-views` 一样用单键存表而不是前缀族：源数量有量级上限，一次读全表少 N 倍事务。
+ * TTL 10 分钟（与 `healthService` 同口径），写入时顺带清过期项并按 `checkedAt` 截断，
+ * 所以这张表不会随时间无界增长。
+ *
+ * **不进备份白名单**：这是可重算的探测缓存，而且换机之后网络环境完全不同，旧结论只会误导。
+ * 报告本身不含地址与凭据，但缓存类键一律不进白名单这条流程口径不因字段干净而放宽。
+ */
+export const KV_KEY_SOURCE_PREFLIGHT = 'source-preflight-v1';
+
+/**
+ * F02 AI 观影助手：OpenAI 兼容端点的 API Key。
+ *
+ * **刻意不放进 `AppSettings.ai`**——`redactSettings` 是按字段名逐条剔除的显式清单，不是
+ * 「凡是 key 字样就抹掉」的自动脱敏；设置整份随备份出门，把 Key 写进 `AppSettings` 等于
+ * 把密钥交给备份文件。放在这里同样只在本机：`BACKUP_KV_EXACT_KEYS` 由
+ * `tests/arch/layerBoundaries.spec.ts` 的字面快照锁住，本键不加入该集合（也不新建前缀族），
+ * 换机后需要重新填一次，界面上如实说明。
+ */
+export const KV_KEY_AI_ASSISTANT_API_KEY = 'ai-assistant-api-key';
+
+/**
+ * F02：助手的多轮会话摘要数组（`AssistantTurn[]`，最多 `AI_MAX_TURNS` 条）。
+ *
+ * 只存「用户原话 + 一句话结论」，不存模型返回的候选元数据与原文，因此这份历史即使被读到
+ * 也不含地址、路径、凭据。**不进备份白名单**：它是本机对话上下文，搬到另一台机器
+ * 只会让助手拿不相干的观看史做推荐。
+ */
+export const KV_KEY_AI_ASSISTANT_TURNS = 'ai-assistant-turns';
+
+/**
+ * F03：字幕工作台的产物台账（`SavedSubtitleTrack[]`，有界）。
+ *
+ * 只登记元数据与**私有目录内的相对文件名**：绝对路径、provider 地址、模型端点都不在这里，
+ * 这张表会整份渲染到界面、条数会进日志。**不进备份白名单**——台账指向的文件在应用私有目录，
+ * 换机拿不到，一条指不到内容的记录比没有记录更误导。
+ */
+export const KV_KEY_SUBTITLE_WORKBENCH_INDEX = 'subtitle-workbench-index-v1';
+
+/**
+ * F09：TMDB 访问令牌（值 = `string`，只收三段式 v4 Read Access Token；v3 的 32 位 Key 在
+ * `tmdbClientService.normalizeToken` 就被判「不接受」，因为它只能拼进 URL，会被写进本机日志）。
+ *
+ * 与 `ai-assistant-api-key` 同一条理由、同一个位置：**刻意不进 `AppSettings.ai` 那样的设置组**。
+ * `redactSettings` 是按字段名逐条剔除的显式清单，`settingsForBackup` 会把整份设置写进备份文件，
+ * 令牌躺在设置里等于把凭据交给备份。本键也不加入 `BACKUP_KV_EXACT_KEYS`（该集合受
+ * `tests/arch/layerBoundaries.spec.ts` 字面快照锁定），换机后需要重新填一次，界面上如实说明。
+ */
+export const KV_KEY_METADATA_SCRAPE_TOKEN = 'metadata-scrape-tmdb-token';
+
+/**
+ * F10：版本侦探的比较结论（`version-detective-v1` → `{ [`${作品}#${集}`]: 报告 }`）。
+ *
+ * 与 `source-preflight-v1` 同一条理由用单键存表：一次比较要跨三类载体（片库文件 / 下载产物 /
+ * 在线候选），拆成 N 个键就是把一次读变成 N 次事务；写入侧照样串行（见
+ * `versionDetectiveService.queueWrite`），并发进入同一集不会丢更新。
+ *
+ * **不进备份白名单**：这是可重算的探测缓存，且报告里的 `fileId` / `taskId` / 源内条目 id
+ * 全是本机身份，换机之后只会指向不存在的东西。表内本身不含任何地址、凭据、绝对路径
+ * （`versionDetectiveService.scrubText` 在唯一落笔处抹掉），但缓存类键不入白名单这条流程
+ * 口径不因字段干净而放宽——与 F05 体检、F03 翻译缓存同一处理。
+ */
+export const KV_KEY_VERSION_DETECTIVE = 'version-detective-v1';
+
 /* ---------- 前缀族（一个键名对应多条记录） ---------- */
+
+/**
+ * F03：AI 翻译缓存（值 = `SubtitleTranslateCache`，一份字幕一个键）。
+ *
+ * 键后缀是 `<源内容指纹>:<目标语言>`（指纹见 `cueFingerprint`）——同一片字幕换语言、
+ * 字幕本身改版，都不会命中旧译文。**刻意不按块开键**：一条字幕的进度是一个整体，
+ * 整表读写比"N 个键各自为政"好回收也好对账。**不进备份白名单**：它是可重算的翻译缓存，
+ * 口径同 `source-preflight-v1`（换机后模型与端点都换了，旧结论只会误导）。
+ */
+export const KV_PREFIX_SUBTITLE_AI_CACHE = 'subtitle-ai-cache:';
+
+/**
+ * F09：已入账的刮削匹配行（值 = `ScrapeMatch`，一部作品一个键）。
+ *
+ * **为什么不进 `workMetadata` 表**（MD-02 那张）：nfo 采集器按整根 `replaceRoot` 写它，
+ * 语义是「nfo 真声明了这些字段才有这一行」，把联网刮来的字段混进去，下一轮扫描会把它们
+ * 当成"本地没这回事"抹掉。放在 KV 里是"外挂的一层"，与用户覆盖层 `media.overlay.` 同一位置。
+ * 一行一键而不是整表一个键：批量刮削天然并发，整表写会丢更新（F05 体检缓存那条教训）。
+ * **不进备份白名单**：`workId` 由根+目录路径拼出，换机重扫未必同名，且这行随时可重算。
+ */
+export const KV_PREFIX_METADATA_SCRAPE_MATCH = 'metadata-scrape:';
 
 /** 弹幕点赞分桶（原 `danmakuLikeService.PREFIX`） */
 export const KV_PREFIX_DANMAKU_LIKES = 'danmakuLikes:';
@@ -256,6 +345,26 @@ export function subtitleOffsetKeyOf(bindingKey: string): string {
   return `${KV_PREFIX_SUBTITLE_OFFSET}${bindingKey}`;
 }
 
+/**
+ * `subtitle-ai-cache:<内容指纹>:<目标语言>` —— F03 翻译缓存的续传定位键。
+ *
+ * 两段缺一不可：只按指纹会让英文译文冒充中文译文；而字幕本身改版会改指纹，
+ * 所以"改了源字幕还拿旧译文凑数"这条路是关着的。
+ */
+export function subtitleAiCacheKeyOf(contentHash: string, targetLang: string): string {
+  return `${KV_PREFIX_SUBTITLE_AI_CACHE}${contentHash}:${targetLang}`;
+}
+
+/**
+ * `metadata-scrape:<workId>` —— F09 一部作品的刮削结果行。
+ *
+ * 用 `workId`（根+目录相对路径）而不是随机 id：投影整根重建后同一部作品还是同一个键，
+ * 重扫不会把已确认的匹配丢掉。
+ */
+export function metadataScrapeKeyOf(workId: string): string {
+  return `${KV_PREFIX_METADATA_SCRAPE_MATCH}${workId}`;
+}
+
 /** `local-search-index-stamp:<rootId>` */
 export function localSearchIndexStampKeyOf(rootId: string): string {
   return `${KV_PREFIX_LOCAL_SEARCH_INDEX_STAMP}${rootId}`;
@@ -321,6 +430,12 @@ export interface KvSchema {
   'local-search-index-version': number;
   'hi01-work-history-rebuilt-at': number;
   'local-saved-views': LocalSavedView[];
+  'source-preflight-v1': Record<string, SourcePreflightReport>;
+  'ai-assistant-api-key': string;
+  'ai-assistant-turns': AssistantTurn[];
+  'subtitle-workbench-index-v1': SavedSubtitleTrack[];
+  'metadata-scrape-tmdb-token': string;
+  'version-detective-v1': Record<string, DetectiveReport>;
   [key: `danmakuLikes:${string}`]: LikeBook;
   [key: `palette:v1:${string}`]: CachedSeed;
   [key: `skipmark:${string}`]: LegacySkipMarks;
@@ -331,6 +446,8 @@ export interface KvSchema {
   [key: `media.overlay.${string}`]: MediaOverlay;
   [key: `subtitle-charset:${string}`]: string;
   [key: `subtitle-offset:${string}`]: number;
+  [key: `subtitle-ai-cache:${string}`]: SubtitleTranslateCache;
+  [key: `metadata-scrape:${string}`]: ScrapeMatch;
   [key: `local-search-index-stamp:${string}`]: number;
   [key: `local-preferred-version:${string}`]: string;
   [key: `local-progress:${string}`]: LocalProgressRecord;
@@ -378,6 +495,12 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_LOCAL_SEARCH_INDEX_VERSION,
   KV_KEY_RELINK_SESSION,
   KV_KEY_LOCAL_SAVED_VIEWS,
+  KV_KEY_SOURCE_PREFLIGHT,
+  KV_KEY_AI_ASSISTANT_API_KEY,
+  KV_KEY_AI_ASSISTANT_TURNS,
+  KV_KEY_SUBTITLE_WORKBENCH_INDEX,
+  KV_KEY_METADATA_SCRAPE_TOKEN,
+  KV_KEY_VERSION_DETECTIVE,
 ];
 
 /** 登记表里的全部前缀族（含 `skipmark:` / `skipbias:` / `skipcal:` 三个历史前缀键）；
@@ -390,6 +513,8 @@ export const KV_PREFIX_KEYS: readonly string[] = [
   KV_PREFIX_MEDIA_OVERLAY,
   KV_PREFIX_SUBTITLE_CHARSET,
   KV_PREFIX_SUBTITLE_OFFSET,
+  KV_PREFIX_SUBTITLE_AI_CACHE,
+  KV_PREFIX_METADATA_SCRAPE_MATCH,
   KV_PREFIX_LOCAL_VERSION_PREFERENCE,
   KV_PREFIX_LOCAL_PROGRESS,
   KV_PREFIX_LOCAL_SCAN_IGNORED,

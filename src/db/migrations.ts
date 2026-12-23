@@ -146,6 +146,25 @@
  *   回滚方式：`git revert` 后 v19 及以下客户端忽略多出的 store，封面退回「只有内存 blob」的
  *   既有行为，既不读也不写这张表；装过 v20 的设备装回 v19 包走 `E_VERSION_UNSUPPORTED`
  *   （db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v21（2026-12-22，F04）：新增 `offlinePlans` store（智能离线片单台账，主键 = 片单 id，
+ *   索引 `by-created` = 生成时刻）。一行只装「用户填的预算 + 选中的集 + 关联批次 id」，
+ *   进度与体积不落库——读的时候按 `batchIds` 现查 `downloads` 推导（同 HI-02 片单对条目
+ *   「不存第二份真相」的口径）。纯新增 store，迁移内**不回填**：片单是「用户点过生成」的
+ *   产物，回填等于凭空替用户建一批他没确认过的下载意图。**不进备份**（不升
+ *   `BACKUP_SCHEMA_VERSION`）：行里全是本机 id，换机搬过去会指向别的东西，重生成一遍比搬
+ *   台账更正确。回滚方式：`git revert` 后 v20 及以下客户端忽略多出的 store，片单入口整块
+ *   消失、已建任务不受影响；装过 v21 的设备装回 v20 包走 `E_VERSION_UNSUPPORTED`
+ *   （db/index.ts 刻意不删库），需清应用数据才能降级。
+ * - v22（2026-12-22，F01）：新增 `updateRadar` store（更新雷达台账，主键 = 作品键，
+ *   索引 `by-next-check` = 下一次该查的时刻）。一行只装「这部追到第几集 + 上次检查的结论 +
+ *   三个开关」，集数读数由聚合现查写入，不镜像任何下载或播放状态。纯新增 store，迁移内
+ *   **不回填**：追更只能由用户点「追这部剧」建出来，收藏与历史都不算追更（那是「我会回来看
+ *   有没有新集」这个明确动作，不能从「看过」推断）。**不进备份**（不升
+ *   `BACKUP_SCHEMA_VERSION`）：行里是 mediaId / sourceIds / 事件上的 batchId 这些本机 id，
+ *   换机搬过去会指向别的东西，而「追这部剧」靠片名 + 年份在另一台机器上点一次就重建了。
+ *   回滚方式：`git revert` 后 v21 及以下客户端忽略多出的 store，雷达页与详情页入口整块消失，
+ *   已入队的自动下载任务不受影响；装过 v22 的设备装回 v21 包走 `E_VERSION_UNSUPPORTED`
+ *   （db/index.ts 刻意不删库），需清应用数据才能降级。
  */
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 
@@ -438,5 +457,37 @@ export function upgrade(
   if (oldVersion < 20) {
     const posterCache = db.createObjectStore('posterCache', { keyPath: 'url' });
     posterCache.createIndex('by-seen', 'lastSeenAt');
+  }
+
+  // v21（F04）：offlinePlans（智能离线片单台账）。纯新增 store，只建 `by-created`。
+  // 一张片单是「出发前排好的下载计划」，不是下载任务：进度、体积、成败一律由 `batchIds`
+  // 反查 `downloads` 现算，表里只留本机身份（mediaId / episodeIds / batchIds）与用户填的预算。
+  // 只建 `by-created`：台账页唯一的批量读法是「最近生成的排前面」，而「这一部有没有片单」
+  // 在 ≤OFFLINE_PLAN_MAX_PLANS 行里现扫比多一个删不掉的索引便宜（升级规则 1：索引建了删不掉）。
+  // 不回填：片单只能由用户点「生成片单」建出来，老库里没有「等着被转正的离线计划」——
+  // 回填等于凭空替用户创建了一批他没确认过的下载意图。
+  // 不进备份：行里全是本机 id，换机搬过去会指向别的东西，重生成一遍比搬台账更正确。
+  // 回滚方式：git revert 后 v20 及以下客户端忽略多出的 store，片单入口整块消失，已建任务不受影响；
+  // 装过 v21 的设备装回 v20 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 21) {
+    const offlinePlans = db.createObjectStore('offlinePlans', { keyPath: 'id' });
+    offlinePlans.createIndex('by-created', 'createdAt');
+  }
+
+  // v22（F01）：updateRadar（更新雷达台账）。纯新增 store，只建 `by-next-check`。
+  // 一部剧一行，主键就是作品键（`workKeyOf` 与片单/观看投影同一套身份口径）——同键覆盖
+  // 天然就是「就地推进读数」，不需要再造一个 synthetic id 然后靠索引去重。
+  // 只建 `by-next-check`：检查轮次唯一的批量读法是「到点的先查」（upperBound 游标），
+  // 而 title / mediaId 的反查在 ≤RADAR_MAX_WORKS 行里现扫比多一个删不掉的索引便宜
+  // （升级规则 1：索引建了删不掉）。
+  // 不回填：追更是用户点出来的动作，收藏与历史都不是它——从「看过」推「会回来看新集」
+  // 等于凭空替用户挂上一批他从未同意的后台请求。
+  // 不进备份：行里全是本机 id（mediaId / sourceIds / events[].batchId），换机搬过去会指向
+  // 别的东西；重追一遍比搬台账更正确。
+  // 回滚方式：git revert 后 v21 及以下客户端忽略多出的 store，雷达页与追更入口整块消失；
+  // 装过 v22 的设备装回 v21 包走 E_VERSION_UNSUPPORTED（db/index.ts 刻意不删库），需清应用数据才能降级。
+  if (oldVersion < 22) {
+    const updateRadar = db.createObjectStore('updateRadar', { keyPath: 'workKey' });
+    updateRadar.createIndex('by-next-check', 'nextCheckAt');
   }
 }

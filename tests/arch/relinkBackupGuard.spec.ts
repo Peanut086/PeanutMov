@@ -318,6 +318,8 @@ const REPO_STORE: Record<string, string> = {
   kvRepo: 'kv',
   collectionRepo: 'collections',
   collectionItemRepo: 'collectionItems',
+  // F01：雷达台账也走 `resetAllData` 那一个事务，漏进 `withTx` 清单会在运行期抛 NotFoundError
+  updateRadarRepo: 'updateRadar',
 };
 
 /** 取 `name(...)` 的实参文本（按括号深度配平，嵌套调用不会被截断） */

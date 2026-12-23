@@ -30,6 +30,7 @@ import type {
   LocalWorkMetadata,
   LocalWorkRecord,
   MediaItem,
+  OfflinePlanRecord,
   PlayLine,
   PlaybackProgressRecord,
   RelinkItem,
@@ -39,6 +40,7 @@ import type {
   Source,
   SourceType,
   Subscription,
+  UpdateRadarRecord,
   WorkHistoryRecord,
 } from '@/types';
 
@@ -95,6 +97,10 @@ export const STORE_NAMES = {
   collectionItems: 'collectionItems',
   /** v20（E6/C3）：网络封面的字节缓存（归一化 URL → Blob），整表可重建，不进备份 */
   posterCache: 'posterCache',
+  /** v21（F04）：智能离线片单台账（一行 = 一张下载计划），只存本机身份，不进备份 */
+  offlinePlans: 'offlinePlans',
+  /** v22（F01）：更新雷达台账（一行 = 一部在追的剧），只存本机身份，不进备份 */
+  updateRadar: 'updateRadar',
 } as const;
 
 /**
@@ -208,6 +214,29 @@ export interface CinemaDB extends DBSchema {
     value: PosterCacheRecord;
     indexes: {
       'by-seen': number;
+    };
+  };
+  /**
+   * v21（F04）：智能离线片单台账。`by-created` 是这张表唯一的批量读法（台账页按最近生成倒序），
+   * 故只建这一个索引；进度与体积不落库，读的时候现查 `downloads` 推导。
+   */
+  offlinePlans: {
+    key: string;
+    value: OfflinePlanRecord;
+    indexes: {
+      'by-created': number;
+    };
+  };
+  /**
+   * v22（F01）：更新雷达台账。主键就是作品键（一部剧一行，同键覆盖即「就地推进读数」），
+   * `by-next-check` 是这张表唯一的批量读法（检查轮次只取到点的、按到点先后）；
+   * 整表 ≤`RADAR_MAX_WORKS` 行，雷达页那条倒序读在内存里排比多养一个删不掉的索引便宜。
+   */
+  updateRadar: {
+    key: string;
+    value: UpdateRadarRecord;
+    indexes: {
+      'by-next-check': number;
     };
   };
   kv: {
