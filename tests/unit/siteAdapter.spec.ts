@@ -211,6 +211,25 @@ describe('SiteAdapter ac=videolist 回退', () => {
     expect(page.items.map((item) => item.title)).toEqual(['回退影片']);
   });
 
+  /**
+   * 批次 D：探活窗口是按「一次请求」配的（AC-15 的 3s）——首请求要么在窗口内出结论，
+   * 要么已经把窗口用光，此时再撞一次 ac=videolist 只会给死源多加一次空请求，
+   * 所以 `probe` 显式关掉回退。用户浏览路径（上面几例 browse）不受影响。
+   */
+  it('探活不回退：ac=detail 空列表即出结论，不再撞 ac=videolist', async () => {
+    const urls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      urls.push(String(input));
+      return respond(JSON.stringify({ code: 1, list: [] }), { contentType: 'application/json' });
+    });
+
+    await adapter.testConnection(makeSource());
+
+    expect(urls, '探测窗口内只发一次请求').toHaveLength(1);
+    expect(urls[0]).toContain('ac=detail');
+    expect(urls.join(), 'browse 会回退，probe 不会').not.toContain('ac=videolist');
+  });
+
   it('ac=detail 有数据 → 不回退（只发一次请求）', async () => {
     const urls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {

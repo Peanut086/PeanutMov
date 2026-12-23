@@ -130,7 +130,10 @@ export class SiteAdapter extends BaseAdapter {
   protected async probe(source: Source, signal?: AbortSignal): Promise<ProbeResult> {
     this.assertEnabled(source);
     // B8：把探测窗口的取消信号带进管道（此前 `listCategories` 传了、`probe` 没传）
-    const response = await this.request(source, 'list', { signal });
+    // 批次 D：探活不吃 `ac=videolist` 回退——探测窗口是按「一次请求」配的（AC-15 的 3s），
+    // 首请求要么在窗口内出结论、要么把窗口用光，此时再撞一次只是给死源加一次空请求。
+    // 列表/详情/分类仍在用户浏览路径上回退，那才是「随便选一个都能显示」要救的场景。
+    const response = await this.request(source, 'list', { signal, allowAcFallback: false });
     return { itemCount: response.list?.length ?? response.class?.length ?? 0 };
   }
 
@@ -380,6 +383,8 @@ export class SiteAdapter extends BaseAdapter {
       signal?: AbortSignal;
       /** SO-05：透传搜索预算到 crawl 管道 */
       budgetMs?: number;
+      /** 批次 D：关掉 `ac=detail → ac=videolist` 回退（探活用） */
+      allowAcFallback?: boolean;
     },
   ): Promise<TvboxListResponse> {
     const ext = extOf(source);
@@ -455,6 +460,8 @@ export class SiteAdapter extends BaseAdapter {
     };
 
     const totalBudgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS[intent];
+    /** 自定义路径是用户显式指定的模板，不能擅自换 ac=videolist；探活另有固定窗口，见 `probe` */
+    const noAcFallback = usesCustomPath || opts.allowAcFallback === false;
 
     // SO-09：搜索直接走 videolist，跳过先试 detail 再回退的两步流程（省一半预算）。
     // 列表/详情仍保留 detail→videolist 回退。
@@ -472,8 +479,7 @@ export class SiteAdapter extends BaseAdapter {
     try {
       first = await send('detail', firstBudgetMs);
     } catch (e) {
-      // 自定义路径是用户显式指定的模板，不能擅自换 ac=videolist；认证、禁用和取消也不值得再撞一次。
-      if (usesCustomPath || !isFallbackableSiteError(e)) throw e;
+      if (noAcFallback || !isFallbackableSiteError(e)) throw e;
       firstError = e;
       const error = asSiteAppError(e);
       logger.warn('SiteAdapter.request: ac=detail 失败，回退 ac=videolist', {
@@ -484,7 +490,7 @@ export class SiteAdapter extends BaseAdapter {
       });
     }
 
-    if (usesCustomPath) {
+    if (noAcFallback) {
       if (firstError) throw firstError;
       return first as TvboxListResponse;
     }
