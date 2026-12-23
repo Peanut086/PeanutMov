@@ -12,7 +12,7 @@ import { computed } from 'vue';
 
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
 import IconTrash from '@/components/icons/IconTrash.vue';
-import { formatRelativeTime } from '@/shared/time';
+import { formatDuration, formatRelativeTime } from '@/shared/time';
 import type { UpdateRadarRecord } from '@/types';
 
 const props = defineProps<{
@@ -58,8 +58,10 @@ const chip = computed<{ label: string; tone: string }>(() => {
 const metaText = computed(() => {
   const { lastCheckedAt, nextCheckAt } = props.record;
   const last = lastCheckedAt === null ? '还没查过' : `上次检查 ${formatRelativeTime(lastCheckedAt)}`;
-  const next = props.record.enabled ? ` · ${formatRelativeTime(nextCheckAt)}后再查` : ' · 恢复后自动排期';
-  return `${last}${next}`;
+  if (!props.record.enabled) return `${last} · 恢复后自动排期`;
+  /** `formatRelativeTime` 只量过去，未来的 `nextCheckAt` 恒返回「刚刚」，所以这一格按倒计时念 */
+  const waitSec = Math.max(0, Math.round((nextCheckAt - Date.now()) / 1000));
+  return `${last} · ${waitSec < 60 ? '马上' : `${formatDuration(waitSec)}后再查`}`;
 });
 
 /** 只展开最近三条：一屏里堆满历史就没人看开关了，全量留给后续需要时再开面板 */
@@ -146,7 +148,7 @@ function openDetail(): void {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: var(--color-bg-elevated);
@@ -176,6 +178,12 @@ function openDetail(): void {
   text-align: left;
 }
 
+.radar-card__title:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
 .radar-card__title:not(:disabled):active {
   opacity: 0.7;
 }
@@ -185,7 +193,8 @@ function openDetail(): void {
 }
 
 .radar-card__year {
-  font: var(--text-caption);
+  font-size: var(--font-size-11);
+  font-weight: var(--font-weight-regular);
   color: var(--color-text-tertiary);
 }
 
@@ -194,10 +203,12 @@ function openDetail(): void {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px var(--space-2);
+  padding: 3px var(--space-2);
   border-radius: var(--radius-pill);
-  background: var(--color-bg-sunken);
-  font: var(--text-caption);
+  background: var(--color-bg-pressed);
+  font-size: var(--font-size-11);
+  line-height: 1.3;
+  font-weight: var(--font-weight-medium);
   color: var(--color-text-secondary);
 }
 
@@ -225,42 +236,51 @@ function openDetail(): void {
 
 .radar-card__headline {
   margin: 0;
-  font: var(--text-body);
+  font: var(--text-label-strong);
   color: var(--color-text-primary);
 }
 
 .radar-card__meta {
   margin: 0;
-  font: var(--text-caption);
+  font-size: var(--font-size-11);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .radar-card__error {
   margin: 0;
-  font: var(--text-caption);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-danger);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--color-danger-soft);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
   color: var(--color-danger);
 }
 
 .radar-events {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   margin: 0;
-  padding: var(--space-2);
+  padding: var(--space-3);
   border-radius: var(--radius-md);
-  background: var(--color-bg-sunken);
+  background: var(--color-bg-pressed);
   list-style: none;
 }
 
 .radar-events__item {
   display: flex;
   gap: var(--space-2);
-  font: var(--text-caption);
+  font-size: var(--font-size-11);
+  line-height: 1.5;
   color: var(--color-text-secondary);
 }
 
 .radar-events__time {
   flex: none;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-tertiary);
 }
 
@@ -270,22 +290,32 @@ function openDetail(): void {
 
 .radar-events__empty {
   margin: 0;
-  font: var(--text-caption);
+  font-size: var(--font-size-11);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
 }
 
 .radar-card__toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--color-divider);
 }
 
 .radar-toggle {
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   gap: var(--space-1);
-  font: var(--text-caption);
-  color: var(--color-text-secondary);
+  min-width: 0;
+  padding: var(--space-2) 4px;
+  background: var(--color-bg-pressed);
+  font-size: var(--font-size-11);
+  line-height: 1.3;
+  color: var(--color-text-tertiary);
+  text-align: center;
 }
 
 .radar-card__actions {
@@ -300,14 +330,19 @@ function openDetail(): void {
 .radar-card__remove {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 40px;
+  gap: var(--space-1);
+  min-height: 36px;
   padding: 0 var(--space-2);
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
-  font: var(--text-caption);
+  font-size: var(--font-size-12);
   color: var(--color-text-tertiary);
+}
+
+.radar-card__remove:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .radar-card__remove:active {

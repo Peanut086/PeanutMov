@@ -809,7 +809,7 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
                 <span class="medal__target">{{ formatMilestoneTarget(row.def) }}</span>
               </span>
               <span class="medal__foot">
-                <span class="medal__hint">{{ milestoneRowHint(row) }}</span>
+                <span v-if="!row.reached" class="medal__hint">{{ milestoneRowHint(row) }}</span>
                 <button
                   v-if="row.badge"
                   class="medal__export"
@@ -1592,6 +1592,11 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
   color: var(--color-text-disabled);
 }
 
+/* 零值的 2% 底衬只是让柱子有个落脚点，不该用品牌色冒充"有一点点" */
+.rhythm__col--zero .rhythm__fill {
+  background: var(--color-text-disabled);
+}
+
 .rhythm__col--on {
   background-color: var(--color-brand-soft);
 }
@@ -1633,40 +1638,49 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
 }
 
 /* ---------- 观影成就（X5） ---------- */
+/* 里程碑是一张清单，不是八张卡：一行一条，左边名字右边读数，进度条压在名字下面 */
 .medals {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
-  gap: var(--space-3);
-  margin-top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-top: var(--space-2);
 }
 
 .medal {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-card);
-  background-color: var(--color-bg-elevated);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-divider);
+}
+
+.medal:last-child {
+  padding-bottom: var(--space-2);
+  border-bottom: none;
 }
 
 .medal--done {
-  border-color: var(--color-brand-soft);
-  background-color: var(--color-brand-soft);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-brand-text);
 }
 
 .medal--new {
-  border-color: var(--color-brand-text);
+  background-color: var(--color-brand-soft);
+  border-radius: var(--radius-md);
 }
 
 .medal__head {
+  grid-column: 1;
+  grid-row: 1;
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .medal__label {
-  font: var(--font-weight-semibold) 14px / 1.3 var(--font-family-base);
+  font: var(--font-weight-semibold) var(--font-size-14) / 1.3 var(--font-family-base);
   color: var(--color-text-primary);
 }
 
@@ -1676,12 +1690,23 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
   border-radius: var(--radius-full);
   background-color: var(--color-brand-text);
   color: var(--color-brand-ink);
-  font: var(--font-weight-semibold) 10.5px / 1.5 var(--font-family-base);
+  font: var(--font-weight-semibold) var(--font-size-10) / 1.5 var(--font-family-base);
+}
+
+.medal__meta {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  text-align: right;
 }
 
 .medal__track {
+  grid-column: 1;
+  grid-row: 2;
   display: block;
-  height: 6px;
+  height: 4px;
   border-radius: var(--radius-full);
   background-color: var(--color-overlay-subtle);
   overflow: hidden;
@@ -1706,36 +1731,37 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
   transform: scaleX(var(--p));
 }
 
-.medal__meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
 .medal__readout {
-  font: var(--font-weight-medium) 12.5px / 1.4 var(--font-family-base);
-  color: var(--color-text-primary);
+  font: var(--font-weight-medium) var(--font-size-12) / 1.4 var(--font-family-base);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
 }
 
 .medal__target {
   flex: 0 0 auto;
-  font: var(--font-weight-medium) 11.5px / 1.4 var(--font-family-number);
+  font: var(--font-weight-medium) var(--font-size-11) / 1.4 var(--font-family-number);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-tertiary);
 }
 
+.medal__target::before {
+  content: '/ ';
+}
+
 .medal__foot {
+  grid-column: 2;
+  grid-row: 2;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--space-2);
-  margin-top: 2px;
 }
 
 .medal__hint {
-  font: var(--text-caption);
+  font-size: var(--font-size-11);
+  line-height: 1.4;
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .medal__export {
@@ -1747,6 +1773,11 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
   font: var(--font-weight-medium) 11.5px / 1.4 var(--font-family-base);
   color: var(--color-brand-text);
   transition: var(--transition-color);
+}
+
+.medal__export:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .medal__export:disabled {
@@ -1795,12 +1826,13 @@ const ringOffset = computed(() => 100 - toPercent(ringRate.value));
 
 .nearly__badge {
   position: absolute;
-  left: 4px;
+  right: 4px;
   bottom: 4px;
   padding: 1px 5px;
   border-radius: var(--radius-full);
   background-color: var(--color-bg-glass-strong);
   font: var(--font-weight-semibold) 10px / 1.5 var(--font-family-number);
+  font-variant-numeric: tabular-nums;
   color: var(--color-brand-text);
 }
 

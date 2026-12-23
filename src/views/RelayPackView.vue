@@ -58,10 +58,10 @@ const TABS = [
 /* ---------- 导出侧 ---------- */
 
 const HISTORY_OPTIONS = [
-  { value: '10', label: '最近 10 部' },
-  { value: '20', label: '最近 20 部' },
-  { value: '30', label: '最近 30 部' },
-  { value: '50', label: '最近 50 部' },
+  { value: '10', label: '10 部' },
+  { value: '20', label: '20 部' },
+  { value: '30', label: '30 部' },
+  { value: '50', label: '50 部' },
 ];
 const HINT_TYPES: Array<{ value: RelayHintType; label: string }> = [
   { value: 'collect', label: '采集站' },
@@ -296,9 +296,14 @@ onMounted(() => collectionStore.load());
     <SegmentedControl v-model="tab" :options="TABS" label="接力包操作" block />
 
     <p class="relay__privacy">
-      接力包只有片名、集号、看到哪、片单名与你手写的片源说明。它不含播放地址、Cookie、订阅地址与本机路径——
-      对面那份文件可以逐字打开检查。
+      接力包只有片名、集号、看到哪、片单名与你手写的片源说明——对面那份文件可以逐字打开检查。
     </p>
+    <ul class="relay__excludes" aria-label="接力包不含的内容">
+      <li>播放地址</li>
+      <li>Cookie</li>
+      <li>订阅地址</li>
+      <li>本机路径</li>
+    </ul>
 
     <section v-if="tab === 'export'" class="relay__panel card">
       <h3 class="relay__panel-title">带什么走</h3>
@@ -317,7 +322,8 @@ onMounted(() => collectionStore.load());
         <ToggleSwitch v-model="includeHistory" label="带观看历史" />
       </div>
       <div v-if="includeHistory" class="relay__field">
-        <SegmentedControl v-model="historyLimit" :options="HISTORY_OPTIONS" label="带最近几部" />
+        <div class="relay__option-title">带最近几部</div>
+        <SegmentedControl v-model="historyLimit" :options="HISTORY_OPTIONS" label="带最近几部" block />
       </div>
 
       <div class="relay__subsection">
@@ -358,7 +364,7 @@ onMounted(() => collectionStore.load());
           </select>
           <input
             v-model="hint.note"
-            class="relay__input"
+            class="relay__input relay__hint-note"
             :maxlength="RELAY_NOTE_MAX_LENGTH"
             placeholder="补一句（可空）"
           />
@@ -514,48 +520,72 @@ onMounted(() => collectionStore.load());
 .relay {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
-  padding-bottom: var(--sp-5);
+  gap: var(--space-4);
+  padding: 0 max(var(--layout-page-padding-x), var(--safe-left)) var(--space-6);
 }
 .relay__privacy,
 .relay__option-desc,
 .relay__count,
 .relay__dim {
-  font-size: var(--fs-sm);
-  color: var(--text-secondary);
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
   line-height: 1.5;
 }
 .relay__privacy {
-  padding: 0 var(--sp-1);
+  margin: 0;
+}
+.relay__excludes {
+  list-style: none;
+  margin: calc(var(--space-1) * -1) 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.relay__excludes li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-pressed);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-11);
+}
+.relay__excludes li::before {
+  content: '✕';
+  font-size: var(--font-size-10);
 }
 .relay__panel {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
+  gap: var(--space-4);
+  padding: var(--space-4);
 }
 .relay__panel-title {
   margin: 0;
-  font-size: var(--fs-lg);
-  font-weight: 600;
+  font: var(--text-title-3);
+  letter-spacing: var(--letter-spacing-tight);
 }
 .relay__option {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-3);
+  gap: var(--space-3);
 }
 .relay__option-title {
-  font-size: var(--fs-md);
+  font: var(--text-label-strong);
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 .relay__subsection {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  border-top: 1px solid var(--color-border);
-  padding-top: var(--sp-3);
+  gap: var(--space-2);
+  border-top: 1px solid var(--color-divider);
+  padding-top: var(--space-4);
 }
 .relay__chips {
   list-style: none;
@@ -563,60 +593,69 @@ onMounted(() => collectionStore.load());
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 .relay__chip {
-  padding: 6px 12px;
+  min-height: 36px;
+  padding: 0 var(--space-3);
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-border);
   background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
+  color: var(--color-text-secondary);
+  font: var(--text-label);
+}
+.relay__chip:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 .relay__chip--on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--color-accent);
+  background: var(--color-brand-soft);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
 }
 .relay__hint-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px auto;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-2);
+}
+.relay__hint-note {
+  grid-column: 1 / -1;
 }
 .relay__input {
-  flex: 1;
   min-width: 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: var(--fs-md);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font: var(--text-label);
 }
 .relay__input--narrow {
-  flex: none;
   width: 92px;
 }
 .relay__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: var(--space-2);
   align-items: center;
 }
 .relay__field {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 .relay__textarea {
   width: 100%;
-  padding: 10px;
-  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-12);
   line-height: 1.5;
   resize: vertical;
 }
@@ -626,19 +665,19 @@ onMounted(() => collectionStore.load());
 .relay__preview {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  border-top: 1px solid var(--color-border);
-  padding-top: var(--sp-3);
+  gap: var(--space-2);
+  border-top: 1px solid var(--color-divider);
+  padding-top: var(--space-4);
 }
 .relay__preview-head {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
-  font-size: var(--fs-md);
+  gap: var(--space-2);
+  font-size: var(--font-size-14);
 }
 .relay__warn {
-  font-size: var(--fs-sm);
-  color: var(--warning);
+  font-size: var(--font-size-12);
+  color: var(--color-warning);
 }
 .relay__list {
   list-style: decimal inside;
@@ -646,33 +685,45 @@ onMounted(() => collectionStore.load());
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: var(--fs-sm);
+  gap: var(--space-1);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
   max-height: 320px;
   overflow-y: auto;
 }
 .relay__list--errors {
   list-style: none;
-  color: var(--danger);
+  color: var(--color-danger);
 }
+/* 行内动作不抢品牌色：这一页的琥珀已经给了开关，链接只靠细下划线区分 */
 .relay__link {
   border: none;
   background: none;
-  color: var(--accent);
-  font-size: var(--fs-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-12);
   padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--color-border-strong);
+}
+.relay__link:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 .relay__result {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  padding: var(--sp-3);
+  padding: var(--space-3);
 }
 .relay__result-text {
   margin: 0;
-  font-size: var(--fs-md);
+  font-size: var(--font-size-14);
   line-height: 1.5;
 }
 </style>

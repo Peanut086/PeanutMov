@@ -443,19 +443,22 @@ function setLang(code: string): void {
 
     <div class="wb-body" data-scroll="page">
       <section class="wb-card">
-        <h2 class="wb-card__title">1 · 先有一份字幕</h2>
-        <div class="wb-row">
-          <button class="btn btn--primary" type="button" data-test="open-search" @click="openSearch">搜在线字幕</button>
-          <button class="btn btn--secondary" type="button" data-test="open-sidecars" @click="openSidecarPicker">同目录字幕</button>
-          <button class="btn btn--secondary" type="button" data-test="pick-file-btn" @click="openFile">选本机文件</button>
+        <h2 class="wb-card__title"><span class="wb-card__no">1</span>先有一份字幕</h2>
+        <div class="wb-row wb-row--entry">
+          <button class="btn btn--primary btn--md" type="button" data-test="open-search" @click="openSearch">搜在线字幕</button>
+          <button class="btn btn--secondary btn--md" type="button" data-test="open-sidecars" @click="openSidecarPicker">同目录字幕</button>
+          <button class="btn btn--secondary btn--md" type="button" data-test="pick-file-btn" @click="openFile">选本机文件</button>
           <input ref="fileInputRef" class="wb-file-input" type="file" accept=".srt,.ass,.ssa,.vtt" data-test="pick-file" @change="onPickFile" />
         </div>
         <p v-if="sourceNote" class="wb-note wb-note--danger" data-test="source-note">{{ sourceNote }}</p>
         <p v-if="loading" class="wb-note">读取中…</p>
+        <p v-if="!source && !loading" class="wb-flow">
+          有字幕之后，下面四步会依次展开：修时间轴 → AI 翻译 → 看内容 → 存盘导出。
+        </p>
       </section>
 
       <section v-if="source" class="wb-card">
-        <h2 class="wb-card__title">2 · 修时间轴</h2>
+        <h2 class="wb-card__title"><span class="wb-card__no">2</span>修时间轴</h2>
         <div class="wb-row">
           <button class="wb-step" type="button" data-test="shift-minus-1" @click="shiftSec -= 1">−1s</button>
           <button class="wb-step" type="button" data-test="shift-minus-01" @click="shiftSec -= 0.1">−0.1s</button>
@@ -478,8 +481,8 @@ function setLang(code: string): void {
       </section>
 
       <section v-if="source" class="wb-card">
-        <h2 class="wb-card__title">3 · AI 翻译成目标语言</h2>
-        <div class="wb-row wb-row--wrap">
+        <h2 class="wb-card__title"><span class="wb-card__no">3</span>AI 翻译成目标语言</h2>
+        <div class="wb-row">
           <button
             v-for="chip in langChips"
             :key="chip.code"
@@ -493,11 +496,11 @@ function setLang(code: string): void {
           <input v-model="targetLang" class="wb-input wb-input--narrow" type="text" autocomplete="off" placeholder="语言码" />
         </div>
         <div class="wb-row">
-          <button class="btn btn--primary" type="button" data-test="translate" :disabled="translating" @click="runTranslate">
+          <button class="btn btn--primary btn--md" type="button" data-test="translate" :disabled="translating" @click="runTranslate">
             {{ translating ? '翻译中…' : cachedCount > 0 ? '继续翻译' : '开始翻译' }}
           </button>
-          <button v-if="translating" class="btn btn--secondary" type="button" data-test="cancel-translate" @click="cancelTranslate">取消</button>
-          <button class="btn btn--secondary" type="button" data-test="retranslate" :disabled="translating" @click="retranslate">重译</button>
+          <button v-if="translating" class="btn btn--secondary btn--md" type="button" data-test="cancel-translate" @click="cancelTranslate">取消</button>
+          <button class="btn btn--secondary btn--md" type="button" data-test="retranslate" :disabled="translating" @click="retranslate">重译</button>
         </div>
         <p v-if="progressText" class="wb-note">{{ progressText }}</p>
         <p v-if="cachedCount > 0 && !translating" class="wb-note">本机已有 {{ cachedCount }} 条译文，这次只补没译的。</p>
@@ -514,20 +517,20 @@ function setLang(code: string): void {
       </section>
 
       <section v-if="source" class="wb-card">
-        <h2 class="wb-card__title">4 · 看内容</h2>
+        <h2 class="wb-card__title"><span class="wb-card__no">4</span>看内容</h2>
         <SubtitlePreview :cues="activeCues" />
       </section>
 
       <section v-if="source" class="wb-card">
-        <h2 class="wb-card__title">5 · 存下来 / 导出去</h2>
+        <h2 class="wb-card__title"><span class="wb-card__no">5</span>存下来 / 导出去</h2>
         <label class="wb-row">
           <span class="wb-note">语言码（写进文件名与台账）</span>
           <input v-model="trackLang" class="wb-input wb-input--narrow" type="text" autocomplete="off" data-test="track-lang" @input="langTouched = true" />
         </label>
         <div class="wb-row">
-          <button class="btn btn--primary" type="button" data-test="save" :disabled="!canSave" @click="doSave">存到本机</button>
-          <button class="btn btn--secondary" type="button" data-test="export-srt" @click="doExport('srt')">导出 .srt</button>
-          <button class="btn btn--secondary" type="button" data-test="export-vtt" @click="doExport('vtt')">导出 .vtt</button>
+          <button class="btn btn--primary btn--md" type="button" data-test="save" :disabled="!canSave" @click="doSave">存到本机</button>
+          <button class="btn btn--secondary btn--md" type="button" data-test="export-srt" @click="doExport('srt')">导出 .srt</button>
+          <button class="btn btn--secondary btn--md" type="button" data-test="export-vtt" @click="doExport('vtt')">导出 .vtt</button>
         </div>
         <p v-if="notice" class="wb-note" data-test="notice">{{ notice }}</p>
         <p class="wb-note">
@@ -578,7 +581,7 @@ function setLang(code: string): void {
           <input v-model="providerLangDraft" class="wb-input" type="text" autocomplete="off" placeholder="zh" />
           <small>留空则用播放器字幕首选语言</small>
         </label>
-        <button class="btn btn--primary" type="button" data-test="provider-save" @click="saveProviderConfig">保存</button>
+        <button class="btn btn--primary btn--md" type="button" data-test="provider-save" @click="saveProviderConfig">保存</button>
       </div>
     </BottomSheet>
 
@@ -598,7 +601,7 @@ function setLang(code: string): void {
             <input v-model="queryDraft.episode" class="wb-input wb-input--narrow" type="number" data-test="query-episode" />
           </label>
         </div>
-        <button class="btn btn--primary" type="button" data-test="run-search" :disabled="searching" @click="runSearch">
+        <button class="btn btn--primary btn--md" type="button" data-test="run-search" :disabled="searching" @click="runSearch">
           {{ searching ? '搜索中…' : '搜索' }}
         </button>
         <p v-if="searchNote" class="wb-note" data-test="search-note">{{ searchNote }}</p>
@@ -659,7 +662,7 @@ function setLang(code: string): void {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-3);
+  padding: 0 max(var(--layout-page-padding-x), var(--safe-left)) var(--space-6);
 }
 
 .wb-head-btn {
@@ -668,43 +671,88 @@ function setLang(code: string): void {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   background: var(--color-bg-elevated);
-  font: var(--text-caption);
+  font: var(--text-label);
   color: var(--color-text-secondary);
+}
+
+.wb-head-btn:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .wb-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: var(--color-bg-elevated);
+  background: var(--color-bg-surface);
 }
 
 .wb-card__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin: 0;
-  font: var(--text-body-strong);
+  font: var(--text-title-3);
+  letter-spacing: var(--letter-spacing-tight);
   color: var(--color-text-primary);
+}
+
+.wb-card__no {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: var(--color-brand-soft);
+  font: var(--font-weight-semibold) var(--font-size-11) / 1 var(--font-family-number);
+  color: var(--color-accent);
 }
 
 .wb-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+/* 三条入口等宽一排：宽度不够时 `btn--md` 的默认内边距会把第三条挤到下一行落单 */
+.wb-row--entry {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-2);
 }
 
-.wb-row--wrap {
-  flex-wrap: wrap;
+.wb-row--entry .btn {
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-14);
 }
 
 .wb-note {
   margin: 0;
-  font: var(--text-caption);
+  font-size: var(--font-size-12);
+  line-height: 1.55;
   color: var(--color-text-tertiary);
 }
 
 .wb-note--danger {
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-danger);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--color-danger-soft);
   color: var(--color-danger);
+}
+
+.wb-flow {
+  margin: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-divider);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+  color: var(--color-text-tertiary);
 }
 
 .wb-input {
@@ -712,7 +760,7 @@ function setLang(code: string): void {
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-base);
+  background: var(--color-bg-pressed);
   font: var(--text-body);
   color: var(--color-text-primary);
 }
@@ -722,25 +770,38 @@ function setLang(code: string): void {
 }
 
 .wb-input:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: 2px solid var(--color-brand);
   outline-offset: 1px;
 }
 
 .wb-step,
 .wb-chip {
-  min-height: 40px;
-  padding: 0 var(--space-2);
+  min-height: 36px;
+  padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
-  background: var(--color-bg-base);
-  font: var(--text-caption);
+  background: var(--color-bg-pressed);
+  font: var(--text-label);
   color: var(--color-text-secondary);
+}
+
+.wb-step:active,
+.wb-chip:active {
+  transform: scale(0.97);
+}
+
+.wb-step:focus-visible,
+.wb-chip:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .wb-step--on,
 .wb-chip--on {
-  border-color: var(--color-focus);
-  color: var(--color-text-primary);
+  border-color: var(--color-accent);
+  background: var(--color-brand-soft);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .wb-file-input {
@@ -759,17 +820,18 @@ function setLang(code: string): void {
 .wb-list__item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--space-2);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--color-border);
+  gap: 2px var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .wb-list__item:last-child {
+  padding-bottom: 0;
   border-bottom: none;
 }
 
 .wb-list__label {
-  font: var(--text-caption);
+  font: var(--text-label);
   color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -778,7 +840,8 @@ function setLang(code: string): void {
 
 .wb-list__meta {
   grid-column: 1;
-  font: var(--text-micro);
+  font-size: var(--font-size-11);
+  line-height: 1.45;
   color: var(--color-text-tertiary);
 }
 
@@ -786,13 +849,18 @@ function setLang(code: string): void {
   grid-column: 2;
   grid-row: 1 / span 2;
   align-self: center;
-  min-height: 40px;
-  padding: 0 var(--space-2);
+  min-height: 36px;
+  padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   background: transparent;
-  font: var(--text-micro);
+  font-size: var(--font-size-12);
   color: var(--color-text-secondary);
+}
+
+.wb-list__del:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .wb-sheet {
@@ -805,8 +873,9 @@ function setLang(code: string): void {
 .wb-sheet__row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  font: var(--text-caption);
+  gap: var(--space-3);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
   color: var(--color-text-secondary);
 }
 
@@ -814,12 +883,13 @@ function setLang(code: string): void {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  font: var(--text-caption);
+  font: var(--text-label);
   color: var(--color-text-secondary);
 }
 
 .wb-sheet__field small {
-  font: var(--text-micro);
+  font-size: var(--font-size-11);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
 }
 
@@ -828,9 +898,14 @@ function setLang(code: string): void {
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-base);
-  font: var(--text-caption);
+  background: var(--color-bg-pressed);
+  font: var(--text-label);
   color: var(--color-text-primary);
   text-align: left;
+}
+
+.wb-sheet__option:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 </style>

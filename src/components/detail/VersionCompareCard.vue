@@ -63,8 +63,8 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
         <span class="vcard-dim-bar" :style="{ '--fill': `${Math.round((dim.points / dim.weight) * 100)}%` }">
           <i :style="{ width: `${Math.round((dim.points / dim.weight) * 100)}%` }" />
         </span>
-        <span class="vcard-dim-points">{{ dim.points }} / {{ dim.weight }}</span>
         <span class="vcard-dim-tier" :class="`vcard-dim-tier--${dim.tier}`">{{ TIER_LABEL[dim.tier] }}</span>
+        <span class="vcard-dim-points">{{ dim.points }} / {{ dim.weight }}</span>
         <p class="vcard-dim-reason">{{ dim.reason }}</p>
       </li>
     </ul>
@@ -128,7 +128,7 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
 .vcard-name {
   margin: 0;
   font: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }
@@ -143,16 +143,20 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
 }
 
 .vcard-kind,
-.vcard-best,
 .vcard-preferred {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-pressed);
+  color: var(--color-text-secondary);
+}
+
+/* 品牌色只留给「本轮推荐」这一格：三枚角标同色等于没有重点 */
+.vcard-best {
   padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--color-brand-soft);
   color: var(--color-accent);
-}
-
-.vcard-best {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .vcard-headline {
@@ -180,11 +184,12 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
   list-style: none;
 }
 
+/* 四列各归一位：证据档固定宽度，分数靠右对齐，成因缩到量条下方，整列才扫得动 */
 .vcard-dim {
   display: grid;
-  grid-template-columns: 5.5em 1fr auto auto;
+  grid-template-columns: 5.5em minmax(0, 1fr) 3.6em 4.5em;
   align-items: center;
-  gap: var(--space-2);
+  gap: 4px var(--space-2);
 }
 
 .vcard-dim-label {
@@ -207,6 +212,7 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
 }
 
 .vcard-dim-points {
+  justify-self: end;
   font: var(--text-caption);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-primary);
@@ -222,20 +228,29 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
   background: var(--color-divider);
 }
 
+.vcard-dim-tier {
+  justify-self: center;
+  text-align: center;
+}
+
 .vcard-dim-tier--measured,
 .vcard-fact-tier--measured {
   color: var(--color-success);
 }
 
+/* 「未探到」是没有证据，不是坏消息：用更空的一档，别和警告同色 */
 .vcard-dim-tier--missing,
 .vcard-fact-tier--missing {
-  color: var(--color-warning);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  color: var(--color-text-disabled);
 }
 
 .vcard-dim-reason {
-  grid-column: 1 / -1;
+  grid-column: 2 / -1;
   margin: 0 0 4px;
   font: var(--text-caption);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
 }
 
@@ -245,7 +260,7 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
   gap: 2px var(--space-3);
   margin: 0;
   padding: var(--space-2) 0 0;
-  border-top: 1px dashed var(--color-border);
+  border-top: 1px solid var(--color-divider);
 }
 
 .vcard-fact {
@@ -255,7 +270,9 @@ const facts = computed(() => profile.value.facts.slice(0, 8));
 }
 
 .vcard-fact dt {
+  /* 标签等宽，读数才成列：否则每行的值都从不同位置开始 */
   flex: none;
+  width: 4.5em;
   font: var(--text-caption);
   color: var(--color-text-tertiary);
 }

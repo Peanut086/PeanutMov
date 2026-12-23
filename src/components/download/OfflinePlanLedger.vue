@@ -193,8 +193,9 @@ async function remove(row: OfflinePlanRecord): Promise<void> {
 
 .ops-row__status {
   padding: 1px var(--space-2);
+  border: var(--border-default);
   border-radius: var(--radius-pill);
-  background: var(--color-bg-sunken);
+  background: var(--color-bg-pressed);
   color: var(--color-text-secondary);
 }
 

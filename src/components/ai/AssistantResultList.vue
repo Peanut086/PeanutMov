@@ -139,10 +139,9 @@ function hitTone(item: AssistantRecommendItem): 'yes' | 'no' | 'unknown' {
 
 .assistant-result__idle {
   margin: 0;
-  padding: var(--space-4) var(--space-3);
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-card);
+  padding: 0 var(--space-1);
   font: var(--text-caption);
+  line-height: 1.6;
   color: var(--color-text-tertiary);
 }
 
@@ -191,19 +190,23 @@ function hitTone(item: AssistantRecommendItem): 'yes' | 'no' | 'unknown' {
 .assistant-result__speech {
   margin: 0;
   padding: var(--space-3);
+  border: var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--color-bg-sunken);
+  background: var(--color-bg-pressed);
   font: var(--text-body);
   color: var(--color-text-primary);
 }
 
 .assistant-chip {
+  /* 浅色主题下 pressed 与 base 同色：靠描边保住药丸形状 */
   display: inline-flex;
   align-items: center;
-  padding: 1px var(--space-2);
+  padding: 3px var(--space-2);
+  border: var(--border-default);
   border-radius: var(--radius-pill);
-  background: var(--color-bg-sunken);
-  font: var(--text-caption);
+  background: var(--color-bg-pressed);
+  font-size: var(--font-size-11);
+  line-height: 1.3;
   color: var(--color-text-secondary);
 }
 
@@ -213,7 +216,7 @@ function hitTone(item: AssistantRecommendItem): 'yes' | 'no' | 'unknown' {
 }
 
 .assistant-chip--no {
-  background: var(--color-bg-sunken);
+  background: var(--color-bg-pressed);
   color: var(--color-text-tertiary);
 }
 
@@ -256,6 +259,12 @@ function hitTone(item: AssistantRecommendItem): 'yes' | 'no' | 'unknown' {
   font: var(--text-body-strong);
   color: var(--color-text-primary);
   text-align: left;
+}
+
+.assistant-recommend__title:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 .assistant-recommend__title:active {

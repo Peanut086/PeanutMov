@@ -292,8 +292,8 @@ function confidenceText(row: ScrapeMatch): string {
 
       <section class="scrape-card">
         <p class="scrape-note" data-test="notice-line">
-          这一步会把<strong>目录名里的片名与年份</strong>发给 TMDB 换回元数据；不会发播放地址、文件路径、订阅地址或任何凭据。
-          结果先留在本机台账，NFO 由你复制或导出后再放回片库目录——本版本<span class="scrape-strong">不会自动改写影片目录里的文件</span>。
+          这一步会把目录名里的片名与年份发给 TMDB 换回元数据，<strong>不会发播放地址、文件路径、订阅地址或任何凭据</strong>。
+          结果先留在本机台账，NFO 由你复制或导出后再放回片库目录——本版本不会自动改写影片目录里的文件。
         </p>
         <label class="scrape-row">
           <ToggleSwitch
@@ -321,8 +321,10 @@ function confidenceText(row: ScrapeMatch): string {
         </p>
       </section>
 
-      <p class="scrape-scope" data-test="scope-line">{{ scopeText }}</p>
-      <p class="scrape-ledger" data-test="ledger-count">台账里共 {{ ledgerCount }} 部</p>
+      <div class="scrape-meta">
+        <p class="scrape-scope" data-test="scope-line">{{ scopeText }}</p>
+        <p class="scrape-ledger" data-test="ledger-count">台账里共 {{ ledgerCount }} 部</p>
+      </div>
 
       <ul class="scrape-list">
         <li v-for="target in targets" :key="target.workId" class="scrape-item" data-test="target-row">
@@ -423,8 +425,14 @@ function confidenceText(row: ScrapeMatch): string {
   border: 1px solid var(--color-accent);
   border-radius: var(--radius-pill);
   background: var(--color-brand-soft);
-  font: var(--text-caption);
+  font: var(--text-label);
+  font-weight: var(--font-weight-medium);
   color: var(--color-accent);
+}
+
+.scrape-run:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .scrape-run--stop {
@@ -439,7 +447,7 @@ function confidenceText(row: ScrapeMatch): string {
 
 .scrape-body {
   flex: 1;
-  padding: var(--space-3);
+  padding: 0 max(var(--layout-page-padding-x), var(--safe-left)) var(--space-6);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -448,10 +456,25 @@ function confidenceText(row: ScrapeMatch): string {
 .scrape-gate {
   margin: 0;
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-left: 3px solid var(--color-warning);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  /* 浅色主题下 pressed 与 base 同色，页面级提示带会整条消失 */
   background: var(--color-warning-soft);
-  font: var(--text-caption);
-  color: var(--color-warning);
+  font-size: var(--font-size-12);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.scrape-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-pressed);
 }
 
 .scrape-progress,
@@ -470,11 +493,11 @@ function confidenceText(row: ScrapeMatch): string {
 .scrape-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-elevated);
+  border-radius: var(--radius-card);
+  background: var(--color-bg-surface);
 }
 
 .scrape-note {
@@ -484,37 +507,51 @@ function confidenceText(row: ScrapeMatch): string {
   color: var(--color-text-secondary);
 }
 
-.scrape-strong {
-  color: var(--color-warning);
+.scrape-note strong {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
 }
 
 .scrape-row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  font: var(--text-caption);
+  gap: var(--space-3);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
 }
 
 .scrape-row--token {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-divider);
 }
 
 .scrape-token-state {
-  font: var(--text-caption);
+  grid-column: 1 / -1;
+  font: var(--text-label);
   color: var(--color-text-secondary);
 }
 
 .scrape-input {
-  flex: 1;
-  min-width: 160px;
-  min-height: 40px;
-  padding: 0 var(--space-2);
+  grid-column: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-base);
-  font: var(--text-caption);
+  background: var(--color-bg-pressed);
+  font: var(--text-label);
   color: var(--color-text-primary);
+}
+
+.scrape-input:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
 }
 
 .scrape-btn {
@@ -523,8 +560,13 @@ function confidenceText(row: ScrapeMatch): string {
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-pill);
   background: transparent;
-  font: var(--text-caption);
+  font: var(--text-label);
   color: var(--color-text-secondary);
+}
+
+.scrape-btn:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .scrape-btn--ghost {
@@ -538,7 +580,12 @@ function confidenceText(row: ScrapeMatch): string {
 
 .scrape-reject {
   margin: 0;
-  font: var(--text-caption);
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-danger);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--color-danger-soft);
+  font-size: var(--font-size-12);
+  line-height: 1.55;
   color: var(--color-danger);
 }
 
@@ -553,23 +600,23 @@ function confidenceText(row: ScrapeMatch): string {
 
 .scrape-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-bg-elevated);
 }
 
 .scrape-item__main {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 0;
 }
 
 .scrape-item__title {
   margin: 0;
-  font: var(--text-body);
-  font-weight: 600;
+  font: var(--text-label-strong);
   color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }
@@ -577,7 +624,8 @@ function confidenceText(row: ScrapeMatch): string {
 .scrape-item__sub,
 .scrape-item__hit {
   margin: 2px 0 0;
-  font: var(--text-caption);
+  font-size: var(--font-size-11);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
   overflow-wrap: anywhere;
 }
@@ -598,7 +646,8 @@ function confidenceText(row: ScrapeMatch): string {
   margin: 0;
   padding: var(--space-6) 0;
   text-align: center;
-  font: var(--text-caption);
+  font-size: var(--font-size-12);
+  line-height: 1.55;
   color: var(--color-text-tertiary);
 }
 
@@ -654,7 +703,7 @@ function confidenceText(row: ScrapeMatch): string {
   margin: 0;
   padding: var(--space-2);
   border-radius: var(--radius-md);
-  background: var(--color-bg-base);
+  background: var(--color-bg-pressed);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-12);
   color: var(--color-text-secondary);

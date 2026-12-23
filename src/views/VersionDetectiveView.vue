@@ -17,6 +17,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
+import EmptyState from '@/components/common/EmptyState.vue';
 import VersionCompareCard from '@/components/detail/VersionCompareCard.vue';
 import { versionDetectiveService } from '@/services/versionDetectiveService';
 import { toErrorShape } from '@/shared/errors';
@@ -49,8 +50,8 @@ const cacheNote = computed(() => {
   const rep = report.value;
   if (!rep) return null;
   return rep.fromCache
-    ? `这是 ${minutesAgo(rep.probedAt)} 前的比较结果，判据没变就不重探一次`
-    : `刚重新看过一遍本机记录（${minutesAgo(rep.probedAt)}）`;
+    ? `这是${sinceText(rep.probedAt)}的比较结果，判据没变就不重探一次`
+    : '刚重新看过一遍本机记录';
 });
 const permissionHint = computed(() =>
   rows.value.some((row) => row.profile.availability === 'permission_required')
@@ -87,7 +88,7 @@ function number(key: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function minutesAgo(at: number): string {
+function sinceText(at: number): string {
   const minutes = Math.max(0, Math.round((Date.now() - at) / 60000));
   if (minutes < 1) return '刚刚';
   if (minutes < 60) return `${minutes} 分钟前`;
@@ -166,10 +167,20 @@ function onPlay(versionId: string): void {
 
     <div class="det-body" data-scroll="page">
       <!-- 已有结论时重算不空屏：旧结果留在原处，另起一行说明正在按最新记录重算 -->
-      <p v-if="loading && !report" class="det-state" role="status" data-test="detective-loading">正在翻本机记录……</p>
-      <p v-if="errorText" class="det-state det-state--error" role="alert" data-test="detective-error">
-        {{ errorText }}
+      <p v-if="loading && !report" class="det-loading" role="status" data-test="detective-loading">
+        正在翻本机记录……
       </p>
+      <div
+        v-if="errorText"
+        class="det-state"
+        :class="hasTarget ? 'det-state--error' : 'det-state--guide'"
+        role="alert"
+        data-test="detective-error"
+      >
+        <span class="det-state__mark" aria-hidden="true">{{ hasTarget ? '!' : '↩' }}</span>
+        <p class="det-state__text">{{ errorText }}</p>
+        <button v-if="!hasTarget" class="det-btn" type="button" @click="router.back()">回上一页</button>
+      </div>
 
       <template v-if="report">
         <section class="det-card">
@@ -189,7 +200,15 @@ function onPlay(versionId: string): void {
           </ul>
         </section>
 
-        <p v-if="emptyHint" class="det-state" data-test="detective-empty">{{ emptyHint }}</p>
+        <div v-if="emptyHint" class="det-empty" data-test="detective-empty">
+          <EmptyState
+            variant="search"
+            title="这一集还没有可比的东西"
+            :description="emptyHint"
+            action-text="回上一页"
+            @action="router.back()"
+          />
+        </div>
 
         <ul v-else class="det-list">
           <VersionCompareCard
@@ -232,15 +251,15 @@ function onPlay(versionId: string): void {
 .det-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-3);
+  gap: var(--space-4);
+  padding: 0 max(var(--layout-page-padding-x), var(--safe-left)) var(--space-6);
 }
 
 .det-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: var(--color-bg-surface);
@@ -248,8 +267,8 @@ function onPlay(versionId: string): void {
 
 .det-title {
   margin: 0;
-  font: var(--text-body);
-  font-weight: 600;
+  font: var(--text-title-3);
+  letter-spacing: var(--letter-spacing-tight);
   color: var(--color-text-primary);
 }
 
@@ -273,41 +292,115 @@ function onPlay(versionId: string): void {
   color: var(--color-text-secondary);
 }
 
+/* 一段话里两级强调（粗体 + 品牌色）只会互相抵消：收成一档中性加重 */
+.det-note strong,
 .det-strong {
-  color: var(--color-accent);
-  font-weight: 600;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
 }
 
 .det-gate {
   margin: 0;
-  padding: var(--space-2);
-  border-radius: var(--radius-card);
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-warning);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
   background: var(--color-warning-soft);
   font: var(--text-caption);
-  color: var(--color-warning);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
 }
 
+/* reset.css 把 list-style 全清了，只留缩进等于悬空一段话：补一个安静的点 */
 .det-disclosures {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   margin: 0;
-  padding-left: 1.2em;
+  padding: 0;
+  list-style: none;
+  font: var(--text-caption);
+  line-height: 1.55;
+  color: var(--color-text-tertiary);
+}
+
+.det-disclosures li {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.det-disclosures li::before {
+  content: '';
+  flex: none;
+  width: 3px;
+  height: 3px;
+  margin-top: 0.55em;
+  border-radius: 50%;
+  background: var(--color-text-disabled);
+}
+
+.det-loading {
+  margin: 0;
   font: var(--text-caption);
   color: var(--color-text-tertiary);
 }
 
 .det-state {
-  margin: 0;
-  padding: var(--space-3);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
   border-radius: var(--radius-card);
   background: var(--color-bg-surface);
+}
+
+.det-state__mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+}
+
+.det-state__text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   font: var(--text-body);
-  color: var(--color-text-secondary);
+  line-height: 1.55;
 }
 
 .det-state--error {
+  background: var(--color-danger-soft);
+}
+
+.det-state--error .det-state__mark {
+  background: var(--color-danger);
+  color: var(--color-text-on-brand);
+}
+
+.det-state--error .det-state__text {
   color: var(--color-danger);
+}
+
+.det-state--guide {
+  border: 1px solid var(--color-border);
+}
+
+.det-state--guide .det-state__mark {
+  background: var(--color-bg-pressed);
+  color: var(--color-text-secondary);
+}
+
+.det-state--guide .det-state__text {
+  color: var(--color-text-secondary);
+}
+
+.det-empty {
+  display: flex;
+  justify-content: center;
 }
 
 .det-list {
@@ -331,14 +424,21 @@ function onPlay(versionId: string): void {
   color: var(--color-text-tertiary);
 }
 
+/* 与其他 F 页头部动作按钮同一档：这一页不需要第二个视觉重量 */
 .det-btn {
   min-height: 40px;
+  align-self: center;
   padding: 0 var(--space-3);
-  border: 1px solid var(--color-accent);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
-  background: var(--color-brand-soft);
-  font: var(--text-caption);
-  color: var(--color-accent);
+  background: var(--color-bg-elevated);
+  font: var(--text-label);
+  color: var(--color-text-secondary);
+}
+
+.det-btn:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .det-btn--wide {

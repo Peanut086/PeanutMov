@@ -49,7 +49,7 @@ const hidden = computed(() => Math.max(0, props.cues.length - props.max));
   margin: 0;
   padding: var(--space-2);
   border-radius: var(--radius-md);
-  background: var(--color-bg-sunken);
+  background: var(--color-bg-pressed);
   list-style: none;
 }
 
@@ -68,7 +68,8 @@ const hidden = computed(() => Math.max(0, props.cues.length - props.max));
 
 .wb-preview__no,
 .wb-preview__time {
-  font: var(--text-micro);
+  font-size: var(--font-size-10);
+  line-height: 1.4;
   color: var(--color-text-tertiary);
 }
 

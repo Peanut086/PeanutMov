@@ -194,8 +194,13 @@ function open(id: string): void {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   background: var(--color-bg-elevated);
-  font: var(--text-caption);
+  font: var(--text-label);
   color: var(--color-text-secondary);
+}
+
+.radar-check:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .radar-check:disabled {
@@ -204,7 +209,7 @@ function open(id: string): void {
 
 .radar-body {
   flex: 1;
-  padding: var(--space-3);
+  padding: 0 max(var(--layout-page-padding-x), var(--safe-left)) var(--space-6);
 }
 
 .radar-loading {
@@ -212,23 +217,27 @@ function open(id: string): void {
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-6) 0;
-  font: var(--text-caption);
+  font-size: var(--font-size-12);
   color: var(--color-text-tertiary);
 }
 
 .radar-cap {
-  margin: 0 0 var(--space-2);
-  font: var(--text-caption);
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-11);
+  line-height: 1.5;
   color: var(--color-text-tertiary);
 }
 
 .radar-skip {
   margin: 0 0 var(--space-3);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-left: 3px solid var(--color-warning);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  /* 浅色主题下 pressed 与 base 同色，页面级提示带会整条消失 */
   background: var(--color-warning-soft);
-  font: var(--text-caption);
-  color: var(--color-warning);
+  font-size: var(--font-size-12);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
 }
 
 .radar-list {

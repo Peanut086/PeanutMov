@@ -199,20 +199,25 @@ async function clearHistory(): Promise<void> {
     </AppHeader>
 
     <div class="ai-body" data-scroll="page">
-      <div class="ai-ask">
+      <div class="ai-ask card">
         <textarea
           v-model="question"
           class="ai-input"
           rows="3"
-          placeholder="用大白话说想找什么，例如：找一部像《漫长的季节》的悬疑剧，2020 年以后"
+          placeholder="用大白话说想找什么"
           @keydown.ctrl.enter.prevent="ask()"
           @keydown.meta.enter.prevent="ask()"
         />
-        <div class="ai-ask__actions">
-          <button class="btn btn--primary" type="button" :disabled="!canAsk" @click="ask()">
-            {{ answering ? '解析中…' : '问一问' }}
-          </button>
-          <button class="btn btn--secondary" type="button" :disabled="!canAsk" @click="ask(true)">只用本地规则</button>
+        <div class="ai-ask__foot">
+          <span class="ai-ask__tip">Ctrl + Enter 直接问</span>
+          <div class="ai-ask__actions">
+            <button class="btn btn--secondary btn--md" type="button" :disabled="!canAsk" @click="ask(true)">
+              只用本地规则
+            </button>
+            <button class="btn btn--primary btn--md" type="button" :disabled="!canAsk" @click="ask()">
+              {{ answering ? '解析中…' : '问一问' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -275,7 +280,7 @@ async function clearHistory(): Promise<void> {
           <button v-if="hasKey" class="ai-config__clear" type="button" @click="clearKey">清除已存的 Key</button>
         </label>
 
-        <button class="btn btn--primary" type="button" :disabled="saving" @click="saveConfig">
+        <button class="btn btn--primary btn--md" type="button" :disabled="saving" @click="saveConfig">
           {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
@@ -295,8 +300,8 @@ async function clearHistory(): Promise<void> {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-3);
+  gap: var(--space-5);
+  padding: 0 max(var(--layout-page-padding-x), var(--safe-left)) var(--space-6);
 }
 
 .ai-config-btn {
@@ -305,34 +310,59 @@ async function clearHistory(): Promise<void> {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   background: var(--color-bg-elevated);
-  font: var(--text-caption);
+  font: var(--text-label);
   color: var(--color-text-secondary);
+}
+
+.ai-config-btn:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .ai-ask {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-3);
+  padding: var(--space-3);
 }
 
 .ai-input {
   width: 100%;
+  min-height: 84px;
   padding: var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-card);
-  background: var(--color-bg-elevated);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-pressed);
   font: var(--text-body);
+  line-height: 1.55;
   color: var(--color-text-primary);
   resize: vertical;
 }
 
+.ai-input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
 .ai-input:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: 2px solid var(--color-brand);
   outline-offset: 1px;
+}
+
+.ai-ask__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ai-ask__tip {
+  font-size: var(--font-size-11);
+  color: var(--color-text-tertiary);
 }
 
 .ai-ask__actions {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
 }
 
@@ -350,40 +380,54 @@ async function clearHistory(): Promise<void> {
 
 .ai-turns__title {
   margin: 0;
-  font: var(--text-body-strong);
-  color: var(--color-text-primary);
+  font: var(--text-label-strong);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--color-text-secondary);
 }
 
 .ai-turns__clear {
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 var(--space-2);
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
-  font: var(--text-caption);
+  font-size: var(--font-size-12);
   color: var(--color-text-tertiary);
+}
+
+.ai-turns__clear:hover {
+  color: var(--color-danger);
+}
+
+.ai-turns__clear:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 
 .ai-turns__list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-3);
   margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-sunken);
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  background: var(--color-bg-surface);
   list-style: none;
 }
 
 .ai-turns__item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 0 var(--space-2);
-  font: var(--text-caption);
+  gap: 2px var(--space-2);
+  font-size: var(--font-size-12);
   color: var(--color-text-secondary);
 }
 
 .ai-turns__time {
+  grid-row: 1 / span 2;
+  align-self: start;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-tertiary);
 }
 
@@ -392,10 +436,16 @@ async function clearHistory(): Promise<void> {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
 }
 
 .ai-turns__s {
   grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--color-text-tertiary);
 }
 
@@ -409,8 +459,9 @@ async function clearHistory(): Promise<void> {
 .ai-config__row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  font: var(--text-caption);
+  gap: var(--space-3);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
   color: var(--color-text-secondary);
 }
 
@@ -427,29 +478,35 @@ async function clearHistory(): Promise<void> {
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-base);
+  background: var(--color-bg-pressed);
   font: var(--text-body);
   color: var(--color-text-primary);
 }
 
 .ai-config__input:focus-visible {
-  outline: 2px solid var(--color-focus);
+  outline: 2px solid var(--color-brand);
   outline-offset: 1px;
 }
 
 .ai-config__field small {
-  font: var(--text-micro);
+  font-size: var(--font-size-10);
+  line-height: 1.4;
   color: var(--color-text-tertiary);
 }
 
 .ai-config__clear {
   align-self: flex-start;
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 var(--space-2);
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
-  font: var(--text-caption);
+  font-size: var(--font-size-12);
   color: var(--color-danger);
+}
+
+.ai-config__clear:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }
 </style>
