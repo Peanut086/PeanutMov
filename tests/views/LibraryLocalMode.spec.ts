@@ -131,6 +131,17 @@ vi.mock('@/services/sourceService', () => ({
 
 const browseMock = vi.hoisted(() => vi.fn());
 const queryMock = vi.hoisted(() => vi.fn());
+const categoryMocks = vi.hoisted(() => {
+  const listCategories = vi.fn(async () => []);
+  return {
+    listCategories,
+    listCategoriesWithMeta: vi.fn(async () => ({
+      categories: await listCategories(),
+      fromCache: false,
+      error: null,
+    })),
+  };
+});
 
 /**
  * 换封面面板的 IO（MD-03 批次 C）。视图这一层只钉接线：徽标 → 面板 → 收起时请一次重建。
@@ -165,7 +176,7 @@ vi.mock('@/services/libraryService', async (importOriginal) => {
       ...mod.libraryService,
       browse: browseMock,
       queryLocalLibrary: queryMock,
-      listCategories: vi.fn(async () => []),
+      ...categoryMocks,
       listAreas: vi.fn(async () => []),
       listRecent: vi.fn(async () => []),
       pickFallbackSource: vi.fn(async () => null),

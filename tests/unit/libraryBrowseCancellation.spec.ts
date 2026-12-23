@@ -12,14 +12,22 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  browse: vi.fn(),
-  listCategories: vi.fn(async () => []),
-  listAreas: vi.fn(async () => []),
-  listRecent: vi.fn(async () => []),
-  pickFallbackSource: vi.fn(),
-  markSourceFailedByError: vi.fn(async () => {}),
-}));
+const mocks = vi.hoisted(() => {
+  const listCategories = vi.fn(async () => []);
+  return {
+    browse: vi.fn(),
+    listCategories,
+    listCategoriesWithMeta: vi.fn(async () => ({
+      categories: await listCategories(),
+      fromCache: false,
+      error: null,
+    })),
+    listAreas: vi.fn(async () => []),
+    listRecent: vi.fn(async () => []),
+    pickFallbackSource: vi.fn(),
+    markSourceFailedByError: vi.fn(async () => {}),
+  };
+});
 
 vi.mock('@/services/sourceService', () => ({
   sourceService: {

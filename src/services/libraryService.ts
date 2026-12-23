@@ -109,6 +109,20 @@ import {
   type LocalWorkListItem,
 } from '@/types/libraryQuery';
 
+/**
+ * 分类加载的结构化结果（批次 B）。
+ *
+ * 分类失败与列表失败是两条独立状态：分类可以退回缓存并继续展示「全部」，
+ * 不应把页面整体错误覆盖掉，也不应把真实缓存状态留给 UI 猜。
+ */
+export interface CategoryListResult {
+  categories: Category[];
+  /** 本次是否返回本地缓存 */
+  fromCache: boolean;
+  /** 回源失败但仍退回缓存、或失败且无缓存时的原始错误 */
+  error: AppErrorShape | null;
+}
+
 export interface BrowseQuery {
   sourceId: string;
   categoryId: string | null;
@@ -122,6 +136,7 @@ export interface BrowseQuery {
 
 export interface LibraryService {
   listCategories(sourceId: string, opts?: { refresh?: boolean }): Promise<Category[]>;
+  listCategoriesWithMeta(sourceId: string, opts?: { refresh?: boolean }): Promise<CategoryListResult>;
   browse(query: BrowseQuery): Promise<PageResult<MediaItem>>;
   /**
    * 本地片库统一查询（HM-02B / 决策 U5）：读 `localWorks` 作品投影，keyset 游标续页。
@@ -854,6 +869,23 @@ function isNetworkError(e: unknown): boolean {
   return e.code === 'E_NETWORK' || e.code === 'E_TIMEOUT' || e.code === 'E_SOURCE_UNAVAILABLE';
 }
 
+/** 首屏可退回缓存的源侧故障；用户取消永远保持取消语义。 */
+function isBrowseCacheFallbackError(e: unknown): boolean {
+  if (!(e instanceof AppError) || isCanceled(e)) return false;
+  return (
+    isNetworkError(e) ||
+    e.code === 'E_HTTP_404' ||
+    e.code === 'E_HTTP_429' ||
+    e.code === 'E_HTTP_5XX' ||
+    e.code === 'E_AUTH' ||
+    e.code === 'E_HTTP_403' ||
+    e.code === 'E_PARSE' ||
+    e.code === 'E_UNSUPPORTED_FORMAT' ||
+    e.code === 'E_SOURCE_BUSY' ||
+    e.code === 'E_SOURCE_DISABLED'
+  );
+}
+
 /**
  * OPT-04：读取当前搜索预算档位（settings 内存缓存，读失败回落默认 = 既有行为）。
  * 档位只缩放单源超时，不改变「单源失败计入 failed 列表」的语义。
@@ -1452,24 +1484,39 @@ async function loadLastWatchedTimes(): Promise<{ byWork: Map<string, number>; tr
   return { byWork, truncated };
 }
 
+async function listCategoriesWithMeta(
+  sourceId: string,
+  opts?: { refresh?: boolean },
+): Promise<CategoryListResult> {
+  const source = await requireSource(sourceId);
+  const cached = await categoryRepo.listBySource(sourceId);
+  if (!opts?.refresh && cached.length > 0) return { categories: cached, fromCache: true, error: null };
+
+  const adapter = await adapterFor(source);
+  try {
+    const remote = await adapter.listCategories(source);
+    await categoryRepo.replaceForSource(sourceId, remote);
+    return { categories: remote, fromCache: false, error: null };
+  } catch (e) {
+    const error = toErrorShape(e);
+    if (cached.length > 0) {
+      logger.warn('分类刷新失败，沿用缓存', { sourceId, error });
+      return { categories: cached, fromCache: true, error };
+    }
+    logger.warn('分类加载失败且无缓存', { sourceId, error });
+    return { categories: [], fromCache: false, error };
+  }
+}
+
 export const libraryService: LibraryService = {
   async listCategories(sourceId, opts): Promise<Category[]> {
-    const source = await requireSource(sourceId);
-    const cached = await categoryRepo.listBySource(sourceId);
-    if (!opts?.refresh && cached.length > 0) return cached;
+    const result = await listCategoriesWithMeta(sourceId, opts);
+    if (result.error && !result.fromCache) throw result.error;
+    return result.categories;
+  },
 
-    const adapter = await adapterFor(source);
-    try {
-      const remote = await adapter.listCategories(source);
-      await categoryRepo.replaceForSource(sourceId, remote);
-      return remote;
-    } catch (e) {
-      if (cached.length > 0) {
-        logger.warn('分类刷新失败，沿用缓存', { sourceId, error: toErrorShape(e) });
-        return cached;
-      }
-      throw e;
-    }
+  async listCategoriesWithMeta(sourceId, opts): Promise<CategoryListResult> {
+    return listCategoriesWithMeta(sourceId, opts);
   },
 
   async browse(query): Promise<PageResult<MediaItem>> {
@@ -1505,6 +1552,8 @@ export const libraryService: LibraryService = {
           pageSize,
           total,
           hasMore: total > filtered.length,
+          fromCache: true,
+          cacheError: null,
         };
       }
     }
@@ -1515,7 +1564,15 @@ export const libraryService: LibraryService = {
       const cached = await mediaRepo.listBySource(query.sourceId, { limit: pageSize, offset: 0 });
       const filtered = applyFiltersLocally(hideDemo ? cached.filter((item) => !item.isDemo) : cached, query.filters);
       if (filtered.length > 0) {
-        return { items: filtered, page: 1, pageSize, total: filtered.length, hasMore: false };
+        return {
+          items: filtered,
+          page: 1,
+          pageSize,
+          total: filtered.length,
+          hasMore: false,
+          fromCache: true,
+          cacheError: null,
+        };
       }
       throw new AppError('E_NETWORK');
     }
@@ -1531,13 +1588,21 @@ export const libraryService: LibraryService = {
         : await adapter.browse(params);
       calibrateAlive(query.sourceId);
     } catch (e) {
-      if (query.page === 1 && isNetworkError(e)) {
-        // AC-28：刷新失败保留旧数据；指定分类时缓存无法还原分类维度，不返回全量
-        if (query.categoryId === null) {
-          const cached = await mediaRepo.listBySource(query.sourceId, { limit: pageSize, offset: 0 });
-          if (cached.length > 0) {
-            return { items: applyFiltersLocally(cached, query.filters), page: 1, pageSize, total: cached.length, hasMore: false };
-          }
+      if (query.page === 1 && isBrowseCacheFallbackError(e) && query.categoryId === null) {
+        // AC-28：刷新失败保留旧数据。除网络/超时外，坏格式、5xx、认证失效也优先给一份
+        // 可浏览的旧内容；真实故障随 cacheError 返回，界面负责说明这是缓存而不是本次源数据。
+        const cached = await mediaRepo.listBySource(query.sourceId, { limit: pageSize, offset: 0 });
+        const usable = hideDemo ? cached.filter((item) => !item.isDemo) : cached;
+        if (usable.length > 0) {
+          return {
+            items: applyFiltersLocally(usable, query.filters),
+            page: 1,
+            pageSize,
+            total: usable.length,
+            hasMore: false,
+            fromCache: true,
+            cacheError: toErrorShape(readableSourceError(e)),
+          };
         }
       }
       throw readableSourceError(e);

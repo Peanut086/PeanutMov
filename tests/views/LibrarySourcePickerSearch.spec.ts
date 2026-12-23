@@ -44,18 +44,27 @@ vi.mock('@/services/sourceService', () => ({
   },
 }));
 
+const libraryMocks = vi.hoisted(() => {
+  const listCategories = vi.fn(async () => []);
+  return {
+    browse: vi.fn(async () => ({ items: [], total: 0, page: 1, pageSize: 20, hasMore: false })),
+    listCategories,
+    listCategoriesWithMeta: vi.fn(async () => ({
+      categories: await listCategories(),
+      fromCache: false,
+      error: null,
+    })),
+    listAreas: vi.fn(async () => []),
+    listRecent: vi.fn(async () => []),
+    pickFallbackSource: vi.fn(async () => null),
+  };
+});
+
 vi.mock('@/services/libraryService', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@/services/libraryService')>();
   return {
     ...mod,
-    libraryService: {
-      ...mod.libraryService,
-      browse: vi.fn(async () => ({ items: [], total: 0, page: 1, pageSize: 20, hasMore: false })),
-      listCategories: vi.fn(async () => []),
-      listAreas: vi.fn(async () => []),
-      listRecent: vi.fn(async () => []),
-      pickFallbackSource: vi.fn(async () => null),
-    },
+    libraryService: { ...mod.libraryService, ...libraryMocks },
   };
 });
 

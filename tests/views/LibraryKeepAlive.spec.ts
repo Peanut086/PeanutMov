@@ -18,13 +18,21 @@ import { KeepAlive, defineComponent, h, nextTick } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const library = vi.hoisted(() => ({
-  browse: vi.fn(),
-  listCategories: vi.fn(async () => []),
-  listAreas: vi.fn(async () => []),
-  listRecent: vi.fn(async () => []),
-  pickFallbackSource: vi.fn(async () => null),
-}));
+const library = vi.hoisted(() => {
+  const listCategories = vi.fn(async () => []);
+  return {
+    browse: vi.fn(),
+    listCategories,
+    listCategoriesWithMeta: vi.fn(async () => ({
+      categories: await listCategories(),
+      fromCache: false,
+      error: null,
+    })),
+    listAreas: vi.fn(async () => []),
+    listRecent: vi.fn(async () => []),
+    pickFallbackSource: vi.fn(async () => null),
+  };
+});
 
 vi.mock('@/services/libraryService', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@/services/libraryService')>();

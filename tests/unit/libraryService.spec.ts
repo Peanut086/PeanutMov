@@ -18,6 +18,7 @@ import { sourceService } from '@/services/sourceService';
 import { sourceRegistry } from '@/sources/registry';
 import { categoryIdFor } from '@/sources/base/normalize';
 import { mediaRepo } from '@/db/repositories/mediaRepo';
+import { categoryRepo } from '@/db/repositories/categoryRepo';
 import { episodeRepo } from '@/db/repositories/episodeRepo';
 import { lineRepo } from '@/db/repositories/lineRepo';
 import { beginPlaybackDemand, endPlaybackDemand } from '@/services/prewarmState';
@@ -204,6 +205,90 @@ describe('媒体库服务 browse（BUG-01 分类过滤）', () => {
         pageSize: PAGE_SIZE,
       }),
     ).rejects.toMatchObject({ code: 'E_NETWORK' });
+  });
+
+  it('首屏刷新遇到坏格式：退回缓存并携带原始故障', async () => {
+    const browseSpy = vi.spyOn(sourceRegistry.get('demo'), 'browse').mockRejectedValueOnce(
+      new AppError('E_PARSE', '响应不是 JSON'),
+    );
+
+    const result = await libraryService.browse({
+      sourceId: DEMO_SOURCE_ID,
+      categoryId: null,
+      filters: NO_FILTERS,
+      page: 1,
+      pageSize: PAGE_SIZE,
+      refresh: true,
+    });
+
+    expect(browseSpy).toHaveBeenCalledTimes(1);
+    expect(result.items).toHaveLength(DEMO_ITEMS.length);
+    expect(result.fromCache).toBe(true);
+    expect(result.cacheError).toMatchObject({ code: 'E_PARSE' });
+  });
+
+  it('首屏刷新遇到 5xx：退回缓存而不是整页失败', async () => {
+    vi.spyOn(sourceRegistry.get('demo'), 'browse').mockRejectedValueOnce(
+      new AppError('E_HTTP_5XX', '上游服务异常'),
+    );
+
+    const result = await libraryService.browse({
+      sourceId: DEMO_SOURCE_ID,
+      categoryId: null,
+      filters: NO_FILTERS,
+      page: 1,
+      pageSize: PAGE_SIZE,
+      refresh: true,
+    });
+
+    expect(result.items).toHaveLength(DEMO_ITEMS.length);
+    expect(result.fromCache).toBe(true);
+    expect(result.cacheError).toMatchObject({ code: 'E_HTTP_5XX' });
+  });
+});
+
+describe('媒体库服务分类状态（批次 B）', () => {
+  beforeEach(async () => {
+    await resetAll();
+    setOnline(true);
+    await seedDemoData();
+  });
+
+  afterEach(() => {
+    setOnline(true);
+  });
+
+  it('回源失败但有分类缓存时沿用缓存并回报错误', async () => {
+    const cached = await categoryRepo.listBySource(DEMO_SOURCE_ID);
+    expect(cached.length).toBeGreaterThan(0);
+    const adapter = sourceRegistry.get('demo');
+    vi.spyOn(adapter, 'listCategories').mockRejectedValue(
+      new AppError('E_HTTP_403', '分类接口拒绝访问'),
+    );
+
+    const result = await libraryService.listCategoriesWithMeta(DEMO_SOURCE_ID, { refresh: true });
+    expect(result.categories.map((category) => category.name)).toEqual(cached.map((category) => category.name));
+    expect(result.fromCache).toBe(true);
+    expect(result.error).toMatchObject({ code: 'E_HTTP_403' });
+    await expect(libraryService.listCategories(DEMO_SOURCE_ID, { refresh: true })).resolves.toHaveLength(
+      cached.length,
+    );
+  });
+
+  it('回源失败且无分类缓存时结构化回报空分类与错误', async () => {
+    await categoryRepo.replaceForSource(DEMO_SOURCE_ID, []);
+    const adapter = sourceRegistry.get('demo');
+    vi.spyOn(adapter, 'listCategories').mockRejectedValue(
+      new AppError('E_PARSE', '分类响应不是合法 JSON'),
+    );
+
+    const result = await libraryService.listCategoriesWithMeta(DEMO_SOURCE_ID, { refresh: true });
+    expect(result.categories).toEqual([]);
+    expect(result.fromCache).toBe(false);
+    expect(result.error).toMatchObject({ code: 'E_PARSE' });
+    await expect(libraryService.listCategories(DEMO_SOURCE_ID, { refresh: true })).rejects.toMatchObject({
+      code: 'E_PARSE',
+    });
   });
 });
 

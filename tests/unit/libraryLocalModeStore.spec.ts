@@ -73,6 +73,17 @@ vi.mock('@/services/sourceService', () => ({
 
 const browseMock = vi.hoisted(() => vi.fn());
 const queryMock = vi.hoisted(() => vi.fn());
+const categoryMocks = vi.hoisted(() => {
+  const listCategories = vi.fn(async () => []);
+  return {
+    listCategories,
+    listCategoriesWithMeta: vi.fn(async () => ({
+      categories: await listCategories(),
+      fromCache: false,
+      error: null,
+    })),
+  };
+});
 
 vi.mock('@/services/libraryService', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@/services/libraryService')>();
@@ -82,7 +93,8 @@ vi.mock('@/services/libraryService', async (importOriginal) => {
       ...mod.libraryService,
       browse: browseMock,
       queryLocalLibrary: queryMock,
-      listCategories: vi.fn(async () => []),
+      listCategories: categoryMocks.listCategories,
+      listCategoriesWithMeta: categoryMocks.listCategoriesWithMeta,
       listAreas: vi.fn(async () => []),
       listRecent: vi.fn(async () => []),
       pickFallbackSource: vi.fn(async () => null),

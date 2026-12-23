@@ -29,6 +29,10 @@ export interface PageResult<T> {
   pageSize: number;
   total: number | null;
   hasMore: boolean;
+  /** 结果来自本地缓存而不是本次源侧请求 */
+  fromCache?: boolean;
+  /** 本次回源失败但仍成功展示缓存时的原始错误 */
+  cacheError?: AppErrorShape | null;
 }
 
 export interface BrowseParams extends PageQuery {

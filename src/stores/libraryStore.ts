@@ -6,8 +6,12 @@
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 
-import { libraryService } from '@/services/libraryService';
-import { EMPTY_LIBRARY_FILTERS, markSourceFailedByError } from '@/services/libraryService';
+import {
+  libraryService,
+  EMPTY_LIBRARY_FILTERS,
+  markSourceFailedByError,
+  type CategoryListResult,
+} from '@/services/libraryService';
 import { localWorkProjectionService, type LocalWorkRootState } from '@/services/localWorkProjectionService';
 import {
   buildTailSuggestions,
@@ -66,6 +70,16 @@ export const useLibraryStore = defineStore('library', () => {
   const hasMore = ref(false);
   const state = ref<LoadState>('idle');
   const error = ref<AppErrorShape | null>(null);
+  const categoryState = ref<LoadState>('idle');
+  const categoryError = ref<AppErrorShape | null>(null);
+  const categoriesFromCache = ref(false);
+  const itemsFromCache = ref(false);
+  const itemsCacheError = ref<AppErrorShape | null>(null);
+  /**
+   * 自动换源策略。手动选源时进入 `manual`，避免用户明确点开的坏源在首屏失败后
+   * 立刻被悄悄换成另一个源；其它入口保持既有 `auto`。
+   */
+  const fallbackPolicy = ref<'auto' | 'manual'>('auto');
 
   /** 当前源缓存推导的地区选项（筛选面板用；源侧 filter 配置优先，此处兜底） */
   const areaOptions = ref<string[]>([]);
@@ -452,12 +466,14 @@ export const useLibraryStore = defineStore('library', () => {
   async function openSource(
     sourceId: string | null,
     hydrate?: { categoryId?: string | null; filters?: Partial<LibraryFilters> },
+    opts?: { allowFallback?: boolean },
   ): Promise<void> {
     if (localMode.value) {
       localController?.abort();
       localController = null;
       localMode.value = false;
     }
+    fallbackPolicy.value = opts?.allowFallback === false ? 'manual' : 'auto';
     if (sourceId !== null) clearFallbackPairsOf(sourceId);
     await sourceStore.load();
     await sourceStore.select(sourceId);
@@ -468,6 +484,11 @@ export const useLibraryStore = defineStore('library', () => {
     page.value = 0;
     hasMore.value = false;
     categories.value = [];
+    categoryState.value = 'idle';
+    categoryError.value = null;
+    categoriesFromCache.value = false;
+    itemsFromCache.value = false;
+    itemsCacheError.value = null;
     areaOptions.value = [];
     await loadCategories(false);
     // 地址里的分类在源上已经不存在时（`loadCategories` 会剔掉它），绑在那个分类上的
@@ -490,21 +511,42 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
+  async function loadCategoriesMeta(sourceId: string, refresh: boolean): Promise<CategoryListResult> {
+    const withMeta = (libraryService as Partial<typeof libraryService>).listCategoriesWithMeta;
+    if (typeof withMeta === 'function') return withMeta.call(libraryService, sourceId, { refresh });
+
+    try {
+      const categories = await libraryService.listCategories(sourceId, { refresh });
+      return { categories, fromCache: false, error: null };
+    } catch (e) {
+      return { categories: [], fromCache: false, error: toErrorShape(e) };
+    }
+  }
+
   async function loadCategories(refresh = false): Promise<void> {
     const sourceId = activeSourceId();
     if (!sourceId) {
       categories.value = [];
+      categoryState.value = 'idle';
+      categoryError.value = null;
+      categoriesFromCache.value = false;
       return;
     }
-    try {
-      categories.value = await libraryService.listCategories(sourceId, { refresh });
-      if (currentCategoryId.value && !categories.value.some((c) => c.id === currentCategoryId.value)) {
-        currentCategoryId.value = null;
-      }
-    } catch (e) {
-      // 分类失败不改变列表状态，仅记录错误（页面仍可展示"全部"）
-      error.value = toErrorShape(e);
-      categories.value = [];
+    categoryState.value = 'loading';
+    const result = await loadCategoriesMeta(sourceId, refresh);
+    categories.value = result.categories;
+    categoryError.value = result.error;
+    categoriesFromCache.value = result.fromCache;
+
+    if (currentCategoryId.value && !categories.value.some((c) => c.id === currentCategoryId.value)) {
+      currentCategoryId.value = null;
+    }
+    if (result.error && categories.value.length === 0) {
+      categoryState.value = 'error';
+    } else if (categories.value.length === 0) {
+      categoryState.value = 'empty';
+    } else {
+      categoryState.value = 'success';
     }
   }
 
@@ -775,6 +817,7 @@ export const useLibraryStore = defineStore('library', () => {
    * 全部条件满足才返回替代源 id：在线、源侧故障码、会话内该组合未尝试过、存在候选。
    * 副作用：落库失败态 → 选中替代源 → 发 Toast（**必须**，不得静默切换）。
    * 返回 null 时调用方**原样抛出原始错误**（不改 code、不包装）。
+   * `allowSwitch` 为 false 时只记录真实故障，保留用户明确选择的源。
    *
    * HM-03A 带上 `signal`：被取消的请求根本走不到这里（调用方先判），但一旦进入，
    * `markSourceFailedByError` 记的是**源侧真实故障**，照旧落库；切源、`fallbackPairs` 登记和
@@ -785,6 +828,7 @@ export const useLibraryStore = defineStore('library', () => {
     failedSourceId: string,
     cause: unknown,
     signal?: AbortSignal,
+    allowSwitch = true,
   ): Promise<string | null> {
     if (!isOnline()) return null;
     const code = cause instanceof AppError ? cause.code : null;
@@ -792,7 +836,7 @@ export const useLibraryStore = defineStore('library', () => {
 
     // ① 先落库失败态（E_PARSE / E_UNSUPPORTED_FORMAT → bad_config，网络类 → unreachable）
     await markSourceFailedByError(failedSourceId, cause);
-    if (signal?.aborted) return null;
+    if (signal?.aborted || !allowSwitch) return null;
 
     // ② 只读查询候选；无候选不切换
     const fallback = await libraryService.pickFallbackSource(failedSourceId);
@@ -827,6 +871,8 @@ export const useLibraryStore = defineStore('library', () => {
       page.value = 0;
       hasMore.value = false;
       pendingBrowse = null;
+      itemsFromCache.value = false;
+      itemsCacheError.value = null;
       state.value = 'empty';
       return;
     }
@@ -836,6 +882,8 @@ export const useLibraryStore = defineStore('library', () => {
     pendingBrowse = { kind: 'first', controller };
     state.value = refresh ? 'refreshing' : 'loading';
     error.value = null;
+    itemsFromCache.value = false;
+    itemsCacheError.value = null;
     try {
       let result: PageResult<MediaItem>;
       try {
@@ -850,10 +898,15 @@ export const useLibraryStore = defineStore('library', () => {
         });
       } catch (e) {
         if (seq !== requestSeq || controller.signal.aborted) return;
-        const fallbackId = await tryFallbackSource(sourceId, e, controller.signal);
+        const fallbackId = await tryFallbackSource(
+          sourceId,
+          e,
+          controller.signal,
+          fallbackPolicy.value === 'auto',
+        );
         // 取消/过期发生在换源途中：不再切源，也不让旧请求写状态
         if (seq !== requestSeq || controller.signal.aborted) return;
-        // 无候选 / 防抖命中 / 非源侧故障 → 原样抛出，保持既有错误语义
+        // 无候选 / 防抖命中 / 非源侧故障 / 用户明确选源 → 原样抛出，保持既有错误语义
         if (fallbackId === null) throw e;
         // 切换后重跑分类 + 第 1 页，**只重试一次**（第二次失败不再切换）
         await loadCategories(false);
@@ -872,10 +925,14 @@ export const useLibraryStore = defineStore('library', () => {
       items.value = result.items;
       page.value = 1;
       hasMore.value = result.hasMore;
+      itemsFromCache.value = result.fromCache === true;
+      itemsCacheError.value = result.cacheError ?? null;
       state.value = result.items.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== requestSeq || controller.signal.aborted) return;
       error.value = toErrorShape(e);
+      itemsFromCache.value = false;
+      itemsCacheError.value = null;
       state.value = error.value.code === 'E_NETWORK' ? 'offline' : 'error';
     } finally {
       if (sourceController === controller) sourceController = null;
@@ -912,10 +969,13 @@ export const useLibraryStore = defineStore('library', () => {
       // CHG-14：去重后新增 0 条（服务端忽略 pg 重复返回/已到底）→ 强制停止，
       // 防止无限滚动对同一页反复请求
       hasMore.value = result.hasMore && fresh.length > 0;
+      if (typeof result.fromCache === 'boolean') itemsFromCache.value = result.fromCache;
+      if (result.cacheError !== undefined) itemsCacheError.value = result.cacheError;
       state.value = items.value.length === 0 ? 'empty' : 'success';
     } catch (e) {
       if (seq !== requestSeq || controller.signal.aborted) return;
       error.value = toErrorShape(e);
+      itemsCacheError.value = null;
       state.value = items.value.length > 0 ? 'success' : 'error';
     } finally {
       if (sourceController === controller) sourceController = null;
@@ -1485,6 +1545,12 @@ export const useLibraryStore = defineStore('library', () => {
     hasMore,
     state,
     error,
+    categoryState,
+    categoryError,
+    categoriesFromCache,
+    itemsFromCache,
+    itemsCacheError,
+    fallbackPolicy,
     searchKeyword,
     searchResults,
     searchResultsAll,
