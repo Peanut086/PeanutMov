@@ -133,6 +133,19 @@ export async function listSidecarsForVideo(
   return out;
 }
 
+/**
+ * 只知道视频 `fileId` 时的同一件事：归属根从索引里读出来，不要求调用方自己带 `rootId`。
+ *
+ * 存在的理由是深链：播放器与片库的行手里有 `fileId`，`rootId` 在一次播放的上下文里未必留着
+ * （多根时它属于命中的那个文件，不属于页面）。让每个入口自己去补 `rootId`，等于把索引的
+ * 主键结构漏给界面，且漏了也只会静默列出另一根的同名目录。
+ */
+export async function listSidecarsForFile(videoFileId: string): Promise<LocalSubtitleCandidate[]> {
+  const video = await localFileRepo.get(videoFileId);
+  if (!video) return [];
+  return listSidecarsForVideo(video.rootId, videoFileId);
+}
+
 /* ---------------- 读取 ---------------- */
 
 /**

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { localFileRepo } from '@/db/repositories/localFileRepo';
 import { localRootRepo } from '@/db/repositories/localRootRepo';
 import {
+  listSidecarsForFile,
   listSidecarsForVideo,
   loadSidecarSubtitle,
   sidecarBindingKey,
@@ -255,6 +256,35 @@ describe('listSidecarsForVideo：候选发现', () => {
     const out = await listSidecarsForVideo(ROOT_ID, videoId);
     expect(out[0].revision).toBe(1);
     expect(sidecarTrackId(out[0].fileId, out[0].revision)).toBe(`sidecar:${out[0].fileId}:r1`);
+  });
+});
+
+describe('listSidecarsForFile：只有 fileId 时自己反查归属根', () => {
+  it('播放器与片库只带 fileId 进来也能列全，结果与自带 rootId 同形', async () => {
+    const { videoId } = await seedLib('Movies/movie.mkv', [
+      row({ relativePath: 'Movies/movie.zh.srt', kind: 'subtitle' }),
+      row({ relativePath: 'Movies/movie.en.srt', kind: 'subtitle' }),
+    ]);
+    const byFile = await listSidecarsForFile(videoId);
+    expect(byFile.map((c) => c.name)).toEqual(['movie.en.srt', 'movie.zh.srt']);
+    expect(byFile).toEqual(await listSidecarsForVideo(ROOT_ID, videoId));
+  });
+
+  it('条目不存在时回空数组而不是抛（深链带来的 id 可能已经删了）', async () => {
+    await seedLib();
+    expect(await listSidecarsForFile('nope')).toEqual([]);
+  });
+
+  it('归属根取自条目本身：另一根里的同名侧车不会被当成这一部的', async () => {
+    await seedLib();
+    const otherRoot = 'root-2';
+    const video = row({ relativePath: 'Movies/x.mkv', kind: 'video', rootId: otherRoot });
+    const mine = row({ relativePath: 'Movies/x.zh.srt', kind: 'subtitle', rootId: otherRoot });
+    // 主根下的同名词条：若反查漏掉、拿页面以为的根去列，就会挂上这条别人的字幕
+    const decoy = row({ relativePath: 'Movies/x.zh.srt', kind: 'subtitle' });
+    await localFileRepo.putBatch([video, mine, decoy]);
+    const out = await listSidecarsForFile(video.id);
+    expect(out.map((c) => c.fileId)).toEqual([mine.id]);
   });
 });
 

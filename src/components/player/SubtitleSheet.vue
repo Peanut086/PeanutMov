@@ -7,14 +7,19 @@
  * - 本地字幕文件选择（Android 走系统选择器）：`.srt/.ass/.ssa/.vtt`，`.sub` 位图字幕明说不支持
  * - **当前字幕修正**：编码手选（答得出「自动判定 / 你指定的 / 未能确认」）+ 该轨独立偏移
  * - **双语副轨**（X11）：从已挂载的轨里再选一条钉在画面顶部，候选排除主轨本身；这条不提供修正入口
+ * - **字幕工作台存档**（F03）：把工作台存进本机字幕目录的那些条挂上当前播放，走的是与
+ *   「选择本地字幕文件」完全同一条通道（同一条 `local-file` 事件 → `SubtitleManager.addLocal`）
  * - 字幕样式：字号（小/中/大）、颜色（白/黄）、背景（半透明黑/无）
  * - 全局时间偏移 −5s ~ +5s（步进 0.5s），单条 −60s ~ +60s（外挂字幕常见整片差几十秒）
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
-import type { SubtitleSettings, SubtitleTrack } from '@/types';
+import type { SavedSubtitleTrack, SubtitleSettings, SubtitleTrack } from '@/types';
 import type { SubtitleCharset } from '@/player/subtitleCodec';
 import type { AssDocument } from '@/player/assTypes';
+
+import { toErrorShape } from '@/shared/errors';
+import { subtitleWorkbenchService } from '@/services/subtitleWorkbenchService';
 
 import {
   SUBTITLE_CHARSET_LABELS,
@@ -41,8 +46,16 @@ const props = withDefaults(
      * 只用来把「样式未还原」那句话收窄到真正降级挂载的那条——结构化渲染接管后它已不成立。
      */
     assDoc?: AssDocument | null;
+    /**
+     * 一键挂载之外的另一件事：把「现在放的这部」带进字幕工作台。
+     * 只有本地点播（locator 认出了具体文件）才给 `localFileId`，其余入口留空 = 不显示这条链接。
+     */
+    localFileId?: string | null;
+    localWorkKey?: string | null;
+    localTitle?: string;
+    localEpisode?: number | null;
   }>(),
-  { failedIds: () => [], assDoc: null, secondaryId: null },
+  { failedIds: () => [], assDoc: null, secondaryId: null, localFileId: null, localWorkKey: null, localTitle: '', localEpisode: null },
 );
 
 const emit = defineEmits<{
@@ -64,6 +77,76 @@ const emit = defineEmits<{
 const fileInputRef = ref<HTMLInputElement | null>(null);
 /** 手动外挂文件的编码档（文件还没挂上，所以是本组件的临时状态，`null` = 自动） */
 const pendingCharset = ref<SubtitleCharset | null>(null);
+
+/* ---------------- F03：字幕工作台存档的一键挂载 ---------------- */
+
+/** 面板里最多列几条：台账上限 100 条，全铺开没人看完，剩下的由界面上那句话指向工作台 */
+const ARCHIVE_LIMIT = 8;
+
+const archive = ref<SavedSubtitleTrack[]>([]);
+const archiveTruncated = ref(false);
+const archiveNote = ref<string | null>(null);
+const mountingKey = ref<string | null>(null);
+/**
+ * 这台设备有没有「本机字幕目录」。Web 端台账里的行没有 `fileName`，挂不上，
+ * 所以整块不出现——给一个点了只会报错的入口，比没有入口更糟。
+ */
+const archiveAvailable = computed(() => subtitleWorkbenchService.canSaveLocally());
+
+function rowKey(row: SavedSubtitleTrack): string {
+  return `${row.contentHash}-${row.language}`;
+}
+
+async function loadArchive(): Promise<void> {
+  if (!archiveAvailable.value) return;
+  try {
+    const rows = await subtitleWorkbenchService.listSaved();
+    archive.value = [...rows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, ARCHIVE_LIMIT);
+    archiveTruncated.value = rows.length > ARCHIVE_LIMIT;
+    archiveNote.value = null;
+  } catch (e) {
+    archive.value = [];
+    archiveNote.value = toErrorShape(e).message;
+  }
+}
+
+/** 每次打开面板重读台账：在别的页面存过或删过，这里不能还停在上一份 */
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) void loadArchive();
+  },
+  { immediate: true },
+);
+
+/**
+ * 挂上台账里的一条。刻意复用「选择本地字幕文件」那一条通道（同一条 `local-file` 事件、
+ * 同一个 `SubtitleManager.addLocal`）：不新开挂载口、不碰播放器状态机，面板之外的行为
+ * 与用户自己挑文件完全一致——包括那条字幕因此没有稳定 `bindingKey`，修正只活到本次播放。
+ */
+async function mountSaved(row: SavedSubtitleTrack): Promise<void> {
+  if (!row.fileName || mountingKey.value) return;
+  mountingKey.value = rowKey(row);
+  archiveNote.value = null;
+  try {
+    const text = await subtitleWorkbenchService.readSavedText(row.fileName);
+    const ext = row.fileName.endsWith('.vtt') ? 'vtt' : 'srt';
+    const name = `${subtitleWorkbenchService.safeFileName(row.label) || 'subtitle'}.${ext}`;
+    emit('local-file', new File([text], name, { type: 'text/plain' }), null);
+  } catch (e) {
+    archiveNote.value = toErrorShape(e).message;
+  } finally {
+    mountingKey.value = null;
+  }
+}
+
+/** 带去工作台的深链参数：只带身份（文件号 / 作品号 / 片名 / 集号），不带地址也不带内容 */
+const workbenchQuery = computed(() => ({
+  ...(props.localFileId ? { fileId: props.localFileId } : {}),
+  ...(props.localWorkKey ? { workKey: props.localWorkKey } : {}),
+  ...(props.localTitle ? { title: props.localTitle } : {}),
+  ...(props.localEpisode ? { episode: String(props.localEpisode) } : {}),
+}));
 
 const hasTracks = computed(() => props.tracks.length > 0);
 const activeTrack = computed(
@@ -337,6 +420,45 @@ function setBackground(background: SubtitleSettings['background']): void {
         }}
       </p>
       <p class="subtitle-block__empty">`.sub` 是位图字幕（VobSub），需要配套的 `.idx`，本播放器不能挂载。</p>
+    </div>
+
+    <div v-if="archiveAvailable" class="subtitle-block" data-test="workbench-archive">
+      <h3 class="subtitle-block__title">字幕工作台存档</h3>
+      <p v-if="!archive.length && !archiveNote" class="subtitle-block__empty" data-test="archive-empty">
+        这台设备的字幕目录里还没有存好的字幕。
+      </p>
+      <ul v-else class="subtitle-archive">
+        <li v-for="row in archive" :key="rowKey(row)">
+          <button
+            class="subtitle-archive__btn"
+            type="button"
+            :disabled="mountingKey !== null"
+            :data-test="`archive-mount-${row.contentHash}-${row.language}`"
+            @click="mountSaved(row)"
+          >
+            <span class="subtitle-archive__label">{{ row.label }}</span>
+            <span class="subtitle-archive__meta">{{ row.language }} · {{ row.cueCount }} 条</span>
+          </button>
+        </li>
+      </ul>
+      <p v-if="archiveTruncated" class="subtitle-block__empty">
+        只列出最近 {{ archive.length }} 条，其余的去工作台看。
+      </p>
+      <p v-if="archiveNote" class="subtitle-block__empty" data-test="archive-note">{{ archiveNote }}</p>
+      <p class="subtitle-block__empty">
+        挂上后按本地字幕处理：这条没有稳定身份，编码与偏移修正只对本次播放有效；文件留在本机，
+        工作台里删掉它也不影响已经挂上的这条。
+      </p>
+      <div v-if="localFileId" class="subtitle-actions">
+        <button
+          class="btn btn--secondary btn--sm"
+          type="button"
+          data-test="archive-goto-workbench"
+          @click="$router.push({ name: 'subtitle-workbench', query: workbenchQuery })"
+        >
+          带着这部片去工作台
+        </button>
+      </div>
     </div>
 
     <div v-if="showSecondary" class="subtitle-block">
@@ -740,5 +862,41 @@ function setBackground(background: SubtitleSettings['background']): void {
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-3);
+}
+
+/* 工作台存档行：与「字幕轨道」同一行高与分隔，但用独立类名，别混进轨道列表的取数口径 */
+.subtitle-archive {
+  display: flex;
+  flex-direction: column;
+}
+
+.subtitle-archive__btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--color-divider);
+  color: var(--color-text-primary);
+  font: var(--text-label-strong);
+  text-align: left;
+}
+
+.subtitle-archive__btn:disabled {
+  color: var(--color-text-disabled);
+}
+
+.subtitle-archive__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle-archive__meta {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
 }
 </style>

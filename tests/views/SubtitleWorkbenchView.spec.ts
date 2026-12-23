@@ -29,6 +29,7 @@ const h = vi.hoisted(() => ({
   exportSubtitle: vi.fn(),
   searchOnlineSubtitles: vi.fn(),
   listSidecarsForVideo: vi.fn(),
+  listSidecarsForFile: vi.fn(),
   translateCues: vi.fn(),
   peekTranslateCache: vi.fn(),
   clearTranslationCache: vi.fn(),
@@ -60,7 +61,10 @@ vi.mock('@/services/subtitleWorkbenchService', () => ({
   exportSubtitle: h.exportSubtitle,
 }));
 vi.mock('@/services/subtitleProviderService', () => ({ searchOnlineSubtitles: h.searchOnlineSubtitles }));
-vi.mock('@/services/localSubtitleService', () => ({ listSidecarsForVideo: h.listSidecarsForVideo }));
+vi.mock('@/services/localSubtitleService', () => ({
+  listSidecarsForVideo: h.listSidecarsForVideo,
+  listSidecarsForFile: h.listSidecarsForFile,
+}));
 vi.mock('@/services/aiSubtitleService', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/services/aiSubtitleService');
   return {
@@ -184,6 +188,7 @@ beforeEach(() => {
   h.clearTranslationCache.mockResolvedValue(undefined);
   h.updateSubtitleProvider.mockResolvedValue(undefined);
   h.listSidecarsForVideo.mockResolvedValue([]);
+  h.listSidecarsForFile.mockResolvedValue([]);
   h.searchOnlineSubtitles.mockResolvedValue({ hits: [hit], dropped: 0, message: null });
   h.exportSubtitle.mockResolvedValue({ ok: true, message: '已交给系统分享面板' });
   h.saveTrack.mockResolvedValue({ ok: true, row: savedRow, message: '已存到本机字幕目录' });
@@ -236,6 +241,26 @@ describe('载入三条路', () => {
     await flushPromises();
     expect(h.loadFromSidecar).toHaveBeenCalledWith(expect.objectContaining({ fileId: 'sub-1' }));
     expect(wrapper.find('[data-test="cue-count"]').exists()).toBe(true);
+  });
+
+  it('只带 ?fileId= 进来也列侧车：归属根由服务层反查，界面不必自己带 rootId', async () => {
+    h.query = { fileId: 'video-9' };
+    h.listSidecarsForFile.mockResolvedValue([candidateOf('sub-7', 'movie.zh.srt')]);
+    const wrapper = await mountView();
+    await flushPromises();
+    expect(h.listSidecarsForFile).toHaveBeenCalledWith('video-9');
+    expect(h.listSidecarsForVideo).not.toHaveBeenCalled();
+    await wrapper.find('[data-test="open-sidecars"]').trigger('click');
+    expect(wrapper.text()).toContain('movie.zh.srt');
+  });
+
+  it('带片子进来但目录里没配得上时说「这个目录里没有」，不退回「没带片子」那句', async () => {
+    h.query = { fileId: 'video-9' };
+    const wrapper = await mountView();
+    await flushPromises();
+    await wrapper.find('[data-test="open-sidecars"]').trigger('click');
+    expect(wrapper.find('[data-test="sidecar-scoped-empty"]').text()).toContain('没有配得上的字幕');
+    expect(wrapper.find('[data-test="sidecar-empty"]').exists()).toBe(false);
   });
 
   it('没带片子进来说的是"这页没带片子"，不谎报那个目录没有字幕', async () => {

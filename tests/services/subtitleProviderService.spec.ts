@@ -137,6 +137,22 @@ describe('命中的归一与丢弃', () => {
     expect(out.dropped).toBe(5);
   });
 
+  it('超长地址整条判废，不截一段留给用户点了才发现取不到', async () => {
+    await configureProvider();
+    json([{ ...hit, id: 'long', url: `https://subs.test/${'a'.repeat(1_000)}.srt` }]);
+    const out = await searchOnlineSubtitles({ title: 'x' });
+    expect(out.hits).toEqual([]);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('回空列表也给一句话，不让界面点了搜索之后静默变空', async () => {
+    await configureProvider();
+    json({ results: [] });
+    const out = await searchOnlineSubtitles({ title: 'x' });
+    expect(out.hits).toEqual([]);
+    expect(out.message).toBe('端点通了，但没有回可用的字幕');
+  });
+
   it('根结构不是列表时报"形状不符"，而不是折叠成连不上', async () => {
     await configureProvider();
     json({ message: 'hello' });

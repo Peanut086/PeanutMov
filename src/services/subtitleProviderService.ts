@@ -29,6 +29,8 @@ import type { OnlineSearchOutcome, OnlineSubtitleHit } from '@/types';
 /** 搜索要快速失败，取文是一个文件的一次性读取，两者上限不同 */
 const SEARCH_TIMEOUT_MS = 12_000;
 const FETCH_TIMEOUT_MS = 20_000;
+/** 命中条目的地址长度上限：超过就整条判废（见 `safeUrl`） */
+const MAX_URL_CHARS = 1_000;
 
 /** 只放 host，不放路径与查询串 */
 function hostOf(url: string): string {
@@ -86,8 +88,10 @@ function formatOf(value: unknown, url: string): OnlineSubtitleHit['format'] | nu
 
 /** 必须是 http(s) 且长度合理：provider 回 `file:` / `javascript:` 一律判废 */
 function safeUrl(value: unknown): string {
-  const url = textOf(value, 1000);
-  return /^https?:\/\/\S+$/i.test(url) ? url : '';
+  const raw = typeof value === 'string' ? value.trim() : '';
+  // 超长不是"截一段用"：截出来的地址必然取不到内容，留着只会让用户点了才知道，判废反而让"字段不全"那句话说得清
+  if (raw.length > MAX_URL_CHARS) return '';
+  return /^https?:\/\/\S+$/i.test(raw) ? raw : '';
 }
 
 function hitsFrom(payload: unknown): { hits: OnlineSubtitleHit[]; dropped: number; capped: boolean } {
@@ -170,7 +174,11 @@ export async function searchOnlineSubtitles(
     return {
       hits,
       dropped,
-      message: capped ? `命中超过 ${SUBTITLE_PROVIDER_MAX_HITS} 条，只列出前面这些` : null,
+      message: capped
+        ? `命中超过 ${SUBTITLE_PROVIDER_MAX_HITS} 条，只列出前面这些`
+        : hits.length === 0
+          ? '端点通了，但没有回可用的字幕'
+          : null,
     };
   } catch (e) {
     const code = e instanceof AppError ? e.code : 'E_NETWORK';

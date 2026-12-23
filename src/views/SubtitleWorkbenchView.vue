@@ -27,7 +27,7 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { useToast } from '@/composables/useToast';
 import { SUBTITLE_CHARSET_LABELS, SUBTITLE_PREFERENCE_CHARSETS } from '@/services/subtitlePrefsService';
 import { SUBTITLE_LANG_NAMES, aiSubtitleService, peekTranslateCache, translateCues } from '@/services/aiSubtitleService';
-import { listSidecarsForVideo } from '@/services/localSubtitleService';
+import { listSidecarsForFile, listSidecarsForVideo } from '@/services/localSubtitleService';
 import { searchOnlineSubtitles } from '@/services/subtitleProviderService';
 import {
   canSaveLocally,
@@ -150,7 +150,7 @@ onMounted(() => {
   queryDraft.value.episode = String(route.query.episode ?? '');
   const fileId = String(route.query.fileId ?? '');
   const rootId = String(route.query.rootId ?? '');
-  if (fileId && rootId) void loadSidecars(rootId, fileId);
+  if (fileId) void loadSidecars(fileId, rootId || null);
 });
 
 onBeforeUnmount(() => {
@@ -245,9 +245,16 @@ function openSidecarPicker(): void {
   sidecarOpen.value = true;
 }
 
-async function loadSidecars(rootId: string, fileId: string): Promise<void> {
+/** 这一页有没有拿到片子身份去列过侧车：没有身份与"有身份但目录里没字幕"是两句话，不能合成一句 */
+const sidecarScoped = ref(false);
+
+async function loadSidecars(fileId: string, rootId?: string | null): Promise<void> {
   try {
-    sidecars.value = await listSidecarsForVideo(rootId, fileId);
+    sidecars.value = rootId
+      ? await listSidecarsForVideo(rootId, fileId)
+      : await listSidecarsForFile(fileId);
+    // 只在真列过一次之后才说"这个目录里没有"，取数失败有上面的报错说话
+    sidecarScoped.value = true;
   } catch (e) {
     sourceNote.value = toErrorShape(e).message;
   }
@@ -611,8 +618,11 @@ function setLang(code: string): void {
 
     <BottomSheet v-model="sidecarOpen" title="同目录字幕">
       <div class="wb-sheet">
-        <p v-if="!sidecars.length" class="wb-note" data-test="sidecar-empty">
-          这一页没有从片库带片子进来（需要 <code>?rootId=&amp;fileId=</code>），所以列不出同目录字幕。手边有字幕文件用「选本机文件」即可。
+        <p v-if="!sidecars.length && !sidecarScoped" class="wb-note" data-test="sidecar-empty">
+          这一页没有从片库带片子进来（带 <code>?fileId=</code> 即可，归属目录由本机索引反查），所以列不出同目录字幕。手边有字幕文件用「选本机文件」即可。
+        </p>
+        <p v-else-if="!sidecars.length" class="wb-note" data-test="sidecar-scoped-empty">
+          这部片所在的目录里没有配得上的字幕（只认与视频同名或带语言后缀的 <code>.srt</code> / <code>.ass</code> / <code>.ssa</code> / <code>.vtt</code>）。
         </p>
         <ul class="wb-list">
           <li v-for="row in sidecars" :key="row.fileId" class="wb-list__item">

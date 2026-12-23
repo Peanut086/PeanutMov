@@ -1893,6 +1893,26 @@ async function splitMergeClass(): Promise<void> {
             {{ radarPending ? '正在加入…' : '追这部剧（更新雷达）' }}
           </button>
         </li>
+        <!-- F03：字幕工作台的详情页入口。本页脚本已到行数上限，所以导航写在模板里；只带片名/集号/作品号，不带地址 -->
+        <li>
+          <button
+            class="sheet-list__item"
+            type="button"
+            data-test="detail-workbench-entry"
+            @click="
+              $router.push({
+                name: 'subtitle-workbench',
+                query: {
+                  ...(item?.title ? { title: item.title } : {}),
+                  ...(mediaId ? { workKey: mediaId } : {}),
+                  ...(progressRecord?.episodeNumber ? { episode: String(progressRecord.episodeNumber) } : {}),
+                },
+              })
+            "
+          >
+            去字幕工作台（在线搜索 / 修时间轴 / 翻译）
+          </button>
+        </li>
         <li><button class="sheet-list__item" type="button" @click="openMergeSheet">与其它作品合并…</button></li>
         <li v-if="mergeFoldedInto">
           <button class="sheet-list__item" type="button" @click="splitMerge(rawItem?.title ?? '')">
