@@ -12,6 +12,8 @@
  *   判死单次即沉底，判不出（超时/被 CORS 挡住）不记失败，探活结论按 URL 缓存 5 分钟；
  * - 离线跳过；
  * - 探测成功的地址进 resolvePlay 内存缓存（复用现有机制），点播放时零成本命中；
+ * - **W4 画质副产品**：探通的那条线路再读一次清单（3s 上限），把最高变体高度记进
+ *   `lineQualityService`——搜索页/详情页的画质角标与排序就靠这些攒出来的证据；
  * - **P0-1**：探测是后台活动，必须给真实点播让路——
  *   ① 逐条开探前查 `isPlaybackDemandInFlight()`，有用户在等播放就立即收手
  *   （否则探测与点播抢同一个爬虫串行闸门，用户看到的就是「该源正忙」）；
@@ -21,6 +23,7 @@
 import type { Episode, MediaItem, PlayLine } from '@/types';
 import { libraryService } from '@/services/libraryService';
 import { lineHealthService, lineKey } from '@/services/lineHealthService';
+import { lineQualityService } from '@/services/lineQualityService';
 import { rankLines } from '@/services/lineRanking';
 import { probeUrlLiveness, type LivenessResult } from '@/services/urlLivenessProbe';
 import { isPlaybackDemandInFlight } from '@/services/prewarmState';
@@ -29,6 +32,40 @@ import { logger } from '@/shared/logger';
 
 const PROBE_TIMEOUT_MS = 8000;
 const PROBE_BUDGET_MS = 15000;
+/** 清单只读头部就能拿到 RESOLUTION，给 3s：拿不到就当没有这条证据，不拖探测主流程 */
+const QUALITY_PROBE_TIMEOUT_MS = 3000;
+
+/**
+ * W4：从已解析出的地址顺手读一次清单，把最高变体高度记进画质记忆。
+ *
+ * 只在「这条线路已经探通」之后跑——判死的线路不值得再花一次请求；失败静默，
+ * 探测的本职是健康度，画质是副产品。非 HLS 没有清单可解析，直接跳过（引擎档位
+ * 由播放会话 `usePlaybackSession` 那条实测路负责）。
+ */
+async function recordManifestQuality(
+  item: MediaItem,
+  line: PlayLine,
+  resolved: { url: string; headers?: Record<string, string>; isLocal?: boolean; format?: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted || resolved.isLocal) return;
+  if (resolved.format !== 'hls' && !/\.m3u8(\?|$)/i.test(resolved.url)) return;
+  try {
+    const { probePlaylist } = await import('@/services/downloadPreflight');
+    const probe = await probePlaylist(resolved.url, resolved.headers, {
+      quality: 'max',
+      timeoutMs: QUALITY_PROBE_TIMEOUT_MS,
+      signal,
+    });
+    let height = 0;
+    for (const variant of probe.variants) height = Math.max(height, variant.resolution?.height ?? 0);
+    if (height > 0) {
+      lineQualityService.recordMeasured(item.sourceId, item.sourceItemId, line.name, height);
+    }
+  } catch (e) {
+    logger.debug('线路画质探测未完成', { lineId: line.id, error: (e as Error)?.message });
+  }
+}
 
 export interface ProbeContext {
   item: MediaItem;
@@ -130,6 +167,7 @@ export async function probeLines(ctx: ProbeContext): Promise<ProbeResult> {
 
       // `unknown`（超时 / CORS 挡住的裸读）不泼脏水，退回旧口径：以 resolvePlay 耗时记成功
       lineHealthService.recordSuccess(key, live.verdict === 'alive' ? live.latencyMs : resolveMs);
+      await recordManifestQuality(item, line, resolved, ctx.signal);
       successLineId = line.id;
       logger.debug('线路探测成功', {
         lineId: line.id,

@@ -8,7 +8,7 @@
  * 4. B3③：自动换线的 toast 要说「还剩几条」，且这个数取「候选队列剩余」与「本轮额度剩余」的较小值。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computed, ref, type Ref } from 'vue';
+import { computed, nextTick, ref, type Ref } from 'vue';
 
 const h = vi.hoisted(() => ({
   toastInfo: vi.fn(),
@@ -24,6 +24,9 @@ const h = vi.hoisted(() => ({
     duration: 0,
     engineKind: null as string | null,
   },
+  // 真 store 里 `qualities` 是 ref：桩件跟着用 ref，画质 watcher（W1/W2）才收得到变化
+  qualities: null as Ref<string[]> | null,
+  recordMeasured: vi.fn(),
   invalidatePlayCache: vi.fn(),
 }));
 
@@ -52,7 +55,16 @@ vi.mock('@/stores/playerStore', () => ({
     patch: (partial: Record<string, unknown>) => {
       if ('error' in partial) h.player.error = partial.error ?? null;
     },
+    // 真 store 里 `qualities` 是 ref，桩件跟着用 ref：画质 watcher（W1/W2）要靠它收到变化
+    get qualities(): string[] {
+      return h.qualities?.value ?? [];
+    },
   }),
+}));
+vi.mock('@/services/lineQualityService', async (importOriginal) => ({
+  // `heightOfQualityLabel` 用真实现（纯函数）：桩掉它等于把「哪份文案算读出高度」这段判定删掉
+  ...(await importOriginal<typeof import('@/services/lineQualityService')>()),
+  lineQualityService: { recordMeasured: h.recordMeasured },
 }));
 /*
  * 决策链服务只桩掉**有状态的那一半**（窗口与事件缓冲属于 `playTrace.spec.ts` 的口径），
@@ -199,6 +211,8 @@ beforeEach(() => {
   h.toastInfo.mockClear();
   h.logInfo.mockClear();
   h.invalidatePlayCache.mockClear();
+  h.recordMeasured.mockClear();
+  h.qualities = ref<string[]>([]);
   __resetFailoverSession();
 });
 
@@ -488,5 +502,55 @@ describe('兜底链事件的引擎链读数', () => {
 
     const failover = note.mock.calls.find((call) => call[0] === 'failover');
     expect(failover?.[2]).toMatchObject({ engineChain: 'video→native' });
+  });
+});
+
+/**
+ * W1／W2：引擎报出的档位就是这条线路的实测证据。
+ *
+ * 起播路径本来就读得到 `qualities`（hls 的 `level.height`、Exo 的 `Format.height` 都折成
+ * `1080p`／`4K` 这类文案），所以这里零额外请求。三条围栏：键用**线路名**（与健康记忆同
+ * 口径，`lineId` 写进去永远读不到）、读不出高度的文案不猜、没档位时一份证据都不写。
+ */
+describe('引擎档位的画质记档（W1/W2）', () => {
+  it('起播报出档位即按线路名记实测高度，取列表里最高那档', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.qualities!.value = ['480p', '1080p', '720p'];
+    await nextTick();
+
+    expect(h.recordMeasured).toHaveBeenCalledTimes(1);
+    expect(h.recordMeasured).toHaveBeenCalledWith('S1', 'remote-1', '线路一', 1080);
+  });
+
+  it('4K 文案按 4000 记（与版本侦探同一套换算）', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.qualities!.value = ['4K'];
+    await nextTick();
+
+    expect(h.recordMeasured).toHaveBeenCalledWith('S1', 'remote-1', '线路一', 4000);
+  });
+
+  it('读不出高度的文案不写证据（「蓝光原盘」不等于某一档）', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.qualities!.value = ['蓝光原盘', '自动'];
+    await nextTick();
+
+    expect(h.recordMeasured).not.toHaveBeenCalled();
+  });
+
+  it('线路名换了就记到新线路名下，不沿用上一条', async () => {
+    const c = setup({ lines: [BASE_LINES[1]!, ...BASE_LINES.slice(0, 1), ...BASE_LINES.slice(2)] });
+    usePlaybackSession(c.deps);
+
+    h.qualities!.value = ['720p'];
+    await nextTick();
+
+    expect(h.recordMeasured).toHaveBeenCalledWith('S1', 'remote-1', '线路二', 720);
   });
 });

@@ -1697,6 +1697,7 @@ async function splitMergeClass(): Promise<void> {
               :line-statuses="lineStatuses"
               :line-latencies="lineLatencies"
               :recommended-line-id="recommendedLineId"
+              :identity="{ sourceId: item?.sourceId ?? null, sourceItemId: item?.sourceItemId ?? null }"
               @update:model-value="onManualLineSelect"
             />
           </div>

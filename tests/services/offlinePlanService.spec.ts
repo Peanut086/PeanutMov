@@ -43,8 +43,10 @@ vi.mock('@/services/playbackProgressService', () => ({
 }));
 
 import { downloadRepo } from '@/db/repositories/downloadRepo';
+import { lineRepo } from '@/db/repositories/lineRepo';
 import { offlinePlanRepo } from '@/db/repositories/offlinePlanRepo';
 import { appEvents } from '@/services/events';
+import { lineQualityService } from '@/services/lineQualityService';
 import { offlinePlanService } from '@/services/offlinePlanService';
 import { settingsService } from '@/services/settingsService';
 import { DOWNLOAD_BATCH_MAX, OFFLINE_PLAN_MAX_HOURS, OFFLINE_PLAN_MAX_PLANS } from '@/shared/constants';
@@ -91,6 +93,7 @@ function wireHappy(opts: {
       episodeId: input.episodeId,
       ok: !opts.preflightFail?.includes(input.episodeId),
       estimatedBytes: opts.bytes ? opts.bytes(input.episodeId) : 3_000_000_000,
+      variants: [],
       notes: opts.preflightFail?.includes(input.episodeId) ? ['unsupported-format'] : [],
     })),
     storage: { freeBytes: 60_000_000_000, requiredBytes: 1, enough: true, reserveBytes: 2_000_000_000 },
@@ -128,6 +131,7 @@ async function occupy(count: number): Promise<void> {
 
 beforeEach(async () => {
   await resetAll();
+  lineQualityService.__reset();
   vi.clearAllMocks();
   h.online = true;
   h.getItem.mockResolvedValue(ITEM);
@@ -369,5 +373,86 @@ describe('落库与确认', () => {
     expect((await offlinePlanService.listPlans()).find((row) => row.id === record.id)?.status).toBe('queued');
     await taskOf(record.episodeIds[1], 'failed');
     expect((await offlinePlanService.listPlans()).find((row) => row.id === record.id)?.status).toBe('partial');
+  });
+});
+
+/**
+ * W3：预检已经读回来的清单高度要进画质记忆。
+ *
+ * 键必须用**线路名**（与线路健康同口径），所以线路行反查不到时宁可一份记录都不写——
+ * 拿 `lineId` 顶上去只会攒出一条永远读不到的证据。记档是顺手的事，不能挡住草稿返回，
+ * 断言因此等反查发生（而不是等某个固定时长）。
+ */
+describe('预检高度补记画质（W3）', () => {
+  const LINE_ID = 'src-a:m1:0';
+
+  function wireHeights(variants: Array<{ height: number | null }>) {
+    h.toDownloadInputs.mockImplementation(async ({ episodeIds }: { episodeIds: string[] }) => ({
+      inputs: episodeIds.map((episodeId) => ({ episodeId, mediaId: ITEM.id, lineId: LINE_ID })),
+      failed: [],
+    }));
+    h.preflight.mockImplementation(async (inputs: Array<{ episodeId: string }>) => ({
+      items: inputs.map((input) => ({
+        episodeId: input.episodeId,
+        ok: true,
+        estimatedBytes: 3_000_000_000,
+        notes: [],
+        variants,
+      })),
+      storage: { freeBytes: 60_000_000_000, requiredBytes: 1, enough: true, reserveBytes: 2_000_000_000 },
+      network: { type: 'wifi', wifiOnlyBlocked: false },
+    }));
+  }
+
+  async function seedLine(name: string): Promise<void> {
+    await lineRepo.saveMany([
+      { id: LINE_ID, mediaId: ITEM.id, sourceId: ITEM.sourceId, name, quality: null, format: 'hls', index: 0 },
+    ] as never);
+  }
+
+  it('草稿生成即按线路名记档，取该集见过的最高变体', async () => {
+    await seedLine('线路 A');
+    wireHeights([{ height: 720 }, { height: 1080 }]);
+    const listSpy = vi.spyOn(lineRepo, 'listByMedia');
+
+    await offlinePlanService.buildDraft({ mediaId: ITEM.id, mode: 'next-episodes', requestedCount: 1 });
+    await vi.waitFor(() => expect(lineQualityService.rankOfLine('src-a', 'm1', '线路 A')).toBe(3));
+
+    expect(listSpy).toHaveBeenCalledWith(ITEM.id);
+  });
+
+  it('线路行反查不到名字就整批不写（不把 lineId 当线路名）', async () => {
+    wireHeights([{ height: 2160 }]);
+    const listSpy = vi.spyOn(lineRepo, 'listByMedia');
+
+    await offlinePlanService.buildDraft({ mediaId: ITEM.id, mode: 'next-episodes', requestedCount: 1 });
+    await vi.waitFor(() => expect(listSpy).toHaveBeenCalled());
+
+    expect(lineQualityService.mediaCount).toBe(0);
+  });
+
+  it('预检读不出高度时不发起反查，也不写脏档', async () => {
+    await seedLine('线路 A');
+    wireHeights([{ height: null }]);
+    const listSpy = vi.spyOn(lineRepo, 'listByMedia');
+
+    await offlinePlanService.buildDraft({ mediaId: ITEM.id, mode: 'next-episodes', requestedCount: 1 });
+    await vi.waitFor(() => expect(h.preflight).toHaveBeenCalled());
+
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(lineQualityService.mediaCount).toBe(0);
+  });
+
+  it('确认入队这条路也记一次（草稿被复用/重新确认时同样攒到证据）', async () => {
+    await seedLine('线路 A');
+    wireHeights([{ height: 1080 }]);
+    h.createBatch.mockResolvedValue({ batchId: 'b1', created: [], skipped: [], rejected: [] });
+
+    const draft = await offlinePlanService.buildDraft({ mediaId: ITEM.id, mode: 'next-episodes', requestedCount: 1 });
+    await vi.waitFor(() => expect(lineQualityService.rankOfLine('src-a', 'm1', '线路 A')).toBe(3));
+    lineQualityService.__reset();
+
+    await offlinePlanService.confirmPlan((await offlinePlanService.savePlan(draft)).id);
+    await vi.waitFor(() => expect(lineQualityService.rankOfLine('src-a', 'm1', '线路 A')).toBe(3));
   });
 });

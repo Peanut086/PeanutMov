@@ -17,13 +17,15 @@
  * - **进度不存第二份真相**：片单状态每次从 `downloads` 现算，`batchIds` 只作来源留痕。
  */
 import { downloadRepo } from '@/db/repositories/downloadRepo';
+import { lineRepo } from '@/db/repositories/lineRepo';
 import { offlinePlanRepo } from '@/db/repositories/offlinePlanRepo';
 import { appEvents } from '@/services/events';
 import { countOccupied, resolveQueueCapacity } from '@/services/downloadBatch';
-import { downloadPreflight } from '@/services/downloadPreflight';
+import { downloadPreflight, type PreflightItem } from '@/services/downloadPreflight';
 import { downloadService } from '@/services/downloadService';
 import { historyService } from '@/services/historyService';
 import { libraryService } from '@/services/libraryService';
+import { lineQualityService } from '@/services/lineQualityService';
 import { mediaMergeService } from '@/services/mediaMerge';
 import { listEpisodeProgressMarks, showKeyOf } from '@/services/playbackProgressService';
 import { settingsService } from '@/services/settingsService';
@@ -42,6 +44,7 @@ import {
 import { AppError, toErrorShape } from '@/shared/errors';
 import { newId } from '@/shared/id';
 import type {
+  CreateDownloadInput,
   DownloadTask,
   Episode,
   HlsQuality,
@@ -173,6 +176,40 @@ async function confirmResult(
   await offlinePlanRepo.save(next);
   appEvents.emit('offline-plans:changed', { id: next.id });
   return { planId: record.id, ...result };
+}
+
+/**
+ * W3：把预检已经拿到的清单高度补进画质记忆。
+ *
+ * 预检只认 `CreateDownloadInput`（里面是本地 `mediaId` / `lineId`），而画质记忆的键与线路
+ * 健康同口径（`sourceId|sourceItemId|lineName`），所以补键这件事放在持有片单身份的调用方：
+ * 线路名从 `lineRepo` 反查，查不到就跳过该集——拿 `lineId` 冒充线路名只会写进一条永远读
+ * 不到的记录。整批失败也只是少一份证据，不影响下载本身。
+ */
+async function recordPreflightQuality(
+  item: MediaItem,
+  inputs: CreateDownloadInput[],
+  items: PreflightItem[],
+): Promise<void> {
+  try {
+    const heights = new Map<string, number>();
+    for (const row of items) {
+      let height = 0;
+      for (const variant of row.variants) height = Math.max(height, variant.height ?? 0);
+      if (height > 0) heights.set(row.episodeId, height);
+    }
+    if (heights.size === 0) return;
+    const lines = await lineRepo.listByMedia(item.id);
+    const nameById = new Map(lines.map((line) => [line.id, line.name]));
+    for (const input of inputs) {
+      const height = heights.get(input.episodeId);
+      const lineName = input.lineId ? nameById.get(input.lineId) : undefined;
+      if (!height || !lineName) continue;
+      lineQualityService.recordMeasured(item.sourceId, item.sourceItemId, lineName, height);
+    }
+  } catch (error) {
+    logger.debug('离线片单画质记忆写入失败', causeOf(error));
+  }
 }
 
 export const offlinePlanService = {
@@ -312,6 +349,8 @@ export const offlinePlanService = {
     const preflight = await downloadPreflight.preflight(inputs, { hlsQuality: quality, signal: params.signal });
     report('preflight', preflight.items.length, inputs.length);
     const bytesById = new Map(preflight.items.map((row) => [row.episodeId, row]));
+    // W3：预检已经把这些集的清单变体读回来了，顺手记档（不阻塞草稿返回）
+    void recordPreflightQuality(item, inputs, preflight.items);
 
     const maxBytes = typeof params.maxBytes === 'number' && params.maxBytes > 0 ? params.maxBytes : null;
     const items: OfflinePlanItem[] = [];
@@ -470,6 +509,10 @@ export const offlinePlanService = {
       preflight = await downloadPreflight.preflight(inputs, { hlsQuality: record.quality, signal: options.signal });
     } catch (error) {
       logger.debug('离线片单入队前预检未完成，按无摘要继续', causeOf(error));
+    }
+    if (preflight) {
+      const item = await libraryService.getItem(record.mediaId);
+      if (item) void recordPreflightQuality(item, inputs, preflight.items);
     }
 
     try {

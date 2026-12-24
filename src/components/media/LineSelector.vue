@@ -12,6 +12,7 @@ import { computed, ref } from 'vue';
 
 import type { PlayLine } from '@/types';
 import type { LineHealthStatus } from '@/services/lineHealthService';
+import { lineQualityService, type QualityChip } from '@/services/lineQualityService';
 
 import { canHover } from '@/composables/useHoverUi';
 import BottomSheet from '@/components/common/BottomSheet.vue';
@@ -27,6 +28,8 @@ const props = defineProps<{
   recommendedLineId?: string | null;
   /** P1-4：最近一次探测耗时（ms），仅在状态已知时展示 */
   lineLatencies?: Map<string, number | null>;
+  /** 画质记忆的条目身份（`sourceId` + `sourceItemId`）；缺省则不画画质角标 */
+  identity?: { sourceId: string | null; sourceItemId: string | null } | null;
 }>();
 
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
@@ -75,8 +78,34 @@ function isRecommended(lineId: string): boolean {
   return props.recommendedLineId === lineId;
 }
 
-function qualityOf(lineId: string): string | null {
-  return props.lines.find((l) => l.id === lineId)?.quality ?? null;
+/**
+ * 画质角标（W4 之后的实测/声明证据）：有记忆档就用记忆，没有才退回源自己写的
+ * `line.quality`。两者不同源——记忆是这一条线路被解析/播放/预检时真正见过的最高高度，
+ * `line.quality` 只是源在线路表里填的一个字段（多数 CMS 源为空）。
+ */
+const evidence = computed(() => {
+  const map = new Map<string, QualityChip>();
+  const sourceId = props.identity?.sourceId;
+  const sourceItemId = props.identity?.sourceItemId;
+  if (!sourceId || !sourceItemId) return map;
+  for (const line of props.lines) {
+    const chip = lineQualityService.chipOfLine(sourceId, sourceItemId, line.name);
+    if (chip) map.set(line.id, chip);
+  }
+  return map;
+});
+
+function qualityText(lineId: string): string {
+  const chip = evidence.value.get(lineId);
+  if (chip) return chip.text;
+  return props.lines.find((l) => l.id === lineId)?.quality ?? '';
+}
+
+/** 实测=实档样式，宣称=虚线样式，源自己填的字段另走一档，三者不混为一谈 */
+function qualityClass(lineId: string): string {
+  const chip = evidence.value.get(lineId);
+  if (!chip) return 'line-list__quality--source';
+  return chip.measured ? 'line-list__quality--measured' : 'line-list__quality--declared';
 }
 
 function statusOf(lineId: string): LineHealthStatus {
@@ -139,7 +168,9 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
       <template #item="{ option, active }">
         <span :class="['line-list__status', statusClass(option.value)]" aria-hidden="true"></span>
         <span class="line-list__name">{{ option.label }}</span>
-        <span v-if="qualityOf(option.value)" class="line-list__quality">{{ qualityOf(option.value) }}</span>
+        <span v-if="qualityText(option.value)" :class="['line-list__quality', qualityClass(option.value)]">{{
+          qualityText(option.value)
+        }}</span>
         <span
           v-if="metaLabel(option.value)"
           :class="['line-list__meta', statusOf(option.value) === 'fail' ? 'line-list__meta--fail' : 'line-list__meta--ok']"
@@ -171,7 +202,9 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
             >
               <span :class="['line-list__status', statusClass(line.id)]" aria-hidden="true"></span>
               <span class="line-list__name">{{ line.name }}</span>
-              <span v-if="line.quality" class="line-list__quality">{{ line.quality }}</span>
+              <span v-if="qualityText(line.id)" :class="['line-list__quality', qualityClass(line.id)]">{{
+                qualityText(line.id)
+              }}</span>
               <span
                 v-if="metaLabel(line.id)"
                 :class="['line-list__meta', statusOf(line.id) === 'fail' ? 'line-list__meta--fail' : 'line-list__meta--ok']"
@@ -273,6 +306,16 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
 .line-list__quality {
   font: var(--text-caption);
   color: var(--color-text-tertiary);
+}
+
+/* 实测过的档位才给强调色；「宣称」用虚线下划线，与实测明显不同形 */
+.line-list__quality--measured {
+  color: var(--color-brand-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.line-list__quality--declared {
+  border-bottom: 1px dashed var(--color-border);
 }
 
 /* P1-4：可用性文字口径（色点不足以传达「这条线路是死的」） */

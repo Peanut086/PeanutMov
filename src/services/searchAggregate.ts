@@ -6,8 +6,11 @@
  * - 季号（P1-7）：季号从分组键里剥出来再单独作一级——`第N季/Season N/S0N` 各成一组，
  *   不再让「绝命毒师」171 条挤成一组、代表项随机落在第三季；
  * - 年份宽容：同一根标题同同一季号下，一方缺年份则并入有年份组；双方年份冲突才拆分；
- * - 组内按 可播性 → 源健康 tier → 延迟 排序（P0-1 可播优先代表）；
- * - 组间按 相关度 → 查询词点名年份/季号的一致性 → 非正片 → 可播性 → 来源数 → 健康 tier → 延迟 排序。
+ * - 组内按 可播性 → 画质档 → 源健康 tier → 延迟 排序（P0-1 可播优先代表）；
+ * - 组间按 相关度 → 查询词点名年份/季号的一致性 → 非正片 → 可播性 → 来源数 → 画质档 → 健康 tier → 延迟 排序。
+ *
+ * 画质档由调用方注入（`lineQualityService.rankOfItem`），本模块保持零 IO：搜索路径本身
+ * 不解析播放地址，只用已经攒下来的证据排序。
  */
 import type { AppErrorShape, MediaItem, SearchResultGroup, SourceHealth } from '@/types';
 import type { PlayabilityStatus } from '@/services/playabilityService';
@@ -314,12 +317,13 @@ function playabilityRank(status: PlayabilityStatus): number {
   return 2;
 }
 
-/** 组内条目排序：可播性 → 健康 tier → 延迟 → 到达顺序 */
+/** 组内条目排序：可播性 → 画质档 → 健康 tier → 延迟 → 到达顺序 */
 function sortGroupItems(
   items: MediaItem[],
   healthOf: (sourceId: string) => SourceHealth,
   latencyOf: (sourceId: string) => number | null,
   playabilityOf: (mediaId: string) => PlayabilityStatus,
+  qualityOf: (item: MediaItem) => number,
 ): MediaItem[] {
   if (items.length <= 1) return [...items];
   const indexed = items.map((item, i) => ({ item, i }));
@@ -328,6 +332,11 @@ function sortGroupItems(
       const pA = playabilityRank(playabilityOf(a.item.id));
       const pB = playabilityRank(playabilityOf(b.item.id));
       if (pA !== pB) return pA - pB;
+      // 画质压在健康档位之前：同一条源的健康度是「取不取得到地址」，画质是「拿到的是几 P」，
+      // 用户抱怨的是后者；而健康档位跨源比较仍有延迟兜底，不会被一个过期画质记录长期顶住。
+      const qA = qualityOf(a.item);
+      const qB = qualityOf(b.item);
+      if (qA !== qB) return qB - qA;
       const tierA = HEALTH_TIER_ORDER[healthTierOf(healthOf(a.item.sourceId), latencyOf(a.item.sourceId))];
       const tierB = HEALTH_TIER_ORDER[healthTierOf(healthOf(b.item.sourceId), latencyOf(b.item.sourceId))];
       if (tierA !== tierB) return tierA - tierB;
@@ -402,9 +411,11 @@ function queryAffinity(keyword: string, year: number | null, season: number | nu
 /**
  * 聚合分组（v2.0）：根标题 + 季号二级归并 + 年份宽容 + 可播性优先排序。
  *
- * 组间排序：**相关度 → 年份/季号一致性 → 是否非正片 → 已确认有集 → 来源数 → 健康 tier → 延迟 → 首次出现顺序**。
+ * 组间排序：**相关度 → 年份/季号一致性 → 是否非正片 → 已确认有集 → 来源数 → 画质档 → 健康 tier → 延迟 → 首次出现顺序**。
  * 来源数（同一作品被多少个来源命中）提到健康档位之前，是「首位命中错误作品」的对症修法：
  * 真机上 2023 年同名动画只有 1~2 个来源，2008 剧版有几十个，档位/延迟却可能反过来。
+ * 画质档排在来源数之后、健康档位之前（组内才是画质主战场：同一部作品的不同源之间
+ * 「谁给 1080」才是可行动的选择，组间拿画质越过来源数就会把同名错片顶上来）。
  */
 export function groupSearchResults(
   items: MediaItem[],
@@ -413,6 +424,7 @@ export function groupSearchResults(
   latencyOf: (sourceId: string) => number | null = () => null,
   playabilityOf: (mediaId: string) => PlayabilityStatus = () => 'unknown',
   mergeTable: Record<string, string> = {},
+  qualityOf: (item: MediaItem) => number = () => 0,
 ): SearchResultGroup[] {
   const rawGroups = buildYearTolerantGroups(items, keyword, mergeTable);
 
@@ -420,11 +432,11 @@ export function groupSearchResults(
   for (const group of rawGroups.values()) {
     list.push({
       ...group,
-      items: sortGroupItems(group.items, healthOf, latencyOf, playabilityOf),
+      items: sortGroupItems(group.items, healthOf, latencyOf, playabilityOf, qualityOf),
     });
   }
 
-  type RankTuple = [number, number, number, number, number, number, number];
+  type RankTuple = [number, number, number, number, number, number, number, number];
   const rankOf = (group: (typeof list)[number]): RankTuple => {
     const rep = group.items[0];
     const pRank = rep ? playabilityRank(playabilityOf(rep.id)) : 1;
@@ -435,12 +447,16 @@ export function groupSearchResults(
     const latencyRank = latency === null || !Number.isFinite(latency) ? Number.POSITIVE_INFINITY : latency;
     // F6：非正片（解说/reaction/ASMR/网盘垃圾命名）整组沉到正片之后，但不删除
     const nonFeature = isNonFeatureContent(group.title, keyword) ? 1 : 0;
+    // 组级画质取组内最高档：一个作品只要有一个源能给 1080，这组就值得比「全组标清」的组靠前
+    let quality = 0;
+    for (const item of group.items) quality = Math.max(quality, qualityOf(item));
     return [
       -groupRelevanceScore(group, keyword),
       queryAffinity(keyword, group.year, group.season),
       nonFeature,
       pRank,
       -group.items.length,
+      -quality,
       tier,
       latencyRank,
     ];

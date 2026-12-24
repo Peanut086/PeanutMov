@@ -24,6 +24,7 @@ import { AUTO_CLEANUP_FIRST_RUN_DELAY_MS, runAutoCleanup } from '@/services/auto
 import { runOfflineRemuxMigration } from '@/services/offlineRemuxMigration';
 import { appEvents } from '@/services/events';
 import { lineHealthService } from '@/services/lineHealthService';
+import { lineQualityService } from '@/services/lineQualityService';
 import { mediaMergeService } from '@/services/mediaMerge';
 import { mediaOverlayService } from '@/services/mediaOverlay';
 import { applySessionCacheCaps, libraryService } from '@/services/libraryService';
@@ -90,10 +91,15 @@ export function __resetSessionCacheCapsBinding(): void {
   sessionCacheCapsBound = false;
 }
 
-/** 批次1：线路健康记忆初始化（加载持久化数据）；失败只记日志，不阻塞启动 */
+/**
+ * 批次1：线路健康记忆初始化（加载持久化数据）；失败只记日志，不阻塞启动。
+ *
+ * 画质记忆跟它同一条链：两者都是「读要同步、键位同构」的线路级记忆，缺这一份时排序
+ * 只是退回原口径，不值得为它单开一个启动阶段。
+ */
 export async function initLineHealth(): Promise<void> {
   try {
-    await lineHealthService.init();
+    await Promise.all([lineHealthService.init(), lineQualityService.init()]);
   } catch (e) {
     logger.error('线路健康记忆初始化失败（不阻塞启动）', toAppError(e, 'E_DB'));
   }

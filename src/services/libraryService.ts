@@ -2849,6 +2849,11 @@ async function loadCachedDetail(item: MediaItem): Promise<MediaDetail | null> {
     episodeRepo.listByMedia(item.id),
   ]);
   if (lines.length === 0 && episodes.length === 0) return null;
+  // 画质记忆：线路名里的声明档在这里白拿一次（详情页/播放页都经过这一路）
+  {
+    const { lineQualityService } = await import('@/services/lineQualityService');
+    lineQualityService.recordFromLines(item, lines);
+  }
   return { item, lines, episodes };
 }
 
@@ -2911,6 +2916,10 @@ async function refreshDetail(item: MediaItem): Promise<MediaDetail> {
   afterCacheWrite(item.sourceId);
   appEvents.emit('library:changed', { sourceId: item.sourceId });
 
+  {
+    const { lineQualityService } = await import('@/services/lineQualityService');
+    lineQualityService.recordFromLines(mediaItem, mergedDetail.lines);
+  }
   return { item: mediaItem, lines: mergedDetail.lines, episodes: mergedDetail.episodes };
 }
 

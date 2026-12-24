@@ -26,6 +26,7 @@ import { mediaOverlayService } from '@/services/mediaOverlay';
 import { expansionCandidates } from '@/services/queryExpansion';
 import { lookupAliases } from '@/services/aliasService';
 import { lineHealthService } from '@/services/lineHealthService';
+import { lineQualityService } from '@/services/lineQualityService';
 import { appEvents } from '@/services/events';
 import { useSourceStore } from '@/stores/sourceStore';
 import {
@@ -222,7 +223,7 @@ export const useLibraryStore = defineStore('library', () => {
   );
 
   /**
-   * 聚合分组（v2.0：可播性 → 健康 tier → 延迟排序）；数据源是节流后的快照。
+   * 聚合分组（v2.0：可播性 → 画质档 → 健康 tier → 延迟排序）；数据源是节流后的快照。
    *
    * B9 两点接在这里，是因为这是「卡片文案」的唯一生成点：
    * - `mediaMergeService.table` 作为归组的第 6 个入参（手动关系优先，读它即建立响应依赖，
@@ -241,6 +242,7 @@ export const useLibraryStore = defineStore('library', () => {
       (sourceId) => sourceStore.latencyOf(sourceId),
       playabilityOf,
       mediaMergeService.table.value,
+      (item) => lineQualityService.rankOfItem(item),
     );
     const aggregateMs = performance.now() - aggregateT0;
     if (aggregateMs > 8) {

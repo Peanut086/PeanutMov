@@ -3398,6 +3398,7 @@ watch(danmakuSidecarOpen, (open) => {
             :line-statuses="lineStatuses"
             :line-latencies="lineLatencies"
             :recommended-line-id="recommendedLineId"
+            :identity="{ sourceId: item?.sourceId ?? null, sourceItemId: item?.sourceItemId ?? null }"
             @update:model-value="onSwitchLineById"
           />
         </template>

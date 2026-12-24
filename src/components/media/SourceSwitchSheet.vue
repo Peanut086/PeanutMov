@@ -96,6 +96,15 @@ function playabilityDotClass(status: SourceCandidate['playability']): string {
               </span>
               <span class="source-switch-item__meta">
                 <span class="source-switch-item__health">{{ healthLabel(candidate.health) }}</span>
+                <span
+                  v-if="candidate.qualityChip"
+                  :class="[
+                    'source-switch-item__quality',
+                    candidate.qualityChip.measured
+                      ? 'source-switch-item__quality--measured'
+                      : 'source-switch-item__quality--declared',
+                  ]"
+                >{{ candidate.qualityChip.text }}</span>
                 <span v-if="candidate.episodeCount !== null" class="source-switch-item__episodes">
                   · {{ candidate.episodeCount >= 100 ? '连载中' : `全${candidate.episodeCount}集` }}
                 </span>
@@ -209,6 +218,20 @@ function playabilityDotClass(status: SourceCandidate['playability']): string {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+.source-switch-item__quality {
+  flex: 0 0 auto;
+}
+
+/* 实测档给强调色，「宣称」用虚线下划线——两者不混为一谈 */
+.source-switch-item__quality--measured {
+  color: var(--color-brand-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.source-switch-item__quality--declared {
+  border-bottom: 1px dashed var(--color-border);
 }
 
 .source-switch-item__badge {

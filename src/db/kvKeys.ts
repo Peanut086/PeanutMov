@@ -41,6 +41,7 @@ import type { PreImportSnapshot } from '@/services/backupService';
 import type { CachedSeed } from '@/services/paletteService';
 import type { AchievementBadge } from '@/stores/achievementStore';
 import type { LineHealthEntry } from '@/services/lineHealthService';
+import type { LineQualityStore } from '@/services/lineQualityService';
 import type { LikeBook } from '@/services/danmakuLikeService';
 import type { HealthTrendSnapshot } from '@/services/healthCenterService';
 import type { LegacySkipMarks } from '@/services/skipMarkService';
@@ -79,6 +80,17 @@ export {
 
 /** 线路可靠性记忆（原 `lineHealthService.KV_KEY`） */
 export const KV_KEY_LINE_HEALTH = 'line-health-v1';
+/**
+ * 线路画质记忆（`line-quality-v1` → `{ lines, media }` 两张表）。
+ *
+ * 单键存表而不是前缀族：一次排序要对上千个条目取档，按键逐条 `get()` 就是把一次读变成
+ * 上千次事务。`lines` 是线路级证据（供 `lineRanking`），`media` 是条目级汇总（供搜索/换源
+ * 排序），两者必须同进同退，所以放在同一个值里整份覆盖。
+ *
+ * **不进备份白名单**：这是可重算的探测缓存——换机后网络环境、源线路命名都不同，旧档位
+ * 只会误导排序；且白名单集合受 `tests/arch/layerBoundaries.spec.ts` 的字面快照锁定。
+ */
+export const KV_KEY_LINE_QUALITY = 'line-quality-v1';
 /** 直链时效（原 `playUrlLifetimeService.KV_KEY`） */
 export const KV_KEY_PLAY_URL_LIFETIME = 'play-url-lifetime-v1';
 /** 成就徽章（原 `achievementStore.KV_KEY`） */
@@ -409,6 +421,7 @@ export interface KvSchema {
   'search-aliases': AliasTable;
   'live-catchup-probes': ProbeCache;
   'line-health-v1': Record<string, LineHealthEntry>;
+  'line-quality-v1': LineQualityStore;
   'play-url-lifetime-v1': Record<string, UrlLifetimeEntry>;
   'achievement-badges': AchievementBadge[];
   'health-center-trend': HealthTrendSnapshot[];
@@ -474,6 +487,7 @@ export const KV_EXACT_KEYS: readonly string[] = [
   KV_KEY_SEARCH_ALIASES,
   KV_KEY_CATCHUP_PROBES,
   KV_KEY_LINE_HEALTH,
+  KV_KEY_LINE_QUALITY,
   KV_KEY_PLAY_URL_LIFETIME,
   KV_KEY_ACHIEVEMENT_BADGES,
   KV_KEY_HEALTH_TREND,

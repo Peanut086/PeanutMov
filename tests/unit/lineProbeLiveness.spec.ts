@@ -28,7 +28,19 @@ const h = vi.hoisted(() => {
     quality: null,
     expiresAt: null,
   }));
-  return { verdicts, healthLog, probe, resolvePlay };
+  // W4：探通之后顺手读清单拿高度，桩只回「有 1080 这一档」
+  const manifestHeights: number[] = [];
+  const probePlaylist = vi.fn(async () => ({
+    variants: manifestHeights.map((height) => ({ resolution: { width: 1920, height }, bandwidth: 4_000_000 })),
+    selected: null,
+    container: 'ts',
+    drmProtected: false,
+    durationSec: 2700,
+    segmentUrl: null,
+    notes: [],
+    reachable: true,
+  }));
+  return { verdicts, healthLog, probe, resolvePlay, manifestHeights, probePlaylist };
 });
 
 vi.mock('@/native/network', () => ({ isOnline: () => true }));
@@ -58,7 +70,10 @@ vi.mock('@/services/lineHealthService', async (importOriginal) => {
 
 vi.mock('@/services/libraryService', () => ({ libraryService: { resolvePlay: h.resolvePlay } }));
 
+vi.mock('@/services/downloadPreflight', () => ({ probePlaylist: h.probePlaylist }));
+
 const { probeLines } = await import('@/services/lineProbeService');
+const { lineQualityService } = await import('@/services/lineQualityService');
 const { beginPlaybackDemand, endPlaybackDemand } = await import('@/services/prewarmState');
 
 function makeCtx(episodeId = 'demo:m1:e1') {
@@ -185,6 +200,58 @@ describe('probeLines 给点播让路 + 可取消（P0-1）', () => {
     expect(result.probedCount).toBe(1);
     expect(result.successLineId).toBeNull();
     expect(h.resolvePlay).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * W4：探通的线路顺手读一次清单，把最高变体高度记进画质记忆。
+ * 搜索页的画质角标与排序全靠这些攒出来的证据，所以「探活判死的线路不探清单」和
+ * 「清单读不出高度就不写」两条围栏也要钉住——写脏一次，排序会长期信它。
+ */
+describe('probeLines 顺手记档画质（W4）', () => {
+  beforeEach(() => {
+    h.verdicts.length = 0;
+    h.healthLog.length = 0;
+    h.manifestHeights.length = 0;
+    h.probe.mockClear();
+    h.resolvePlay.mockClear();
+    h.probePlaylist.mockClear();
+    lineQualityService.__reset();
+  });
+
+  it('探通即记档，取清单里的最高变体', async () => {
+    h.manifestHeights.push(720, 1080);
+
+    const result = await probeLines(makeCtx());
+
+    expect(result.successLineId).toBe('src-a:m1:0');
+    expect(lineQualityService.rankOfLine('src-a', 'm1', '线路 1')).toBe(3);
+  });
+
+  it('判死的线路不再花一次清单请求', async () => {
+    h.verdicts.push('dead', 'alive');
+    h.manifestHeights.push(2160);
+
+    await probeLines(makeCtx());
+
+    expect(h.probePlaylist).toHaveBeenCalledTimes(1);
+    expect(lineQualityService.rankOfLine('src-a', 'm1', '线路 1')).toBe(0);
+    expect(lineQualityService.rankOfLine('src-a', 'm1', '线路 2')).toBe(4);
+  });
+
+  it('清单里读不出高度（非 master / 无 RESOLUTION）不写脏档', async () => {
+    h.manifestHeights.length = 0;
+
+    await probeLines(makeCtx());
+
+    expect(h.probePlaylist).toHaveBeenCalledTimes(1);
+    expect(lineQualityService.viewOf('src-a', 'm1')).toBeNull();
+  });
+
+  it('本地已下载的地址不探清单', async () => {
+    await probeLines(makeCtx('demo:m1:local'));
+
+    expect(h.probePlaylist).not.toHaveBeenCalled();
   });
 });
 

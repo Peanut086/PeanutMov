@@ -42,6 +42,7 @@ import { healthService } from '@/services/healthService';
 import { isSourceBlocked } from '@/services/sourceBlockState';
 import { libraryService } from '@/services/libraryService';
 import { lineHealthService, lineKey } from '@/services/lineHealthService';
+import { heightOfQualityLabel, lineQualityService } from '@/services/lineQualityService';
 import { locatorTraceFields, playTraceService } from '@/services/playTraceService';
 import { playUrlLifetimeService } from '@/services/playUrlLifetimeService';
 import { rankLines } from '@/services/lineRanking';
@@ -867,6 +868,28 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
       player.patch({ error: lastError });
     }
   }
+
+  /**
+   * 画质记忆：引擎报出的档位就是这条线路的实测证据。
+   *
+   * hls.js 的 `level.height` 与 Exo 的 `Format.height` 都已在各自引擎里折成 `1080p` / `4K`
+   * 这类文案（`HlsEngine.qualityOf`、`ExoPlayerPlugin` 的 `f.height + "p"`），这里读回高度即可，
+   * 起播零额外请求。取档位列表的**最大**值：自适应流的多档属于同一条线路，
+   * 用户在这条线路上能拿到的画质就是最高那档。
+   */
+  watch(
+    () => `${player.qualities.join(',')}|${d.currentLine.value?.name ?? ''}`,
+    () => {
+      const it = item.value;
+      const lineName = d.currentLine.value?.name;
+      if (!it || !lineName || player.qualities.length === 0) return;
+      let best = 0;
+      for (const label of player.qualities) {
+        best = Math.max(best, heightOfQualityLabel(label) ?? 0);
+      }
+      if (best > 0) lineQualityService.recordMeasured(it.sourceId, it.sourceItemId, lineName, best);
+    },
+  );
 
   return {
     switchingLine,

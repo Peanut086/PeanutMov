@@ -3,11 +3,15 @@
  *
  * 把 MediaItem[] 变成 UI 可直接渲染的候选列表：
  * - 当前源固定第一行；
- * - 其余按可播性 → 健康 tier → 源名排序；
+ * - 其余按可播性 → 画质档 → 健康 tier → 源名排序；
  * - 标记 recommended（非当前、第一个可播候选）。
+ *
+ * 画质直接读 `lineQualityService`（与 `lineRanking` 读健康记忆同一条路）：候选行只有
+ * `MediaItem`，身份三段（sourceId/sourceItemId/线路名）都在这一个对象里，没有可注入的新信息。
  */
 import type { MediaItem, Source, SourceHealth } from '@/types';
 import type { PlayabilityStatus } from '@/services/playabilityService';
+import { lineQualityService, type QualityChip, type QualityRank } from '@/services/lineQualityService';
 import { HEALTH_TIER_ORDER, healthTierOf } from '@/shared/healthTier';
 
 export interface SourceCandidate {
@@ -19,6 +23,10 @@ export interface SourceCandidate {
   episodeCount: number | null;
   health: SourceHealth;
   playability: PlayabilityStatus;
+  /** 画质档（0 = 没有任何证据，界面不画占位） */
+  quality: QualityRank;
+  /** 画质角标：实测是实档，声明带「宣称」后缀 */
+  qualityChip: QualityChip | null;
   isCurrent: boolean;
   recommended: boolean;
 }
@@ -55,12 +63,14 @@ export function buildSourceCandidates(
       episodeCount: item.episodeCount,
       health: source.health,
       playability: ctx.playabilityOf(item.id),
+      quality: lineQualityService.rankOfItem(item),
+      qualityChip: lineQualityService.chipOf(item),
       isCurrent: Boolean(isCurrent),
       recommended: false,
     });
   }
 
-  // 排序：当前源固定第一 → 可播优先 → 健康 tier → 延迟 → 源名
+  // 排序：当前源固定第一 → 可播优先 → 画质档 → 健康 tier → 延迟 → 源名
   candidates.sort((a, b) => {
     if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
     const playRank = (status: PlayabilityStatus): number => {
@@ -70,6 +80,7 @@ export function buildSourceCandidates(
     };
     const pDiff = playRank(a.playability) - playRank(b.playability);
     if (pDiff !== 0) return pDiff;
+    if (a.quality !== b.quality) return b.quality - a.quality;
     const tierA = HEALTH_TIER_ORDER[healthTierOf(a.health, ctx.latencyOf?.(a.sourceId) ?? null)];
     const tierB = HEALTH_TIER_ORDER[healthTierOf(b.health, ctx.latencyOf?.(b.sourceId) ?? null)];
     if (tierA !== tierB) return tierA - tierB;

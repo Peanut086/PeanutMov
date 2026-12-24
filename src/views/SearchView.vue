@@ -26,6 +26,7 @@ import SearchFailurePanel from '@/components/search/SearchFailurePanel.vue';
 import SearchSkippedDisclosure from '@/components/search/SearchSkippedDisclosure.vue';
 import IconChevron from '@/components/icons/IconChevron.vue';
 import IconClose from '@/components/icons/IconClose.vue';
+import { lineQualityService } from '@/services/lineQualityService';
 import { useLibraryStore } from '@/stores/libraryStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useSourceStore } from '@/stores/sourceStore';
@@ -553,6 +554,17 @@ const viewToggleLabel = computed(() => (library.searchViewMode === 'grouped' ? '
 
 /* ---------- P0-P1：可播性徽章、相关度折叠、仅看可播 ---------- */
 
+/** 画质角标：没有证据就不画——一行一个「未知」等于没有行 */
+function qualityChipText(entry: MediaItem | undefined): string {
+  return entry ? lineQualityService.chipOf(entry)?.text ?? '' : '';
+}
+
+/** 实测档强调色，「宣称」虚线；与线路表、来源切换弹层同一套形制 */
+function qualityChipClass(entry: MediaItem | undefined): string {
+  const chip = entry ? lineQualityService.chipOf(entry) : null;
+  return chip?.measured ? 'quality-chip--measured' : 'quality-chip--declared';
+}
+
 function playabilityStatus(mediaId: string): PlayabilityStatus {
   return playabilityService.statusOf(mediaId);
 }
@@ -996,6 +1008,10 @@ function openSourceManage(): void {
                       />
                     </span>
                     <span class="result-row__meta">
+                      <span
+                        v-if="qualityChipText(group.items[0])"
+                        :class="['quality-chip', qualityChipClass(group.items[0])]"
+                      >{{ qualityChipText(group.items[0]) }}</span>
                       <span class="relevance-tag" :data-score="groupBadge(group).score" aria-hidden="true">{{ groupBadge(group).label }}</span>
                       {{ groupMeta(group) }}
                       <span v-if="group.items[0]!.tags.length > 0" class="item-tags">
@@ -1057,6 +1073,10 @@ function openSourceManage(): void {
                         />
                       </span>
                       <span class="result-row__meta">
+                        <span
+                          v-if="qualityChipText(group.items[0])"
+                          :class="['quality-chip', qualityChipClass(group.items[0])]"
+                        >{{ qualityChipText(group.items[0]) }}</span>
                         {{ groupMeta(group) }}
                         <button
                           v-if="group.items.length > 1"
@@ -1102,6 +1122,10 @@ function openSourceManage(): void {
                       />
                     </span>
                     <span class="result-row__meta">
+                      <span
+                        v-if="qualityChipText(item)"
+                        :class="['quality-chip', qualityChipClass(item)]"
+                      >{{ qualityChipText(item) }}</span>
                       <span class="relevance-tag" :data-score="itemBadge(item).score" aria-hidden="true">{{ itemBadge(item).label }}</span>
                       {{ itemMeta(item) }}
                       <span v-if="item.tags.length > 0" class="item-tags">
@@ -1146,6 +1170,10 @@ function openSourceManage(): void {
                         />
                       </span>
                       <span class="result-row__meta">
+                        <span
+                          v-if="qualityChipText(item)"
+                          :class="['quality-chip', qualityChipClass(item)]"
+                        >{{ qualityChipText(item) }}</span>
                         {{ itemMeta(item) }}
                       </span>
                     </span>
@@ -1840,6 +1868,27 @@ function openSourceManage(): void {
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--color-text-disabled);
+}
+
+/* 画质角标（`lineQualityService` 的记忆档）：与相关度徽章并排，不替它说话 */
+.quality-chip {
+  display: inline-block;
+  margin-right: var(--space-1);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font: var(--font-weight-medium) 10px / 1.4 var(--font-family-base);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-tertiary);
+}
+
+.quality-chip--measured {
+  color: var(--color-brand-text);
+  border: 1px solid var(--color-border);
+}
+
+.quality-chip--declared {
+  border-bottom: 1px dashed var(--color-border);
+  border-radius: 0;
 }
 
 /* C-12：相关度徽章——档位来自 scoreRelevance，与列表排序同一个口径 */
