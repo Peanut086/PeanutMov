@@ -153,8 +153,15 @@ jobs:
           sha256sum "$APK_NAME" > SHA256SUMS
           APK_SHA256="$(cut -d ' ' -f 1 SHA256SUMS)"
           APK_SIZE="$(stat -c '%s' "$APK_NAME")"
-          RELEASE_NOTES="$(git show -s --format=%B "$GITHUB_REF_NAME")" \
+          # `git show -s --format=%B` 打在附注标签上会先输出 `tag`/`Tagger` 头，而下面按空行切
+          # 首段，那段头就成了应用内更新说明（0.3.0 实测，`actions/checkout` v7 起检出 tag 对象）。
+          # 附注标签读 %(contents)＝tag message 正文；轻量标签没有正文，回退被 tag 提交的 subject。
+          RELEASE_NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}")"
+          if [ -z "${RELEASE_NOTES//[[:space:]]/}" ]; then
+            RELEASE_NOTES="$(git show -s --format=%B HEAD)"
+          fi
           VERSION="$VERSION" APK_NAME="$APK_NAME" APK_SHA256="$APK_SHA256" APK_SIZE="$APK_SIZE" \
+          RELEASE_NOTES="$RELEASE_NOTES" \
           node --input-type=module <<'NODE'
           import { writeFileSync } from 'node:fs';
 
@@ -205,6 +212,9 @@ jobs:
           make_latest: "true"
           generate_release_notes: true
           fail_on_unmatched_files: true
+          # 同名资产覆盖而不是撞车：重打同一个 tag 补发布元数据时（APK 内容未变），
+          # 默认行为会因资产已存在而失败，把发版卡在只能删 release 重来的路上。
+          overwrite_files: true
           files: |
             PeanutMov-*-release.apk
             update.json
@@ -235,4 +245,17 @@ jobs:
             echo "releases/latest 指向 ${CHANNEL_VERSION}，不是刚发布的 ${VERSION}" >&2
             exit 1
           fi
-          echo "更新链路可用：releases/latest → ${CHANNEL_VERSION}"
+          # 说明取源一旦漂（如 checkout 升级后 `git show %B` 改成先吐 tag 对象头），
+          # 用户看到的是 Git 元数据而不是这句话——这里显式拦住，不让它静默出厂。
+          CHANNEL_NOTES="$(node -p "JSON.parse(require('fs').readFileSync('update-channel.json','utf8')).notes")"
+          case "$CHANNEL_NOTES" in
+            "tag v"*|*"Tagger:"*)
+              echo "update.json 的 notes 是 Git 元数据而不是发布说明：${CHANNEL_NOTES}" >&2
+              exit 1
+              ;;
+          esac
+          if [ -z "${CHANNEL_NOTES//[[:space:]]/}" ]; then
+            echo "update.json 的 notes 为空，更新浮层会没有说明文字" >&2
+            exit 1
+          fi
+          echo "更新链路可用：releases/latest → ${CHANNEL_VERSION}（notes 首句：$(printf '%s' "$CHANNEL_NOTES" | head -c 40)…）"
