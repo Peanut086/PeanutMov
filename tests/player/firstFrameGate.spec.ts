@@ -442,3 +442,49 @@ describe('统一首帧闸门（P1-5）', () => {
     await ctl.destroy();
   });
 });
+
+/**
+ * 画质记忆的取数面（W1/W2 补档）：`getVideoHeight` 是**画面高度**这一路实测证据的唯一入口。
+ *
+ * 单变体清单没有 ladder，档位列表恒空（原生侧只收 `bitrate > 0` 的候选轨），所以播放器读得到
+ * 的解码高度就是这类流的证据。取不到时必须给 null——0 会让「读不到」在排序里冒充标清。
+ */
+describe('PlayerController.getVideoHeight（画质记忆的实测高度）', () => {
+  afterEach(() => {
+    h.stateListeners.clear();
+    document.body.innerHTML = '';
+    vi.clearAllMocks();
+  });
+
+  it('原生就绪且有视频轨：回传解码高度', async () => {
+    const ctl = new PlayerController({ onProgress: () => {} });
+    await loadNativeReady(ctl);
+
+    expect(ctl.getVideoHeight()).toBe(1080);
+    await ctl.destroy();
+  });
+
+  it('纯音频（无视频轨）返回 null，不返回 0', async () => {
+    const ctl = new PlayerController({ onProgress: () => {} });
+    await loadNativeReady(ctl, false);
+
+    expect(ctl.getVideoHeight()).toBeNull();
+    await ctl.destroy();
+  });
+
+  it('video 元素还没量出尺寸时返回 null', async () => {
+    const ctl = new PlayerController({ onProgress: () => {} });
+    await loadVideoReady(ctl, 0, 0);
+
+    expect(ctl.getVideoHeight()).toBeNull();
+    await ctl.destroy();
+  });
+
+  it('web 引擎读到尺寸即回传', async () => {
+    const ctl = new PlayerController({ onProgress: () => {} });
+    await loadVideoReady(ctl, 1920, 1080);
+
+    expect(ctl.getVideoHeight()).toBe(1080);
+    await ctl.destroy();
+  });
+});

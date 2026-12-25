@@ -565,6 +565,20 @@ function qualityChipClass(entry: MediaItem | undefined): string {
   return chip?.measured ? 'quality-chip--measured' : 'quality-chip--declared';
 }
 
+/**
+ * 聚合视图的行徽：读**组内证据最好那条**而不是首位条目。
+ * 组内是「可播优先」，首位往往是没测过的源，只读首位会让角标永远空着。
+ */
+function groupQualityText(group: SearchResultGroup): string {
+  return lineQualityService.chipOfGroup(group.items)?.text ?? '';
+}
+
+function groupQualityClass(group: SearchResultGroup): string {
+  return lineQualityService.chipOfGroup(group.items)?.measured
+    ? 'quality-chip--measured'
+    : 'quality-chip--declared';
+}
+
 function playabilityStatus(mediaId: string): PlayabilityStatus {
   return playabilityService.statusOf(mediaId);
 }
@@ -1009,9 +1023,9 @@ function openSourceManage(): void {
                     </span>
                     <span class="result-row__meta">
                       <span
-                        v-if="qualityChipText(group.items[0])"
-                        :class="['quality-chip', qualityChipClass(group.items[0])]"
-                      >{{ qualityChipText(group.items[0]) }}</span>
+                        v-if="groupQualityText(group)"
+                        :class="['quality-chip', groupQualityClass(group)]"
+                      >{{ groupQualityText(group) }}</span>
                       <span class="relevance-tag" :data-score="groupBadge(group).score" aria-hidden="true">{{ groupBadge(group).label }}</span>
                       {{ groupMeta(group) }}
                       <span v-if="group.items[0]!.tags.length > 0" class="item-tags">
@@ -1074,9 +1088,9 @@ function openSourceManage(): void {
                       </span>
                       <span class="result-row__meta">
                         <span
-                          v-if="qualityChipText(group.items[0])"
-                          :class="['quality-chip', qualityChipClass(group.items[0])]"
-                        >{{ qualityChipText(group.items[0]) }}</span>
+                          v-if="groupQualityText(group)"
+                          :class="['quality-chip', groupQualityClass(group)]"
+                        >{{ groupQualityText(group) }}</span>
                         {{ groupMeta(group) }}
                         <button
                           v-if="group.items.length > 1"

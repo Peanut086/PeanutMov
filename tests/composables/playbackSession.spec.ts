@@ -26,6 +26,9 @@ const h = vi.hoisted(() => ({
   },
   // 真 store 里 `qualities` 是 ref：桩件跟着用 ref，画质 watcher（W1/W2）才收得到变化
   qualities: null as Ref<string[]> | null,
+  // 引擎实际解码的画面高度（单变体清单没有 ladder，这是唯一的实测来源）
+  videoHeight: null as number | null,
+  playing: null as Ref<boolean> | null,
   recordMeasured: vi.fn(),
   invalidatePlayCache: vi.fn(),
 }));
@@ -58,6 +61,10 @@ vi.mock('@/stores/playerStore', () => ({
     // 真 store 里 `qualities` 是 ref，桩件跟着用 ref：画质 watcher（W1/W2）要靠它收到变化
     get qualities(): string[] {
       return h.qualities?.value ?? [];
+    },
+    // 同上：画面高度要到首帧前后才可读，watcher 靠播放态变化再读一次
+    get playing(): boolean {
+      return h.playing?.value ?? false;
     },
   }),
 }));
@@ -174,6 +181,7 @@ function setup(
       seeked.push(sec);
     },
     getNativeAttemptedInLastChain: () => false,
+    getVideoHeight: () => h.videoHeight,
     // PL-03 批次 E：诊断链要读引擎链，桩件给一条「内置失败后降级原生」的真实形状
     getEngineChain: () => ['video', 'native'],
   };
@@ -213,6 +221,8 @@ beforeEach(() => {
   h.invalidatePlayCache.mockClear();
   h.recordMeasured.mockClear();
   h.qualities = ref<string[]>([]);
+  h.videoHeight = null;
+  h.playing = ref(false);
   __resetFailoverSession();
 });
 
@@ -506,11 +516,14 @@ describe('兜底链事件的引擎链读数', () => {
 });
 
 /**
- * W1／W2：引擎报出的档位就是这条线路的实测证据。
+ * W1／W2：引擎报出的档位与**实际解码的画面高度**都是这条线路的实测证据。
  *
  * 起播路径本来就读得到 `qualities`（hls 的 `level.height`、Exo 的 `Format.height` 都折成
  * `1080p`／`4K` 这类文案），所以这里零额外请求。三条围栏：键用**线路名**（与健康记忆同
- * 口径，`lineId` 写进去永远读不到）、读不出高度的文案不猜、没档位时一份证据都不写。
+ * 口径，`lineId` 写进去永远读不到）、读不出高度的文案不猜、没证据时一份证据都不写。
+ *
+ * 真机实测（12-24 MuMu）：CMS 源的 m3u8 全是单变体，原生侧 `bitrate > 0` 那道闸门把唯一的
+ * 轨丢了，`getQualities()` 恒空——只盯档位列表一条实测都攒不到，所以画面高度也得进证据源。
  */
 describe('引擎档位的画质记档（W1/W2）', () => {
   it('起播报出档位即按线路名记实测高度，取列表里最高那档', async () => {
@@ -552,5 +565,55 @@ describe('引擎档位的画质记档（W1/W2）', () => {
     await nextTick();
 
     expect(h.recordMeasured).toHaveBeenCalledWith('S1', 'remote-1', '线路二', 720);
+  });
+
+  it('单变体清单没有档位时，引擎画面高度也算实测证据', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.videoHeight = 1080;
+    h.playing!.value = true;
+    await nextTick();
+
+    expect(h.recordMeasured).toHaveBeenCalledTimes(1);
+    expect(h.recordMeasured).toHaveBeenCalledWith('S1', 'remote-1', '线路一', 1080);
+  });
+
+  it('档位与画面高度同时可得时取更大者', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.qualities!.value = ['480p'];
+    await nextTick();
+    h.videoHeight = 2160;
+    h.playing!.value = true;
+    await nextTick();
+
+    expect(h.recordMeasured).toHaveBeenLastCalledWith('S1', 'remote-1', '线路一', 2160);
+  });
+
+  it('首帧前读不到高度就不写，播放态变了再补一次', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.qualities!.value = [];
+    await nextTick();
+    expect(h.recordMeasured).not.toHaveBeenCalled();
+
+    h.videoHeight = 720;
+    h.playing!.value = true;
+    await nextTick();
+    expect(h.recordMeasured).toHaveBeenCalledWith('S1', 'remote-1', '线路一', 720);
+  });
+
+  it('高度为 0 不冒充标清', async () => {
+    const c = setup();
+    usePlaybackSession(c.deps);
+
+    h.videoHeight = 0;
+    h.playing!.value = true;
+    await nextTick();
+
+    expect(h.recordMeasured).not.toHaveBeenCalled();
   });
 });

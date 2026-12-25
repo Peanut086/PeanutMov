@@ -94,7 +94,7 @@ describe('LineSelector 可用性文字', () => {
     expect(wrapper.findAll('.line-list__meta').map((node) => node.text())).toEqual(['可播 · 1.0s', '可播']);
   });
 
-  it('≤4 条线路的分段形态维持原样（不为此改共享组件）', () => {
+  it('≤4 条线路的分段形态不带可用性文字（那一格只放线路名与画质角标）', () => {
     const wrapper = mountSelector({ count: 3, statuses: { 'src-a:m1:0': 'fail' } });
     expect(wrapper.find('.line-selector__warn').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('不可用');

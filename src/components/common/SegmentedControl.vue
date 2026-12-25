@@ -44,7 +44,8 @@ function choose(opt: SegmentedOption): void {
       :disabled="opt.disabled"
       @click="choose(opt)"
     >
-      {{ opt.label }}
+      <!-- 消费者需要在一格里塞副信息（如画质角标）时用 `#option` 接管内容；默认仍是纯文案 -->
+      <slot name="option" :option="opt">{{ opt.label }}</slot>
     </button>
   </div>
 </template>

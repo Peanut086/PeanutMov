@@ -355,6 +355,29 @@ export const lineQualityService = {
   },
 
   /**
+   * 组级角标（搜索结果聚合视图的行徽）：画这一组里**证据最好那条**的档，而不是首位条目的档。
+   *
+   * 组内排序把可播性压在画质之前（`sortGroupItems`），所以首位条目常是「能播但没测过」，
+   * 而组里另一条源可能已经有 1080P 实测——只读首位会让这格永远空着，等于把用户最关心的
+   * 信号丢掉。同档时实测优先（宣称不该盖住实测）。
+   */
+  chipOfGroup(items: MediaItem[]): QualityChip | null {
+    let best: QualityChip | null = null;
+    let bestRank = 0;
+    for (const item of items) {
+      const rank = lineQualityService.rankOfItem(item);
+      if (rank === 0) continue;
+      const chip = lineQualityService.chipOf(item);
+      if (!chip) continue;
+      if (rank > bestRank || (rank === bestRank && chip.measured && !best?.measured)) {
+        best = chip;
+        bestRank = rank;
+      }
+    }
+    return best;
+  },
+
+  /**
    * 线路级角标（详情页/播放页的线路列表用）：实测档写实值，声明档写「宣称」。
    * 无证据返回 null——线路表里 27 条线路画 27 个「未知」只会变成噪音。
    */

@@ -53,6 +53,9 @@ const currentName = computed(() => {
   return line?.name ?? '默认线路';
 });
 
+/** 收起态角标读当前线路的证据（未指定 `modelValue` 时第一段就是当前段） */
+const currentLineId = computed(() => props.modelValue ?? props.lines[0]?.id ?? '');
+
 function choose(id: string): void {
   if (id === props.modelValue) return;
   emit('update:modelValue', id);
@@ -134,13 +137,22 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
       <span class="line-selector__empty">暂无线路</span>
     </template>
 
-    <SegmentedControl
-      v-else-if="useSegmented"
-      :model-value="modelValue ?? lines[0]!.id"
-      :options="options"
-      label="播放线路"
-      @update:model-value="choose"
-    />
+    <div v-else-if="useSegmented" class="line-selector__segmented">
+      <SegmentedControl
+        :model-value="modelValue ?? lines[0]!.id"
+        :options="options"
+        label="播放线路"
+        @update:model-value="choose"
+      >
+        <!-- 分段形态也要看得见画质档：>4 条走列表时每条都带角标，≤4 条却不带等于把证据藏起来 -->
+        <template #option="{ option }">
+          <span class="line-selector__seg-name">{{ option.label }}</span>
+          <span v-if="qualityText(option.value)" :class="['line-list__quality', qualityClass(option.value)]">{{
+            qualityText(option.value)
+          }}</span>
+        </template>
+      </SegmentedControl>
+    </div>
 
     <UiSelect
       v-else-if="webDropdown"
@@ -152,6 +164,9 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
       <template #trigger>
         <span class="line-selector__label">线路</span>
         <span class="line-selector__value">{{ currentName }}</span>
+        <span v-if="qualityText(currentLineId)" :class="['line-list__quality', qualityClass(currentLineId)]">{{
+          qualityText(currentLineId)
+        }}</span>
         <span v-if="currentLineIsDead" class="line-selector__warn">不可用</span>
         <svg
           class="line-selector__chev"
@@ -185,6 +200,9 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
       <button class="line-selector__trigger" type="button" @click="sheetOpen = true">
         <span class="line-selector__label">线路</span>
         <span class="line-selector__value">{{ currentName }}</span>
+        <span v-if="qualityText(currentLineId)" :class="['line-list__quality', qualityClass(currentLineId)]">{{
+          qualityText(currentLineId)
+        }}</span>
         <span v-if="currentLineIsDead" class="line-selector__warn">不可用</span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <path d="m6 9.5 6 6 6-6" />
@@ -273,6 +291,34 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
   color: var(--color-brand-text);
 }
 
+/*
+ * 分段形态的一格改成「线路名 + 角标」两行：宽度仍由线路名决定，不会因为多塞角标把
+ * 4 格挤到截断；规范 8.3 的 44 高在这里降成下限（`min-height`）。
+ */
+.line-selector__segmented :deep(.segmented) {
+  height: auto;
+  min-height: 44px;
+}
+
+.line-selector__segmented :deep(.segmented__item) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: auto;
+  min-height: 38px;
+  padding: 4px var(--space-3);
+  line-height: 1.2;
+}
+
+.line-selector__seg-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .line-list {
   display: flex;
   flex-direction: column;
@@ -316,6 +362,15 @@ const currentLineIsDead = computed(() => statusOf(props.modelValue ?? '') === 'f
 
 .line-list__quality--declared {
   border-bottom: 1px dashed var(--color-border);
+}
+
+/*
+ * 第三档：只有源在线路表里自己填的 `quality` 字段，记忆里没有这条线路的任何证据。
+ * 与「宣称」差一档：虚线=有记忆档可回查，点线=只有源的一面之词（颜色不再下调，
+ * 这是要给用户做决策的信息，不是禁用态）。
+ */
+.line-list__quality--source {
+  border-bottom: 1px dotted var(--color-border);
 }
 
 /* P1-4：可用性文字口径（色点不足以传达「这条线路是死的」） */

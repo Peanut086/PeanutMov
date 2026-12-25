@@ -133,6 +133,43 @@ describe('实测档与汇总', () => {
   });
 });
 
+describe('组级角标（搜索结果行徽）', () => {
+  it('首位没证据但组里有实测：行徽画那一条，不留空白', () => {
+    const plain = itemOf({ id: 'm-plain', sourceId: 'src-plain', sourceItemId: 'sid-plain' });
+    const proven = itemOf({ id: 'm-proven', sourceId: 'src-b', sourceItemId: 'sid-b' });
+    lineQualityService.recordMeasured('src-b', 'sid-b', '线路1', 1080);
+
+    expect(lineQualityService.chipOf(plain)).toBeNull();
+    expect(lineQualityService.chipOfGroup([plain, proven])).toEqual({ text: '1080P', measured: true });
+  });
+
+  it('取组内最高档，与条目先后无关', () => {
+    const hd = itemOf({ id: 'm-hd', sourceId: 'src-hd', sourceItemId: 'sid-hd' });
+    const sd = itemOf({ id: 'm-sd', sourceId: 'src-sd', sourceItemId: 'sid-sd' });
+    lineQualityService.recordMeasured('src-hd', 'sid-hd', '线路1', 1080);
+    lineQualityService.recordMeasured('src-sd', 'sid-sd', '线路1', 720);
+
+    expect(lineQualityService.chipOfGroup([hd, sd])?.text).toBe('1080P');
+    expect(lineQualityService.chipOfGroup([sd, hd])?.text).toBe('1080P');
+  });
+
+  it('同档时实测压过宣称（源吹的 1080 盖不住真测出的 720）', () => {
+    const declared = itemOf({ id: 'm-dec', sourceId: 'src-dec', sourceItemId: 'sid-dec', tags: ['1080P'] });
+    const measured = itemOf({ id: 'm-mea', sourceId: 'src-mea', sourceItemId: 'sid-mea' });
+    lineQualityService.recordMeasured('src-mea', 'sid-mea', '线路1', 720);
+
+    const chip = lineQualityService.chipOfGroup([declared, measured]);
+    expect(chip).toEqual({ text: '720P', measured: true });
+  });
+
+  it('整组没证据返回 null，不画「未知」占位', () => {
+    const a = itemOf({ id: 'm-a', sourceId: 'src-a1', sourceItemId: 'sid-a1' });
+    const b = itemOf({ id: 'm-b', sourceId: 'src-b1', sourceItemId: 'sid-b1' });
+    expect(lineQualityService.chipOfGroup([a, b])).toBeNull();
+    expect(lineQualityService.chipOfGroup([])).toBeNull();
+  });
+});
+
 describe('过期与失效', () => {
   it('声明档过 24h 不再当证据，实测档不受 TTL 影响', async () => {
     const { kvRepo } = await import('@/db/repositories/kvRepo');

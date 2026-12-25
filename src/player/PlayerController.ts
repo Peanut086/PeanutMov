@@ -2363,6 +2363,17 @@ export class PlayerController {
     return this.engineKind;
   }
 
+  /**
+   * 画质记忆（W1/W2 补档）：当前引擎实际解码的画面高度（px）。
+   *
+   * 单变体清单（CMS 源的主流形态）没有 ladder，档位列表恒空——画面高度是这类流唯一拿得到的
+   * 实测证据。取不到（未就绪 / 纯音频 / 引擎没画面）返回 null，不拿 0 冒充标清。
+   */
+  getVideoHeight(): number | null {
+    const height = this.engine?.getFrameStats?.()?.videoHeight ?? 0;
+    return height > 0 ? height : null;
+  }
+
   /** PL-03 批次 B：本轮起播前的容器能力判定；`null` = 未判定（诊断与面板据此说「没判」而不是「不行」） */
   getCapabilityAssessment(): PlaybackCapabilityAssessment | null {
     return this.capabilityAssessment;

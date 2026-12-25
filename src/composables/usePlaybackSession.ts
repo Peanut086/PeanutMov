@@ -870,23 +870,28 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
   }
 
   /**
-   * 画质记忆：引擎报出的档位就是这条线路的实测证据。
+   * 画质记忆：引擎报出的档位与**实际解码的画面高度**都算这条线路的实测证据。
    *
    * hls.js 的 `level.height` 与 Exo 的 `Format.height` 都已在各自引擎里折成 `1080p` / `4K`
    * 这类文案（`HlsEngine.qualityOf`、`ExoPlayerPlugin` 的 `f.height + "p"`），这里读回高度即可，
    * 起播零额外请求。取档位列表的**最大**值：自适应流的多档属于同一条线路，
    * 用户在这条线路上能拿到的画质就是最高那档。
+   *
+   * 档位列表在单变体清单上是空的（原生侧只收 `bitrate > 0` 的候选轨），所以还要读一次
+   * 画面高度——真机实测：CMS 源的 m3u8 全是单变体，只盯档位会一条实测都攒不到。
+   * 时长/播放态进依赖，是因为画面高度要到首帧前后才可读，起播那一刻常常还是 0。
    */
   watch(
-    () => `${player.qualities.join(',')}|${d.currentLine.value?.name ?? ''}`,
+    () => `${player.qualities.join(',')}|${d.currentLine.value?.name ?? ''}|${player.duration}|${player.playing}`,
     () => {
       const it = item.value;
       const lineName = d.currentLine.value?.name;
-      if (!it || !lineName || player.qualities.length === 0) return;
+      if (!it || !lineName) return;
       let best = 0;
       for (const label of player.qualities) {
         best = Math.max(best, heightOfQualityLabel(label) ?? 0);
       }
+      best = Math.max(best, d.controller()?.getVideoHeight() ?? 0);
       if (best > 0) lineQualityService.recordMeasured(it.sourceId, it.sourceItemId, lineName, best);
     },
   );
