@@ -17,10 +17,12 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** 入口 chunk 基线（字节），× TOLERANCE 为上限。刷新自 2026-12-21 的 `npm run build:only` */
+/** 入口 chunk 基线（字节），× TOLERANCE 为上限。刷新自 2026-12-21 的 `npm run build:only`（12-25 实测 783,234 仍在 5% 内，刻意不抬，余 11.7KB 给下一入口改动当闸）*/
 const ENTRY_BASELINE_BYTES = 757115;
-/** dist/assets 全量 JS + CSS 基线（字节） */
-const TOTAL_BASELINE_BYTES = 3909121;
+/** dist/assets 全量 JS + CSS 基线（字节）。12-25 记账：F01–F10 新增 33 个 chunk 268,863 B +
+ *  既有 chunk 长大 112,362 B（入口 26,122 / PlayerView 18,251 / HealthCenterView 16,052 /
+ *  backupParse.worker 8,038）− 缩小 12,564 B。hls / decompress / vue 逐字节未变，无意外静态引入 */
+const TOTAL_BASELINE_BYTES = 4277782;
 /** 允许的涨幅：5%。低于噪声又足以拦住"顺手加个库" */
 const TOLERANCE = 1.05;
 
