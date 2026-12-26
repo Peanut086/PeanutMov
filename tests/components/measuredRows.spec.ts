@@ -316,6 +316,10 @@ describe('useMeasuredRows 的降级路径', () => {
  * 12-26 真机实测：`.search-body` / `.history-body` 的 `clientHeight === scrollHeight`
  * 且 `scrollTop` 恒 0——宿主没封顶，真正在滚的是文档。把这种宿主当视口会把整列高度量成
  * 视口高（窗口 = 全量，虚拟化形同不存在），所以归属必须回退文档。
+ *
+ * 文档态的滚动事件一律派发在 `document` 上（不是 `document.documentElement`）：浏览器里
+ * 文档滚动的 target 就是 `document`，且 `scroll` 不冒泡——绑在 `<html>` 上的监听收不到
+ * 真实滚动，同形状的测试派发会一起漏掉这个缺陷（12-26 真机翻车的根因）。
  */
 describe('useMeasuredRows 的滚动归属', () => {
   function trustedScroll(): Event {
@@ -324,15 +328,16 @@ describe('useMeasuredRows 的滚动归属', () => {
     return event;
   }
 
+  /** 文档几何仍然挂在 `<html>` 上（`resolveScroller` 读的是 `document.scrollingElement`） */
   function fakeDocumentViewport(): HTMLElement {
-    const doc = document.documentElement;
-    Object.defineProperty(doc, 'clientHeight', { configurable: true, get: () => VIEWPORT_H });
-    return doc;
+    const docEl = document.documentElement;
+    Object.defineProperty(docEl, 'clientHeight', { configurable: true, get: () => VIEWPORT_H });
+    return docEl;
   }
 
   it('宿主不溢出时按文档滚动算窗口', async () => {
     hostScrollH = VIEWPORT_H;
-    const doc = fakeDocumentViewport();
+    const docEl = fakeDocumentViewport();
     const wrapper = mountHarness();
     await nextTick();
 
@@ -340,8 +345,8 @@ describe('useMeasuredRows 的滚动归属', () => {
     expect(renderedIds(wrapper)).toEqual(['r0', 'r1', 'r2', 'r3']);
 
     // 列表坐标系里的视口上沿 = 1000 - 120 = 880 → 窗口 [6, 13)
-    setScrollerTop(doc, 1000);
-    doc.dispatchEvent(new Event('scroll'));
+    setScrollerTop(docEl, 1000);
+    document.dispatchEvent(new Event('scroll'));
     await nextTick();
 
     expect(renderedIds(wrapper)).toEqual(['r6', 'r7', 'r8', 'r9', 'r10', 'r11', 'r12']);
@@ -351,20 +356,20 @@ describe('useMeasuredRows 的滚动归属', () => {
 
   it('宿主被内容撑溢出后，滚动监听从文档搬回宿主', async () => {
     hostScrollH = VIEWPORT_H;
-    const doc = fakeDocumentViewport();
+    fakeDocumentViewport();
     const wrapper = mountHarness();
     const host = wrapper.find('.scroller').element as HTMLElement;
     await nextTick();
 
     host.dispatchEvent(trustedScroll());
     expect(frames).toHaveLength(0); // 监听还在文档上
-    doc.dispatchEvent(trustedScroll());
+    document.dispatchEvent(trustedScroll());
     expect(frames).toHaveLength(1);
     tickFrames();
 
     hostScrollH = 2400; // 条目变多把宿主撑溢出：归属翻回宿主
     wrapper.vm.measure();
-    doc.dispatchEvent(trustedScroll());
+    document.dispatchEvent(trustedScroll());
     expect(frames).toHaveLength(0);
     host.dispatchEvent(trustedScroll());
     expect(frames).toHaveLength(1);

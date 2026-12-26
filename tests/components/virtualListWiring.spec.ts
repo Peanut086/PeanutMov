@@ -197,12 +197,13 @@ describe('HistoryGroupList 的窗口', () => {
   /**
    * 真机形态（12-26 实测 `#/history`：`.history-body` client=content=2291）：列表页没给宿主
    * 封顶高度，宿主永远不溢出、`scrollTop` 恒 0，真正在滚的是文档。归属回退之后窗口才装得下。
+   * 滚动事件派发在 `document` 上——浏览器文档滚动的 target 是 `document`，`scroll` 不冒泡。
    */
   it('宿主不溢出时按文档滚动照样窗口化', async () => {
     hostOverflows = false;
-    const doc = document.documentElement;
-    Object.defineProperty(doc, 'clientHeight', { configurable: true, get: () => VIEWPORT_H });
-    Object.defineProperty(doc, 'scrollTop', { configurable: true, get: () => scrollerTop });
+    const docEl = document.documentElement;
+    Object.defineProperty(docEl, 'clientHeight', { configurable: true, get: () => VIEWPORT_H });
+    Object.defineProperty(docEl, 'scrollTop', { configurable: true, get: () => scrollerTop });
     const wrapper = mountHarness(
       ScrollerHost(HistoryGroupList, {
         items: cards(200),
@@ -216,7 +217,7 @@ describe('HistoryGroupList 的窗口', () => {
     expect(rowKeys(wrapper)[0]).toBe('w0');
 
     scrollerTop = 8000;
-    doc.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('scroll'));
     await nextTick();
     const keys = rowKeys(wrapper);
     expect(keys).not.toContain('w0');

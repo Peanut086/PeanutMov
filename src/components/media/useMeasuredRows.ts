@@ -192,19 +192,22 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
 
   let rowObserver: ResizeObserver | null = null;
   let listObserver: ResizeObserver | null = null;
-  let scrollerEl: HTMLElement | null = null;
+  let scrollerTarget: EventTarget | null = null;
 
   /**
    * 滚动监听跟着 `resolveScroller` 的结论走。
    *
    * 归属会随内容变化：条目少的时候宿主刚好不溢出（读文档），加载多了之后宿主自己溢出
    * （读宿主），所以每次量几何都重新对齐一次，而不是挂载时定死。
+   * 文档态必须绑 `document`：Chrome/WebView 的文档滚动事件 target 是 `document`，而 `scroll`
+   * 不冒泡，绑在 `<html>`（即 `document.scrollingElement`）上永远收不到真实滚动。
    */
   function bindScroller(scroller: HTMLElement): void {
-    if (scroller === scrollerEl) return;
-    scrollerEl?.removeEventListener('scroll', onScroll);
-    scrollerEl = scroller;
-    scroller.addEventListener('scroll', onScroll, { passive: true });
+    const target: EventTarget = isDocumentScroller(scroller) ? document : scroller;
+    if (target === scrollerTarget) return;
+    scrollerTarget?.removeEventListener('scroll', onScroll);
+    scrollerTarget = target;
+    target.addEventListener('scroll', onScroll, { passive: true });
   }
 
   function observeRows(): void {
@@ -226,8 +229,8 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
       cancelAnimationFrame(frame);
       frame = 0;
     }
-    scrollerEl?.removeEventListener('scroll', onScroll);
-    scrollerEl = null;
+    scrollerTarget?.removeEventListener('scroll', onScroll);
+    scrollerTarget = null;
     rowObserver?.disconnect();
     rowObserver = null;
     listObserver?.disconnect();
