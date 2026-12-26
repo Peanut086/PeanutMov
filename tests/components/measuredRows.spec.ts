@@ -123,6 +123,8 @@ const wrappers: ReturnType<typeof mount>[] = [];
 let frames: FrameRequestCallback[] = [];
 /** 外层滚动容器当前的 scrollTop：`getBoundingClientRect` 要跟着它走，否则锚点算不出来 */
 let scrollerTop = 0;
+/** 宿主的内容总高：默认比视口高（宿主自己在滚），置 0 模拟「被内容撑高所以不溢出」 */
+let hostScrollH = 2400;
 
 function tickFrames(): void {
   const pending = frames;
@@ -150,6 +152,7 @@ function renderedIds(wrapper: ReturnType<typeof mountHarness>): string[] {
 beforeEach(() => {
   frames = [];
   scrollerTop = 0;
+  hostScrollH = 2400;
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
     frames.push(cb);
     return frames.length;
@@ -160,6 +163,12 @@ beforeEach(() => {
     configurable: true,
     get: function (this: HTMLElement) {
       return this.classList.contains('scroller') ? VIEWPORT_H : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get: function (this: HTMLElement) {
+      return this.classList.contains('scroller') ? hostScrollH : 0;
     },
   });
   Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
@@ -182,9 +191,11 @@ beforeEach(() => {
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
   vi.unstubAllGlobals();
-  for (const prop of ['clientHeight', 'offsetHeight', 'getBoundingClientRect'] as const) {
+  for (const prop of ['clientHeight', 'scrollHeight', 'offsetHeight', 'getBoundingClientRect'] as const) {
     delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
   }
+  delete (document.documentElement as unknown as Record<string, unknown>).clientHeight;
+  delete (document.documentElement as unknown as Record<string, unknown>).scrollTop;
 });
 
 describe('useMeasuredRows 的窗口账', () => {
@@ -298,5 +309,64 @@ describe('useMeasuredRows 的降级路径', () => {
     wrapper.vm.scrollToIndex(5);
     // r5 的顶 = 700（r3 那行占 300），再加列表在滚动内容里的偏移 120
     expect(written).toBe(700 + LIST_TOP);
+  });
+});
+
+/**
+ * 12-26 真机实测：`.search-body` / `.history-body` 的 `clientHeight === scrollHeight`
+ * 且 `scrollTop` 恒 0——宿主没封顶，真正在滚的是文档。把这种宿主当视口会把整列高度量成
+ * 视口高（窗口 = 全量，虚拟化形同不存在），所以归属必须回退文档。
+ */
+describe('useMeasuredRows 的滚动归属', () => {
+  function trustedScroll(): Event {
+    const event = new Event('scroll');
+    Object.defineProperty(event, 'isTrusted', { value: true });
+    return event;
+  }
+
+  function fakeDocumentViewport(): HTMLElement {
+    const doc = document.documentElement;
+    Object.defineProperty(doc, 'clientHeight', { configurable: true, get: () => VIEWPORT_H });
+    return doc;
+  }
+
+  it('宿主不溢出时按文档滚动算窗口', async () => {
+    hostScrollH = VIEWPORT_H;
+    const doc = fakeDocumentViewport();
+    const wrapper = mountHarness();
+    await nextTick();
+
+    expect(wrapper.vm.active).toBe(true);
+    expect(renderedIds(wrapper)).toEqual(['r0', 'r1', 'r2', 'r3']);
+
+    // 列表坐标系里的视口上沿 = 1000 - 120 = 880 → 窗口 [6, 13)
+    setScrollerTop(doc, 1000);
+    doc.dispatchEvent(new Event('scroll'));
+    await nextTick();
+
+    expect(renderedIds(wrapper)).toEqual(['r6', 'r7', 'r8', 'r9', 'r10', 'r11', 'r12']);
+    expect(wrapper.vm.padTop).toBe(800);
+    expect(wrapper.vm.padBottom).toBe(700);
+  });
+
+  it('宿主被内容撑溢出后，滚动监听从文档搬回宿主', async () => {
+    hostScrollH = VIEWPORT_H;
+    const doc = fakeDocumentViewport();
+    const wrapper = mountHarness();
+    const host = wrapper.find('.scroller').element as HTMLElement;
+    await nextTick();
+
+    host.dispatchEvent(trustedScroll());
+    expect(frames).toHaveLength(0); // 监听还在文档上
+    doc.dispatchEvent(trustedScroll());
+    expect(frames).toHaveLength(1);
+    tickFrames();
+
+    hostScrollH = 2400; // 条目变多把宿主撑溢出：归属翻回宿主
+    wrapper.vm.measure();
+    doc.dispatchEvent(trustedScroll());
+    expect(frames).toHaveLength(0);
+    host.dispatchEvent(trustedScroll());
+    expect(frames).toHaveLength(1);
   });
 });

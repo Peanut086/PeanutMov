@@ -9,6 +9,11 @@
  * 2. **滚动容器在列表外面**：这三处滚的都是页面主体（`data-scroll="page"`），不是列表自己。
  *    把列表改成内层滚动条会得到「两套滚动 + 顶部导航不再随页收起」，所以窗口按
  *    「列表顶在滚动内容里的偏移 + scrollTop」算，每次同步顺带重读一次锚点。
+ *    但列表页没给宿主封顶高度（`#app` 是视口，`.app-root` 只有 `min-height:100%`），内容
+ *    把宿主撑到比视口高，宿主就永远不溢出、`scrollTop` 恒 0，真正在滚的是文档——12-26 真机
+ *    实测 `.search-body` 与 `.history-body` 都是 `clientHeight === scrollHeight`。这种宿主
+ *    当视口用会把「整列高度」量成视口高，窗口恒等于全量，虚拟化形同不存在，所以宿主不溢出
+ *    时回退 `document.scrollingElement`（与 `router/index.ts` 的 `isInnerScroller` 同一判据）。
  * 3. **量不到视口宁可全量渲染**：内容页空白比多渲染几十行糟得多，所以 `active` 要求
  *    `viewportH > 0`；这与 `useVirtualRows` 在容器缺失时给空窗口的取舍相反（那边是调试页）。
  *
@@ -18,9 +23,20 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from
 
 import { VIRTUALIZE_MIN_ROWS } from './useVirtualGrid';
 
-/** 滚动容器没有 `data-scroll="page"` 祖先时的兜底（整页滚动） */
+/** 宿主自己有没有在滚：内容没超出高度时它只是被撑高，滚动发生在文档上 */
+function overflows(el: HTMLElement): boolean {
+  return el.scrollHeight > el.clientHeight + 1;
+}
+
+function isDocumentScroller(el: HTMLElement): boolean {
+  return el === document.scrollingElement || el === document.documentElement || el === document.body;
+}
+
+/** 滚动的实际归属：会溢出的 `data-scroll="page"` 宿主 → 文档 → 列表自己 */
 function resolveScroller(el: HTMLElement): HTMLElement {
-  return (el.closest('[data-scroll="page"]') as HTMLElement | null) ?? (document.scrollingElement as HTMLElement | null) ?? el;
+  const host = el.closest('[data-scroll="page"]') as HTMLElement | null;
+  if (host && overflows(host)) return host;
+  return (document.scrollingElement as HTMLElement | null) ?? document.documentElement ?? host ?? el;
 }
 
 /**
@@ -135,15 +151,18 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
     const el = listRef.value;
     if (!el) return;
     const scroller = resolveScroller(el);
+    bindScroller(scroller);
     viewportH.value = scroller === el ? el.clientHeight : scroller.clientHeight;
     const listRect = el.getBoundingClientRect();
+    scrollTop.value = scroller.scrollTop;
     if (scroller === el) {
       anchorTop.value = 0;
-      scrollTop.value = el.scrollTop;
+    } else if (isDocumentScroller(scroller)) {
+      // 滚动发生在文档上时 html 的 rect 已经随滚动上移，再减一次会把滚动量算两遍
+      anchorTop.value = Math.max(0, listRect.top + scroller.scrollTop);
     } else {
       const scRect = scroller.getBoundingClientRect();
       anchorTop.value = listRect.top - scRect.top + scroller.scrollTop;
-      scrollTop.value = scroller.scrollTop;
     }
     for (const child of Array.from(el.children)) {
       const row = child as HTMLElement;
@@ -175,6 +194,19 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
   let listObserver: ResizeObserver | null = null;
   let scrollerEl: HTMLElement | null = null;
 
+  /**
+   * 滚动监听跟着 `resolveScroller` 的结论走。
+   *
+   * 归属会随内容变化：条目少的时候宿主刚好不溢出（读文档），加载多了之后宿主自己溢出
+   * （读宿主），所以每次量几何都重新对齐一次，而不是挂载时定死。
+   */
+  function bindScroller(scroller: HTMLElement): void {
+    if (scroller === scrollerEl) return;
+    scrollerEl?.removeEventListener('scroll', onScroll);
+    scrollerEl = scroller;
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+  }
+
   function observeRows(): void {
     const el = listRef.value;
     rowObserver?.disconnect();
@@ -205,12 +237,6 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
   function setup(): void {
     const el = listRef.value;
     if (!el) return;
-    const scroller = resolveScroller(el);
-    if (scroller !== scrollerEl) {
-      scrollerEl?.removeEventListener('scroll', onScroll);
-      scrollerEl = scroller;
-      scroller.addEventListener('scroll', onScroll, { passive: true });
-    }
     if (typeof ResizeObserver !== 'undefined' && !listObserver) {
       // 列表自己变高说明「上面有块改了高度」或条目增删：锚点得重读
       listObserver = new ResizeObserver(() => measure());

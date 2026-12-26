@@ -54,7 +54,7 @@ import {
   sortResultsForDisplay,
 } from '@/services/searchAggregate';
 // P3-2：进度行里的「约 N 秒内收口」必须和设置页/服务层是同一个数
-import { SEARCH_BUDGET_DEFAULT, resolveGlobalDeadlineMs } from '@/shared/searchBudget';
+import { SEARCH_BUDGET_DEFAULT, resolveGlobalDeadlineMs, skippedSourcesNote } from '@/shared/searchBudget';
 // SHARE-CODE / SO-ALIAS：口令解析与别名学习
 import { decodeShareCode, looksLikeShareCode } from '@/services/shareCodeService';
 import { learnPair } from '@/services/aliasService';
@@ -263,7 +263,15 @@ const emptyDescription = computed(() => {
   if (keywordIgnoredCount.value > 0 && library.searchResults.length === 0) {
     return `${keywordIgnoredCount.value} 个源返回的内容与关键词无关（已过滤），其余源未命中`;
   }
-  if (hasSkipped.value) return `仅搜索了 ${library.searchCandidates - library.searchSkippedIds.length} / ${library.searchCandidates} 个源，剩余 ${library.searchSkippedIds.length} 个因超时未搜索`;
+  if (hasSkipped.value) {
+    // 与结果态的披露卡共用一句：空态里两块内容同时出现，各写一遍就会互相矛盾
+    return skippedSourcesNote({
+      candidates: library.searchCandidates,
+      skippedCount: library.searchSkippedIds.length,
+      autoRunning: library.searchAutoSkipped,
+      stopped: library.searchStopped,
+    });
+  }
   if (localScanNote.value) return localScanNote.value;
   return '换个关键词，或检查源是否启用';
 });
@@ -955,6 +963,7 @@ function stopSearch(): void {
           :candidates="library.searchCandidates"
           :skipped-count="library.searchSkippedIds.length"
           :auto-running="library.searchAutoSkipped"
+          :stopped="library.searchStopped"
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"
@@ -1015,6 +1024,7 @@ function stopSearch(): void {
           :candidates="library.searchCandidates"
           :skipped-count="library.searchSkippedIds.length"
           :auto-running="library.searchAutoSkipped"
+          :stopped="library.searchStopped"
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"
@@ -1042,6 +1052,7 @@ function stopSearch(): void {
           :candidates="library.searchCandidates"
           :skipped-count="library.searchSkippedIds.length"
           :auto-running="library.searchAutoSkipped"
+          :stopped="library.searchStopped"
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"

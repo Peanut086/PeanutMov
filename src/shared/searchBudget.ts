@@ -72,3 +72,29 @@ export function resolveGlobalDeadlineMs(preset?: SearchBudgetPreset): number {
   const scale = preset && isSearchBudgetPreset(preset) ? SEARCH_BUDGET_SCALE[preset] : 1;
   return Math.max(SEARCH_GLOBAL_DEADLINE_MIN_MS, Math.round(SEARCH_GLOBAL_DEADLINE_MS * scale));
 }
+
+/**
+ * 覆盖缺口披露的文案（SO-02 / F5 / B1 / SE-STOP），单一真相源。
+ *
+ * 缺口有两种成因，界面上此前只有一种说法：全局截止先到 → 剩余源根本没启动（超时）；
+ * 用户点了「停止搜索」→ 剩余源是这一轮主动不要的。把后者写成「因超时未搜索」等于把用户
+ * 自己的操作记在系统账上（12-26 真机验收指出）。空态描述与披露卡都走这一个函数——
+ * 两处各写一句时，改文案很容易只改到看得见的那一处。
+ */
+export function skippedSourcesNote(opts: {
+  candidates: number;
+  skippedCount: number;
+  /** 用户主动停止造成的缺口（措辞不再归因超时） */
+  stopped?: boolean;
+  /** B1：系统正在自动补搜这批源 */
+  autoRunning?: boolean;
+}): string {
+  const searched = Math.max(0, opts.candidates - opts.skippedCount);
+  if (opts.autoRunning) {
+    return `剩余 ${opts.skippedCount} 个源正在自动补搜（超时窗口 ${searched} / ${opts.candidates} 个已出结果）`;
+  }
+  if (opts.stopped) {
+    return `已停止搜索：搜了 ${searched} / ${opts.candidates} 个源，还有 ${opts.skippedCount} 个没搜`;
+  }
+  return `仅搜索了 ${searched} / ${opts.candidates} 个源，剩余 ${opts.skippedCount} 个因超时未搜索`;
+}

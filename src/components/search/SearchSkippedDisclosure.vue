@@ -6,7 +6,12 @@
  * 四档真机实测候选 133 个、实际发起的爬虫搜索只有 18~31 个，这个差值此前只在
  * 「空结果」分支渲染（有结果时永远看不到），用户无从判断结果是不是全量。
  * 现在空态与结果态都渲染，并把「继续搜索剩余源」的入口交给调用方。
+ *
+ * 文案走 `skippedSourcesNote`（与空态描述同一真相源）：主动停止与超时收不住是两件事，
+ * 一律写「因超时未搜索」会把用户的操作记成系统的账。
  */
+import { skippedSourcesNote } from '@/shared/searchBudget';
+
 defineProps<{
   candidates: number;
   skippedCount: number;
@@ -14,6 +19,8 @@ defineProps<{
   retrying?: boolean;
   /** B1：系统正在自动补搜这批没启动的源（此时不必用户动手，文案要说清「已经在跑了」） */
   autoRunning?: boolean;
+  /** SE-STOP：这批缺口是用户点「停止搜索」留下的，不归因超时 */
+  stopped?: boolean;
 }>();
 
 defineEmits<{ continue: [] }>();
@@ -26,12 +33,7 @@ defineEmits<{ continue: [] }>();
       <path d="M12 8v5M12 16.2v.2" />
     </svg>
     <p class="search-skipped-disclosure__text">
-      <template v-if="autoRunning">
-        剩余 {{ skippedCount }} 个源正在自动补搜（超时窗口 {{ candidates - skippedCount }} / {{ candidates }} 个已出结果）
-      </template>
-      <template v-else>
-        仅搜索了 {{ candidates - skippedCount }} / {{ candidates }} 个源，剩余 {{ skippedCount }} 个因超时未搜索
-      </template>
+      {{ skippedSourcesNote({ candidates, skippedCount, autoRunning, stopped }) }}
     </p>
     <button
       class="btn btn--secondary btn--sm"

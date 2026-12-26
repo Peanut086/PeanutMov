@@ -227,6 +227,64 @@ describe('libraryStore 中途停止搜索（SE-STOP）', () => {
     expect(store.searchSkippedIds).toEqual(['s1']);
     await expect(pending).resolves.toBeUndefined();
   });
+
+  /**
+   * 披露文案的归因开关（SE-STOP）。
+   *
+   * 只钉「标记跟着轮次走」：停止落下、补搜收回、新一轮搜索与清空收回。
+   * 屏幕上的句子在 `tests/components/SearchSkippedDisclosureAuto.spec.ts` 里钉。
+   */
+  it('停止归因标记随轮次生命周期落下，不会挂在下一轮头上', async () => {
+    const store = useLibraryStore();
+    const spy = vi.spyOn(libraryService, 'search').mockImplementation(async (params) => {
+      params.onCandidates?.({ sourceIds: ['s1', 's2'] });
+      return neverSettles(params);
+    });
+
+    const pending = store.search('庆余年');
+    await vi.waitFor(() => expect(store.searchState).toBe('loading'), { timeout: 2000 });
+    expect(store.searchStopped).toBe(false);
+
+    store.stopSearch();
+    expect(store.searchStopped).toBe(true);
+    await expect(pending).resolves.toBeUndefined();
+    // 在途轮次的 reject 收口不该把归因抹掉，否则披露卡会从「已停止」翻回「因超时」
+    expect(store.searchStopped).toBe(true);
+    expect(store.searchSkippedIds).toEqual(['s1', 's2']);
+
+    // 没有在飞的轮次时停止是 no-op，也不该顺手改写归因
+    store.stopSearch();
+    expect(store.searchStopped).toBe(true);
+
+    // 用户点了「继续搜索剩余」：之后的缺口就是超时口径
+    spy.mockImplementationOnce(async () => result({ items: [] }));
+    await store.continueSearchSkipped();
+    expect(store.searchStopped).toBe(false);
+  });
+
+  it('新一轮搜索与清空输入都收回上一轮的停止归因', async () => {
+    const store = useLibraryStore();
+    vi.spyOn(libraryService, 'search').mockImplementationOnce(async (params) => {
+      params.onCandidates?.({ sourceIds: ['s1', 's2'] });
+      return neverSettles(params);
+    });
+    const first = store.search('庆余年');
+    await vi.waitFor(() => expect(store.searchState).toBe('loading'), { timeout: 2000 });
+    store.stopSearch();
+    await expect(first).resolves.toBeUndefined();
+    expect(store.searchStopped).toBe(true);
+
+    vi.spyOn(libraryService, 'search').mockImplementationOnce(async () =>
+      result({ items: [makeItem('s1', '庆余年 第二季')], skippedSourceIds: ['s9'] }),
+    );
+    await store.search('庆余年 第二季');
+    // 缺口还在，但成因已经是这一轮的超时，不是上一轮的用户动作
+    expect(store.searchSkippedIds).toEqual(['s9']);
+    expect(store.searchStopped).toBe(false);
+
+    store.clearSearch();
+    expect(store.searchStopped).toBe(false);
+  });
 });
 
 interface SortRow {

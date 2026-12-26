@@ -34,6 +34,23 @@ describe('SearchSkippedDisclosure', () => {
     expect(wrapper.text()).not.toContain('因超时未搜索');
   });
 
+  /**
+   * SE-STOP：用户点「停止」留下的缺口不是超时。12-26 真机验收时这句被当成假故障——
+   * 明明是自己按下的停止，屏幕上写的是源站收不住。
+   */
+  it('主动停止的缺口按「已停止」归因，不写超时', () => {
+    const wrapper = mountCard({ stopped: true });
+    expect(wrapper.text()).toContain('已停止搜索：搜了 26 / 96 个源');
+    expect(wrapper.text()).toContain('还有 70 个没搜');
+    expect(wrapper.text()).not.toContain('因超时未搜索');
+  });
+
+  it('自动轮优先：系统在补搜时不抢「已停止」的说法', () => {
+    const wrapper = mountCard({ stopped: true, autoRunning: true });
+    expect(wrapper.text()).toContain('剩余 70 个源正在自动补搜');
+    expect(wrapper.text()).not.toContain('已停止搜索');
+  });
+
   it('自动轮在跑（retrying）时手动入口置灰，避免两轮并发打同一批源', () => {
     const wrapper = mountCard({ autoRunning: true, retrying: true });
     expect(wrapper.find('button').attributes('disabled')).toBeDefined();

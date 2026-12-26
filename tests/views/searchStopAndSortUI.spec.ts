@@ -7,6 +7,8 @@
  * - 冷进入且屏上没有结果时抢一次焦点（带结果返程不抢）。
  */
 import { createPinia, setActivePinia } from 'pinia';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { mount } from '@vue/test-utils';
 import { routeLocationKey, routerKey } from 'vue-router';
 import { nextTick } from 'vue';
@@ -208,6 +210,38 @@ describe('停止搜索入口', () => {
     // 停止不改写已结算事实：剩下的两个源仍走「继续搜索剩余」
     expect(store.searchSkippedIds).toEqual(['demo2', 'demo3']);
     wrapper.unmount();
+  });
+
+  /**
+   * SE-STOP 文案归因（12-26 真机验收指出）：用户自己按的停止，屏幕上却写「剩余 N 个因超时
+   * 未搜索」——把自己的操作记成系统故障。标记要从 store 一路传到披露卡。
+   */
+  it('停止后披露卡按「已停止」归因，不再写超时', async () => {
+    const store = useLibraryStore();
+    await sourceRepo.save(makeSource('demo'));
+    await useSourceStore().load();
+    store.searchKeyword = '测试片';
+    store.searchResultsAll = [makeItem('测试片甲')];
+    store.searchState = 'loading';
+    store.searchCandidates = 3;
+    store.searchSkippedIds = ['demo2', 'demo3'];
+
+    const wrapper = mountView();
+    await flush();
+    await wrapper.find('.search-progress__stop').trigger('click');
+    await flush();
+
+    const card = wrapper.find('.search-skipped-disclosure').text();
+    expect(card).toContain('已停止搜索：搜了 1 / 3 个源');
+    expect(card).not.toContain('因超时未搜索');
+    wrapper.unmount();
+  });
+
+  it('视图接线（源码级守卫）：三处披露卡都接上停止归因，视图里不留第二份文案', () => {
+    const view = readFileSync(join(process.cwd(), 'src/views/SearchView.vue'), 'utf8');
+    expect(view.split(':skipped-count="library.searchSkippedIds.length"').length - 1).toBe(3);
+    expect(view.split(':stopped="library.searchStopped"').length - 1).toBe(3);
+    expect(view).not.toContain('因超时未搜索');
   });
 });
 

@@ -160,6 +160,14 @@ export const useLibraryStore = defineStore('library', () => {
    */
   const searchAutoSkipped = ref(false);
   /**
+   * SE-STOP：这一轮的覆盖缺口是用户点「停止搜索」造成的，不是超时没收住。
+   *
+   * 披露卡与空态描述都按「剩余 N 个因超时未搜索」归因，主动停止时这句是假账——把用户
+   * 自己的操作记在系统头上（12-26 真机验收时用户指出）。只影响措辞，不参与任何判定：
+   * 新一轮搜索、清空输入、点「继续搜索剩余」都会清掉它，之后的缺口就回归超时口径。
+   */
+  const searchStopped = ref(false);
+  /**
    * OPT-21：本地子串扫描被时间预算截断（库里可能有已缓存的片名没翻到）。
    *
    * 与 `searchSkippedIds` 分开：那是"远程还有源没试"，这是"本地只扫了前面一段记录"，
@@ -1043,6 +1051,7 @@ export const useLibraryStore = defineStore('library', () => {
     publishSearchResults();
     searchFailed.value = [];
     searchSkippedIds.value = [];
+    searchStopped.value = false;
     searchLocalTruncated.value = false;
     searchTailSuggestions.value = [];
     searchCandidateIds = [];
@@ -1159,6 +1168,7 @@ export const useLibraryStore = defineStore('library', () => {
     if (!inflight) return;
     abortSearchChannels();
     searchProgress.value = null;
+    searchStopped.value = true;
     if (searchCandidateIds.length > 0) {
       searchCandidates.value = searchCandidateIds.length;
       searchSkippedIds.value = searchCandidateIds.filter((id) => !searchSettledIds.has(id));
@@ -1321,6 +1331,8 @@ export const useLibraryStore = defineStore('library', () => {
     const signal = opts?.signal ?? ownController?.signal;
     const supplement = ++supplementSeq;
     searchRetrying.value = true;
+    // 补搜一启动，剩下的缺口就回归「超时」口径：再写「已停止」是拿旧归因说新账
+    searchStopped.value = false;
     try {
       const result = await libraryService.search({
         keyword: kw,
@@ -1462,6 +1474,7 @@ export const useLibraryStore = defineStore('library', () => {
     searchState.value = 'idle';
     searchExpandedNote.value = null;
     searchSkippedIds.value = [];
+    searchStopped.value = false;
     searchTailSuggestions.value = [];
     playabilityService.clear();
   }
@@ -1503,6 +1516,7 @@ export const useLibraryStore = defineStore('library', () => {
     searchProgress.value = null;
     searchRetrying.value = false;
     searchAutoSkipped.value = false;
+    searchStopped.value = false;
     fallbackPairs.clear();
     searchTimeoutStreak.clear();
     searchBackoffSources.value.clear();
@@ -1618,6 +1632,7 @@ export const useLibraryStore = defineStore('library', () => {
     searchFilteredOut,
     searchSkippedIds,
     searchAutoSkipped,
+    searchStopped,
     searchLocalTruncated,
     continueSearchSkipped,
     searchTailSuggestions,

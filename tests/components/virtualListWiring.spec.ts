@@ -64,6 +64,8 @@ function workItems(n: number): LocalWorkListItem[] {
 
 let scrollerTop = 0;
 let scrollerEl: HTMLElement | null = null;
+/** 宿主自己溢不溢出：真机列表页没封顶高度，宿主 `clientHeight === scrollHeight`，滚动在文档上 */
+let hostOverflows = true;
 const wrappers: ReturnType<typeof mount>[] = [];
 
 /** 外层就是页面主体：列表顶贴住滚动内容起点，rect 随 scrollTop 上移 */
@@ -102,11 +104,20 @@ function scrollTo(top: number): void {
 beforeEach(() => {
   scrollerTop = 0;
   scrollerEl = null;
+  hostOverflows = true;
   vi.stubGlobal('ResizeObserver', undefined);
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
     configurable: true,
     get: function (this: HTMLElement) {
       return this.classList.contains('scroller') ? VIEWPORT_H : 0;
+    },
+  });
+  // 宿主必须真的溢出：滚动归属的判据是「宿主自己有没有在滚」，不溢出就回退文档（12-26 真机形态）
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get: function (this: HTMLElement) {
+      if (!this.classList.contains('scroller')) return 0;
+      return hostOverflows ? VIEWPORT_H * 20 : VIEWPORT_H;
     },
   });
   Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
@@ -137,9 +148,11 @@ beforeEach(() => {
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
   vi.unstubAllGlobals();
-  for (const prop of ['clientHeight', 'offsetHeight', 'getBoundingClientRect'] as const) {
+  for (const prop of ['clientHeight', 'scrollHeight', 'offsetHeight', 'getBoundingClientRect'] as const) {
     delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
   }
+  delete (document.documentElement as unknown as Record<string, unknown>).clientHeight;
+  delete (document.documentElement as unknown as Record<string, unknown>).scrollTop;
 });
 
 describe('HistoryGroupList 的窗口', () => {
@@ -179,6 +192,35 @@ describe('HistoryGroupList 的窗口', () => {
     // 8000 / 83 ≈ 96 行附近，上下留 240px ≈ 3 行缓冲
     expect(keys[0]).toBe(`w${Math.floor(8000 / CARD_H) - 3}`);
     expect(wrapper.find('ul').element.style.paddingTop).toBe(`${(Math.floor(8000 / CARD_H) - 3) * CARD_H}px`);
+  });
+
+  /**
+   * 真机形态（12-26 实测 `#/history`：`.history-body` client=content=2291）：列表页没给宿主
+   * 封顶高度，宿主永远不溢出、`scrollTop` 恒 0，真正在滚的是文档。归属回退之后窗口才装得下。
+   */
+  it('宿主不溢出时按文档滚动照样窗口化', async () => {
+    hostOverflows = false;
+    const doc = document.documentElement;
+    Object.defineProperty(doc, 'clientHeight', { configurable: true, get: () => VIEWPORT_H });
+    Object.defineProperty(doc, 'scrollTop', { configurable: true, get: () => scrollerTop });
+    const wrapper = mountHarness(
+      ScrollerHost(HistoryGroupList, {
+        items: cards(200),
+        expanded: {},
+        removedSourceIds: new Set<string>(),
+      }),
+    );
+    await nextTick();
+
+    expect(rowKeys(wrapper).length).toBeLessThan(20);
+    expect(rowKeys(wrapper)[0]).toBe('w0');
+
+    scrollerTop = 8000;
+    doc.dispatchEvent(new Event('scroll'));
+    await nextTick();
+    const keys = rowKeys(wrapper);
+    expect(keys).not.toContain('w0');
+    expect(keys[0]).toBe(`w${Math.floor(8000 / CARD_H) - 3}`);
   });
 
   it('正控制：条目不足阈值时全量渲染，不垫高也不留空', async () => {
