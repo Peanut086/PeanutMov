@@ -1,0 +1,288 @@
+/**
+ * 搜索页交互增量（SE-STOP / SE-SORT / SE-UX）
+ *
+ * 覆盖三件界面上必须看得见的动作：
+ * - 一条结果都没上屏时也要能停止（原先只有「取消」，而取消等于退出页面）；
+ * - 排序菜单切档后**渲染顺序**真的跟着变，且默认档等于原序；
+ * - 冷进入且屏上没有结果时抢一次焦点（带结果返程不抢）。
+ */
+import { createPinia, setActivePinia } from 'pinia';
+import { mount } from '@vue/test-utils';
+import { routeLocationKey, routerKey } from 'vue-router';
+import { nextTick } from 'vue';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import SearchView from '@/views/SearchView.vue';
+import { libraryService } from '@/services/libraryService';
+import { lineQualityService } from '@/services/lineQualityService';
+import { settingsService } from '@/services/settingsService';
+import { sourceRepo } from '@/db/repositories/sourceRepo';
+import { useLibraryStore } from '@/stores/libraryStore';
+import { useSourceStore } from '@/stores/sourceStore';
+import type { MediaItem, SearchResult, Source } from '@/types';
+import { resetAll } from '../unit/helpers';
+
+vi.mock('@/services/localWorkProjectionService', () => ({
+  localWorkProjectionService: {
+    statuses: { value: {} },
+    stateOf: () => null,
+    isAvailable: () => false,
+    requestRebuild: vi.fn(),
+    ensureForKnownRoots: vi.fn(async () => undefined),
+    cancel: vi.fn(),
+    forget: vi.fn(),
+    start: vi.fn(),
+    stop: vi.fn(),
+  },
+}));
+
+function makeSource(id: string): Source {
+  const now = Date.now();
+  return {
+    id,
+    key: id,
+    name: `源 ${id}`,
+    type: 'site',
+    enabled: true,
+    builtin: false,
+    sort: 0,
+    baseUrl: `https://${id}.example.com`,
+    pathPrefix: null,
+    auth: { mode: 'none', username: null, password: null, token: null },
+    headers: {},
+    ext: null,
+    subscriptionId: null,
+    warning: null,
+    health: 'unknown',
+    healthCheckedAt: null,
+    lastErrorCode: null,
+    autoDisabledAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function makeItem(title: string, overrides: Partial<MediaItem> = {}): MediaItem {
+  const now = Date.now();
+  return {
+    id: `demo:${title}`,
+    sourceId: 'demo',
+    sourceItemId: title,
+    title,
+    originalTitle: null,
+    type: 'movie',
+    year: 2019,
+    area: null,
+    genres: [],
+    tags: [],
+    rating: null,
+    posterUrl: null,
+    backdropUrl: null,
+    description: null,
+    durationSec: null,
+    episodeCount: null,
+    titleLower: title.toLowerCase(),
+    isDemo: false,
+    cachedAt: now,
+    updatedAt: now,
+    ...overrides,
+  } as MediaItem;
+}
+
+/** 两部都完整包含关键词（相关度同分），只有年份与评分不同——排序档的差异才裸得出来 */
+const ROWS = [
+  makeItem('测试片甲', { year: 2008, rating: 6.4 }),
+  makeItem('测试片乙', { year: 2024, rating: 9.1 }),
+];
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  await nextTick();
+}
+
+function mountView(): ReturnType<typeof mount> {
+  return mount(SearchView, {
+    global: {
+      provide: {
+        [routerKey as unknown as symbol]: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), go: vi.fn() },
+        [routeLocationKey as unknown as symbol]: {
+          query: {},
+          params: {},
+          path: '/search',
+          fullPath: '/search',
+          hash: '',
+          matched: [],
+        },
+      },
+    },
+  });
+}
+
+async function searchAndMount(items: MediaItem[]): Promise<ReturnType<typeof mount>> {
+  await sourceRepo.save(makeSource('demo'));
+  await useSourceStore().load();
+  vi.spyOn(libraryService, 'search').mockResolvedValue({
+    items,
+    sourceIds: ['demo'],
+    failed: [],
+    candidates: 1,
+    filteredOut: 0,
+    skippedSourceIds: [],
+    localTruncated: false,
+  } satisfies SearchResult);
+  await useLibraryStore().search('测试片');
+  await flush();
+  const wrapper = mountView();
+  await flush();
+  return wrapper;
+}
+
+function renderedTitles(wrapper: ReturnType<typeof mount>): string[] {
+  return wrapper.findAll('.result-list .result-row__title').map((node) => node.text().trim());
+}
+
+beforeAll(async () => {
+  await resetAll();
+});
+
+beforeEach(() => {
+  settingsService.__resetCache();
+  setActivePinia(createPinia());
+  lineQualityService.__reset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('停止搜索入口', () => {
+  it('扇出中且还没有结果：骨架屏下方给出「停止搜索」，点了就收口', async () => {
+    const store = useLibraryStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(libraryService, 'search').mockImplementation(async (params) => {
+      params.onCandidates?.({ sourceIds: ['demo'] });
+      await gate;
+      return { items: [] } as unknown as SearchResult;
+    });
+
+    const pending = store.search('测试片');
+    await vi.waitFor(() => expect(store.searchState).toBe('loading'), { timeout: 2000 });
+    const wrapper = mountView();
+    await flush();
+
+    const stop = wrapper.find('.search-stop');
+    expect(stop.exists()).toBe(true);
+    expect(stop.text()).toContain('停止搜索');
+
+    await stop.trigger('click');
+    await flush();
+    expect(store.searchState).toBe('empty');
+    expect(wrapper.find('.search-stop').exists()).toBe(false);
+
+    release();
+    await pending;
+    wrapper.unmount();
+  });
+
+  it('已有结果、仍在搜其它源：进度行尾部有停止，剩余源同时披露', async () => {
+    const store = useLibraryStore();
+    await sourceRepo.save(makeSource('demo'));
+    await useSourceStore().load();
+    store.searchKeyword = '测试片';
+    store.searchResultsAll = [makeItem('测试片甲')];
+    store.searchState = 'loading';
+    store.searchCandidates = 3;
+    store.searchSkippedIds = ['demo2', 'demo3'];
+
+    const wrapper = mountView();
+    await flush();
+
+    const stop = wrapper.find('.search-progress__stop');
+    expect(stop.exists()).toBe(true);
+    expect(stop.text()).toBe('停止');
+    await stop.trigger('click');
+    expect(store.searchState).toBe('success');
+    // 停止不改写已结算事实：剩下的两个源仍走「继续搜索剩余」
+    expect(store.searchSkippedIds).toEqual(['demo2', 'demo3']);
+    wrapper.unmount();
+  });
+});
+
+describe('结果排序入口', () => {
+  it('默认档保持相关度原序；切到年份后渲染顺序翻转', async () => {
+    const wrapper = await searchAndMount(ROWS);
+    expect(renderedTitles(wrapper)).toEqual(['测试片甲', '测试片乙']);
+
+    await wrapper.find('.sort-picker__btn').trigger('click');
+    const options = wrapper.findAll('.sort-picker__item');
+    expect(options).toHaveLength(4);
+
+    await options[1]!.trigger('click'); // 年份（新→旧）
+    await flush();
+    expect(renderedTitles(wrapper)).toEqual(['测试片乙', '测试片甲']);
+    expect(wrapper.find('.sort-picker__btn').text()).toContain('年份');
+    wrapper.unmount();
+  });
+
+  it('评分档按卡片上那个数排；切回相关度即回原序', async () => {
+    const wrapper = await searchAndMount(ROWS);
+    await wrapper.find('.sort-picker__btn').trigger('click');
+    await wrapper.findAll('.sort-picker__item')[2]!.trigger('click'); // 评分（高→低）
+    await flush();
+    expect(renderedTitles(wrapper)).toEqual(['测试片乙', '测试片甲']);
+
+    await wrapper.find('.sort-picker__btn').trigger('click');
+    await wrapper.findAll('.sort-picker__item')[0]!.trigger('click'); // 相关度
+    await flush();
+    expect(renderedTitles(wrapper)).toEqual(['测试片甲', '测试片乙']);
+    wrapper.unmount();
+  });
+
+  it('接了窗口化之后，量不到几何也要把整列渲染出来（空页比多渲染几十行糟得多）', async () => {
+    // jsdom 里 clientHeight 恒为 0，`useMeasuredRows` 的 active 落不下来——这正是真机上
+    // 「首帧还没量到」的那一档。此例只钉一件事：虚拟化不许把结果藏没，也不许垫出假高度。
+    const many = Array.from({ length: 60 }, (_, i) =>
+      makeItem(`测试片 ${String(i + 1).padStart(2, '0')}`),
+    );
+    const wrapper = await searchAndMount(many);
+    expect(wrapper.findAll('.result-list .result-row__title')).toHaveLength(60);
+    // 未生效时不许垫出假高度，否则列表底下会凭空多出一屏空白
+    expect(wrapper.find('.result-list').attributes('style') ?? '').not.toMatch(/padding-top: [1-9]/);
+    wrapper.unmount();
+  });
+});
+
+describe('冷进入聚焦', () => {
+  // 挂载时没有 attachTo document，jsdom 的 focus() 是空操作，activeElement 恒等于 body。
+  // 因此断言「有没有把焦点交给输入框」只能看调用本身，否则反向用例永远假绿。
+  it('屏上没有结果时进入搜索页抢一次焦点', async () => {
+    const store = useLibraryStore();
+    store.searchState = 'idle';
+    store.searchResultsAll = [];
+    const focus = vi.spyOn(HTMLInputElement.prototype, 'focus');
+    const wrapper = mountView();
+    await flush();
+    expect(focus).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('带着结果返程时不抢焦点（键盘不该盖住用户正要看的东西）', async () => {
+    const store = useLibraryStore();
+    await sourceRepo.save(makeSource('demo'));
+    await useSourceStore().load();
+    store.searchKeyword = '测试片';
+    store.searchResultsAll = ROWS;
+    store.searchState = 'success';
+    // 派生链（searchResultsAll → batch → groups → results）走 post-flush watcher，
+    // 不等一拍的话 onMounted 读到的是「屏上没有结果」，焦点断言就成了假阳性
+    await flush();
+    const focus = vi.spyOn(HTMLInputElement.prototype, 'focus');
+    const wrapper = mountView();
+    await flush();
+    expect(focus).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});

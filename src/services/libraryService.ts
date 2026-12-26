@@ -185,6 +185,13 @@ export interface LibraryService {
      * 取消后不再回调。
      */
     onLocalResults?: (event: { items: MediaItem[]; truncated: boolean }) => void;
+    /**
+     * SE-STOP：候选源一旦定下就回调，不等扇出结束。
+     *
+     * 「用户中途停止后要接着搜哪些源」需要本轮的源清单，而 `skippedSourceIds` 只在
+     * 正常返回时才有——主轮被掐掉时它压根没生成过。取消后不再回调。
+     */
+    onCandidates?: (event: { sourceIds: string[] }) => void;
   }): Promise<SearchResult>;
   /** F7：批量预热爬虫源（启动后 / 导入完成后）；返回实际加载成功的源数 */
   warmupSources(opts?: { delayMs?: number }): Promise<number>;
@@ -2062,6 +2069,11 @@ export const libraryService: LibraryService = {
       ? eligible
       : eligible.filter((source) => searchCandidate(source));
     const filteredOut = eligible.length - enabled.length;
+    // SE-STOP：本轮要扇出的源清单先报出去。用户中途停止时，「还剩哪些没搜」只能靠
+    // 这份清单减去已结算的源算出来——正常返回才有 skippedSourceIds，掐掉的没有。
+    if (!params.signal?.aborted) {
+      params.onCandidates?.({ sourceIds: enabled.map((source) => source.id) });
+    }
 
     const failed: Array<{ sourceId: string; error: AppErrorShape }> = [];
     const remoteResults: Array<MediaItem[] | null> = [];

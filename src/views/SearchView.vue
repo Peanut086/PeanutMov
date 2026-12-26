@@ -10,7 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import type { MediaItem, SearchResultGroup, SearchScope } from '@/types';
+import type { MediaItem, SearchResultGroup, SearchScope, SearchSortMode } from '@/types';
 import type { PlayabilityStatus } from '@/services/playabilityService';
 // SE-02 批次 F：搜索页的「本地片库」分区直接走库页同一套查询模型
 import { normalizeLibraryQuery, type LocalLibraryQueryResult, type LocalWorkListItem } from '@/types/libraryQuery';
@@ -27,6 +27,8 @@ import SearchSkippedDisclosure from '@/components/search/SearchSkippedDisclosure
 import IconChevron from '@/components/icons/IconChevron.vue';
 import IconClose from '@/components/icons/IconClose.vue';
 import { lineQualityService } from '@/services/lineQualityService';
+// B2：结果行高不等（标签会折行、连载与换源按钮会多一行），走测量式虚拟滚动
+import { useMeasuredRows } from '@/components/media/useMeasuredRows';
 import { useLibraryStore } from '@/stores/libraryStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useSourceStore } from '@/stores/sourceStore';
@@ -49,6 +51,7 @@ import {
   matchesActor,
   relevanceScoreOf,
   scoreRelevance,
+  sortResultsForDisplay,
 } from '@/services/searchAggregate';
 // P3-2：进度行里的「约 N 秒内收口」必须和设置页/服务层是同一个数
 import { SEARCH_BUDGET_DEFAULT, resolveGlobalDeadlineMs } from '@/shared/searchBudget';
@@ -302,12 +305,19 @@ watch(keyword, (value) => {
   }
 });
 
+/* ---------- SE-UX：冷进入抢一次焦点 ---------- */
+
+const searchBarRef = ref<InstanceType<typeof SearchBar> | null>(null);
+
 onBeforeUnmount(() => {
   debouncedLocalLookup.cancel();
   localLookupController?.abort();
 });
 
 onMounted(async () => {
+  // SE-UX：冷进入且屏上没有结果时抢一次焦点（从详情返回带着结果回来不抢——弹键盘会盖住正要看的东西）。
+  // 只挂在 onMounted：SearchView 在 KeepAlive 名单里，onActivated 会让每次返程都弹键盘。
+  if (library.searchResults.length === 0) searchBarRef.value?.focus();
   try {
     await sources.load();
     if (!settings.settings) await settings.load();
@@ -675,14 +685,125 @@ function itemMeta(item: MediaItem): string {
   return parts.join(' · ');
 }
 
-function ratingText(item: MediaItem | undefined): string | null {
+/** 评分的数：与 `ratingText` 同一个来源，排序键和卡片上显示的那个数不会各说各话 */
+function ratingValueOf(item: MediaItem | undefined): number | null {
   const rating = item?.rating;
   if (typeof rating !== 'number' || !Number.isFinite(rating) || rating <= 0) return null;
-  return rating.toFixed(1);
+  return rating;
+}
+
+function ratingText(item: MediaItem | undefined): string | null {
+  const rating = ratingValueOf(item);
+  return rating === null ? null : rating.toFixed(1);
 }
 
 function openSourceManage(): void {
   void router.push({ name: 'settings', query: { sources: '1' } });
+}
+
+/* ---------- SE-SORT / SE-STOP / B2：用户排序、中途停止、结果行窗口化 ---------- */
+
+const SORT_OPTIONS: Array<{ value: SearchSortMode; label: string }> = [
+  { value: 'relevance', label: '相关度' },
+  { value: 'year', label: '年份（新→旧）' },
+  { value: 'rating', label: '评分（高→低）' },
+  { value: 'quality', label: '画质（高→低）' },
+];
+const sortOpen = ref(false);
+const sortLabel = computed(
+  () => SORT_OPTIONS.find((option) => option.value === library.searchSortMode)?.label ?? '相关度',
+);
+const sortIsDefault = computed(() => library.searchSortMode === 'relevance');
+
+function applySort(mode: SearchSortMode): void {
+  library.setSearchSortMode(mode);
+  sortOpen.value = false;
+}
+
+/** 组级画质档取组内最高：与 `groupQualityText`「读组内证据最好那条」同一个口径 */
+function groupQualityRank(group: SearchResultGroup): number {
+  let rank = 0;
+  for (const item of group.items) rank = Math.max(rank, lineQualityService.rankOfItem(item));
+  return rank;
+}
+
+const groupSortAccessors = {
+  titleOf: (group: SearchResultGroup) => group.title,
+  yearOf: (group: SearchResultGroup) => group.year,
+  ratingOf: (group: SearchResultGroup) => ratingValueOf(group.items[0]),
+  qualityOf: (group: SearchResultGroup) => groupQualityRank(group),
+};
+
+const itemSortAccessors = {
+  titleOf: (item: MediaItem) => item.title,
+  yearOf: (item: MediaItem) => item.year,
+  ratingOf: (item: MediaItem) => ratingValueOf(item),
+  qualityOf: (item: MediaItem) => lineQualityService.rankOfItem(item),
+};
+
+// 排序只重排展示层：store 的归组与 8 元组一个字都不动，切回「相关度」即原序
+const sortedRelevantGroups = computed(() =>
+  sortResultsForDisplay(relevantGroups.value, library.searchSortMode, library.searchKeyword, groupSortAccessors),
+);
+const sortedOtherGroups = computed(() =>
+  sortResultsForDisplay(otherGroups.value, library.searchSortMode, library.searchKeyword, groupSortAccessors),
+);
+const sortedRelevantFlat = computed(() =>
+  sortResultsForDisplay(relevantFlat.value, library.searchSortMode, library.searchKeyword, itemSortAccessors),
+);
+const sortedOtherFlat = computed(() =>
+  sortResultsForDisplay(otherFlat.value, library.searchSortMode, library.searchKeyword, itemSortAccessors),
+);
+
+/** `.result-row` 的 min-height；标签折行、换源按钮那些多出来的高度由逐行测量兜 */
+const RESULT_ROW_ESTIMATE = 88;
+
+const {
+  listRef: groupListRef,
+  rows: windowedGroups,
+  padTop: groupPadTop,
+  padBottom: groupPadBottom,
+  active: groupVirtualized,
+} = useMeasuredRows(sortedRelevantGroups, { keyOf: (group) => group.key, estimate: RESULT_ROW_ESTIMATE });
+
+const {
+  listRef: otherGroupListRef,
+  rows: windowedOtherGroups,
+  padTop: otherGroupPadTop,
+  padBottom: otherGroupPadBottom,
+  active: otherGroupVirtualized,
+} = useMeasuredRows(sortedOtherGroups, { keyOf: (group) => group.key, estimate: RESULT_ROW_ESTIMATE });
+
+const {
+  listRef: flatListRef,
+  rows: windowedFlat,
+  padTop: flatPadTop,
+  padBottom: flatPadBottom,
+  active: flatVirtualized,
+} = useMeasuredRows(sortedRelevantFlat, { keyOf: (item) => item.id, estimate: RESULT_ROW_ESTIMATE });
+
+const {
+  listRef: otherFlatListRef,
+  rows: windowedOtherFlat,
+  padTop: otherFlatPadTop,
+  padBottom: otherFlatPadBottom,
+  active: otherFlatVirtualized,
+} = useMeasuredRows(sortedOtherFlat, { keyOf: (item) => item.id, estimate: RESULT_ROW_ESTIMATE });
+
+/** 补搜/重试那一趟也在 `canStop` 范围内：主搜早已收口，用户同样会想「就停在这儿」 */
+const canStop = computed(
+  () => isSearching.value || library.searchRetrying || library.searchAutoSkipped,
+);
+
+function stopSearch(): void {
+  library.stopSearch();
+  if (library.searchSkippedIds.length > 0) {
+    toast.info(
+      `已停止，保留 ${library.searchResults.length} 条结果 · 还有 ${library.searchSkippedIds.length} 个源没搜`,
+    );
+  } else {
+    toast.info('已停止搜索');
+  }
 }
 </script>
 
@@ -691,6 +812,7 @@ function openSourceManage(): void {
     <header class="search-head">
       <div class="search-head__bar">
         <SearchBar
+          ref="searchBarRef"
           v-model="keyword"
           placeholder="搜索片名、演员…"
           :suggestions="suggestions"
@@ -815,6 +937,8 @@ function openSourceManage(): void {
             </span>
           </li>
         </ul>
+        <!-- SE-STOP：一条结果都没上屏的那 10 秒最想收手，可原先这儿只有「取消」（等于退出页面） -->
+        <button class="search-stop" type="button" @click="stopSearch">停止搜索，保留已出结果</button>
       </div>
 
       <!-- 错误 -->
@@ -968,6 +1092,41 @@ function openSourceManage(): void {
                 <template v-else-if="directItemCount > 0">{{ directItemCount }} 条</template>
                 <template v-else>{{ library.searchResults.length }} 条沾边候选</template>
               </span>
+              <div class="sort-picker">
+                <button
+                  class="sort-picker__btn"
+                  :class="{ 'sort-picker__btn--active': !sortIsDefault }"
+                  type="button"
+                  aria-haspopup="true"
+                  :aria-expanded="sortOpen"
+                  aria-label="结果排序方式"
+                  @click="sortOpen = !sortOpen"
+                >
+                  {{ sortLabel }}
+                  <IconChevron :size="12" class="sort-picker__arrow" :class="{ 'sort-picker__arrow--open': sortOpen }" />
+                </button>
+                <button
+                  v-if="sortOpen"
+                  class="sort-picker__scrim"
+                  type="button"
+                  aria-label="关闭排序菜单"
+                  @click="sortOpen = false"
+                />
+                <ul v-if="sortOpen" class="sort-picker__menu" role="menu">
+                  <li v-for="option in SORT_OPTIONS" :key="option.value">
+                    <button
+                      class="sort-picker__item"
+                      :class="{ 'sort-picker__item--checked': library.searchSortMode === option.value }"
+                      type="button"
+                      role="menuitemradio"
+                      :aria-checked="library.searchSortMode === option.value"
+                      @click="applySort(option.value)"
+                    >
+                      {{ option.label }}
+                    </button>
+                  </li>
+                </ul>
+              </div>
               <button
                 class="view-toggle"
                 type="button"
@@ -999,8 +1158,17 @@ function openSourceManage(): void {
 
           <!-- 聚合视图：同片跨源归并，点行进详情换源 -->
           <template v-if="library.searchViewMode === 'grouped'">
-            <ul class="result-list">
-              <li v-for="(group, i) in relevantGroups" :key="group.key" v-reveal="i">
+            <ul
+              ref="groupListRef"
+              class="result-list"
+              :style="{ paddingTop: `${groupPadTop}px`, paddingBottom: `${groupPadBottom}px` }"
+            >
+              <li
+                v-for="(group, i) in windowedGroups"
+                :key="group.key"
+                :data-vrow="group.key"
+                v-reveal="groupVirtualized ? null : i"
+              >
                 <button class="result-row" type="button" @click="openDetail(group.items[0]!)">
                   <span class="result-row__poster">
                     <PosterImage
@@ -1065,8 +1233,18 @@ function openSourceManage(): void {
                 其它匹配（{{ otherGroups.length }}）
                 <IconChevron :size="14" class="other-groups-toggle__arrow" :class="{ 'other-groups-toggle__arrow--open': otherGroupsExpanded }" />
               </button>
-              <ul v-if="otherGroupsExpanded" class="result-list result-list--muted">
-                <li v-for="(group, i) in otherGroups" :key="group.key" v-reveal="i">
+              <ul
+                v-if="otherGroupsExpanded"
+                ref="otherGroupListRef"
+                class="result-list result-list--muted"
+                :style="{ paddingTop: `${otherGroupPadTop}px`, paddingBottom: `${otherGroupPadBottom}px` }"
+              >
+                <li
+                  v-for="(group, i) in windowedOtherGroups"
+                  :key="group.key"
+                  :data-vrow="group.key"
+                  v-reveal="otherGroupVirtualized ? null : i"
+                >
                   <button class="result-row" type="button" @click="openDetail(group.items[0]!)">
                     <span class="result-row__poster">
                       <PosterImage
@@ -1114,8 +1292,17 @@ function openSourceManage(): void {
 
           <!-- 平铺视图：按相关度分流，无关项折叠 -->
           <template v-else>
-            <ul class="result-list">
-              <li v-for="(item, i) in relevantFlat" :key="item.id" v-reveal="i">
+            <ul
+              ref="flatListRef"
+              class="result-list"
+              :style="{ paddingTop: `${flatPadTop}px`, paddingBottom: `${flatPadBottom}px` }"
+            >
+              <li
+                v-for="(item, i) in windowedFlat"
+                :key="item.id"
+                :data-vrow="item.id"
+                v-reveal="flatVirtualized ? null : i"
+              >
                 <button class="result-row" type="button" @click="openDetail(item)">
                   <span class="result-row__poster">
                     <PosterImage
@@ -1162,8 +1349,18 @@ function openSourceManage(): void {
                 其它匹配（{{ otherFlat.length }}）
                 <IconChevron :size="14" class="other-groups-toggle__arrow" :class="{ 'other-groups-toggle__arrow--open': otherFlatExpanded }" />
               </button>
-              <ul v-if="otherFlatExpanded" class="result-list result-list--muted">
-                <li v-for="(item, i) in otherFlat" :key="item.id" v-reveal="i">
+              <ul
+                v-if="otherFlatExpanded"
+                ref="otherFlatListRef"
+                class="result-list result-list--muted"
+                :style="{ paddingTop: `${otherFlatPadTop}px`, paddingBottom: `${otherFlatPadBottom}px` }"
+              >
+                <li
+                  v-for="(item, i) in windowedOtherFlat"
+                  :key="item.id"
+                  :data-vrow="item.id"
+                  v-reveal="otherFlatVirtualized ? null : i"
+                >
                   <button class="result-row" type="button" @click="openDetail(item)">
                     <span class="result-row__poster">
                       <PosterImage
@@ -1201,14 +1398,19 @@ function openSourceManage(): void {
           </template>
         </section>
 
-        <div v-if="isSearching" class="search-progress" role="status">
+        <div v-if="canStop" class="search-progress" role="status">
           <LoadingSpinner :size="16" />
-          <span>
-            仍在搜索其它源{{
-              library.searchProgress ? `（${library.searchProgress.done}/${library.searchProgress.total}）` : '…'
-            }}
-            · 约 {{ searchWindowSec }} 秒内收口
+          <span class="search-progress__text">
+            <template v-if="isSearching">
+              仍在搜索其它源{{
+                library.searchProgress ? `（${library.searchProgress.done}/${library.searchProgress.total}）` : '…'
+              }}
+              · 约 {{ searchWindowSec }} 秒内收口
+            </template>
+            <template v-else>还在搜剩余的源，可随时停止</template>
           </span>
+          <!-- SE-STOP：就停在这儿——已出的结果留着，没搜的源交给下方「继续搜索剩余」 -->
+          <button class="search-progress__stop" type="button" @click="stopSearch">停止</button>
         </div>
       </template>
     </div>
@@ -1454,6 +1656,99 @@ function openSourceManage(): void {
 .view-toggle:active {
   background-color: var(--color-bg-pressed);
   color: var(--color-text-primary);
+}
+
+/* ---------- SE-SORT：排序菜单（贴在工具行里，不新开一屏） ---------- */
+
+.sort-picker {
+  position: relative;
+  display: inline-flex;
+}
+
+.sort-picker__btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  border: var(--border-default);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font: var(--text-caption);
+  white-space: nowrap;
+  transition: var(--transition-color);
+}
+
+.sort-picker__btn::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+
+.sort-picker__btn:active {
+  background-color: var(--color-bg-pressed);
+  color: var(--color-text-primary);
+}
+
+.sort-picker__btn--active {
+  border-color: var(--color-brand);
+  color: var(--color-brand-text);
+}
+
+.sort-picker__arrow {
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+  transition: transform var(--duration-fast);
+}
+
+.sort-picker__arrow--open {
+  transform: rotate(270deg);
+}
+
+.sort-picker__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  border: none;
+  background: none;
+}
+
+.sort-picker__menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 21;
+  min-width: 148px;
+  margin: 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+  border-radius: var(--radius-md);
+  border: var(--border-default);
+  background-color: var(--color-bg-surface);
+  box-shadow: var(--shadow-lg, 0 10px 28px rgba(0, 0, 0, 0.18));
+}
+
+.sort-picker__item {
+  display: block;
+  width: 100%;
+  padding: 9px var(--space-3);
+  background: none;
+  border: none;
+  text-align: left;
+  color: var(--color-text-secondary);
+  font: var(--text-caption);
+}
+
+.sort-picker__item:active {
+  background-color: var(--color-bg-pressed);
+}
+
+.sort-picker__item--checked {
+  color: var(--color-brand-text);
+  font-weight: var(--font-weight-semibold, 600);
 }
 
 /* ---------- 搜索历史 / 建议 ---------- */
@@ -1789,6 +2084,57 @@ function openSourceManage(): void {
   color: var(--color-brand-text);
   font: var(--text-caption);
   text-align: left;
+}
+
+/* SE-STOP：文案吃掉剩余宽度，停止按钮固定不随文字长度被挤窄 */
+.search-progress__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.search-progress__stop {
+  flex: 0 0 auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid currentColor;
+  background: none;
+  color: inherit;
+  font: var(--text-caption);
+  font-weight: var(--font-weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.search-progress__stop::after {
+  content: '';
+  position: absolute;
+  inset: -9px;
+}
+
+.search-progress__stop:active {
+  background-color: var(--color-bg-pressed);
+}
+
+.search-stop {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  min-height: 32px;
+  margin-top: var(--space-2);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-full);
+  border: var(--border-default);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font: var(--text-caption);
+}
+
+.search-stop:active {
+  background-color: var(--color-bg-pressed);
+  color: var(--color-text-primary);
 }
 
 .search-offline-hint {

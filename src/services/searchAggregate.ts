@@ -12,7 +12,7 @@
  * 画质档由调用方注入（`lineQualityService.rankOfItem`），本模块保持零 IO：搜索路径本身
  * 不解析播放地址，只用已经攒下来的证据排序。
  */
-import type { AppErrorShape, MediaItem, SearchResultGroup, SourceHealth } from '@/types';
+import type { AppErrorShape, MediaItem, SearchSortMode, SearchResultGroup, SourceHealth } from '@/types';
 import type { PlayabilityStatus } from '@/services/playabilityService';
 import { HEALTH_TIER_ORDER, healthTierOf } from '@/shared/healthTier';
 import { normalizeTitleForMatch, stripTitleNoise } from '@/sources/douban/playMatch';
@@ -661,6 +661,55 @@ export function sortByRelevance(items: MediaItem[], keyword: string): MediaItem[
 export function titleDedupKey(title: string, year: number | null): string {
   const normalized = title.trim().toLowerCase().replace(/\s+/g, '');
   return `${normalized}:${year ?? 'unknown'}`;
+}
+
+/** SE-SORT 的取值通道：聚合行读组内代表条目，平铺行读条目自己，两边口径由调用方给定 */
+export interface SearchSortAccessors<T> {
+  titleOf: (row: T) => string;
+  yearOf: (row: T) => number | null;
+  /** 必须是卡片上显示的那个数：排序值与可见值不同源，列表就成了「说不通为什么这样排」 */
+  ratingOf: (row: T) => number | null;
+  qualityOf: (row: T) => number;
+}
+
+/**
+ * SE-SORT：用户显式排序，只在展示层重排，一行不碰 `groupSearchResults` 的 8 元组。
+ *
+ * 三条不变量：
+ * - `relevance` 直接返回原数组（连拷贝都不做，避免默认态白白触发一次重渲染）；
+ * - F6 的非正片沉底压过一切排序（解说/reaction 排到第一屏是制造噪声，不是满足偏好）；
+ * - 缺失值沉底，平局回落到既有相关度顺序（比较器带原索引，稳定可复现）。
+ */
+export function sortResultsForDisplay<T>(
+  rows: readonly T[],
+  mode: SearchSortMode,
+  keyword: string,
+  acc: SearchSortAccessors<T>,
+): T[] {
+  if (mode === 'relevance' || rows.length <= 1) return rows as T[];
+  const keyed = rows.map((row, index) => ({
+    row,
+    index,
+    nonFeature: isNonFeatureContent(acc.titleOf(row), keyword) ? 1 : 0,
+    year: acc.yearOf(row),
+    rating: acc.ratingOf(row),
+    quality: acc.qualityOf(row),
+  }));
+  // 缺失值取 +∞：升序比较器里它排最后，也就是「没数据的沉底」
+  const missing = (value: number | null): number =>
+    value === null || !Number.isFinite(value) ? Number.POSITIVE_INFINITY : -value;
+  return keyed
+    .sort((a, b) => {
+      if (a.nonFeature !== b.nonFeature) return a.nonFeature - b.nonFeature;
+      const primary =
+        mode === 'year'
+          ? missing(a.year) - missing(b.year)
+          : mode === 'rating'
+            ? missing(a.rating) - missing(b.rating)
+            : b.quality - a.quality;
+      return primary !== 0 ? primary : a.index - b.index;
+    })
+    .map((entry) => entry.row);
 }
 
 /* ---------- OPT-04：失败源汇总 ---------- */

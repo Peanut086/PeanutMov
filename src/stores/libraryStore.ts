@@ -59,6 +59,7 @@ import type {
   PlaybackSource,
   SearchScope,
   SearchResultGroup,
+  SearchSortMode,
   SourceType,
 } from '@/types';
 
@@ -183,6 +184,8 @@ export const useLibraryStore = defineStore('library', () => {
   const searchResultsBatch = shallowRef<MediaItem[]>([]);
   /** 组卡视图（默认）/ 按源平铺视图 */
   const searchViewMode = ref<'grouped' | 'flat'>('grouped');
+  /** SE-SORT：结果排序方式（会话级，与 `searchViewMode` 同待遇，不进设置也不落库） */
+  const searchSortMode = ref<SearchSortMode>('relevance');
   /** 检索范围：全部 / 仅站点 / 仅爬虫 / 仅豆瓣 / 选定源 */
   const searchScope = ref<SearchScope>('all');
   const searchSelectedSourceIds = ref<string[]>([]);
@@ -379,6 +382,14 @@ export const useLibraryStore = defineStore('library', () => {
   let retryController: AbortController | null = null;
   /** 用户手动点「继续搜索剩余源」的那一趟（同上，自动那一轮走 `autoSkippedController`） */
   let manualSkippedController: AbortController | null = null;
+  /**
+   * SE-STOP：本轮主搜的候选源清单，以及已经结算（成功/失败，不含被掐掉的在途）的源。
+   *
+   * 只有主搜那一趟写它——失败重试、补搜、扩展扇出的 `sourceIds` 都是子集，
+   * 让它们覆盖会变成「停止后只剩几个源可继续」。
+   */
+  let searchCandidateIds: string[] = [];
+  let searchSettledIds = new Set<string>();
   /** 渐进搜索进度（CHG-12）：已完成的源 / 总源数，结束为 null */
   const searchProgress = ref<{ done: number; total: number } | null>(null);
   const sourceStore = useSourceStore();
@@ -1034,14 +1045,23 @@ export const useLibraryStore = defineStore('library', () => {
     searchSkippedIds.value = [];
     searchLocalTruncated.value = false;
     searchTailSuggestions.value = [];
+    searchCandidateIds = [];
+    searchSettledIds = new Set();
     try {
       const result = await libraryService.search({
         keyword: trimmed,
         signal: controller.signal,
         forceAll: opts?.forceAll === true,
         sourceIds: opts?.sourceIds ?? scopeSourceIds(),
+        // SE-STOP：候选清单先记下来，中途停止时「还剩哪些没搜」要靠它算（skipped 只在正常返回时才有）
+        onCandidates: ({ sourceIds }) => {
+          if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
+          searchCandidateIds = sourceIds;
+          searchCandidates.value = sourceIds.length;
+        },
         onPartial: ({ sourceId, items, error: sourceError, done, total }) => {
           if (!isCurrentSearch(requestId, trimmed, controller.signal)) return;
+          searchSettledIds.add(sourceId);
           searchProgress.value = { done, total };
           if (sourceError) {
             searchFailed.value = [...searchFailed.value, { sourceId, error: sourceError }];
@@ -1122,6 +1142,34 @@ export const useLibraryStore = defineStore('library', () => {
       if (searchController === controller) searchController = null;
       if (requestId === searchRequestId) searchProgress.value = null;
     }
+  }
+
+  /**
+   * SE-STOP：用户点「停止」——把已经搜到的东西当终态收下，并给「继续搜索剩余源」留好数据。
+   *
+   * 三处不能省：
+   * - 终态必须自己落。取消分支指望不上：`isCurrentSearch` 把 aborted 判成过期，在途各轮
+   *   收口时一律早退，谁都不会替这一轮把 `searchState` 从 loading 里摘出来。
+   * - `searchRequestId` 不递增。递增等于连「继续搜索剩余」那一路的代次一起作废，按钮就永远点不动。
+   * - 剩余口径按「候选 − 已结算」算。被掐掉的在途源结果已经丢了，算进「搜过了」是假账。
+   */
+  function stopSearch(): void {
+    const inflight =
+      searchState.value === 'loading' || searchRetrying.value || searchAutoSkipped.value;
+    if (!inflight) return;
+    abortSearchChannels();
+    searchProgress.value = null;
+    if (searchCandidateIds.length > 0) {
+      searchCandidates.value = searchCandidateIds.length;
+      searchSkippedIds.value = searchCandidateIds.filter((id) => !searchSettledIds.has(id));
+    }
+    publishSearchResults();
+    searchState.value = searchResults.value.length === 0 ? 'empty' : 'success';
+    logger.info('用户停止搜索，保留已出结果', {
+      keyword: searchKeyword.value,
+      items: searchResultsAll.value.length,
+      remaining: searchSkippedIds.value.length,
+    });
   }
 
   /**
@@ -1395,10 +1443,16 @@ export const useLibraryStore = defineStore('library', () => {
     searchViewMode.value = mode;
   }
 
+  function setSearchSortMode(mode: SearchSortMode): void {
+    searchSortMode.value = mode;
+  }
+
   function clearSearch(): void {
     searchRequestId += 1;
     // 以前只掐主搜与自动补搜：扩展扇出（15s 预算）能在清空输入之后继续往列表里灌条目
     abortSearchChannels();
+    searchCandidateIds = [];
+    searchSettledIds = new Set();
     searchProgress.value = null;
     searchKeyword.value = '';
     searchResultsAll.value = [];
@@ -1569,12 +1623,14 @@ export const useLibraryStore = defineStore('library', () => {
     searchTailSuggestions,
     searchExpandedNote,
     searchViewMode,
+    searchSortMode,
     searchScope,
     searchSelectedSourceIds,
     searchGroups,
     searchPlayableOnly,
     setSearchScope,
     setSearchViewMode,
+    setSearchSortMode,
     setSearchPlayableOnly,
     detail,
     detailState,
@@ -1621,6 +1677,7 @@ export const useLibraryStore = defineStore('library', () => {
     rebuildLocalIndex,
     cancelLocalRebuild,
     search,
+    stopSearch,
     retryFailedSources,
     clearSearch,
     loadDetail,

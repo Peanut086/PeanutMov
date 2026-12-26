@@ -186,6 +186,17 @@ function selectSuggestion(text: string): void {
 function deleteSuggestion(text: string): void {
   emit('delete-suggestion', text);
 }
+
+/**
+ * SE-UX：把焦点交给父级决定（搜索页冷进入且没有结果时才抢焦点）。
+ * 组件自己不在 mounted 里 focus——首页那块是只读入口，详情页返回时结果还在屏上，
+ * 弹键盘会把用户正要看的东西盖住。
+ */
+function focus(): void {
+  inputRef.value?.focus();
+}
+
+defineExpose({ focus });
 </script>
 
 <template>

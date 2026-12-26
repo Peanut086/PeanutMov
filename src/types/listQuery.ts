@@ -142,6 +142,12 @@ export interface LocalSearchScan {
 /** v1.7/CHG-20 聚合检索：检索范围 */
 export type SearchScope = 'all' | 'site' | 'spider' | 'douban' | 'selected';
 
+/**
+ * SE-SORT：结果排序方式。`relevance` 是既有口径（searchAggregate 的 8 元组），
+ * 其余三项只在展示层重排，不改归组与组内排序。
+ */
+export type SearchSortMode = 'relevance' | 'year' | 'rating' | 'quality';
+
 /** 跨源聚合分组（同一部片在不同源的结果归并） */
 export interface SearchResultGroup {
   /** 归一化片名 + `:`` + 年份（缺失为 unknown） */
