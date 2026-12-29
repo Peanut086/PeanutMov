@@ -7,7 +7,7 @@
  * - 部分源失败：结果正常展示 + 底部黄字可点开明细
  * - 离线：只搜本地缓存并提示
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { MediaItem, SearchResultGroup, SearchScope, SearchSortMode } from '@/types';
@@ -42,6 +42,7 @@ import { libraryService } from '@/services/libraryService';
 import { buildLibraryQuery } from '@/services/libraryRouteQuery';
 import { logger } from '@/shared/logger';
 import { toErrorShape } from '@/shared/errors';
+import { getHost } from '@/shared/url';
 import { playabilityService } from '@/services/playabilityService';
 import {
   buildTailSuggestions,
@@ -81,6 +82,12 @@ const { isOffline } = useOnlineStatus();
 // 从详情返回重建时（无 KeepAlive 命中的场景，如进程被杀后恢复）不丢搜索状态
 const queryKeyword = typeof route.query.q === 'string' && route.query.q.trim().length > 0 ? route.query.q : '';
 const keyword = ref(queryKeyword || library.searchKeyword);
+
+/**
+ * 口令附了订阅地址、本机却搜不到 → 跳订阅导入页时留下这条口令。
+ * 搜索页在 KeepAlive 名单里，返程不重跑 onMounted，靠 onActivated 接着消费。
+ */
+const pendingShareCode = ref<string | null>(null);
 
 const history = computed(() => settings.settings?.searchHistory ?? []);
 const isSearching = computed(() => library.searchState === 'loading');
@@ -345,6 +352,15 @@ onMounted(async () => {
   }
 });
 
+// SHARE-CODE-IMPORT：从订阅导入页返回，把那条待跟进的口令再消费一次（这次不再跳走）。
+// 只挂在 onActivated：搜索页被 KeepAlive 缓存，返程不重跑 onMounted。
+onActivated(() => {
+  const pending = pendingShareCode.value;
+  if (pending === null) return;
+  pendingShareCode.value = null;
+  void consumeShareCode(pending, true);
+});
+
 async function runSearch(value: string, recordHistory: boolean): Promise<void> {
   const kw = value.trim();
   if (kw.length === 0) return;
@@ -367,8 +383,13 @@ async function runSearch(value: string, recordHistory: boolean): Promise<void> {
 /**
  * 口令消费：按片名搜索 → 带年份优先同组（否则取相关性最高组）→ 深链到播放页。
  * `ep`/`t` 由 PlayerView 首帧一次性消费；搜不到时留在搜索页，让原有空态诊断说话。
+ *
+ * SHARE-CODE-IMPORT：口令附了订阅地址且这里搜不到时，把用户送到**现有的**订阅导入页
+ * （预览、勾选、写库确认都在那一页，这里不替它落库），并记下这条口令，返程再消费一次。
+ * `afterImport` 那一路不再跳——否则「返回搜索页 → 又被弹走」会来回打转。
+ * 返程也分不清「导完了」还是「原样退回来的」，所以那句提示只说结论，不假定他导过。
  */
-async function consumeShareCode(text: string): Promise<void> {
+async function consumeShareCode(text: string, afterImport = false): Promise<void> {
   const code = decodeShareCode(text);
   if (code === null) {
     toast.error('口令无法识别，请粘贴完整口令文本');
@@ -383,7 +404,19 @@ async function consumeShareCode(text: string): Promise<void> {
   }
   const groups = library.searchGroups;
   if (groups.length === 0) {
-    toast.info(`没在你的订阅里找到「${code.title}」，先导入包含这部影片的源再回来试试`);
+    if (code.sourceUrl && !afterImport) {
+      pendingShareCode.value = text;
+      toast.info(
+        `没在你的订阅里找到「${code.title}」，带你去导入这条口令附带的订阅（${getHost(code.sourceUrl)}）`,
+      );
+      void router.push({ path: '/settings/sources/import', query: { url: code.sourceUrl } });
+      return;
+    }
+    toast.info(
+      afterImport && code.sourceUrl
+        ? `还是没搜到「${code.title}」，确认那条订阅已导入，或换个关键词试试`
+        : `没在你的订阅里找到「${code.title}」，先导入包含这部影片的源再回来试试`,
+    );
     return;
   }
   const target = (code.year !== null ? groups.find((g) => g.year === code.year) : null) ?? groups[0];

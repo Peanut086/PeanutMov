@@ -1,8 +1,9 @@
 /**
  * B1 第六批：`useShareSheets` 从 `PlayerView.vue` 搬出来的三条口径（明信片 + 观影口令）
  *
- * 1. **口令是纯元数据**：payload 只有片名/年份/集号/时间点，播放地址、源 id、订阅一律不进
+ * 1. **口令默认是纯元数据**：payload 只有片名/年份/集号/时间点，播放地址、源 id、订阅一律不进
  *    文本——分享的是「坐标」不是「资源」。这里用一条带真实播放 URL 的场景把红线钉住。
+ *    唯一能让对方补上订阅的一格是「订阅地址」，要用户在弹层里显式勾选，且每次重开回到关。
  * 2. **打开弹层那一刻拍下坐标**：payload 是快照而非读数，播放头继续走，口令不能跟着漂
  *    （否则复制到的和看到的那句话不是同一句）。
  * 3. **集号/元信息的空档不硬凑**：单集内容（电影、正片）不写集号；元信息缺项跳过而不是留下
@@ -12,6 +13,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h, reactive, ref } from 'vue';
 
 const stub = vi.hoisted(() => ({
@@ -29,7 +31,9 @@ vi.mock('@/composables/useToast', () => ({
 }));
 
 import { useShareSheets, type ShareSheets } from '@/composables/useShareSheets';
-import type { Episode, MediaItem, PlaybackSource } from '@/types';
+import { decodeShareCode } from '@/services/shareCodeService';
+import { useSourceStore } from '@/stores/sourceStore';
+import type { Episode, MediaItem, PlaybackSource, Source } from '@/types';
 
 /** 一条完整的在线播放源：口令里出现它的任何一部分都算越界 */
 const PLAYBACK = {
@@ -37,6 +41,9 @@ const PLAYBACK = {
   url: 'https://cdn.example.com/preview.m3u8?sign=SECRET',
   vid: 'vid-8899',
 } as unknown as PlaybackSource;
+
+/** 这部片所属源的那份订阅链接：只有用户显式勾选才进口令 */
+const SUB_URL = 'https://sub.example.com/8f2a/repo.json?token=abc123';
 
 const MULTI = [
   { id: 'e6', number: 6 },
@@ -49,6 +56,7 @@ interface Harness {
   episodes: { value: Episode[] };
   playingIdentity: { value: { episodeNumber: number | null } | null };
   playback: { value: PlaybackSource | null };
+  sources: { sources: Source[] };
   player: { currentTime: number };
   drawerOpen: { value: boolean };
   writeText: ReturnType<typeof vi.fn>;
@@ -61,8 +69,18 @@ function setup(
     episodeNumber?: number | null;
     playback?: PlaybackSource | null;
     currentTime?: number;
+    /** 订阅链接导入的那份源；不传就等于「这部片来自本地/手工源，没有可附带的订阅」 */
+    source?: Source | null;
   } = {},
 ): Harness {
+  setActivePinia(createPinia());
+  const sources = useSourceStore();
+  sources.sources =
+    overrides.source === undefined
+      ? [{ id: 'src-a', name: '在线订阅源', subscriptionId: SUB_URL } as unknown as Source]
+      : overrides.source === null
+        ? []
+        : [overrides.source];
   const item = ref<MediaItem | null>(
     overrides.item === undefined
       ? ({
@@ -103,7 +121,7 @@ function setup(
     }),
   );
 
-  return { sheets, item, episodes, playingIdentity, playback, player, drawerOpen, writeText };
+  return { sheets, item, episodes, playingIdentity, playback, sources, player, drawerOpen, writeText };
 }
 
 beforeEach(() => {
@@ -182,7 +200,7 @@ describe('useShareSheets · 口令快照', () => {
     expect(s.sheets.shareCodeText.value).toBe('');
   });
 
-  it('红线：口令文本纯元数据，播放地址与源标识都不许进去', () => {
+  it('红线：默认那一份只有坐标，播放地址、源标识与订阅地址都不许进去', () => {
     const s = setup();
     s.sheets.openShareCode();
     const text = s.sheets.shareCodeText.value;
@@ -191,6 +209,65 @@ describe('useShareSheets · 口令快照', () => {
     expect(text).not.toContain('SECRET');
     expect(text).not.toContain('vid-8899');
     expect(text).not.toContain('src-a');
+    expect(text).not.toContain('sub.example.com');
+  });
+});
+
+describe('useShareSheets · 附带订阅地址（SHARE-CODE-IMPORT）', () => {
+  it('有可分享的订阅时开关才有东西可带，但默认仍处于关', () => {
+    const s = setup();
+    s.sheets.openShareCode();
+    expect(s.sheets.shareCodeSourceUrl.value).toBe(SUB_URL);
+    expect(s.sheets.shareCodeIncludeSource.value).toBe(false);
+    expect(s.sheets.shareCodePayload.value?.sourceUrl).toBeUndefined();
+  });
+
+  it('打开开关：复制的那一份带上订阅地址，关掉就回去', () => {
+    const s = setup();
+    s.sheets.openShareCode();
+    const plain = s.sheets.shareCodeText.value;
+
+    s.sheets.shareCodeIncludeSource.value = true;
+    expect(s.sheets.shareCodeText.value).not.toBe(plain);
+    expect(decodeShareCode(s.sheets.shareCodeText.value)?.sourceUrl).toBe(SUB_URL);
+
+    s.sheets.shareCodeIncludeSource.value = false;
+    expect(s.sheets.shareCodeText.value).toBe(plain);
+  });
+
+  it('重开弹层回到不附带：这是凭据外泄面，不是该记住的偏好', () => {
+    const s = setup();
+    s.sheets.openShareCode();
+    s.sheets.shareCodeIncludeSource.value = true;
+    s.sheets.openShareCode();
+    expect(s.sheets.shareCodeIncludeSource.value).toBe(false);
+    expect(s.sheets.shareCodeText.value).not.toContain('sub.example.com');
+  });
+
+  it('本地/手工源没有订阅：开关拧到底也带不出东西', () => {
+    const s = setup({ source: null });
+    s.sheets.openShareCode();
+    expect(s.sheets.shareCodeSourceUrl.value).toBeNull();
+    s.sheets.shareCodeIncludeSource.value = true;
+    expect(s.sheets.shareCodePayload.value?.sourceUrl).toBeUndefined();
+  });
+
+  it('按文件名登记的订阅（导入的本地文件）不是地址：不该被当成可分享的订阅', () => {
+    const s = setup({
+      source: { id: 'src-a', name: '导入的文件', subscriptionId: 'my-sources.json' } as unknown as Source,
+    });
+    s.sheets.openShareCode();
+    expect(s.sheets.shareCodeSourceUrl.value).toBeNull();
+  });
+
+  it('开关不动坐标：拍下的还是打开那一刻的集号与播放头', () => {
+    const s = setup();
+    s.sheets.openShareCode();
+    s.player.currentTime = 5000;
+    s.sheets.shareCodeIncludeSource.value = true;
+    const decoded = decodeShareCode(s.sheets.shareCodeText.value);
+    expect(decoded?.episodeNumber).toBe(7);
+    expect(decoded?.positionSec).toBe(4532);
   });
 });
 

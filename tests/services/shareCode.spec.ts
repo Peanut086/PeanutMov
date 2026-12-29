@@ -76,6 +76,79 @@ describe('encodeShareCode / decodeShareCode', () => {
   });
 });
 
+describe('SHARE-CODE-IMPORT · 订阅地址那一格', () => {
+  const URL = 'https://sub.example.com/8f2a/repo.json?token=abc123';
+
+  it('带订阅地址：编解码回环一致，长地址仍被 looksLikeShareCode 认出', () => {
+    const long = `https://sub.example.com/${'a'.repeat(160)}.json`;
+    for (const sourceUrl of [URL, long]) {
+      const code = encodeShareCode({
+        title: '庆余年 第二季',
+        year: 2024,
+        episodeNumber: 5,
+        positionSec: 312,
+        sourceUrl,
+      });
+      expect(looksLikeShareCode(code)).toBe(true);
+      const decoded = decodeShareCode(code);
+      expect(decoded?.sourceUrl).toBe(sourceUrl);
+      // 带地址不影响坐标那一半
+      expect(decoded?.positionSec).toBe(312);
+    }
+  });
+
+  it('不带这一格就没有这个键：旧口令的读数形状一字未改', () => {
+    const decoded = decodeShareCode(
+      encodeShareCode({ title: '三体', year: null, episodeNumber: null, positionSec: 10 }),
+    );
+    expect(Object.prototype.hasOwnProperty.call(decoded ?? {}, 'sourceUrl')).toBe(false);
+  });
+
+  it('解码侧脏地址逐项作废，坐标照常解出（这格后面接的是网络请求）', () => {
+    const junk: unknown[] = [
+      'ftp://a.com/s.json',
+      'javascript:alert(1)',
+      'not a url',
+      'https://a.com/a b.json',
+      'https://a.com/' + 'x'.repeat(600),
+      '',
+      null,
+      123,
+    ];
+    for (const u of junk) {
+      const decoded = decodeShareCode(rawCode({ t: 'SanTi', y: 2023, u }));
+      expect(decoded).not.toBeNull();
+      expect(decoded!.title).toBe('SanTi');
+      expect(decoded!.year).toBe(2023);
+      expect(decoded!.sourceUrl).toBeUndefined();
+    }
+  });
+
+  it('编码侧同样收紧：脏地址进不了口令', () => {
+    const code = encodeShareCode({
+      title: '三体',
+      year: null,
+      episodeNumber: null,
+      positionSec: 10,
+      sourceUrl: 'ftp://a.com/s.json',
+    });
+    expect(decodeShareCode(code)!.sourceUrl).toBeUndefined();
+  });
+
+  it('分享文案只在真带了地址时说「带了」', () => {
+    const withUrl = buildShareText({
+      title: '三体',
+      year: null,
+      episodeNumber: null,
+      positionSec: 10,
+      sourceUrl: URL,
+    });
+    expect(withUrl).toContain('还带了我用的订阅地址');
+    const plain = buildShareText({ title: '三体', year: null, episodeNumber: null, positionSec: 10 });
+    expect(plain).not.toContain('订阅地址');
+  });
+});
+
 describe('buildShareText / formatClock', () => {
   it('分享文案里内嵌口令可被对方整段回读', () => {
     const text = buildShareText({ title: '流浪地球2', year: 2023, episodeNumber: null, positionSec: 45 });

@@ -13,6 +13,8 @@ import { decodeShareCode, encodeShareCode, type ShareCodePayload } from '@/servi
  * 1. 口令正文不许因为"做了张漂亮的卡"而被改写——面板上印的必须就是 `encodeShareCode` 那一串；
  * 2. 复制仍然归 PlayerView（它才有 toast 通路），面板只负责把这一刻的坐标交出去；
  * 3. 条码不能假装能扫，说明文案要在场。
+ * 4. 「附带订阅地址」那一格：面板只交回意愿（拧开关），抄写与取舍仍在父层；且默认关——
+ *    订阅地址里可能含私人凭据，不该由一个组件自作主张带上。
  */
 
 const h = vi.hoisted(() => ({
@@ -41,6 +43,9 @@ const SHEET = defineComponent({
   `,
 });
 
+/** 这部片所属源的那份订阅链接：只有面板上拧开开关，父层才会把它写进 payload */
+const SUB_URL = 'https://sub.example.com/8f2a/repo.json?token=abc123';
+
 interface SheetProps {
   modelValue: boolean;
   payload: ShareCodePayload | null;
@@ -48,6 +53,8 @@ interface SheetProps {
   episodeLabel: string | null;
   posterUrl: string | null;
   durationSec: number;
+  canAttachSource: boolean;
+  includeSource: boolean;
 }
 
 function baseProps(): SheetProps {
@@ -58,6 +65,8 @@ function baseProps(): SheetProps {
     episodeLabel: '第 5 集',
     posterUrl: 'https://example.test/p.jpg',
     durationSec: 2700.4,
+    canAttachSource: false,
+    includeSource: false,
   };
 }
 
@@ -132,6 +141,51 @@ describe('ShareCodeSheet 口令正文', () => {
     expect(h.render).not.toHaveBeenCalled();
     expect(mounted.get('.tc-preview__idle').text()).toBe('还没有可画的票根');
     expect(mounted.get('.tc-copy').attributes('disabled')).toBeDefined();
+  });
+});
+
+describe('ShareCodeSheet · 附带订阅地址（SHARE-CODE-IMPORT）', () => {
+  it('这部片来自本地/手工源：没有可分享的订阅，那一格根本不出现', async () => {
+    mounted = await mountSheet();
+    expect(mounted.find('.tc-attach').exists()).toBe(false);
+  });
+
+  it('有可分享的订阅时给开关，默认仍关，卡上印的是不带地址那一串', async () => {
+    mounted = await mountSheet({ canAttachSource: true });
+
+    expect(mounted.find('.tc-attach__switch').exists()).toBe(true);
+    expect(mounted.get('.tc-attach__switch').classes()).not.toContain('switch--on');
+    expect(mounted.emitted('update:includeSource')).toBeUndefined();
+    expect(lastContent().code).toBe(encodeShareCode(baseProps().payload!));
+  });
+
+  it('拧开关只交回意愿，抄写仍在父层；payload 带上地址后卡面重画成新的一串', async () => {
+    mounted = await mountSheet({ canAttachSource: true });
+    const before = lastContent().code;
+    const renders = h.render.mock.calls.length;
+
+    await mounted.get('.tc-attach__switch').trigger('click');
+    expect(mounted.emitted('update:includeSource')?.at(-1)).toEqual([true]);
+
+    const withUrl: ShareCodePayload = { ...baseProps().payload!, sourceUrl: SUB_URL };
+    await mounted.setProps({ includeSource: true, payload: withUrl });
+    await flushPromises();
+
+    expect(h.render.mock.calls.length).toBeGreaterThan(renders);
+    expect(lastContent().code).toBe(encodeShareCode(withUrl));
+    expect(lastContent().code).not.toBe(before);
+    expect(decodeShareCode(lastContent().code)?.sourceUrl).toBe(SUB_URL);
+    // 附带的是订阅，不是重新拍坐标
+    expect(lastContent().positionSec).toBe(312);
+  });
+
+  it('拧开之后那句说明要把凭据外泄讲明白', async () => {
+    mounted = await mountSheet({
+      canAttachSource: true,
+      includeSource: true,
+      payload: { ...baseProps().payload!, sourceUrl: SUB_URL },
+    });
+    expect(mounted.get('.tc-attach__hint').text()).toContain('私人凭据');
   });
 });
 

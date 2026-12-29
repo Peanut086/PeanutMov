@@ -994,6 +994,8 @@ const {
   postcardLocalPath,
   shareCodeOpen,
   shareCodePayload,
+  shareCodeSourceUrl,
+  shareCodeIncludeSource,
   openShareCode,
   copyShareCode,
 } = useShareSheets({
@@ -4028,7 +4030,9 @@ watch(danmakuSidecarOpen, (open) => {
     />
     <ShareCodeSheet
       v-model="shareCodeOpen"
+      v-model:include-source="shareCodeIncludeSource"
       :payload="shareCodePayload"
+      :can-attach-source="shareCodeSourceUrl !== null"
       :meta="postcardMeta"
       :episode-label="postcardEpisodeLabel"
       :poster-url="item?.posterUrl ?? null"

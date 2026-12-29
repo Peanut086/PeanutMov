@@ -10,11 +10,15 @@
  *
  * 「复制口令」的文本仍由 PlayerView 用 `buildShareText` 组装并写进剪贴板：
  * 协议、文案、toast 提示都没为这张卡改动过，卡片只是口令的可视化。
+ *
+ * 「附带订阅地址」那一格由父层的开关状态驱动：面板只喊「要带/不要带」，
+ * 地址本身和 payload 的合成都留在 `useShareSheets`，卡上印的仍是同一次编码的结果。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import SegmentedControl from '@/components/common/SegmentedControl.vue';
+import ToggleSwitch from '@/components/common/ToggleSwitch.vue';
 import { paletteForPoster, type PaletteSeed } from '@/services/paletteService';
 import { encodeShareCode, type ShareCodePayload } from '@/services/shareCodeService';
 import {
@@ -36,14 +40,19 @@ const props = withDefaults(
     episodeLabel?: string | null;
     posterUrl?: string | null;
     durationSec?: number;
+    /** 这部片所属源有没有可分享的订阅地址（本地/手工源没有，开关就不出现） */
+    canAttachSource?: boolean;
+    /** 是否附带订阅地址；默认关由父层保证，面板只反映它 */
+    includeSource?: boolean;
   }>(),
-  { meta: null, episodeLabel: null, posterUrl: null, durationSec: 0 },
+  { meta: null, episodeLabel: null, posterUrl: null, durationSec: 0, canAttachSource: false, includeSource: false },
 );
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void;
   /** 交给 PlayerView 写剪贴板：它才有 toast 通路，也才能顺手收起弹层 */
   (e: 'copy'): void;
+  (e: 'update:includeSource', v: boolean): void;
 }>();
 
 interface TicketSnapshot {
@@ -77,6 +86,12 @@ const viewerHint = computed(() =>
   viewer.value === 'owner'
     ? '票根上那句说明写的是你此刻在看哪儿'
     : '同一张票根，说明换成对方拿到后该怎么用',
+);
+
+const attachHint = computed(() =>
+  props.includeSource
+    ? '订阅地址里可能含你的私人凭据，对方会看到完整地址'
+    : '对方搜不到这部片时，可以先按这个地址导入再看',
 );
 
 const canCopy = computed(() => snap.value !== null);
@@ -151,6 +166,19 @@ watch(
 
 watch(viewer, () => void rerender());
 
+/**
+ * 开关一动，卡上印的那一串就得跟着变：坐标仍是打开那一刻拍的，
+ * 进出的只有 `u` 这一格，所以这里重编码而不重新拍快照。
+ */
+watch(
+  () => props.payload?.sourceUrl ?? null,
+  () => {
+    if (!snap.value || !props.payload) return;
+    snap.value = { ...snap.value, code: encodeShareCode(props.payload) };
+    void rerender();
+  },
+);
+
 onBeforeUnmount(release);
 
 async function onSave(): Promise<void> {
@@ -182,6 +210,22 @@ async function onSave(): Promise<void> {
 
     <p class="sheet-section">口令正文</p>
     <code v-if="snap" class="tc-code">{{ snap.code }}</code>
+
+    <template v-if="canAttachSource && snap">
+      <p class="sheet-section">订阅地址</p>
+      <div class="tc-attach">
+        <div class="tc-attach__texts">
+          <span class="tc-attach__label">附带我的订阅地址</span>
+          <span class="tc-attach__hint">{{ attachHint }}</span>
+        </div>
+        <ToggleSwitch
+          class="tc-attach__switch"
+          :model-value="includeSource"
+          label="附带我的订阅地址"
+          @update:model-value="emit('update:includeSource', $event)"
+        />
+      </div>
+    </template>
 
     <p class="sheet-section">视角</p>
     <SegmentedControl v-model="viewer" :options="VIEWER_OPTIONS" label="票根视角" block />
@@ -267,6 +311,37 @@ async function onSave(): Promise<void> {
 .tc-actions {
   display: flex;
   gap: var(--space-2);
+}
+
+/* 附带订阅地址：沿用导入页「覆盖时清理缓存」那行的开关行版式（surface + border，命中区 44） */
+.tc-attach {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: calc(var(--touch-min) + var(--space-3));
+  margin: 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-surface);
+  border: var(--border-default);
+}
+
+.tc-attach__texts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.tc-attach__label {
+  font: var(--text-label-strong);
+  color: var(--color-text-primary);
+}
+
+.tc-attach__hint {
+  font: var(--text-caption);
+  color: var(--color-text-tertiary);
 }
 
 .tc-copy,
