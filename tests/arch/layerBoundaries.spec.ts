@@ -92,7 +92,7 @@ const SOURCES_SEAM_MODULES: Record<string, { files: number; reason: string }> = 
   '@/sources/pipeline/detectors': { files: 1, reason: '基建：订阅载荷类型嗅探' },
   '@/sources/pipeline/jsonTolerant': { files: 1, reason: '基建：容错 JSON 解析' },
   '@/sources/mapping/TitleNormalizer': { files: 7, reason: '纯函数错位：标题归一化应在 shared/' },
-  '@/sources/douban/playMatch': { files: 11, reason: '纯函数错位：标题工具寄生在豆瓣播放匹配里' },
+  '@/sources/douban/playMatch': { files: 12, reason: '纯函数错位：标题工具寄生在豆瓣播放匹配里' },
   '@/sources/mapping/localFileNameParser': {
     files: 4,
     reason: '纯函数错位：文件名解析应在 shared/（F10 版本侦探复用同一份分辨率/编码/HDR 标记表，不再自己正则一遍）',

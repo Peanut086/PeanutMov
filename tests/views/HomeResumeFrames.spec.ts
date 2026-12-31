@@ -49,6 +49,7 @@ import { resumeFrameKey } from '@/services/resumeFrameService';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useHistoryStore } from '@/stores/historyStore';
 import { useLibraryStore } from '@/stores/libraryStore';
+import { useUiStore } from '@/stores/uiStore';
 
 const ROW = defineComponent({
   name: 'ContinueWatchingRow',
@@ -277,5 +278,34 @@ describe('HomeView 续播帧补队', () => {
   it('没抽到帧时 frames 是空对象（卡片继续用海报）', async () => {
     const wrapper = await mountHome([makeRecord()], [makeTask()]);
     expect(framesPropOf(wrapper)).toEqual({});
+  });
+});
+
+describe('HomeView 继续观看 · 本地优先续播', () => {
+  it('原源已移除但同一集已下载：带 local=1 和任务身份进播放器', async () => {
+    const rec = makeRecord({ lineId: 'line-a' });
+    const task = makeTask({ lineId: 'line-a' });
+    const wrapper = await mountHome([rec], [task]);
+
+    wrapper.findComponent(ROW).vm.$emit('select', rec, undefined);
+    await flushPromises();
+
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'player',
+      params: { mediaId: 'demo:m1', episodeId: 'demo:m1:0:2' },
+      query: { episodeId: 'demo:m1:0:2', lineId: 'line-a', local: '1' },
+    });
+  });
+
+  it('原源已移除但只下载了别集：留在首页，不串集起播', async () => {
+    const rec = makeRecord({ episodeId: 'demo:m1:0:3', episodeNumber: 3 });
+    const task = makeTask({ episodeId: 'demo:m1:0:2', episodeNumber: 2 });
+    const wrapper = await mountHome([rec], [task]);
+
+    wrapper.findComponent(ROW).vm.$emit('select', rec, undefined);
+    await flushPromises();
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(useUiStore().toasts.at(-1)?.text).toContain('本机没有这一集的下载');
   });
 });

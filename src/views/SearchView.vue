@@ -58,6 +58,8 @@ import {
 import { SEARCH_BUDGET_DEFAULT, resolveGlobalDeadlineMs, skippedSourcesNote } from '@/shared/searchBudget';
 // SHARE-CODE / SO-ALIAS：口令解析与别名学习
 import { decodeShareCode, looksLikeShareCode } from '@/services/shareCodeService';
+import { resolveShareCodeMatch, type ShareCodeChoice } from '@/services/shareCodeMatch';
+import { createShareImportSession, discardShareImportSession, takeShareImportSession } from '@/services/shareImportSession';
 import { learnPair } from '@/services/aliasService';
 // OPT-07：搜索建议服务
 import { getSearchSuggestions, getHotSearchTags } from '@/services/suggestService';
@@ -84,10 +86,23 @@ const queryKeyword = typeof route.query.q === 'string' && route.query.q.trim().l
 const keyword = ref(queryKeyword || library.searchKeyword);
 
 /**
- * 口令附了订阅地址、本机却搜不到 → 跳订阅导入页时留下这条口令。
- * 搜索页在 KeepAlive 名单里，返程不重跑 onMounted，靠 onActivated 接着消费。
+ * 口令带订阅地址但本机没找到作品 → 跳订阅导入页时留下一次内存会话。
+ * 搜索页在 KeepAlive 名单里，返程不重跑 onMounted；只有导入页明确点「继续查找」
+ * 才回到这里重搜，普通返回或取消不触发第二次搜索。
  */
-const pendingShareCode = ref<string | null>(null);
+const shareCodeChoices = ref<ShareCodeChoice[]>([]);
+const activeShareCode = ref<ReturnType<typeof decodeShareCode>>(null);
+let shareCodeSeq = 0;
+
+function clearShareCodePrompt(): void {
+  shareCodeChoices.value = [];
+  activeShareCode.value = null;
+}
+
+function cancelShareCodePrompt(): void {
+  shareCodeSeq += 1;
+  clearShareCodePrompt();
+}
 
 const history = computed(() => settings.settings?.searchHistory ?? []);
 const isSearching = computed(() => library.searchState === 'loading');
@@ -336,6 +351,11 @@ onMounted(async () => {
   try {
     await sources.load();
     if (!settings.settings) await settings.load();
+    const resumed = takeShareImportSession();
+    if (resumed?.continueToSearch) {
+      void consumeShareCode(resumed.text, true);
+      return;
+    }
     // CHG-28：store 已持有本次关键词的结果（进程恢复/非缓存重建）时直接复用，不重搜
     const keywordRestored = queryKeyword === '' && keyword.value.trim().length > 0;
     const hasSessionResults =
@@ -352,13 +372,11 @@ onMounted(async () => {
   }
 });
 
-// SHARE-CODE-IMPORT：从订阅导入页返回，把那条待跟进的口令再消费一次（这次不再跳走）。
+// SHARE-CODE-IMPORT：只有导入页明确确认「继续查找」才在返程重搜一次。
 // 只挂在 onActivated：搜索页被 KeepAlive 缓存，返程不重跑 onMounted。
 onActivated(() => {
-  const pending = pendingShareCode.value;
-  if (pending === null) return;
-  pendingShareCode.value = null;
-  void consumeShareCode(pending, true);
+  const resumed = takeShareImportSession();
+  if (resumed?.continueToSearch) void consumeShareCode(resumed.text, true);
 });
 
 async function runSearch(value: string, recordHistory: boolean): Promise<void> {
@@ -369,6 +387,9 @@ async function runSearch(value: string, recordHistory: boolean): Promise<void> {
     void consumeShareCode(kw);
     return;
   }
+  shareCodeSeq += 1;
+  clearShareCodePrompt();
+  discardShareImportSession();
   // 本地这一路不等远程：取消挂起的防抖，按刚按下的那个词立刻查一次
   debouncedLocalLookup.cancel();
   void runLocalLookup(kw);
@@ -380,14 +401,70 @@ async function runSearch(value: string, recordHistory: boolean): Promise<void> {
   }
 }
 
+async function playShareCodeChoice(
+  code: NonNullable<ReturnType<typeof decodeShareCode>>,
+  choice: ShareCodeChoice,
+  seq: number,
+): Promise<void> {
+  const query: Record<string, string> = {};
+  if (code.episodeNumber !== null) query.ep = String(code.episodeNumber);
+  if (code.positionSec !== null && code.positionSec > 0) query.t = String(code.positionSec);
+
+  let chosenItem = choice.items[0]!;
+  if (code.episodeNumber !== null) {
+    let missingDetailItem: MediaItem | null = null;
+    let foundEpisode = false;
+    let lastError: unknown = null;
+    for (const item of choice.items.slice(0, 3)) {
+      try {
+        const detail = await libraryService.getDetail(item.id, { item });
+        if (seq !== shareCodeSeq || keyword.value.trim() !== code.title) return;
+        if (detail.episodes.some((episode) => episode.number === code.episodeNumber)) {
+          chosenItem = item;
+          foundEpisode = true;
+          break;
+        }
+        missingDetailItem ??= item;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (seq !== shareCodeSeq || keyword.value.trim() !== code.title) return;
+    if (!foundEpisode) {
+      if (missingDetailItem) {
+        toast.info(`当前来源没有第 ${code.episodeNumber} 集，请先选择其它来源或集数`);
+        void router.push({
+          name: 'detail',
+          params: { mediaId: missingDetailItem.id },
+          query: { sourceId: missingDetailItem.sourceId },
+        });
+      } else {
+        toast.error(toErrorShape(lastError).message);
+      }
+      return;
+    }
+  }
+
+  const located = code.episodeNumber !== null ? ` · 第${code.episodeNumber}集` : '';
+  toast.success(`已按口令找到《${choice.title}》${located}，你的订阅决定能否播出`);
+  void router.push({ name: 'player', params: { mediaId: chosenItem.id }, query });
+}
+
+function chooseShareCodeChoice(choice: ShareCodeChoice): void {
+  const code = activeShareCode.value;
+  if (!code) return;
+  const seq = ++shareCodeSeq;
+  clearShareCodePrompt();
+  void playShareCodeChoice(code, choice, seq);
+}
+
 /**
- * 口令消费：按片名搜索 → 带年份优先同组（否则取相关性最高组）→ 深链到播放页。
- * `ep`/`t` 由 PlayerView 首帧一次性消费；搜不到时留在搜索页，让原有空态诊断说话。
+ * 口令消费：按片名搜索 → 只有唯一明确匹配才直达播放器；同名、年份/季号冲突或
+ * 缺少作品身份时让用户选择。指定集号还要先确认目标来源确实有这一集，避免播放器
+ * 按默认逻辑落到首集。
  *
- * SHARE-CODE-IMPORT：口令附了订阅地址且这里搜不到时，把用户送到**现有的**订阅导入页
- * （预览、勾选、写库确认都在那一页，这里不替它落库），并记下这条口令，返程再消费一次。
- * `afterImport` 那一路不再跳——否则「返回搜索页 → 又被弹走」会来回打转。
- * 返程也分不清「导完了」还是「原样退回来的」，所以那句提示只说结论，不假定他导过。
+ * SHARE-CODE-IMPORT：口令附了订阅地址且这里没找到作品时，把用户送到**现有的**
+ * 订阅导入页，并只保留一次性内存会话；返程由导入页明确的「继续查找」触发重搜。
  */
 async function consumeShareCode(text: string, afterImport = false): Promise<void> {
   const code = decodeShareCode(text);
@@ -395,21 +472,30 @@ async function consumeShareCode(text: string, afterImport = false): Promise<void
     toast.error('口令无法识别，请粘贴完整口令文本');
     return;
   }
+  const seq = ++shareCodeSeq;
+  clearShareCodePrompt();
   keyword.value = code.title;
   try {
     await library.search(code.title);
   } catch (e) {
+    if (seq !== shareCodeSeq || keyword.value.trim() !== code.title) return;
     toast.error(toErrorShape(e).message);
     return;
   }
+  if (seq !== shareCodeSeq || keyword.value.trim() !== code.title) return;
+
   const groups = library.searchGroups;
-  if (groups.length === 0) {
+  const resolution = groups.length > 0 ? resolveShareCodeMatch(code, groups) : ({ kind: 'none' } as const);
+  if (resolution.kind === 'none') {
     if (code.sourceUrl && !afterImport) {
-      pendingShareCode.value = text;
+      const session = createShareImportSession(text, code.title, code.sourceUrl);
       toast.info(
         `没在你的订阅里找到「${code.title}」，带你去导入这条口令附带的订阅（${getHost(code.sourceUrl)}）`,
       );
-      void router.push({ path: '/settings/sources/import', query: { url: code.sourceUrl } });
+      void router.push({
+        path: '/settings/sources/import',
+        query: { url: code.sourceUrl, shareImport: String(session.id) },
+      });
       return;
     }
     toast.info(
@@ -419,15 +505,13 @@ async function consumeShareCode(text: string, afterImport = false): Promise<void
     );
     return;
   }
-  const target = (code.year !== null ? groups.find((g) => g.year === code.year) : null) ?? groups[0];
-  const rep = target?.items[0];
-  if (!rep || !target) return;
-  const query: Record<string, string> = {};
-  if (code.episodeNumber !== null) query.ep = String(code.episodeNumber);
-  if (code.positionSec !== null && code.positionSec > 0) query.t = String(code.positionSec);
-  const located = code.episodeNumber !== null ? ` · 第${code.episodeNumber}集` : '';
-  toast.success(`已按口令找到《${target.title}》${located}，你的订阅决定能否播出`);
-  void router.push({ name: 'player', params: { mediaId: rep.id }, query });
+  if (resolution.kind === 'choose') {
+    activeShareCode.value = code;
+    shareCodeChoices.value = resolution.choices;
+    toast.info('找到多个同名候选，请选择口令对应的作品');
+    return;
+  }
+  await playShareCodeChoice(code, resolution.choice, seq);
 }
 
 async function pushHistory(kw: string): Promise<void> {
@@ -1067,6 +1151,31 @@ function stopSearch(): void {
       <!-- 结果 -->
       <template v-else-if="hasResults">
         <div v-if="isOffline" class="search-offline-hint">离线，仅搜索本地缓存</div>
+
+        <section
+          v-if="shareCodeChoices.length > 0"
+          class="search-section share-code-choices"
+          role="region"
+          aria-label="请选择口令对应的作品"
+        >
+          <div class="section-head">
+            <h2 class="section-title">请选择口令对应的作品</h2>
+          </div>
+          <p class="field__hint">搜索到多个同名候选，请先确认年份或季数，再继续播放。</p>
+          <ul class="history-chips">
+            <li v-for="choice in shareCodeChoices" :key="choice.key" class="history-chip">
+              <button class="history-chip__main" type="button" @click="chooseShareCodeChoice(choice)">
+                <span class="truncate-1">
+                  {{ choice.title }}
+                  <template v-if="choice.year">（{{ choice.year }}）</template>
+                  <template v-else>（年份未知）</template>
+                  <template v-if="choice.season !== null"> · 第 {{ choice.season }} 季</template>
+                </span>
+              </button>
+            </li>
+          </ul>
+          <button class="btn btn--ghost btn--sm" type="button" @click="cancelShareCodePrompt">取消</button>
+        </section>
 
         <!-- OPT-04：失败源汇总置顶，明细默认折叠；重试只重跑失败源 -->
         <SearchFailurePanel

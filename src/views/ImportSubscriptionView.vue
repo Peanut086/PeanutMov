@@ -33,6 +33,12 @@ import { useUiStore } from '@/stores/uiStore';
 import { toErrorShape } from '@/shared/errors';
 import { getHost, isValidHttpUrl } from '@/shared/url';
 import { normalizeImportUrl } from '@/shared/urlNormalize';
+import {
+  abandonShareImportSession,
+  discardShareImportSession,
+  markShareImportContinue,
+  peekShareImportSession,
+} from '@/services/shareImportSession';
 
 const router = useRouter();
 const route = useRoute();
@@ -57,6 +63,13 @@ const clearCacheOnOverwrite = ref(true);
 const result = ref<ImportResult | null>(null);
 const resultOpen = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const shareImportId = ref<string | null>(
+  typeof route.query.shareImport === 'string' ? route.query.shareImport : null,
+);
+const shareImportTitle = ref(peekShareImportSession(shareImportId.value)?.title ?? null);
+const canContinueShareImport = computed(
+  () => result.value !== null && result.value.success > 0 && shareImportTitle.value !== null,
+);
 
 const strategyOptions = [
   { value: 'skip', label: '跳过' },
@@ -374,6 +387,17 @@ function closeResult(): void {
   }
 }
 
+function continueShareImport(): void {
+  if (!shareImportId.value || !shareImportTitle.value) return;
+  markShareImportContinue(shareImportId.value);
+  leave();
+}
+
+function dismissShareImport(): void {
+  discardShareImportSession();
+  closeResult();
+}
+
 function goBack(): void {
   if (preview.value) {
     void ui
@@ -392,8 +416,10 @@ function goBack(): void {
 }
 
 function leave(): void {
+  abandonShareImportSession(shareImportId.value);
   importer.reset();
   if (globalThis.history.length > 1) router.back();
+  else if (shareImportTitle.value) void router.replace('/search');
   else void router.replace('/settings');
 }
 </script>
@@ -719,8 +745,20 @@ function leave(): void {
             {{ issue.message }}
           </li>
         </ul>
-        <button class="btn btn--primary btn--md import-result__btn" type="button" @click="closeResult">
-          {{ result && result.success > 0 ? '完成' : '知道了' }}
+        <button
+          class="btn btn--primary btn--md import-result__btn"
+          type="button"
+          @click="canContinueShareImport ? continueShareImport() : closeResult()"
+        >
+          {{ canContinueShareImport ? `继续查找《${shareImportTitle}》` : result && result.success > 0 ? '完成' : '知道了' }}
+        </button>
+        <button
+          v-if="canContinueShareImport"
+          class="btn btn--ghost btn--md import-result__btn"
+          type="button"
+          @click="dismissShareImport"
+        >
+          暂不查找
         </button>
       </div>
     </div>

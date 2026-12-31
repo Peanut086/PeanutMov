@@ -13,7 +13,7 @@
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import type { HistoryRecord, MediaItem } from '@/types';
+import type { DownloadTask, HistoryRecord, MediaItem } from '@/types';
 
 import AppHeader from '@/components/layout/AppHeader.vue';
 import SafeArea from '@/components/layout/SafeArea.vue';
@@ -47,6 +47,7 @@ import {
   resumeLocalPathOf,
 } from '@/services/resumeFrameService';
 import { playDing } from '@/services/sfxService';
+import { selectCompletedTask } from '@/services/downloadService';
 import { useEventSubscriptions } from '@/composables/useEventSubscriptions';
 import { useOnlineStatus } from '@/composables/useOnlineStatus';
 import { beginSharedCover } from '@/composables/useSharedElement';
@@ -262,17 +263,31 @@ function isSourceRemoved(rec: HistoryRecord): boolean {
   return !sources.sources.some((s) => s.id === rec.sourceId);
 }
 
+function localContinueTaskOf(rec: HistoryRecord): DownloadTask | null {
+  const completed = downloads.tasks.filter(
+    (task) => task.mediaId === rec.mediaId && task.status === 'completed',
+  );
+  return selectCompletedTask(completed, {
+    episodeId: rec.episodeId,
+    episodeNumber: rec.episodeNumber,
+    lineId: rec.lineId ?? null,
+  });
+}
+
 function continuePlay(rec: HistoryRecord, origin?: HTMLElement): void {
-  // REV-24：源已移除时拦截，避免跳到播放页才发现 404
-  if (isSourceRemoved(rec)) {
-    toast.error('无法播放，源已移除');
+  const localTask = localContinueTaskOf(rec);
+  if (!localTask && isSourceRemoved(rec)) {
+    toast.error('无法播放：原源已移除，本机没有这一集的下载');
     return;
   }
   const query: Record<string, string> = {};
-  if (rec.episodeId) query.episodeId = rec.episodeId;
-  if (rec.lineId) query.lineId = rec.lineId;
+  const episodeId = localTask?.episodeId ?? rec.episodeId;
+  const lineId = localTask?.lineId ?? rec.lineId;
+  if (episodeId) query.episodeId = episodeId;
+  if (lineId) query.lineId = lineId;
+  if (localTask) query.local = '1';
   beginSharedCover(origin);
-  void router.push({ name: 'player', params: { mediaId: rec.mediaId, episodeId: rec.episodeId ?? undefined }, query });
+  void router.push({ name: 'player', params: { mediaId: rec.mediaId, episodeId: episodeId ?? undefined }, query });
 }
 
 async function removeContinue(rec: HistoryRecord): Promise<void> {

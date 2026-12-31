@@ -21,6 +21,7 @@ vi.mock('@/composables/useToast', () => ({ useToast: () => toastH }));
 import SearchView from '@/views/SearchView.vue';
 import SearchBar from '@/components/common/SearchBar.vue';
 import { encodeShareCode } from '@/services/shareCodeService';
+import { discardShareImportSession, markShareImportContinue } from '@/services/shareImportSession';
 import { libraryService } from '@/services/libraryService';
 import { settingsService } from '@/services/settingsService';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
@@ -35,16 +36,16 @@ function code(withUrl: boolean): string {
   return encodeShareCode(withUrl ? { ...COORDS, sourceUrl: SUB_URL } : COORDS);
 }
 
-function makeItem(title: string): MediaItem {
+function makeItem(title: string, year = 2019, id = `demo:${title}`): MediaItem {
   const now = Date.now();
   return {
-    id: `demo:${title}`,
+    id,
     sourceId: 'demo',
-    sourceItemId: title,
+    sourceItemId: id,
     title,
     originalTitle: null,
     type: 'movie',
-    year: 2019,
+    year,
     area: null,
     genres: [],
     tags: [],
@@ -165,6 +166,7 @@ beforeEach(() => {
   toastH.info.mockReset();
   toastH.success.mockReset();
   toastH.error.mockReset();
+  discardShareImportSession();
   container = document.createElement('div');
   document.body.appendChild(container);
 });
@@ -191,10 +193,13 @@ describe('SearchView · 口令附带订阅的接收分支（SHARE-CODE-IMPORT）
     await close(host);
   });
 
-  it('从导入页返回自动再消费一次，且这次不再弹走（否则两页来回打转）', async () => {
+  it('导入页确认「继续查找」后才返程重搜，且不再弹走', async () => {
     const host = await mountView(remote());
     await pasteAndSubmit(host, code(true));
     expect(routerPush).toHaveBeenCalledTimes(1);
+    const target = routerPush.mock.calls[0]?.[0] as { query: Record<string, string> };
+    expect(target.query.shareImport).toBeTruthy();
+    markShareImportContinue(target.query.shareImport);
 
     // 去导入页 → 回来：KeepAlive 缓存实例，只跑 onActivated
     host.vm.away = true;
@@ -203,8 +208,24 @@ describe('SearchView · 口令附带订阅的接收分支（SHARE-CODE-IMPORT）
     await flush();
 
     expect(routerPush).toHaveBeenCalledTimes(1);
-    // 返程那句只说结论：分不清「导完了」还是「原样退回来」，不能假定他导过
+    expect(libraryService.search).toHaveBeenCalledTimes(2);
     expect(toastH.info.mock.calls.at(-1)?.[0]).toContain('确认那条订阅已导入');
+    await close(host);
+  });
+
+  it('普通返回或取消导入：不触发返程重搜', async () => {
+    const host = await mountView(remote());
+    await pasteAndSubmit(host, code(true));
+    expect(routerPush).toHaveBeenCalledTimes(1);
+    const before = vi.mocked(libraryService.search).mock.calls.length;
+
+    host.vm.away = true;
+    await flush();
+    host.vm.away = false;
+    await flush();
+
+    expect(routerPush).toHaveBeenCalledTimes(1);
+    expect(libraryService.search).toHaveBeenCalledTimes(before);
     await close(host);
   });
 
@@ -219,7 +240,7 @@ describe('SearchView · 口令附带订阅的接收分支（SHARE-CODE-IMPORT）
   });
 
   it('搜得到就绝不提导入：带地址只是兜底，并且口令不进搜索历史', async () => {
-    const update = vi.spyOn(settingsService, 'update').mockResolvedValue(undefined);
+    const update = vi.spyOn(settingsService, 'update').mockResolvedValue(undefined as never);
     const host = await mountView(remote({ items: [makeItem('三体')], sourceIds: ['demo'] }));
     const text = code(true);
 
@@ -231,6 +252,96 @@ describe('SearchView · 口令附带订阅的接收分支（SHARE-CODE-IMPORT）
     expect(target.params.mediaId).toBe('demo:三体');
     expect(toastH.success).toHaveBeenCalledWith(expect.stringContaining('已按口令找到'));
     expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ searchHistory: expect.arrayContaining([text]) }));
+    await close(host);
+  });
+});
+
+describe('SearchView · 口令作品与指定集守卫', () => {
+  it('同名不同年份且口令没带年份：先展示候选，不自动播放', async () => {
+    const old = makeItem('三体', 2008, 'demo:old');
+    const remake = makeItem('三体', 2019, 'demo:remake');
+    const host = await mountView(remote({ items: [old, remake], sourceIds: ['demo'] }));
+
+    await pasteAndSubmit(host, encodeShareCode({ title: '三体', year: null, episodeNumber: null, positionSec: 0 }));
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(host.find('.share-code-choices').exists()).toBe(true);
+    const choices = host.findAll('.share-code-choices .history-chip__main');
+    expect(choices).toHaveLength(2);
+    await choices[0]!.trigger('click');
+    await flush();
+
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'player',
+      params: { mediaId: 'demo:old' },
+      query: {},
+    });
+    await close(host);
+  });
+
+  it('口令指定集不存在：停在详情选集，不把进度套到首集', async () => {
+    const item = makeItem('三体');
+    const host = await mountView(remote({ items: [item], sourceIds: ['demo'] }));
+    vi.spyOn(libraryService, 'getDetail').mockResolvedValue({
+      item,
+      lines: [],
+      episodes: [],
+    });
+
+    await pasteAndSubmit(
+      host,
+      encodeShareCode({ title: '三体', year: 2019, episodeNumber: 5, positionSec: 120 }),
+    );
+
+    expect(routerPush).toHaveBeenCalledTimes(1);
+    expect(routerPush.mock.calls[0]?.[0]).toMatchObject({
+      name: 'detail',
+      params: { mediaId: 'demo:三体' },
+    });
+    expect(toastH.info).toHaveBeenCalledWith(expect.stringContaining('没有第 5 集'));
+    await close(host);
+  });
+
+  it('口令指定集存在：带集号和时间点进播放器', async () => {
+    const item = makeItem('三体');
+    const host = await mountView(remote({ items: [item], sourceIds: ['demo'] }));
+    vi.spyOn(libraryService, 'getDetail').mockResolvedValue({
+      item,
+      lines: [],
+      episodes: [{ id: 'ep-5', mediaId: item.id, sourceId: 'demo', lineId: 'line-a', number: 5, title: '第5集', durationSec: 600, subtitles: [], updatedAt: Date.now() }],
+    });
+
+    await pasteAndSubmit(
+      host,
+      encodeShareCode({ title: '三体', year: 2019, episodeNumber: 5, positionSec: 120 }),
+    );
+
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'player',
+      params: { mediaId: 'demo:三体' },
+      query: { ep: '5', t: '120' },
+    });
+    await close(host);
+  });
+
+  it('旧口令请求晚返回：用户已开始新搜索时不得再跳播放器', async () => {
+    const host = await mountView(remote());
+    let resolveFirst!: (result: SearchResult) => void;
+    const first = new Promise<SearchResult>((resolve) => {
+      resolveFirst = resolve;
+    });
+    vi.mocked(libraryService.search)
+      .mockImplementationOnce(() => first)
+      .mockResolvedValueOnce(remote({ items: [makeItem('别的片')], sourceIds: ['demo'] }));
+
+    host.findComponent(SearchBar).vm.$emit('search', code(false));
+    await flush();
+    host.findComponent(SearchBar).vm.$emit('search', '别的片');
+    await flush();
+    resolveFirst(remote({ items: [makeItem('三体')], sourceIds: ['demo'] }));
+    await flush();
+
+    expect(routerPush).not.toHaveBeenCalled();
     await close(host);
   });
 });
