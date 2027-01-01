@@ -310,6 +310,46 @@ describe('useMeasuredRows 的降级路径', () => {
     // r5 的顶 = 700（r3 那行占 300），再加列表在滚动内容里的偏移 120
     expect(written).toBe(700 + LIST_TOP);
   });
+
+  it('scrollToKey 按业务 key 对齐到指定视口位置，追加行后仍能找回原锚点', async () => {
+    const wrapper = mountHarness();
+    const scroller = wrapper.find('.scroller').element as HTMLElement;
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollerTop,
+      set: (value: number) => {
+        scrollerTop = Math.max(0, value);
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: function (this: HTMLElement) {
+        if (this.dataset?.vrow && this.parentElement?.classList.contains('list')) {
+          const siblings = Array.from(this.parentElement.children).filter(
+            (child) => (child as HTMLElement).dataset?.vrow,
+          ) as HTMLElement[];
+          const index = siblings.indexOf(this);
+          const padTop = Number.parseFloat(this.parentElement.style.paddingTop || '0') || 0;
+          const preceding = siblings
+            .slice(0, index)
+            .reduce((sum, child) => sum + (child.dataset.tall ? 300 : 100), 0);
+          const top = LIST_TOP - scrollerTop + padTop + preceding;
+          return { top, bottom: top + (this.dataset.tall ? 300 : 100), left: 0, right: 0, width: 10, height: 100, x: 0, y: top };
+        }
+        const top = this.classList.contains('list') ? LIST_TOP - scrollerTop : 0;
+        return { top, bottom: top + 10, left: 0, right: 0, width: 10, height: 10, x: 0, y: top };
+      },
+    });
+    await nextTick();
+
+    expect(wrapper.vm.scrollToKey('r5', 40)).toBe(true);
+    // r5 在内容里的顶 = 120 + 700；对齐到视口 40 → scrollTop = 780
+    expect(scrollerTop).toBe(780);
+    await nextTick();
+    const row = wrapper.find('.list').element.querySelector<HTMLElement>('[data-vrow="r5"]')!;
+    expect(Math.round(row.getBoundingClientRect().top)).toBe(40);
+    expect(wrapper.vm.scrollToKey('missing', 40)).toBe(false);
+  });
 });
 
 /**

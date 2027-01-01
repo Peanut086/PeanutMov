@@ -15,7 +15,7 @@ import { DEMO_SOURCE_ID, DEMO_SOURCE_SORT, seedDemoData } from '@/data/demo/demo
 import { appEvents } from '@/services/events';
 import { authedPosterService } from '@/services/authedPosterService';
 import { settingsService } from '@/services/settingsService';
-import { requiresNetdiskCookie } from '@/services/netdiskPlatforms';
+import { netdiskPlatformOfSource, requiresNetdiskCookie } from '@/services/netdiskPlatforms';
 import {
   HEALTH_CHECK_CONCURRENCY,
   SOURCE_NAME_MAX_LENGTH,
@@ -580,15 +580,21 @@ export const sourceService = {
    * 复位到 `unknown` 而不是 `ok`：登录态可用只证明凭据，不证明源整体可用，
    * 结论仍交给下一次体检或真实调用（`noteAlive`）。
    *
+   * 传入平台时只复位该平台（以及发起登录的那条源），避免保存一个平台的登录态
+   * 把其它平台的失败记录一并抹掉并触发无谓重搜；无参保持全量复位以兼容旧调用。
+   *
    * @returns 被复位的源数
    */
-  async noteNetdiskRelogin(): Promise<number> {
+  async noteNetdiskRelogin(platformKey?: string, preferredSourceId?: string): Promise<number> {
     const sources = await sourceRepo.list();
     const targets = sources.filter(
       (source) =>
         source.type === 'spider'
         && source.health === 'auth_failed'
-        && requiresNetdiskCookie(source),
+        && requiresNetdiskCookie(source)
+        && (!platformKey
+          || source.id === preferredSourceId
+          || netdiskPlatformOfSource(source) === platformKey),
     );
     for (const source of targets) {
       await this.markHealth(source.id, 'unknown', null);

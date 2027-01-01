@@ -17,6 +17,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import SearchView from '@/views/SearchView.vue';
 import { libraryService } from '@/services/libraryService';
 import { lineQualityService } from '@/services/lineQualityService';
+import { playabilityService } from '@/services/playabilityService';
 import { settingsService } from '@/services/settingsService';
 import { sourceRepo } from '@/db/repositories/sourceRepo';
 import { useLibraryStore } from '@/stores/libraryStore';
@@ -317,6 +318,95 @@ describe('冷进入聚焦', () => {
     const wrapper = mountView();
     await flush();
     expect(focus).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe('空结果说明与返回文案（S1/U1）', () => {
+  it('无关键词进入搜索页：顶部按钮写「返回」，不再写「取消」', async () => {
+    const wrapper = mountView();
+    await flush();
+    expect(wrapper.find('.search-cancel').text()).toBe('返回');
+    wrapper.unmount();
+  });
+
+  it('无关结果被过滤且用户已停止：空态把两件事合成一句，不把没搜的源说成未命中', async () => {
+    await sourceRepo.save(makeSource('demo'));
+    await useSourceStore().load();
+    vi.spyOn(libraryService, 'search').mockResolvedValue({
+      items: [],
+      sourceIds: ['demo'],
+      failed: [],
+      candidates: 5,
+      filteredOut: 0,
+      skippedSourceIds: [],
+      localTruncated: false,
+    } satisfies SearchResult);
+    // 冷进入时视图从 library.searchKeyword 取初值并触发一次搜索
+    useLibraryStore().searchKeyword = '测试片';
+
+    const wrapper = mountView();
+    await flush();
+    const store = useLibraryStore();
+    await vi.waitFor(() => expect(store.searchState).toBe('empty'), { timeout: 2000 });
+    store.searchFailed = [
+      {
+        sourceId: 's1',
+        error: {
+          code: 'E_KEYWORD_IGNORED',
+          message: '返回内容与关键词无关',
+          detail: null,
+          retryable: false,
+          httpStatus: null,
+        },
+      },
+    ];
+    store.searchSkippedIds = ['s2'];
+    store.searchStopped = true;
+    await flush();
+
+    expect(wrapper.find('.empty-state__desc').text()).toBe(
+      '已停止搜索：1 个源返回的内容与关键词无关（已过滤），还有 1 个源没搜',
+    );
+    wrapper.unmount();
+  });
+});
+
+describe('仅看可播筛空空态（S2）', () => {
+  it('已有结果被筛选全部过滤：给专属空态；清除筛选恢复结果且不重新搜索', async () => {
+    vi.spyOn(playabilityService, 'statusOf').mockReturnValue('empty');
+    await sourceRepo.save(makeSource('demo'));
+    await useSourceStore().load();
+    const searchSpy = vi.spyOn(libraryService, 'search').mockResolvedValue({
+      items: [ROWS[0]!],
+      sourceIds: ['demo'],
+      failed: [],
+      candidates: 1,
+      filteredOut: 0,
+      skippedSourceIds: [],
+      localTruncated: false,
+    } satisfies SearchResult);
+    await useLibraryStore().search('测试片');
+    await flush();
+    const store = useLibraryStore();
+    store.setSearchPlayableOnly(true);
+    await flush();
+    expect(store.searchResults).toHaveLength(0);
+    expect(store.searchGroups).toHaveLength(1);
+
+    const wrapper = mountView();
+    await flush();
+    expect(wrapper.text()).toContain('当前筛选下没有可播结果');
+    expect(wrapper.text()).toContain('共搜到 1 部作品（1 条结果），但都被「仅看可播」过滤了');
+    const action = wrapper.find('.empty-state__action');
+    expect(action.text()).toBe('清除筛选');
+    expect(wrapper.text()).not.toContain('换个关键词');
+
+    await action.trigger('click');
+    await flush();
+    expect(store.searchPlayableOnly).toBe(false);
+    expect(renderedTitles(wrapper)).toEqual(['测试片甲']);
+    expect(searchSpy).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 });

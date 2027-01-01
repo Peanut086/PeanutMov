@@ -203,3 +203,41 @@ export function isNetdiskSource(source: Source): boolean {
 export function requiresNetdiskCookie(source: Source): boolean {
   return NETDISK_SIGNATURE.test(`${source.name ?? ''} ${initExtOf(source)} ${source.baseUrl ?? ''}`);
 }
+
+/** 各平台的无歧义特征（专名 / 域名）；不用 `uc` / `123` / `pan` 这类会误伤的短词 */
+const NETDISK_PLATFORM_SIGNATURES: ReadonlyArray<{ key: string; pattern: RegExp }> = [
+  { key: 'quark', pattern: /quark|夸克/i },
+  { key: 'uc', pattern: /uc网盘|uc云盘|drive\.uc\.cn/i },
+  { key: '123', pattern: /123pan|pan123|123pan\.cn|123云盘|123网盘/i },
+  { key: 'tianyi', pattern: /tianyi|189\.cn|天翼/i },
+  { key: 'ali', pattern: /alipan|aliyundrive|aliyun|阿里云盘|阿里盘/i },
+  { key: 'baidu', pattern: /pan\.baidu\.com|panbaidu|百度网盘|百度云盘/i },
+  { key: 'xunlei', pattern: /pan\.xunlei\.com|panxunlei|xunlei|迅雷/i },
+  { key: 'guangya', pattern: /guangya|光鸭/i },
+];
+
+/**
+ * 从一段配置文本里识别唯一归属的网盘平台。
+ *
+ * 只认无歧义特征：一个平台都认不出、或同时命中多个平台（聚合源）都返回 null，
+ * 调用方必须按「无法确认」处理，不能拿某个默认平台的凭据替它下结论。
+ */
+export function detectNetdiskPlatform(text: string): string | null {
+  if (!text) return null;
+  const keys = new Set<string>();
+  for (const { key, pattern } of NETDISK_PLATFORM_SIGNATURES) {
+    if (pattern.test(text)) keys.add(key);
+  }
+  return keys.size === 1 ? [...keys][0]! : null;
+}
+
+/** 源配置能明确归属到哪个网盘平台；聚合源或无法识别时返回 null */
+export function netdiskPlatformOfSource(source: Source): string | null {
+  return detectNetdiskPlatform(`${source.name ?? ''} ${initExtOf(source)} ${source.baseUrl ?? ''}`);
+}
+
+/** 平台中文名；未知 key 返回 null（不冒充某个平台） */
+export function netdiskPlatformName(key: string | null | undefined): string | null {
+  if (!key) return null;
+  return NETDISK_PLATFORMS[key]?.name ?? null;
+}

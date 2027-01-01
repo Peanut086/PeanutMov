@@ -10,6 +10,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const routerBack = vi.fn();
+const routerReplace = vi.fn(async () => undefined);
 const toastMocks = vi.hoisted(() => ({
   success: vi.fn(),
   info: vi.fn(),
@@ -17,7 +18,7 @@ const toastMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ back: routerBack }),
+  useRouter: () => ({ back: routerBack, replace: routerReplace }),
 }));
 
 vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }));
@@ -44,9 +45,13 @@ vi.mock('@/native/netdiskPlugin', () => ({
 }));
 
 import NetdiskSettingsView from '@/views/NetdiskSettingsView.vue';
-import { Netdisk, deleteCookieFile, writeCookieFile } from '@/native/netdiskPlugin';
+import { Netdisk, deleteCookieFile, loginWebView, writeCookieFile } from '@/native/netdiskPlugin';
 import { useUiStore } from '@/stores/uiStore';
 import { getAllPlatforms } from '@/services/netdiskPlatforms';
+import {
+  beginNetdiskLoginRetry,
+  clearNetdiskLoginRetry,
+} from '@/services/netdiskLoginRetry';
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -89,10 +94,13 @@ async function pasteCredential(wrapper: VueWrapper, key: string, value: string):
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  clearNetdiskLoginRetry();
   routerBack.mockClear();
+  routerReplace.mockClear();
   toastMocks.success.mockClear();
   toastMocks.info.mockClear();
   toastMocks.error.mockClear();
+  vi.mocked(loginWebView).mockReset();
   vi.mocked(Netdisk.hasAllFilesAccess).mockResolvedValue({ granted: true });
   vi.mocked(Netdisk.readCookieFile).mockReset();
   vi.mocked(writeCookieFile).mockReset().mockResolvedValue('/sdcard/TVBox/test.txt');
@@ -365,6 +373,87 @@ describe('NetdiskSettingsView · 退出登录（A4）', () => {
 
     expect(toastMocks.error).toHaveBeenCalledWith(expect.stringContaining('共享文件未能删除'));
     expect(toastMocks.success).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+describe('详情页引导登录后的返回重试（N1）', () => {
+  const pendingTarget = {
+    mediaId: 'M1',
+    sourceId: 'S1',
+    lineName: '线路一',
+    episodeId: 'S1-e3',
+    episodeNumber: 3,
+    platformKey: 'quark',
+  };
+
+  beforeEach(() => {
+    vi.mocked(Netdisk.readCookieFile).mockResolvedValue({
+      success: true,
+      exists: true,
+      content: 'cookie=1',
+    });
+    vi.mocked(loginWebView).mockResolvedValue({
+      success: true,
+      verified: true,
+      nickname: '小明',
+      memberType: null,
+      note: null,
+    });
+  });
+
+  it('存在待重试会话且平台匹配：登录成功后提示并返回原剧集详情页', async () => {
+    beginNetdiskLoginRetry(pendingTarget);
+    const wrapper = await mountView();
+
+    await wrapper.findAll('.platform-main')[0]!.trigger('click');
+    await settle();
+
+    expect(toastMocks.success).toHaveBeenCalledWith('夸克网盘登录成功（小明），即将返回重试');
+    expect(routerReplace).toHaveBeenCalledWith({
+      name: 'detail',
+      params: { mediaId: 'M1' },
+      query: { sourceId: 'S1', ep: '3' },
+    });
+    wrapper.unmount();
+  });
+
+  it('待重试会话发起时无法确认平台：保存任意平台后也返回原剧集', async () => {
+    beginNetdiskLoginRetry({ ...pendingTarget, platformKey: null });
+    const wrapper = await mountView();
+
+    await wrapper.findAll('.platform-main')[0]!.trigger('click');
+    await settle();
+
+    expect(routerReplace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'detail',
+        params: { mediaId: 'M1' },
+        query: { sourceId: 'S1', ep: '3' },
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it('保存的平台与发起时不一致：不回详情页，按普通成功提示', async () => {
+    beginNetdiskLoginRetry({ ...pendingTarget, platformKey: 'ali' });
+    const wrapper = await mountView();
+
+    await wrapper.findAll('.platform-main')[0]!.trigger('click'); // 第一个平台是夸克
+    await settle();
+
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(toastMocks.success).toHaveBeenCalledWith('夸克网盘登录成功（小明）');
+    wrapper.unmount();
+  });
+
+  it('没有待重试会话：登录成功不跳详情页', async () => {
+    const wrapper = await mountView();
+    await wrapper.findAll('.platform-main')[0]!.trigger('click');
+    await settle();
+
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(toastMocks.success).toHaveBeenCalledWith('夸克网盘登录成功（小明）');
     wrapper.unmount();
   });
 });

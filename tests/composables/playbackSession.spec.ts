@@ -307,6 +307,48 @@ describe('switchLine（AC-31 同集号 / AC-55 手动回滚）', () => {
   });
 });
 
+describe('onSwitchLine / hasSameEpisodeOnOtherLine（P2）', () => {
+  it('有多条线路但其它线路都缺当前集：提示均没有该集，不切到缺集线路', async () => {
+    const lines = [BASE_LINES[0]!, BASE_LINES[3]!] as unknown as PlayLine[];
+    const c = setup({ lines });
+    const session = usePlaybackSession(c.deps);
+
+    expect(session.hasSameEpisodeOnOtherLine.value).toBe(false);
+    await session.onSwitchLine();
+
+    expect(h.toastInfo).toHaveBeenCalledWith('其他线路均没有第 3 集');
+    expect(c.routerReplace).not.toHaveBeenCalled();
+    expect(c.lineId.value).toBe('L1');
+    expect(session.hasSameEpisodeOnOtherLine.value).toBe(false);
+  });
+
+  it('跳过缺当前集的线路，切到真正有这一集的备用线路', async () => {
+    const lines = [BASE_LINES[0]!, BASE_LINES[3]!, BASE_LINES[1]!] as unknown as PlayLine[];
+    const c = setup({ lines });
+    const session = usePlaybackSession(c.deps);
+
+    expect(session.hasSameEpisodeOnOtherLine.value).toBe(true);
+    await session.onSwitchLine();
+
+    expect(c.routerReplace).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { mediaId: 'M1', episodeId: 'L2-e3' } }),
+    );
+    expect(c.lineId.value).toBe('L2');
+  });
+
+  it('只有一条线路：保留原文案「该内容只有一条线路」', async () => {
+    const lines = [BASE_LINES[0]!] as unknown as PlayLine[];
+    const c = setup({ lines });
+    const session = usePlaybackSession(c.deps);
+
+    expect(session.hasSameEpisodeOnOtherLine.value).toBe(false);
+    await session.onSwitchLine();
+
+    expect(h.toastInfo).toHaveBeenCalledWith('该内容只有一条线路');
+    expect(c.routerReplace).not.toHaveBeenCalled();
+  });
+});
+
 /** 只统计换线播报，其它 toast（忙态、换源、回滚提示）不参与断言 */
 function switchToasts(): string[] {
   return h.toastInfo.mock.calls

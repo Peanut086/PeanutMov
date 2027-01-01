@@ -396,6 +396,7 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: var(--space-1) var(--layout-page-padding-x) calc(var(--space-5) + var(--safe-bottom));
 }

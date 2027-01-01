@@ -69,6 +69,15 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * ?url= 预填在 onMounted 里真实取网（happy-dom 下恒 DNS 失败），失败回调落在
+ * openResult 手工注入 preview 之后就会把预览清空、「导入」按钮消失——红不红纯看时机。
+ * 本组用例测的是导入结果面板，预取网直接断掉。
+ */
+function stubPrefillFetch(): void {
+  vi.spyOn(useImportStore(), 'previewFromUrl').mockResolvedValue(undefined);
+}
+
 async function openResult(wrapper: VueWrapper, result: ImportResult): Promise<void> {
   vi.spyOn(useImportStore(), 'commit').mockResolvedValue(result);
   useImportStore().preview = PREVIEW;
@@ -91,6 +100,7 @@ describe('导入结果 · 口令入口继续查找', () => {
     const session = createShareImportSession('#code#', '三体', 'https://sub.example.com/a.json');
     mocks.routeQuery = { url: session.sourceUrl, shareImport: String(session.id) };
     setActivePinia(createPinia());
+    stubPrefillFetch();
     const wrapper = mount(ImportSubscriptionView);
     await settle();
     await openResult(wrapper, { success: 1, skipped: 0, failed: 0, sourceIds: ['s1'], issues: [] });
@@ -108,6 +118,7 @@ describe('导入结果 · 口令入口继续查找', () => {
     const session = createShareImportSession('#code#', '三体', 'https://sub.example.com/a.json');
     mocks.routeQuery = { url: session.sourceUrl, shareImport: String(session.id) };
     setActivePinia(createPinia());
+    stubPrefillFetch();
     const wrapper = mount(ImportSubscriptionView);
     await settle();
     await openResult(wrapper, { success: 0, skipped: 1, failed: 0, sourceIds: [], issues: [] });

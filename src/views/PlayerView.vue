@@ -86,6 +86,7 @@ import {
   usePlayerDiagnostics,
 } from "@/composables/usePlayerDiagnostics";
 import { usePlaybackSession } from "@/composables/usePlaybackSession";
+import { useOnlineStallRecovery } from "@/composables/useOnlineStallRecovery";
 import { usePlayerController } from "@/composables/usePlayerController";
 import { playEpisodeLeader } from "@/composables/useEpisodeLeader";
 import { usePinchResize } from "@/composables/usePinchResize";
@@ -2142,6 +2143,7 @@ const {
   loadErrorGateMs,
   loadErrorRetryLabel,
   canRetryNative,
+  hasSameEpisodeOnOtherLine,
   playbackStarted,
   failoverHandle,
   noteFailoverLoad,
@@ -2419,66 +2421,25 @@ function retryPanel(): void {
 }
 
 /**
- * OPT-26（P2-⑫）：每集已用掉的自动恢复次数（换集归零）。
- *
- * 播放器层每次加载只报一次停滞，这里再叠一层上限：地址怎么换都救不了源侧真断流，
- * 不能把「重新取址」变成无限重连。
+ * P1：在线流停滞 → 自动重新取址续播，额度用尽后由面板交还用户决定。
+ * 逻辑在 `useOnlineStallRecovery`：离线/本地/兜底进行中不触发，不增加自动请求次数。
  */
-const stallRecoverRounds = ref(0);
-
-/**
- * 在线流停滞 → 自动重新取址续播。
- *
- * 症状是「画面停住但没有任何报错」：签名直链过期后 ExoPlayer 只会一直说 buffering，
- * WebView 连 waiting 都不发。用户此时唯一的办法是退出重进，而退出重进做的事正是
- * 重新取址——这里把它提前自动做掉。动作必须放在播放页：解析服务、线路、进度写回
- * 都在这一层，播放器层拿不到解析服务。
- *
- * 不抢兜底链：`failoverRunning` 或已有待跳转的换线/换源时让路，那时该由兜底决定。
- */
-async function autoRecoverFromStall(positionSec: number): Promise<void> {
-  const playback = currentPlayback.value;
-  if (!playback || playback.isLocal || !pageAlive) return;
-  if (failoverRunning.value || hasPendingFailoverNavigation()) return;
-  if (stallRecoverRounds.value >= 2) {
-    logger.warn("在线流停滞，自动恢复额度已用尽", {
-      positionSec,
-      url: playback.url,
-    });
-    return;
-  }
-  stallRecoverRounds.value += 1;
-  playTraceService.note("stall", "在线流停滞，自动重新取址续播", {
-    positionSec: Math.round(positionSec),
-    round: stallRecoverRounds.value,
-    engine: player.engineKind,
-    addressAgeSec: Math.round(
-      (playUrlLifetimeService.addressAgeMs(playback.url) ?? 0) / 1000,
-    ),
-    learnedTtlSec: secondsOf(playUrlLifetimeService.ttlOf(playback.url)),
-  });
-  // 顺手把这次断供记成该 host 的地址寿命样本：下次起播前就该重新取址，而不是等画面停住
-  const addressAgeSec = playUrlLifetimeService.recordStale(playback.url);
-  logger.warn("在线流停滞，自动重新取址续播", {
-    positionSec,
-    engine: player.engineKind,
-    addressAgeSec,
-    url: playback.url,
-  });
-  ui.toast("播放中断，正在重新获取地址", "info", 2200);
-  // 先把位置写回历史：`resolveAndLoad` 的续播位取自历史记录，不 flush 就退回上一个写入点
-  await playerCtl.controller.value?.flushProgress();
-  library.invalidatePlayCache(mediaId.value);
-  // 自动恢复不是用户新意图：兜底预算要继续，不能借停滞把上一轮额度重置
-  const ok = await resolveAndLoad();
-  if (!ok || !pageAlive) return;
-  const ctl = playerCtl.controller.value;
-  // 历史续播位可能比停滞位置旧几秒，差得多就直接定位回停滞点
-  if (ctl && Math.abs(ctl.getState().currentTime - positionSec) > 2) ctl.seek(positionSec);
-}
-
-watch(stallSignal, (signal) => {
-  if (signal) void autoRecoverFromStall(signal.positionSec);
+const { stallExhausted, retryStalledPlayback, resetStallRecovery } = useOnlineStallRecovery({
+  mediaId,
+  playback: currentPlayback,
+  stallSignal,
+  failoverRunning,
+  hasPendingFailoverNavigation,
+  pageAlive: () => pageAlive,
+  isOnline: () => navigator.onLine !== false,
+  resolveAndLoad,
+  controller: () => playerCtl.controller.value,
+  engineKind: () => player.engineKind,
+  library,
+  ui,
+  playing: () => player.playing,
+  waiting: () => player.waiting,
+  hasError: () => player.error !== null,
 });
 
 function onBackgroundContinue(): void {
@@ -2620,8 +2581,8 @@ watch(episodeIdParam, async (next, prev) => {
     next === pendingLineSwitchEpisode.value
   )
     return;
-  // OPT-26（P2-⑫）：停滞恢复额度按集发放，换集重新开始
-  stallRecoverRounds.value = 0;
+  // OPT-26（P2-⑫）+ P1：停滞恢复额度按集发放，换集重新开始并撤掉交还面板
+  resetStallRecovery();
   // X9：复读区间按集作废。控制器那边也会撤，这里清的是面板上的两个点，
   // 否则下一集会顶着上一集的 A/B 显示「正在循环」。
   clearAbLoop();
@@ -2659,6 +2620,7 @@ watch(mediaId, async (next, prev) => {
   if (pendingMediaSwitch.value !== null && next === pendingMediaSwitch.value) return;
   // 复位每媒体状态（旧线路 id 对新片无效、旧下线提示不跨片）
   lineId.value = null;
+  resetStallRecovery();
   resetAnnouncements();
   localMissingTaskId.value = null;
   // P0-2：换片属于新的用户意图——在飞的换源搜索作废，预算由随后的
@@ -3870,6 +3832,42 @@ watch(danmakuSidecarOpen, (open) => {
         @copy="copyError"
         @open-external="openExternalUrl"
       />
+
+      <!-- ⑦ 在线流停滞自动恢复额度用尽（P1）：保留位置，交还用户决定重取地址或换同集线路 -->
+      <div
+        v-if="stallExhausted && !player.error && !pageLoading && !loadError && currentPlayback?.isLocal !== true"
+        class="pl-err"
+        role="alert"
+        data-test="stall-exhausted"
+      >
+        <div class="pl-err__card">
+          <p class="pl-err__k"><i aria-hidden="true" />播放中断</p>
+          <h2 class="pl-err__title">播放仍然中断</h2>
+          <p class="pl-err__desc">已自动重新获取过播放地址，画面仍未恢复。可以重新获取地址，或尝试其他线路。</p>
+          <div class="pl-err__acts">
+            <button
+              class="pl-cta"
+              type="button"
+              data-test="stall-retry"
+              @click="retryStalledPlayback"
+            >
+              重新获取地址
+            </button>
+            <button
+              v-if="hasSameEpisodeOnOtherLine"
+              class="pl-cta pl-cta--ghost"
+              type="button"
+              data-test="stall-switch-line"
+              @click="onSwitchLine"
+            >
+              换线路
+            </button>
+            <button class="pl-cta pl-cta--ghost" type="button" @click="openDetail">
+              返回详情
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- ⑦ 页面级错误（详情/解析失败）：与 PlayerErrorPanel 同一个 pl-err 壳，只换内容 -->
       <div v-if="loadError && !player.error" class="pl-err" role="alert">

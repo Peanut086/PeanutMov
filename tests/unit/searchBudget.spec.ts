@@ -23,9 +23,11 @@ import {
   SEARCH_BUDGET_MIN_MS,
   SEARCH_BUDGET_PRESETS,
   SEARCH_BUDGET_SCALE,
+  emptyResultNote,
   isSearchBudgetPreset,
   resolveGlobalDeadlineMs,
   resolveSearchTimeoutMs,
+  skippedSourcesNote,
   SEARCH_GLOBAL_DEADLINE_MIN_MS,
 } from '@/shared/searchBudget';
 import { resetAll } from './helpers';
@@ -155,5 +157,46 @@ describe('resolveGlobalDeadlineMs（OPT-03：全局截止随档位缩放）', ()
 
   it('下限保护：不让全局截止低于一轮模板请求的收口时间', () => {
     expect(resolveGlobalDeadlineMs('fast')).toBeGreaterThan(SEARCH_GLOBAL_DEADLINE_MIN_MS);
+  });
+});
+
+describe('emptyResultNote 空结果说明（S1）', () => {
+  const base = { candidates: 10, filteredOut: 0, keywordIgnored: 0, skippedCount: 0 };
+
+  it('0 个源参与且被体检/类型筛掉：说明原因并提示可强制重试', () => {
+    expect(emptyResultNote({ ...base, candidates: 0, filteredOut: 4 })).toBe(
+      '4 个启用源因体检失效或类型不支持被跳过，可强制重试或检查源',
+    );
+  });
+
+  it('返回内容与关键词无关且其它源都搜完：说明被过滤 + 其余源未命中', () => {
+    expect(emptyResultNote({ ...base, keywordIgnored: 3 })).toBe(
+      '3 个源返回的内容与关键词无关（已过滤），其余源未命中',
+    );
+  });
+
+  it('无关结果 + 未搜完：按自动补搜 / 用户停止 / 超时未搜索分别归因', () => {
+    expect(
+      emptyResultNote({ ...base, keywordIgnored: 3, skippedCount: 4, autoRunning: true }),
+    ).toBe('3 个源返回的内容与关键词无关（已过滤）；剩余 4 个源正在自动补搜（已出结果 6 / 10 个）');
+    expect(
+      emptyResultNote({ ...base, keywordIgnored: 3, skippedCount: 4, stopped: true }),
+    ).toBe('已停止搜索：3 个源返回的内容与关键词无关（已过滤），还有 4 个源没搜');
+    expect(emptyResultNote({ ...base, keywordIgnored: 3, skippedCount: 4 })).toBe(
+      '3 个源返回的内容与关键词无关（已过滤），还有 4 个源未搜索',
+    );
+  });
+
+  it('没有无关结果但有未搜源：与披露卡共用 skippedSourcesNote，不另写一套文案', () => {
+    const opts = { ...base, skippedCount: 4, stopped: true };
+    expect(emptyResultNote(opts)).toBe(skippedSourcesNote(opts));
+    expect(emptyResultNote({ ...base, skippedCount: 4, autoRunning: true })).toBe(
+      skippedSourcesNote({ ...base, skippedCount: 4, autoRunning: true }),
+    );
+  });
+
+  it('本地扫描被截断与默认回落', () => {
+    expect(emptyResultNote({ ...base, localScanTruncated: true })).toContain('本地缓存只扫描了前面一部分记录');
+    expect(emptyResultNote(base)).toBe('换个关键词，或检查源是否启用');
   });
 });

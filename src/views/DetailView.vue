@@ -71,7 +71,7 @@ import { toErrorShape } from '@/shared/errors';
 import { logger } from '@/shared/logger';
 // P3-3：换线路重复下载校验（与播放页同一个闸门）
 import { useDownloadGuards } from '@/composables/useDownloadGuards';
-import { hasAllFilesAccess, readCookieFile } from '@/native/netdiskPlugin';
+import { useNetdiskLoginFlow } from '@/composables/useNetdiskLoginFlow';
 import { offlineEpisodeMessage, resolveTargetEpisode } from '@/player/episodeFallback';
 import { formatBytes } from '@/components/common/format';
 // 来源切换弹层
@@ -544,6 +544,10 @@ function markUnavailable(episodeId: string): void {
   unavailableIds.value = [...unavailableIds.value, episodeId];
 }
 
+const { handleNetdiskLoginRequired, consumeNetdiskLoginRetry } = useNetdiskLoginFlow({
+  router, ui, toast, sources, item, currentLine, lines, episodes, lineId, manualLineId, playEpisode,
+});
+
 /**
  * 播放前置预检（AC-33① / REV-20）。
  *
@@ -615,46 +619,7 @@ async function ensurePlayable(ep: Episode): Promise<boolean> {
       return false;
     }
     if (err.code === 'E_NETDISK_LOGIN_REQUIRED') {
-      // P3-2 + FIX-A：先本地自检，区分「权限缺失」「cookie 文件异常」「真未登录」
-      try {
-        const hasAccess = await hasAllFilesAccess();
-        if (!hasAccess) {
-          const ok = await ui.confirm({
-            title: '存储权限缺失',
-            message: 'App 没有「所有文件访问」权限，网盘 cookie 文件无法被爬虫源读取。是否前往系统设置授权？授权后需重新打开 App。',
-            confirmText: '去授权',
-            cancelText: '取消',
-          });
-          if (ok) {
-            await router.push('/settings/netdisk');
-          }
-          return false;
-        }
-        const cookie = await readCookieFile('quark');
-        if (!cookie.exists || !cookie.content) {
-          const ok = await ui.confirm({
-            title: '网盘未登录',
-            message: '播放网盘资源需要先登录网盘账号，是否前往登录？',
-            confirmText: '去登录',
-            cancelText: '取消',
-          });
-          if (ok) {
-            await router.push('/settings/netdisk');
-          }
-          return false;
-        }
-      } catch {
-        // 自检失败时回退到通用提示
-      }
-      const ok = await ui.confirm({
-        title: '网盘登录态异常',
-        message: 'Cookie 文件存在但爬虫源无法读取，可能是登录态过期或文件损坏。是否前往重新登录？',
-        confirmText: '去登录',
-        cancelText: '取消',
-      });
-      if (ok) {
-        await router.push('/settings/netdisk');
-      }
+      await handleNetdiskLoginRequired(ep);
       return false;
     }
     // 其它错误（网络/源不可用等）保持原行为：跳转后由播放页错误面板给出重试/切换线路
@@ -717,6 +682,9 @@ async function load(refresh = false): Promise<void> {
       lineId.value = lines.value[0].id;
     }
   }
+
+  // 登录返回后重试发起时那一集（在默认线路选好之后，允许覆盖为发起时线路）
+  await consumeNetdiskLoginRetry();
 
   // 回填可播性缓存（真实加载结果）
   if (library.detail) {

@@ -193,6 +193,7 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { useUiStore } from '@/stores/uiStore';
 import { writeNetdiskConfig } from '@/services/netdiskConfig';
 import { sourceService } from '@/services/sourceService';
+import { markNetdiskLoginSaved } from '@/services/netdiskLoginRetry';
 import BottomSheet from '@/components/common/BottomSheet.vue';
 import UiSlider from '@/components/ui/UiSlider.vue';
 
@@ -444,6 +445,22 @@ async function checkLoginStatus() {
   statusChecked.value = true;
 }
 
+/** 登录态保存成功后复位对应源；若来自详情页引导则返回原剧集所在详情页等待确认重试 */
+async function finishNetdiskLogin(platformKey: string, savedMessage: string): Promise<void> {
+  const retry = markNetdiskLoginSaved(platformKey);
+  await sourceService.noteNetdiskRelogin(platformKey, retry?.sourceId);
+  if (!retry) {
+    toast.success(savedMessage);
+    return;
+  }
+  toast.success(`${savedMessage}，即将返回重试`);
+  await router.replace({
+    name: 'detail',
+    params: { mediaId: retry.mediaId },
+    query: { sourceId: retry.sourceId, ep: String(retry.episodeNumber) },
+  });
+}
+
 async function login(platform: PlatformStatus) {
   if (!hasAllFilesAccess.value) {
     toast.error('请先授权所有文件访问权限');
@@ -461,15 +478,11 @@ async function login(platform: PlatformStatus) {
     await checkLoginStatus();
     // A3：登录态写入后解除「需登录」健康标记——搜索候选会排除 auth_failed，
     // 不复位的话用户登录回来仍然查不到这个源。
-    await sourceService.noteNetdiskRelogin();
-    if (result.verified) {
-      toast.success(
-        result.nickname ? `${platform.name}登录成功（${result.nickname}）` : `${platform.name}登录成功`,
-      );
-    } else {
+    const savedMessage = result.verified
+      ? (result.nickname ? `${platform.name}登录成功（${result.nickname}）` : `${platform.name}登录成功`)
       // R-DEV04-02：cookie-only 平台没有账号校验接口，只能确认 cookie 已保存
-      toast.info(`${platform.name}已保存，账号未验证`);
-    }
+      : `${platform.name}已保存，账号未验证`;
+    await finishNetdiskLogin(platform.key, savedMessage);
   } catch (e) {
     console.error('Login failed', e);
     toast.error('登录失败');
@@ -543,8 +556,7 @@ async function confirmPaste() {
     await writeCookieFile(platform.key, content);
     pasteSheetOpen.value = false;
     await checkLoginStatus();
-    await sourceService.noteNetdiskRelogin();
-    toast.success(`${platform.name}登录态已保存（账号未验证）`);
+    await finishNetdiskLogin(platform.key, `${platform.name}登录态已保存（账号未验证）`);
   } catch (e) {
     console.error('Paste credential failed', e);
     toast.error(e instanceof Error ? e.message : '保存失败');

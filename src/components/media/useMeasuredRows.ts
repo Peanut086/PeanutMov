@@ -275,6 +275,32 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
     scroller.scrollTop = target;
   }
 
+  /** 把指定业务 key 的行对齐到视口 top（结果追加后恢复锚点用），渲染跟上后再校正一次 */
+  function scrollToKey(key: string, viewportTop: number): boolean {
+    const el = listRef.value;
+    if (!el) return false;
+    const index = items.value.findIndex((item, i) => options.keyOf(item, i) === key);
+    if (index < 0) return false;
+    const scroller = resolveScroller(el);
+    measure();
+    const viewportOffset = isDocumentScroller(scroller) ? 0 : scroller.getBoundingClientRect().top;
+    const rowTop = viewportOffset + anchorTop.value + (offsets.value[index] ?? 0);
+    scroller.scrollTop = Math.max(0, rowTop - viewportTop);
+    measure();
+    void nextTick(() => {
+      const row = Array.from(el.children).find(
+        (child) => (child as HTMLElement).dataset?.vrow === key,
+      ) as HTMLElement | undefined;
+      if (!row) return;
+      const delta = row.getBoundingClientRect().top - viewportTop;
+      if (Math.abs(delta) > 0.5) {
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+        measure();
+      }
+    });
+    return true;
+  }
+
   return {
     listRef,
     rows,
@@ -285,6 +311,7 @@ export function useMeasuredRows<T>(items: Ref<T[]>, options: MeasuredRowsOptions
     padBottom,
     totalHeight,
     scrollToIndex,
+    scrollToKey,
     measure,
   };
 }

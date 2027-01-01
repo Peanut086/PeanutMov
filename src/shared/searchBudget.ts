@@ -98,3 +98,45 @@ export function skippedSourcesNote(opts: {
   }
   return `仅搜索了 ${searched} / ${opts.candidates} 个源，剩余 ${opts.skippedCount} 个因超时未搜索`;
 }
+
+/**
+ * 空结果说明（S1）：把「返回无关内容被过滤」与「剩余源未搜」合成一句。
+ *
+ * 前者不能用「其余源未命中」一笔带过——那些源可能因用户停止或全局截止根本没搜，
+ * 把它们说成未命中等于替用户/系统下了不成立的结论。
+ */
+export function emptyResultNote(opts: {
+  candidates: number;
+  filteredOut: number;
+  keywordIgnored: number;
+  skippedCount: number;
+  stopped?: boolean;
+  autoRunning?: boolean;
+  localScanTruncated?: boolean;
+}): string {
+  if (opts.candidates === 0 && opts.filteredOut > 0) {
+    return `${opts.filteredOut} 个启用源因体检失效或类型不支持被跳过，可强制重试或检查源`;
+  }
+  if (opts.keywordIgnored > 0) {
+    const ignored = `${opts.keywordIgnored} 个源返回的内容与关键词无关（已过滤）`;
+    if (opts.skippedCount <= 0) return `${ignored}，其余源未命中`;
+    const searched = Math.max(0, opts.candidates - opts.skippedCount);
+    if (opts.autoRunning) {
+      return `${ignored}；剩余 ${opts.skippedCount} 个源正在自动补搜（已出结果 ${searched} / ${opts.candidates} 个）`;
+    }
+    if (opts.stopped) return `已停止搜索：${ignored}，还有 ${opts.skippedCount} 个源没搜`;
+    return `${ignored}，还有 ${opts.skippedCount} 个源未搜索`;
+  }
+  if (opts.skippedCount > 0) {
+    return skippedSourcesNote({
+      candidates: opts.candidates,
+      skippedCount: opts.skippedCount,
+      stopped: opts.stopped,
+      autoRunning: opts.autoRunning,
+    });
+  }
+  if (opts.localScanTruncated) {
+    return '本地缓存只扫描了前面一部分记录，靠后的没翻到；把片名开头打全可走完整索引';
+  }
+  return '换个关键词，或检查源是否启用';
+}

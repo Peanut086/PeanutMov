@@ -7,7 +7,7 @@
  * - 部分源失败：结果正常展示 + 底部黄字可点开明细
  * - 离线：只搜本地缓存并提示
  */
-import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import type { MediaItem, SearchResultGroup, SearchScope, SearchSortMode } from '@/types';
@@ -55,7 +55,7 @@ import {
   sortResultsForDisplay,
 } from '@/services/searchAggregate';
 // P3-2：进度行里的「约 N 秒内收口」必须和设置页/服务层是同一个数
-import { SEARCH_BUDGET_DEFAULT, resolveGlobalDeadlineMs, skippedSourcesNote } from '@/shared/searchBudget';
+import { SEARCH_BUDGET_DEFAULT, emptyResultNote, resolveGlobalDeadlineMs } from '@/shared/searchBudget';
 // SHARE-CODE / SO-ALIAS：口令解析与别名学习
 import { decodeShareCode, looksLikeShareCode } from '@/services/shareCodeService';
 import { resolveShareCodeMatch, type ShareCodeChoice } from '@/services/shareCodeMatch';
@@ -253,7 +253,6 @@ const zeroCandidates = computed(
   () => showEmpty.value && library.searchCandidates === 0 && library.searchFilteredOut > 0,
 );
 /** SO-02：有因全局截止而未搜索的源 */
-const hasSkipped = computed(() => library.searchSkippedIds.length > 0);
 /**
  * OPT-21：本地子串扫描被时间预算截断时的一句话说明（结果态与空态共用，样式沿用软提示）。
  *
@@ -281,22 +280,29 @@ const keywordIgnoredCount = computed(() =>
   library.searchFailed.filter((f) => f.error.code === 'E_KEYWORD_IGNORED').length,
 );
 const emptyDescription = computed(() => {
-  if (zeroCandidates.value) return `${library.searchFilteredOut} 个启用源因体检失效或类型不支持被跳过，可强制重试或检查源`;
-  if (keywordIgnoredCount.value > 0 && library.searchResults.length === 0) {
-    return `${keywordIgnoredCount.value} 个源返回的内容与关键词无关（已过滤），其余源未命中`;
-  }
-  if (hasSkipped.value) {
-    // 与结果态的披露卡共用一句：空态里两块内容同时出现，各写一遍就会互相矛盾
-    return skippedSourcesNote({
-      candidates: library.searchCandidates,
-      skippedCount: library.searchSkippedIds.length,
-      autoRunning: library.searchAutoSkipped,
-      stopped: library.searchStopped,
-    });
-  }
-  if (localScanNote.value) return localScanNote.value;
-  return '换个关键词，或检查源是否启用';
+  return emptyResultNote({
+    candidates: library.searchCandidates,
+    filteredOut: library.searchFilteredOut,
+    keywordIgnored: keywordIgnoredCount.value,
+    skippedCount: library.searchSkippedIds.length,
+    stopped: library.searchStopped,
+    autoRunning: library.searchAutoSkipped,
+    localScanTruncated: library.searchLocalTruncated,
+  });
 });
+/** S2：已有结果但被「仅看可播」全部筛掉——给专属空态与清除筛选，不重新搜索 */
+const showFilteredEmpty = computed(
+  () =>
+    !showInitial.value &&
+    !isSearching.value &&
+    library.searchState !== 'error' &&
+    library.searchPlayableOnly &&
+    library.searchResults.length === 0 &&
+    library.searchGroups.length > 0,
+);
+function clearPlayableOnly(): void {
+  library.setSearchPlayableOnly(false);
+}
 const showError = computed(
   () =>
     !showInitial.value &&
@@ -889,6 +895,7 @@ const {
   padTop: groupPadTop,
   padBottom: groupPadBottom,
   active: groupVirtualized,
+  scrollToKey: groupScrollToKey,
 } = useMeasuredRows(sortedRelevantGroups, { keyOf: (group) => group.key, estimate: RESULT_ROW_ESTIMATE });
 
 const {
@@ -897,6 +904,7 @@ const {
   padTop: otherGroupPadTop,
   padBottom: otherGroupPadBottom,
   active: otherGroupVirtualized,
+  scrollToKey: otherGroupScrollToKey,
 } = useMeasuredRows(sortedOtherGroups, { keyOf: (group) => group.key, estimate: RESULT_ROW_ESTIMATE });
 
 const {
@@ -905,6 +913,7 @@ const {
   padTop: flatPadTop,
   padBottom: flatPadBottom,
   active: flatVirtualized,
+  scrollToKey: flatScrollToKey,
 } = useMeasuredRows(sortedRelevantFlat, { keyOf: (item) => item.id, estimate: RESULT_ROW_ESTIMATE });
 
 const {
@@ -913,7 +922,75 @@ const {
   padTop: otherFlatPadTop,
   padBottom: otherFlatPadBottom,
   active: otherFlatVirtualized,
+  scrollToKey: otherFlatScrollToKey,
 } = useMeasuredRows(sortedOtherFlat, { keyOf: (item) => item.id, estimate: RESULT_ROW_ESTIMATE });
+
+/* S3：同词同排序下后台追加结果时钉住首张可见卡片，用户换词/换排序/换筛选按新列表定位 */
+const searchResultContext = computed(() =>
+  [
+    library.searchKeyword,
+    library.searchSortMode,
+    library.searchViewMode,
+    library.searchPlayableOnly ? '1' : '0',
+    library.searchScope,
+    library.searchSelectedSourceIds.join(','),
+  ].join('|'),
+);
+type SearchListApi = { listRef: typeof groupListRef; scrollToKey: (key: string, top: number) => boolean };
+type SearchAnchor = { key: string; offset: number; api: SearchListApi };
+const resultLists: SearchListApi[] = [
+  { listRef: groupListRef, scrollToKey: groupScrollToKey },
+  { listRef: otherGroupListRef, scrollToKey: otherGroupScrollToKey },
+  { listRef: flatListRef, scrollToKey: flatScrollToKey },
+  { listRef: otherFlatListRef, scrollToKey: otherFlatScrollToKey },
+];
+let pendingAnchor: SearchAnchor | null = null;
+let lastAnchorContext = searchResultContext.value;
+
+function searchVisibleTop(): number {
+  const head = document.querySelector('.search-head');
+  return head ? Math.max(0, head.getBoundingClientRect().bottom) : 0;
+}
+
+function captureSearchAnchor(): SearchAnchor | null {
+  const visibleTop = searchVisibleTop();
+  const rows = document.querySelectorAll<HTMLElement>('.search-page .result-list > [data-vrow]');
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= visibleTop + 1 || rect.top >= window.innerHeight) continue;
+    const key = row.dataset.vrow;
+    const api = resultLists.find((entry) => entry.listRef.value === row.parentElement);
+    if (key && api) return { key, offset: rect.top - visibleTop, api };
+  }
+  return null;
+}
+
+watch(
+  () => [
+    searchResultContext.value,
+    sortedRelevantGroups.value,
+    sortedOtherGroups.value,
+    sortedRelevantFlat.value,
+    sortedOtherFlat.value,
+  ] as const,
+  ([context]) => {
+    if (context !== lastAnchorContext) {
+      lastAnchorContext = context;
+      pendingAnchor = null;
+      return;
+    }
+    if (pendingAnchor) return;
+    const anchor = captureSearchAnchor();
+    if (!anchor) return;
+    pendingAnchor = anchor;
+    void nextTick(() => {
+      if (pendingAnchor !== anchor) return;
+      pendingAnchor = null;
+      anchor.api.scrollToKey(anchor.key, searchVisibleTop() + anchor.offset);
+    });
+  },
+  { flush: 'pre' },
+);
 
 /** 补搜/重试那一趟也在 `canStop` 范围内：主搜早已收口，用户同样会想「就停在这儿」 */
 const canStop = computed(
@@ -945,7 +1022,7 @@ function stopSearch(): void {
           @select-suggestion="selectSuggestion"
           @delete-suggestion="deleteSuggestion"
         />
-        <button class="search-cancel" type="button" @click="goBack">取消</button>
+        <button class="search-cancel" type="button" @click="goBack">返回</button>
       </div>
 
       <div class="scope-row">
@@ -1084,6 +1161,17 @@ function stopSearch(): void {
           :retrying="library.searchRetrying"
           :busy="isSearching"
           @continue="continueSkipped"
+        />
+      </template>
+
+      <!-- S2：仅看可播把已有结果全部筛掉——恢复结果而不是重搜 -->
+      <template v-else-if="showFilteredEmpty">
+        <EmptyState
+          variant="search"
+          title="当前筛选下没有可播结果"
+          :description="`共搜到 ${library.searchGroups.length} 部作品（${library.searchResultsAll.length} 条结果），但都被「仅看可播」过滤了；清除筛选即可查看。`"
+          action-text="清除筛选"
+          @action="clearPlayableOnly"
         />
       </template>
 

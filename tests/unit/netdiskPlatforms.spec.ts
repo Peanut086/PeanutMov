@@ -4,9 +4,12 @@ import type { Source } from '@/types';
 import {
   COOKIE_ONLY_CAPABILITY_NOTE,
   NETDISK_PLATFORMS,
+  detectNetdiskPlatform,
   getAllPlatforms,
   getPlatform,
   isNetdiskSource,
+  netdiskPlatformName,
+  netdiskPlatformOfSource,
   requiresNetdiskCookie,
   supportsAccountApi,
   type NetdiskPlatform,
@@ -121,5 +124,44 @@ describe('netdiskPlatforms 源识别', () => {
   it('不会把普通百度搜索源识别成网盘源', () => {
     const value = source('百度搜索', 'https://www.baidu.com');
     expect(requiresNetdiskCookie(value)).toBe(false);
+  });
+});
+
+describe('网盘平台归属（N1）', () => {
+  const withExt = (name: string, initExt: string, baseUrl = 'https://spider.example.com'): Source =>
+    ({ name, baseUrl, type: 'spider', ext: { initExt } }) as unknown as Source;
+
+  it.each([
+    ['夸克网盘', 'spider://quark', 'quark'],
+    ['UC网盘', 'spider://uc', 'uc'],
+    ['123云盘', 'https://123pan.com/s/abc', '123'],
+    ['天翼云盘', 'spider://tianyi', 'tianyi'],
+    ['阿里云盘', 'spider://alipan', 'ali'],
+    ['百度网盘', 'spider://panbaidu', 'baidu'],
+    ['迅雷网盘', 'spider://panxunlei', 'xunlei'],
+    ['光鸭云盘', 'spider://guangya', 'guangya'],
+  ])('识别单平台源 %s → %s', (name, ext, expected) => {
+    expect(netdiskPlatformOfSource(withExt(name, ext))).toBe(expected);
+  });
+
+  it('同时命中多个平台的聚合源返回 null（不能替它挑一个默认平台）', () => {
+    expect(detectNetdiskPlatform('夸克 + 阿里云盘 聚合')).toBeNull();
+    expect(netdiskPlatformOfSource(withExt('夸克百度聚合', 'spider://panbaidu'))).toBeNull();
+  });
+
+  it('无法识别的普通网盘/爬虫名返回 null，不误伤短词', () => {
+    expect(detectNetdiskPlatform('')).toBeNull();
+    expect(detectNetdiskPlatform('普通爬虫源')).toBeNull();
+    expect(detectNetdiskPlatform('uc浏览器')).toBeNull();
+    expect(detectNetdiskPlatform('123木头人')).toBeNull();
+    expect(netdiskPlatformOfSource(withExt('随便一个爬虫', 'spider://common'))).toBeNull();
+  });
+
+  it('平台中文名：已知 key 返回展示名，未知或空返回 null', () => {
+    expect(netdiskPlatformName('quark')).toBe('夸克网盘');
+    expect(netdiskPlatformName('ali')).toBe('阿里云盘');
+    expect(netdiskPlatformName('unknown')).toBeNull();
+    expect(netdiskPlatformName(null)).toBeNull();
+    expect(netdiskPlatformName(undefined)).toBeNull();
   });
 });

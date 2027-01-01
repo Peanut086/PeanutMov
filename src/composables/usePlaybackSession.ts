@@ -99,6 +99,8 @@ export interface PlaybackSession {
   loadErrorGateMs: Ref<number>;
   loadErrorRetryLabel: ComputedRef<string>;
   canRetryNative: ComputedRef<boolean>;
+  /** 是否存在另一条包含当前集号的线路（停滞面板据此决定是否展示「换线路」） */
+  hasSameEpisodeOnOtherLine: ComputedRef<boolean>;
   /** P-E（稿 `err__k`）｜本轮引擎出过画没有：决定错误卡写「播放中断」还是「播放失败」 */
   playbackStarted: ComputedRef<boolean>;
   isExpiredHlsAddress(error: AppErrorShape): boolean;
@@ -307,13 +309,27 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
     }
   }
 
+  const hasSameEpisodeOnOtherLine = computed(() => {
+    const current = d.currentEpisode.value;
+    if (!current) return false;
+    return lines.value.some(
+      (line) => line.id !== d.currentLineId.value && episodeOnLine(line.id, current.number) !== null,
+    );
+  });
+
   async function onSwitchLine(): Promise<void> {
-    if (lines.value.length <= 1) {
+    const others = lines.value.filter((l) => l.id !== d.currentLineId.value);
+    if (others.length === 0) {
       toast.info('该内容只有一条线路');
       return;
     }
-    const next = lines.value.find((l) => l.id !== d.currentLineId.value);
-    if (!next) return;
+    const current = d.currentEpisode.value;
+    if (!current) return;
+    const next = others.find((l) => episodeOnLine(l.id, current.number) !== null);
+    if (!next) {
+      toast.info(`其他线路均没有第 ${current.number} 集`);
+      return;
+    }
     await switchLine(next.id);
   }
 
@@ -909,6 +925,7 @@ export function usePlaybackSession(d: PlaybackSessionDeps): PlaybackSession {
     loadErrorGateMs,
     loadErrorRetryLabel,
     canRetryNative,
+    hasSameEpisodeOnOtherLine,
     playbackStarted,
     isExpiredHlsAddress,
     failoverHandle,

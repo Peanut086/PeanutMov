@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -264,5 +266,13 @@ describe('BottomSheet 背景 inert', () => {
     wrapper.unmount();
 
     expect(root.hasAttribute('inert')).toBe(false);
+  });
+});
+
+describe('BottomSheet 正文滚动隔离（U2）', () => {
+  it('正文滚到边界时限制滚动传递，避免带动背景页面', () => {
+    const source = readFileSync(join(process.cwd(), 'src/components/common/BottomSheet.vue'), 'utf8');
+    const bodyBlock = source.slice(source.indexOf('.sheet__body {'));
+    expect(bodyBlock.slice(0, bodyBlock.indexOf('}'))).toContain('overscroll-behavior: contain');
   });
 });

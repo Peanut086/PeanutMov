@@ -733,6 +733,34 @@ describe('网盘登录态复位（A3）', () => {
     expect((await sourceService.get(quark.id))?.lastErrorCode).toBeNull();
     expect(seen).toEqual([{ sourceId: quark.id, health: 'unknown' }]);
   });
+
+  it('传入平台时只复位该平台的失败源，其它网盘源保持 auth_failed（N3）', async () => {
+    const quark = await createSpider('夸克网盘源', 'spider://quark');
+    const ali = await createSpider('阿里云盘源', 'spider://alipan');
+    const baidu = await createSpider('百度网盘源', 'spider://panbaidu');
+    for (const source of [quark, ali, baidu]) {
+      await sourceService.markHealth(source.id, 'auth_failed', null);
+    }
+
+    expect(await sourceService.noteNetdiskRelogin('quark')).toBe(1);
+    expect((await sourceService.get(quark.id))?.health).toBe('unknown');
+    expect((await sourceService.get(ali.id))?.health).toBe('auth_failed');
+    expect((await sourceService.get(baidu.id))?.health).toBe('auth_failed');
+  });
+
+  it('发起登录的那条源即使识别不出平台，也随 preferredSourceId 一并复位（N3）', async () => {
+    const preferred = await createSpider('夸克网盘 阿里云盘 聚合', 'spider://multi');
+    const otherAggregate = await createSpider('百度网盘 迅雷聚合', 'spider://multi2');
+    const ali = await createSpider('阿里云盘源', 'spider://alipan');
+    for (const source of [preferred, otherAggregate, ali]) {
+      await sourceService.markHealth(source.id, 'auth_failed', null);
+    }
+
+    expect(await sourceService.noteNetdiskRelogin('ali', preferred.id)).toBe(2);
+    expect((await sourceService.get(preferred.id))?.health).toBe('unknown');
+    expect((await sourceService.get(ali.id))?.health).toBe('unknown');
+    expect((await sourceService.get(otherAggregate.id))?.health).toBe('auth_failed');
+  });
 });
 
 /**
